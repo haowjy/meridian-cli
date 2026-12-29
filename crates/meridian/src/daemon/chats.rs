@@ -1,0 +1,329 @@
+//! The clients inside people's chats: Meridian's plugin says there when something could be given, and what became of it.
+//!
+//! **A client is as live as its connection**, and what it says is only of its own process. What must outlast it is in the
+//! journal of the conversation ([`super::offers`]). So a client that comes back is asked what this daemon can't know.
+//!
+//! **Which conversation a chat shows, only `chat.report_conversation` says**, never a word of the client. A word for
+//! another one gets nothing.
+
+use super::openings::{Opening, OpeningKind};
+use super::receipts::Fate;
+use super::state::{Conversation, Fact, Idle};
+use super::{Daemon, Shared};
+use crate::limits::Origin;
+use crate::platform::{ServerStream, client_pid};
+use crate::transport::Connection;
+use crate::wire::{ChatAnswer, ChatWord, ClientResponse, now_ms};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::rc::Rc;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+/// A thread and the number of its process: the one whose TUI the client is in.
+type Process = (String, u32);
+
+struct Ready {
+    id: String,
+    native_id: String,
+    since_ms: u64,
+}
+
+struct Client {
+    number: u64,
+    answers: UnboundedSender<ChatAnswer>,
+    ready: Option<Ready>,
+    /// The conversation on its screen, whose thread this keeps in memory.
+    shows: Option<(Conversation, Shared)>,
+    /// The offers it was sent or asked about. It says by itself what it learns of them.
+    knows: BTreeSet<String>,
+}
+
+#[derive(Default)]
+pub struct Chats {
+    clients: RefCell<BTreeMap<Process, Client>>,
+    last: Cell<u64>,
+}
+
+impl Chats {
+    /// Where one that is ready can be given something for this conversation.
+    pub fn opening(&self, handle: &str) -> Option<Opening> {
+        let clients = self.clients.borrow();
+        clients.iter().find_map(|(process, client)| {
+            let ready = client.ready.as_ref()?;
+            let (shown, _) = client.shows.as_ref()?;
+            let is_it = shown.thread == handle && shown.native_id == ready.native_id;
+            is_it.then(|| Opening {
+                kind: OpeningKind::Idle {
+                    since_ms: ready.since_ms,
+                },
+                process: process.clone(),
+                word: Some(ready.id.clone()),
+            })
+        })
+    }
+
+    /// It is given something, so it isn't ready any more.
+    pub fn send_offer(&self, process: &Process, to: String, offer: String, text: String) {
+        if let Some(client) = self.clients.borrow_mut().get_mut(process) {
+            client.ready = None;
+            client.knows.insert(offer.clone());
+            client.answer(ChatAnswer::Offer { to, offer, text });
+        }
+    }
+}
+
+impl Client {
+    /// Once its connection is gone, nobody reads it.
+    fn answer(&self, answer: ChatAnswer) {
+        let _ = self.answers.send(answer);
+    }
+}
+
+/// However its connection ends, the client is gone.
+struct Present {
+    daemon: Rc<Daemon>,
+    process: Process,
+    number: u64,
+}
+
+impl Drop for Present {
+    fn drop(&mut self) {
+        let mut clients = self.daemon.chats.clients.borrow_mut();
+        // A newer one may have taken its place.
+        if clients.get(&self.process).map(|it| it.number) == Some(self.number) {
+            clients.remove(&self.process);
+        }
+    }
+}
+
+impl Daemon {
+    /// For as long as the client stays.
+    pub async fn follow_chat(
+        self: &Rc<Self>,
+        origin: &Origin,
+        mut connection: Connection<ServerStream>,
+    ) -> io::Result<()> {
+        let process = client_pid(connection.stream())
+            .and_then(|it| self.own_tui(origin, it))
+            .map(|(thread, proc_num)| (thread.borrow().handle.clone(), proc_num));
+        let process = match process {
+            Ok(process) => process,
+            Err(error) => return connection.send(&super::refusal(&error)).await,
+        };
+        connection.send(&ClientResponse::Done).await?;
+        let (present, mut answers) = self.welcome(process);
+        self.follow_up();
+        loop {
+            tokio::select! {
+                // What it says may be about what it was just sent.
+                biased;
+                Some(answer) = answers.recv() => {
+                    connection.send(&answer).await?;
+                    if matches!(answer, ChatAnswer::Refused { .. }) {
+                        return Ok(());
+                    }
+                }
+                word = connection.receive::<ChatWord>() => match word {
+                    Ok(Some(word)) => self.take_word(&present.process, word),
+                    Ok(None) => return Ok(()),
+                    Err(error) => {
+                        let message = format!("this daemon can't read that: {error}");
+                        return connection.send(&ChatAnswer::Refused { message }).await;
+                    }
+                },
+            }
+        }
+    }
+
+    fn welcome(self: &Rc<Self>, process: Process) -> (Present, UnboundedReceiver<ChatAnswer>) {
+        let (sender, answers) = unbounded_channel();
+        self.chats.last.update(|it| it + 1);
+        let number = self.chats.last.get();
+        let client = Client {
+            number,
+            answers: sender,
+            ready: None,
+            shows: None,
+            knows: BTreeSet::new(),
+        };
+        let mut clients = self.chats.clients.borrow_mut();
+        if let Some(older) = clients.insert(process.clone(), client) {
+            let message = "another client of this chat has taken its place".to_owned();
+            older.answer(ChatAnswer::Refused { message });
+        }
+        let present = Present {
+            daemon: self.clone(),
+            process,
+            number,
+        };
+        (present, answers)
+    }
+
+    /// Brings up to date which conversation each chat has on its screen, and asks its client about the offers to that
+    /// one of which it alone may know more.
+    pub fn look_at_chats(&self, note: &dyn Fn(&str, &io::Error)) {
+        for (process, client) in self.chats.clients.borrow_mut().iter_mut() {
+            let shown = self.threads.borrow().get(&process.0).and_then(|it| {
+                let state = &it.borrow().state;
+                state.running_process(process.1)?.shown.clone()
+            });
+            client.shows = shown.and_then(|shown| match self.thread(&shown.thread) {
+                Ok(thread) => Some((shown, thread)),
+                Err(error) => {
+                    note(&shown.thread, &error);
+                    None
+                }
+            });
+            let Some((_, thread)) = &client.shows else {
+                continue;
+            };
+            let thread = thread.borrow();
+            let unknown = thread.state.offers.unknown_to(process);
+            let unknown = unknown.filter(|it| !client.knows.contains(*it));
+            let offers: Vec<_> = unknown.map(str::to_owned).collect();
+            if !offers.is_empty() {
+                client.knows.extend(offers.iter().cloned());
+                client.answer(ChatAnswer::Ask { offers });
+            }
+        }
+    }
+
+    fn take_word(&self, process: &Process, word: ChatWord) {
+        let answer = match word {
+            ChatWord::Ready {
+                id,
+                native_id,
+                since_ms,
+                context_tokens,
+            } => {
+                let Some(thread) = self.on_screen(process, &native_id) else {
+                    return self.answer_chat(process, ChatAnswer::Nothing { to: id });
+                };
+                let since_ms = since_ms.min(now_ms());
+                self.mark_idle(process, &thread, since_ms, context_tokens);
+                if let Some(client) = self.chats.clients.borrow_mut().get_mut(process) {
+                    client.ready = Some(Ready {
+                        id,
+                        native_id,
+                        since_ms,
+                    });
+                }
+                None
+            }
+            ChatWord::Prompt { id, native_id } => {
+                if let Some(client) = self.chats.clients.borrow_mut().get_mut(process) {
+                    client.ready = None;
+                }
+                let opening = Opening {
+                    kind: OpeningKind::Prompt,
+                    process: process.clone(),
+                    word: Some(id.clone()),
+                };
+                let thread = self.on_screen(process, &native_id);
+                let is_given = thread.is_some_and(|thread| {
+                    let given = self.offer_along(&thread, &opening);
+                    given.unwrap_or_else(|error| {
+                        let handle = &thread.borrow().handle;
+                        super::daemon_log!("nothing goes along with a prompt to {handle}: {error}");
+                        false
+                    })
+                });
+                (!is_given).then_some(ChatAnswer::Nothing { to: id })
+            }
+            ChatWord::Arrived { offer } => self.settle_offer(process, offer, Fate::Arrived),
+            ChatWord::NotArrived { offer } => self.settle_offer(process, offer, Fate::NotArrived),
+            ChatWord::Unknown { offer } => self.settle_offer(process, offer, Fate::Unknown),
+        };
+        if let Some(answer) = answer {
+            self.answer_chat(process, answer);
+        }
+        self.follow_up();
+    }
+
+    fn answer_chat(&self, process: &Process, answer: ChatAnswer) {
+        if let Some(client) = self.chats.clients.borrow().get(process) {
+            client.answer(answer);
+        }
+    }
+
+    /// The thread of this conversation, if the chat shows it.
+    fn on_screen(&self, process: &Process, native_id: &str) -> Option<Shared> {
+        let clients = self.chats.clients.borrow();
+        let (shown, thread) = clients.get(process)?.shows.as_ref()?;
+        (shown.native_id == native_id).then(|| thread.clone())
+    }
+
+    /// Once for each turn that ended. How long the cache is kept, the process says that has the conversation.
+    fn mark_idle(
+        &self,
+        process: &Process,
+        thread: &Shared,
+        since_ms: u64,
+        context_tokens: Option<u64>,
+    ) {
+        let threads = self.threads.borrow();
+        let ttl = threads.get(&process.0).and_then(|it| {
+            let state = &it.borrow().state;
+            state
+                .running_process(process.1)?
+                .recipe()?
+                .cache_ttl_seconds
+        });
+        let mut thread = thread.borrow_mut();
+        if thread.state.is_idle_since(since_ms) {
+            return;
+        }
+        let idle = Idle::new(since_ms, ttl, context_tokens);
+        if let Err(error) = thread.record(vec![Fact::IdleMarked(idle)]) {
+            super::daemon_log!("can't write since when {} is idle: {error}", thread.handle);
+        }
+    }
+
+    /// Without an answer the client says it again on its next connection.
+    fn settle_offer(&self, process: &Process, offer: String, fate: Fate) -> Option<ChatAnswer> {
+        let handle = offer.rsplit_once('.').map_or("", |it| it.0);
+        let settled = self.thread(handle).and_then(|thread| {
+            let is_its = match thread.borrow().state.offers.get(&offer) {
+                None => return Ok(true),
+                Some(made) => made.is_with(process),
+            };
+            if !is_its && !self.has_had(process, handle) {
+                return Ok(false);
+            }
+            let id = offer.clone();
+            thread.borrow_mut().record(vec![match fate {
+                Fate::Arrived => Fact::ReportsConfirmed { id },
+                fate => Fact::ReportsLost {
+                    id,
+                    never_arrived: fate == Fate::NotArrived,
+                },
+            }])?;
+            Ok(true)
+        });
+        match settled {
+            Ok(true) => Some(ChatAnswer::Settled { offer }),
+            Ok(false) => {
+                let message = format!("{offer} is of a conversation that this chat never had");
+                Some(ChatAnswer::Refused { message })
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                Some(ChatAnswer::Settled { offer })
+            }
+            Err(error) => {
+                super::daemon_log!("can't write what became of {offer}: {error}");
+                None
+            }
+        }
+    }
+
+    /// Whether this process has ever had the conversation of this thread.
+    fn has_had(&self, process: &Process, handle: &str) -> bool {
+        let threads = self.threads.borrow();
+        threads.get(&process.0).is_some_and(|it| {
+            let state = &it.borrow().state;
+            let process = state.running_process(process.1);
+            process.is_some_and(|it| it.held.iter().any(|it| it.thread == handle))
+        })
+    }
+}

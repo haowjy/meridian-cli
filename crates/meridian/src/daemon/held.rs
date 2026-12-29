@@ -10,7 +10,7 @@
 //! What became of each is folded from the thread's journal, as `receipts.rs` does it for reports. One that was never
 //! handed over is held again. One that may have arrived isn't sent again, nor is one that the CLI refused; both are listed.
 
-use super::deliver::LONGEST;
+use super::deliver::{LONGEST, MOST_IN_CHAT};
 use super::openings::{Opening, OpeningKind};
 use super::receipts::Fate;
 use super::settings::cache_ttl_ms;
@@ -158,6 +158,12 @@ impl HeldMessages {
         fitting.unzip()
     }
 
+    /// Those that one offer to a chat has room for by themselves. One that no offer could take holds up none.
+    fn for_chat(&self) -> (Vec<String>, Vec<String>) {
+        let texts = self.waiting().map(|it| (it.id.clone(), it.shown()));
+        texts.filter(|(_, it)| it.len() <= MOST_IN_CHAT).unzip()
+    }
+
     /// For a message of their own, in which a longer one goes alone.
     fn next(&self) -> (Vec<String>, Vec<String>) {
         let (ids, texts) = self.fitting(LONGEST, None);
@@ -176,7 +182,9 @@ impl Daemon {
         thread: &Shared,
         opening: Option<&Opening>,
     ) -> io::Result<Option<HeldBecause>> {
-        if opening.is_some_and(|it| it.kind == OpeningKind::Busy) {
+        // Neither begins an execution that wouldn't be there without it.
+        let is_there = |it: &Opening| matches!(it.kind, OpeningKind::Busy | OpeningKind::Prompt);
+        if opening.is_some_and(is_there) {
             return Ok(None);
         }
         let config = self.project_of(thread)?.config;
@@ -201,7 +209,7 @@ impl Daemon {
         })
     }
 
-    /// The IDs and the texts of those that go now. Only once the CLI has all that it was sent before, so that a thread
+    /// The IDs and the texts of those that go now. To a spawn only once the CLI has all that it was sent before, so that a thread
     /// that couldn't be woken still has them held.
     pub fn next_held(
         &self,
@@ -210,9 +218,10 @@ impl Daemon {
     ) -> io::Result<(Vec<String>, Vec<String>)> {
         let next = {
             let state = &thread.borrow().state;
-            match state.has_all() {
-                true => state.held.next(),
-                false => return Ok(Default::default()),
+            match opening.word {
+                Some(_) => state.held.for_chat(),
+                None if state.has_all() => state.held.next(),
+                None => return Ok(Default::default()),
             }
         };
         if next.0.is_empty() || self.holds_back(thread, Some(opening))?.is_some() {

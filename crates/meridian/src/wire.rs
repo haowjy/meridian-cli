@@ -292,6 +292,11 @@ pub enum ClientRequest {
         #[serde(default)]
         tool_use_id: Option<String>,
     },
+    /// This program stays with the chat, as [`ReportConversation`](Self::ReportConversation)'s does with its TUI. After
+    /// the answer both sides write lines on this connection: it writes [`ChatWord`]s and gets [`ChatAnswer`]s. A newer one
+    /// of the same process takes its place.
+    #[serde(rename = "chat.follow")]
+    ChatFollow,
     #[serde(alias = "spawn.show")]
     Show {
         handle: String,
@@ -575,6 +580,7 @@ impl ClientRequest {
             Self::ChatStarted { .. } => "chat_started",
             Self::ChatExited { .. } => "chat_exited",
             Self::ReportConversation { .. } => "report_conversation",
+            Self::ChatFollow => "chat.follow",
             Self::Show { .. } => "show",
             Self::Wait { .. } => "wait",
             Self::Owed => "spawn.owed",
@@ -760,6 +766,50 @@ pub struct ChatLaunch {
 pub struct Cursor {
     pub proc_num: u32,
     pub line: u64,
+}
+
+/// What the client in a person's chat says. `id` is unique for good.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "say", rename_all = "snake_case")]
+pub enum ChatWord {
+    /// A turn may be started in this conversation, from now until this client says `Prompt` or is given something.
+    Ready {
+        id: String,
+        native_id: String,
+        /// When the last turn ended.
+        since_ms: u64,
+        /// How long the conversation is. Absent when the CLI doesn't tell, which counts as long.
+        #[serde(default)]
+        context_tokens: Option<u64>,
+    },
+    /// The person's prompt is going out in this conversation, and takes along what is given now. Answered at once.
+    Prompt { id: String, native_id: String },
+    /// The CLI has saved it.
+    Arrived { offer: String },
+    /// It didn't arrive, and it is certain that it won't.
+    NotArrived { offer: String },
+    /// It may have arrived, and this client can't find out any more.
+    Unknown { offer: String },
+}
+
+/// What the daemon writes to such a client. A line that either side can't read ends the connection.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "answer", rename_all = "snake_case")]
+pub enum ChatAnswer {
+    /// `to` is the word that it answers. `text` is all that the chat is given.
+    Offer {
+        to: String,
+        offer: String,
+        text: String,
+    },
+    /// Nothing goes along with this prompt, or that conversation isn't the one that the chat shows.
+    Nothing { to: String },
+    /// What became of these offers to the conversation that is shown?
+    Ask { offers: Vec<String> },
+    /// What the client said of this offer is on disk, so it can forget it.
+    Settled { offer: String },
+    /// The connection ends here, for good.
+    Refused { message: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

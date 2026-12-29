@@ -233,25 +233,27 @@ fn only_the_tui_itself_says_where_it_is() {
     let line = chat.line();
     let token = line.split('"').nth(1).unwrap();
     // This program isn't the TUI's child, and neither is a harness inside it.
-    let report = |from_mcp| {
+    let shows = ClientRequest::ReportConversation {
+        native_id: "session-x".to_owned(),
+        shown: true,
+        tool_use_id: None,
+    };
+    let ask = |request: &ClientRequest, from_mcp| {
         let origin = Origin {
             claim: Claim::Token(token.to_owned()),
             conversations: Vec::new(),
             tool_use_id: None,
             from_mcp,
         };
-        let request = ClientRequest::ReportConversation {
-            native_id: "session-x".to_owned(),
-            shown: true,
-            tool_use_id: None,
-        };
-        match home.ask_as(origin, None, request) {
+        match home.ask_as(origin, None, request.clone()) {
             ClientResponse::Error { message, .. } => message,
             other => panic!("{other:?}"),
         }
     };
-    assert!(report(false).contains("doesn't come from the chat's own TUI"));
-    assert!(report(true).contains("through the meridian MCP tool"));
+    for request in [shows, ClientRequest::ChatFollow] {
+        assert!(ask(&request, false).contains("doesn't come from the chat's own TUI"));
+        assert!(ask(&request, true).contains("through the meridian MCP tool"));
+    }
 
     // A nested TUI inherits the token, and has the same hooks.
     let settings = {

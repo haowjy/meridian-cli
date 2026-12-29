@@ -2,6 +2,7 @@
 //! their shims' logs. All of it runs on one thread, so what has no `await` in it can't interleave.
 
 mod callers;
+mod chats;
 mod context;
 mod converse;
 mod courier;
@@ -48,6 +49,7 @@ use crate::transport::{
     Connection, DaemonKey, HOME_VARIABLE, Home, Listener, error, replace_private,
 };
 use crate::wire::{ClientRequest, ClientResponse, Opening, Refusal};
+use chats::Chats;
 use forward::Route;
 use guests::{Guests, MOST_STARTING_FOR_ALL};
 use heard::Others;
@@ -100,6 +102,7 @@ struct Daemon {
     /// Something [`follow_up`](Self::follow_up) should have written couldn't be.
     unwritten: Cell<bool>,
     waits: Waits,
+    chats: Chats,
     stop: Notify,
     link: Link,
     guests: Guests,
@@ -218,6 +221,7 @@ fn hold(home: Home, _lock: ShimLock, supervised: bool) -> io::Result<Left> {
         reading: Mutex::default(),
         unwritten: Cell::new(false),
         waits: Waits::default(),
+        chats: Chats::default(),
         stop: Notify::new(),
         link: Link::new()?,
         guests: Guests::default(),
@@ -325,6 +329,7 @@ impl Daemon {
                     let answer = reported.unwrap_or_else(|error| refusal(&error));
                     connection.send(&answer).await
                 }
+                ClientRequest::ChatFollow => self.follow_chat(&hello.origin, connection).await,
                 _ => {
                     let mut hello = *hello;
                     match self.addressee(&mut hello) {
@@ -520,6 +525,11 @@ impl Daemon {
         }
         open_in.sort();
         open_in
+    }
+
+    /// Whether two programs have it open, which then write over each other.
+    fn is_shared(&self, handle: &str) -> bool {
+        self.open_in(handle).len() > 1
     }
 
     /// The thread whose TUI has gone on elsewhere while this conversation still works in it.

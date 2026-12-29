@@ -649,7 +649,8 @@ impl Daemon {
             | ClientRequest::Attach { .. }
             | ClientRequest::Wait { .. }
             | ClientRequest::DaemonStop
-            | ClientRequest::ReportConversation { .. } => {
+            | ClientRequest::ReportConversation { .. }
+            | ClientRequest::ChatFollow => {
                 unreachable!("answered before")
             }
         }

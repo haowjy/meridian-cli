@@ -261,6 +261,7 @@ pub fn in_runtime<T>(what: impl Future<Output = T>) -> T {
     runtime.enable_all().build().unwrap().block_on(what)
 }
 
+#[allow(dead_code, reason = "not every test needs it")]
 pub fn kill(pid: u32) {
     kill_all(&[pid]);
 }

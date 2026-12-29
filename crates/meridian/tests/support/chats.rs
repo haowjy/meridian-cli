@@ -5,6 +5,7 @@
 use super::home::Home;
 use meridian::wire::{ClientRequest, ClientResponse};
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Lines, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 
@@ -13,6 +14,8 @@ pub struct Chat {
     pub next: Child,
     pub stdin: ChildStdin,
     pub lines: Lines<BufReader<ChildStdout>>,
+    /// What its client was told while something else was read.
+    told: VecDeque<Value>,
 }
 
 pub const CLAUDE: [&str; 6] = [
@@ -42,7 +45,13 @@ impl Chat {
         let first = lines.next().unwrap().unwrap();
         assert!(first.starts_with("READY"), "{first}");
         let stdin = next.stdin.take().unwrap();
-        Self { next, stdin, lines }
+        let told = VecDeque::new();
+        Self {
+            next,
+            stdin,
+            lines,
+            told,
+        }
     }
 
     pub fn enter(&mut self, line: &str) {
@@ -50,7 +59,33 @@ impl Chat {
     }
 
     pub fn line(&mut self) -> String {
-        self.lines.next().unwrap().unwrap()
+        loop {
+            let line = self.lines.next().unwrap().unwrap();
+            match line.strip_prefix("client: ") {
+                Some(told) => self.told.push_back(serde_json::from_str(told).unwrap()),
+                None => return line,
+            }
+        }
+    }
+
+    /// A client like Meridian's plugin stays with it from here on, in the place of the one before.
+    pub fn follow(&mut self, session: &str) {
+        self.enter(&format!("follow {session}"));
+        assert_eq!(self.told(), "done");
+    }
+
+    pub fn say(&mut self, word: Value) {
+        self.enter(&format!("say {word}"));
+    }
+
+    /// The next that a client is told.
+    pub fn told(&mut self) -> Value {
+        if let Some(told) = self.told.pop_front() {
+            return told;
+        }
+        let line = self.lines.next().unwrap().unwrap();
+        let told = line.strip_prefix("client: ");
+        serde_json::from_str(told.unwrap_or_else(|| panic!("{line}"))).unwrap()
     }
 
     pub fn json(&mut self) -> Value {

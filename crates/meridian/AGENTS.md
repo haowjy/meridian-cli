@@ -78,6 +78,9 @@ is said at its head: read that before you change it.
 - **An offer to a person's chat is an intent too, and also carries held messages and permission requests**
   (`offers.rs`). It belongs to the conversation that is owed them, whichever process shows that. Only the chat's client,
   or the end of the process that took it, says what became of it: no clock does. `specs/chat_delivery.qnt` is its model.
+- **A chat has no assignment, and is given something only while its client says that it can be** (`chats.rs`: `Ready`, or
+  the person's `Prompt`). Which conversation is meant follows from what the TUI last reported to show, never from the
+  client's word. An offer is journaled before it is sent, and has to fit into `deliver::LONGEST` with its mark.
 - **`follow_up` runs after every change**, so it may cost only what is still open: `Index::owed_to` keeps the reports that
   aren't over in memory, and reads the others once.
 - **A message has arrived once it is saved** (`Message::is_saved`), and not when an execution begins with it.
@@ -90,7 +93,8 @@ is said at its head: read that before you change it.
 - **A text that gives a command calls the program by `Audience::program`**: `meridian` for an agent of ours, whose `PATH`
   has it by that name, and `meridian-next` for the person, whose `meridian` is the Python one.
 - **Whether a thread is cold comes from `State::cold_at`**, never from `is_warm_or_live`: a process that runs and does
-  nothing keeps no cache warm. Every execution's end writes `idle.marked`, at the time of the log's line.
+  nothing keeps no cache warm. Every execution's end writes `idle.marked`, at the time of the log's line. A chat's client says when
+  its turn ended, and that writes it.
 
 ## Forks
 

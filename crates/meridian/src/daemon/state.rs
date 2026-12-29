@@ -267,6 +267,17 @@ pub enum CallerRecord {
     },
 }
 
+impl Idle {
+    pub fn new(since_ms: u64, ttl_seconds: Option<u64>, context_tokens: Option<u64>) -> Self {
+        Self {
+            idle_since_ms: since_ms,
+            cache_deadline_ms: ttl_seconds.map(|it| since_ms + it * 1000),
+            provider_ttl_seconds: ttl_seconds,
+            context_tokens,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Refusal {
     pub op: String,
@@ -1272,23 +1283,20 @@ impl State {
     }
 
     /// How it stands once the running execution ends at this moment. One that was cut off before the model answered
-    /// anything has kept no cache warm, so it leaves things as they were. A chat's person has it open in other
-    /// conversations too.
+    /// anything has kept no cache warm, so it leaves things as they were.
     pub fn idle_from(&self, now_ms: u64, is_finished: bool) -> Option<Fact> {
         let execution = self.process.execution.as_ref()?;
         let ttl = self.process.recipe()?.cache_ttl_seconds;
-        let anew = || Idle {
-            idle_since_ms: now_ms,
-            cache_deadline_ms: ttl.map(|it| now_ms + it * 1000),
-            provider_ttl_seconds: ttl,
-            context_tokens: self.context_tokens,
-        };
+        let anew = || Idle::new(now_ms, ttl, self.context_tokens);
         let as_before = self
             .last_idle
             .clone()
             .filter(|_| !is_finished && !execution.is_answered);
-        let idle = as_before.unwrap_or_else(anew);
-        (!self.is_chat()).then_some(Fact::IdleMarked(idle))
+        Some(Fact::IdleMarked(as_before.unwrap_or_else(anew)))
+    }
+
+    pub fn is_idle_since(&self, at_ms: u64) -> bool {
+        self.idle.as_ref().map(|it| it.idle_since_ms) == Some(at_ms)
     }
 
     pub fn context_tokens(&self) -> Option<u64> {

@@ -175,14 +175,15 @@ impl Daemon {
     /// What a thread that works on something is to be told that its spawns ask for. One that is busy reads it in its
     /// running execution, and an idle one begins another. `asking` are the threads with an open request.
     ///
-    /// Only while its shim is there, so that nothing waits on the way: the request may be over before that is back.
+    /// A spawn only while its shim is there, so that nothing waits on the way: the request may be over before that is
+    /// back.
     pub fn next_asks(
         &self,
         thread: &Thread,
         opening: &Opening,
         asking: &[Shared],
     ) -> io::Result<Vec<(String, Permission)>> {
-        if !thread.connections.contains_key(&opening.process.1) {
+        if opening.word.is_none() && !thread.connections.contains_key(&opening.process.1) {
             return Ok(Vec::new());
         }
         let mut asks = Vec::new();

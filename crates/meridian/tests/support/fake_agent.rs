@@ -20,7 +20,9 @@
 //!
 //! `--tui` makes it a program for a person's terminal instead: it answers each line, and says when it
 //! is interrupted or its window changes. `exit N` ends it, and `env X` shows a variable. `ask ID {...}` has a child of its
-//! own ask the daemon for this, in the name of this conversation (`fake_client.rs`).
+//! own ask the daemon for this, in the name of this conversation (`fake_client.rs`). `follow ID` starts one that stays, as
+//! Meridian's plugin does. `say {...}` is what the last of these says, `leave` ends all of them, and `client: ` stands before what
+//! any of them is told.
 //!
 //! Given `--settings` and `--mcp-config`, it runs their hooks and their MCP server as Claude does, and
 //! prints what comes of each as one line of JSON. `move ID` goes to another conversation. `cli [...]` runs
@@ -446,6 +448,23 @@ impl Claude {
     }
 }
 
+/// What a child that stays with this chat is told by, for as long as this is kept.
+fn follow(session: &str) -> ChildStdin {
+    let mut command = Command::new(std::env::current_exe().expect("this program"));
+    command
+        .args(["--follow", session])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    let mut client = command.spawn().expect("this program again");
+    let lines = BufReader::new(client.stdout.take().expect("it is piped")).lines();
+    let words = client.stdin.take().expect("it is piped");
+    std::thread::spawn(move || {
+        lines.map_while(Result::ok).for_each(|line| show(&line));
+        let _ = client.wait();
+    });
+    words
+}
+
 fn tui(options: &Options) {
     let mut claude = Claude::new(options);
     #[cfg(unix)]
@@ -455,8 +474,15 @@ fn tui(options: &Options) {
         std::process::id(),
         &options.0[1..]
     ));
+    let mut clients = Vec::new();
     for line in stdin().lines().map_while(Result::ok) {
         match line.split_once(' ') {
+            Some(("follow", session)) => clients.push(follow(session)),
+            Some(("say", word)) => {
+                let client = clients.last_mut().expect("one that follows");
+                writeln!(client, "{word}").expect("the client reads this");
+            }
+            None if line == "leave" => clients.clear(),
             Some(("exit", code)) => std::process::exit(code.parse().expect("a number")),
             Some(("env", name)) => show(&format!("{name} is {:?}", std::env::var(name).ok())),
             Some(("ask", asked)) => {
@@ -521,6 +547,11 @@ fn main() {
         && option == "--ask"
     {
         return fake_client::ask(session, request);
+    }
+    if let [_, option, session] = &options.0[..]
+        && option == "--follow"
+    {
+        return fake_client::follow(session);
     }
     if options.has("--tui") {
         return tui(&options);

@@ -9,6 +9,8 @@ pub struct Opening {
     pub kind: OpeningKind,
     /// The process that takes it, by its thread and number.
     pub process: (String, u32),
+    /// What a chat's client said there, by its ID, which an offer answers. A spawn is sent a message.
+    pub word: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,6 +19,8 @@ pub enum OpeningKind {
     Busy,
     /// It has had nothing to do since then. What it is given starts it.
     Idle { since_ms: u64 },
+    /// The person's own prompt takes it along.
+    Prompt,
 }
 
 impl Opening {
@@ -31,6 +35,7 @@ impl Opening {
                 None => OpeningKind::Busy,
             },
             process: (state.handle.clone(), process.proc_num),
+            word: None,
         })
     }
 }

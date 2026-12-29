@@ -247,37 +247,11 @@ impl Daemon {
         shown: bool,
         tool_use_id: Option<&str>,
     ) -> io::Result<ClientResponse> {
-        if origin.from_mcp {
-            return Err(refused(
-                "cannot report a conversation through the meridian MCP tool",
-            ));
-        }
-        let Claim::Token(token) = &origin.claim else {
-            return Err(refused("only a chat's own TUI reports its conversations"));
-        };
-        let (thread, proc_num) = self.token_process(token)?;
-        let record = {
-            let thread = thread.borrow();
-            let process = thread.state.running_process(proc_num);
-            // One with a server is followed by what goes between the two.
-            if !process.is_some_and(|it| it.is_tui() && !it.has_server()) {
-                return Err(refused("only a chat's own TUI reports its conversations"));
-            }
-            thread.process_file(proc_num, "pid")
-        };
-        let is_from_tui = match read_attempt(&record)? {
-            AttemptFile::Started(record) => is_child_of(reporter, &record)?,
-            AttemptFile::Claimed(_) => false,
-        };
-        if !is_from_tui {
-            return Err(refused(
-                "this report doesn't come from the chat's own TUI, but from a program inside it. If the \
-                 chat was started through a wrapper script, that has to `exec` the harness",
-            ));
-        }
+        let (thread, proc_num) = self.own_tui(origin, reporter)?;
         let visited = self.visit(&thread.borrow(), proc_num, &native_id, shown);
         let (handle, facts) = visited?;
-        if !facts.is_empty() {
+        let is_new = !facts.is_empty();
+        if is_new {
             thread.borrow_mut().record_of(proc_num, facts)?;
         }
         let own = thread.borrow().handle.clone();
@@ -289,10 +263,47 @@ impl Daemon {
             };
             self.index.add_tool_call(&call, &native_id, now_ms())?;
         }
+        if is_new {
+            // A client of that chat may be ready there, or in a conversation that nothing else has open any more.
+            self.follow_up();
+        }
         Ok(ClientResponse::ConversationReported {
             handle,
             conflicted_with: self.conflicts(&own),
         })
+    }
+
+    /// The process whose TUI this program is a direct child of, as that's hooks and plugins are.
+    pub fn own_tui(&self, origin: &Origin, program: u32) -> io::Result<(Shared, u32)> {
+        if origin.from_mcp {
+            return Err(refused(
+                "nobody speaks for a chat's own TUI through the meridian MCP tool",
+            ));
+        }
+        let Claim::Token(token) = &origin.claim else {
+            return Err(refused("only a chat's own TUI asks for this"));
+        };
+        let (thread, proc_num) = self.token_process(token)?;
+        let record = {
+            let thread = thread.borrow();
+            let process = thread.state.running_process(proc_num);
+            // One with a server is followed by what goes between the two.
+            if !process.is_some_and(|it| it.is_tui() && !it.has_server()) {
+                return Err(refused("only a chat's own TUI asks for this"));
+            }
+            thread.process_file(proc_num, "pid")
+        };
+        let is_from_tui = match read_attempt(&record)? {
+            AttemptFile::Started(record) => is_child_of(program, &record)?,
+            AttemptFile::Claimed(_) => false,
+        };
+        if !is_from_tui {
+            return Err(refused(
+                "this doesn't come from the chat's own TUI, but from a program inside it. If the \
+                 chat was started through a wrapper script, that has to `exec` the harness",
+            ));
+        }
+        Ok((thread, proc_num))
     }
 
     /// The thread of a conversation that this process's TUI is in, and what that adds to the journal of the

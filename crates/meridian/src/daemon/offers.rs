@@ -28,6 +28,12 @@ struct Made {
     is_open: bool,
 }
 
+impl ChatOffer {
+    pub fn is_with(&self, process: &(String, u32)) -> bool {
+        (&self.thread, self.proc_num) == (&process.0, process.1)
+    }
+}
+
 /// Those that a client may still say something new of.
 #[derive(Debug, Default)]
 pub struct Offers(BTreeMap<String, Made>);
@@ -48,6 +54,13 @@ impl Offers {
 
     pub fn get(&self, id: &str) -> Option<&ChatOffer> {
         self.0.get(id).map(|it| &it.offer)
+    }
+
+    /// Those that the client in this process may know more of than anybody here.
+    pub fn unknown_to(&self, process: &(String, u32)) -> impl Iterator<Item = &str> {
+        let may_know = |it: &Made| !it.is_open || it.offer.is_with(process);
+        let made = self.0.iter().filter(move |(_, it)| may_know(it));
+        made.map(|(id, _)| id.as_str())
     }
 
     /// Nobody has said yet what became of these.
