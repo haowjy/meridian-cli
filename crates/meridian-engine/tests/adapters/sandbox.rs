@@ -352,11 +352,19 @@ fn the_users_files_say_whom_they_trust_and_what_they_open() {
     let account = scratch.path().join("account");
     std::fs::create_dir(&account).unwrap();
     let project = scratch.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::write(project.join("CLAUDE.md"), "be brief").unwrap();
+    // On macOS a link leads to the scratch directory, and Claude goes by where it really is.
+    let real = match cfg!(windows) {
+        true => project.clone(),
+        false => project.canonicalize().unwrap(),
+    };
     let home_variable = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     let environment = [(home_variable.into(), account.clone().into_os_string())];
     let read = |kind, project: &PathBuf| {
         let mut asked = LaunchRequest::new(kind, SessionMode::Fresh, project.clone());
         asked.account_dir = Some(account.clone());
+        asked.ledger = at("/ledger");
         // Windows is given none that asks nobody.
         asked.sandbox = Some(SandboxPolicy::read_and_ask());
         read_user_setup(&asked, &environment)
@@ -370,8 +378,8 @@ fn the_users_files_say_whom_they_trust_and_what_they_open() {
     let name = project.to_str().unwrap();
     let config = format!("[projects.{}]\ntrust_level = \"trusted\"\n", json!(name));
     std::fs::write(account.join("config.toml"), config).unwrap();
-    let state =
-        json!({ "projects": { name.replace('\\', "/"): { "hasTrustDialogAccepted": true } } });
+    let name = real.to_str().unwrap().replace('\\', "/");
+    let state = json!({ "projects": { name: { "hasTrustDialogAccepted": true } } });
     std::fs::write(account.join(".claude.json"), state.to_string()).unwrap();
     // What they allow is left out, and what they forbid is kept.
     let settings = json!({
@@ -386,6 +394,7 @@ fn the_users_files_say_whom_they_trust_and_what_they_open() {
     }
     let setup = read(HarnessKind::Claude, &project).unwrap();
     let carried = setup.carried.unwrap();
+    assert!(carried.prompt.contains("be brief"), "{}", carried.prompt);
     let kept = &carried.settings;
     assert_eq!(kept["permissions"]["deny"], settings["permissions"]["deny"]);
     assert_eq!(kept["permissions"]["allow"], Value::Null);
@@ -405,6 +414,8 @@ fn the_users_files_say_whom_they_trust_and_what_they_open() {
     std::fs::write(of_home.join("settings.json"), settings.to_string()).unwrap();
     let mut asked = LaunchRequest::new(HarnessKind::Claude, SessionMode::Fresh, project.clone());
     asked.sandbox = Some(SandboxPolicy::read_and_ask());
+    assert!(read_user_setup(&asked, &home).is_err());
+    asked.ledger = at("/ledger");
     assert_eq!(read_user_setup(&asked, &home).unwrap().opened, opened);
     let elsewhere = scratch.path().join("elsewhere").into_os_string();
     asked.extra_env = vec![("CLAUDE_CONFIG_DIR".into(), elsewhere)];
@@ -431,8 +442,7 @@ fn the_users_files_say_whom_they_trust_and_what_they_open() {
 
     std::fs::write(account.join("settings.json"), "{ broken").unwrap();
     let why = read(HarnessKind::Claude, &project).unwrap_err().to_string();
-    let path = account.join("settings.json").display().to_string();
-    assert!(why.contains(&path), "{why}");
+    assert!(why.contains("settings.json"), "{why}");
 }
 
 #[test]

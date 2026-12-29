@@ -25,6 +25,10 @@ pub fn read_user_setup(
     /// Claude's own state has megabytes. A link may lead to a device that never ends.
     const LONGEST: u64 = 64 << 20;
     const HOME: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    if request.sandbox.is_some() && request.ledger.as_os_str().is_empty() {
+        // Nothing may be shown of what is in the ledger, and everything is in a directory without a name.
+        return Err(io::Error::other("the request has a policy and no ledger"));
+    }
     let request = for_cli(request);
     let variable = |name: &str| {
         let mut all = environment.iter().chain(&request.extra_env).rev();
@@ -49,6 +53,8 @@ pub fn read_user_setup(
             Err(error) if is_nothing(&error) || error.kind() == ErrorKind::IsADirectory => {
                 Ok(String::new())
             }
+            // A path to nothing has no real one, so a link may still be in it.
+            Err(_) if matches!(path.try_exists(), Ok(false)) => Ok(String::new()),
             Err(error) => Err(format!("can't read {}: {error}", path.display())),
         }
     };

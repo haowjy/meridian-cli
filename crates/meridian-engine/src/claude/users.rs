@@ -95,11 +95,12 @@ pub(super) fn read_setup(
     if state.is_null() {
         state = read(&beside.join(".claude.json"))?;
     }
-    let cwd = &request.cwd;
-    let mut project = cwd.display().to_string();
-    if request.system == System::Windows {
-        project = project.replace('\\', "/");
-    }
+    // Claude asks the system where it is, which only on Windows says it as it was given.
+    let cwd = &(files.real)(&request.cwd);
+    let project = match request.system {
+        System::Windows => request.cwd.display().to_string().replace('\\', "/"),
+        _ => cwd.display().to_string(),
+    };
     let project = &state["projects"][&project];
     let is_project_trusted = project["hasTrustDialogAccepted"] == true;
 
