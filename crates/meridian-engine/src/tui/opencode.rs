@@ -9,7 +9,7 @@ use crate::opencode::{
 };
 use serde_json::{Value, json};
 
-pub use crate::opencode::{REST_LIMIT_MS, Rest};
+pub use crate::opencode::{REST_LIMIT_MS, Rest, Said};
 
 /// Whose password it is, for the server and for its TUI.
 pub const USER: &str = "opencode";
@@ -95,7 +95,7 @@ pub enum FromTui<'a> {
     Begin,
     /// Begins one that has all of this one.
     Copy(&'a str),
-    /// Has the agent of this one do something.
+    /// Has the agent or the model of this one do something, as far as anybody knows.
     Use {
         native_id: &'a str,
         /// The person writes to it, so this is where they are. No other request says that, as the TUI also sends some for the
@@ -104,22 +104,27 @@ pub enum FromTui<'a> {
     },
 }
 
+/// Whatever isn't a read and names a conversation may have its agent or its model do something, a request of a later OpenCode
+/// too. Of what does nothing there, only two are let by: to delete one, for which it needn't be taken on first, and to say that it
+/// was looked at, which the TUI does by itself for each tab that the person comes past.
 pub fn from_tui<'a>(method: &str, path: &'a str) -> FromTui<'a> {
     let below = path.strip_prefix("/api/session");
     let below = below.or_else(|| path.strip_prefix("/api/experimental/session"));
+    if (method, below) == ("POST", Some("")) {
+        return FromTui::Begin;
+    }
     let mut parts = below.unwrap_or_default().split('/').skip(1);
-    match (method, parts.next(), parts.next(), parts.next()) {
-        ("POST", None, None, None) if below == Some("") => FromTui::Begin,
-        ("POST", Some(native_id), Some("fork"), None) => FromTui::Copy(native_id),
-        ("POST", Some(native_id), Some("prompt" | "command" | "skill"), None) => FromTui::Use {
+    // OpenCode takes no other ID.
+    let Some(native_id) = parts.next().filter(|it| it.starts_with("ses")) else {
+        return FromTui::Pass;
+    };
+    match (method, parts.next(), parts.next()) {
+        ("GET" | "HEAD", ..) | ("DELETE", None, _) | (_, Some("view"), None) => FromTui::Pass,
+        ("POST", Some("fork"), None) => FromTui::Copy(native_id),
+        (_, action, rest) => FromTui::Use {
             native_id,
-            is_prompt: true,
+            is_prompt: matches!((action, rest), (Some("prompt" | "command" | "skill"), None)),
         },
-        ("POST", Some(native_id), Some("shell" | "compact" | "synthetic"), None) => FromTui::Use {
-            native_id,
-            is_prompt: false,
-        },
-        _ => FromTui::Pass,
     }
 }
 

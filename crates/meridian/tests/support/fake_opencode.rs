@@ -1,9 +1,9 @@
 //! What an OpenCode TUI and its server do that Meridian sees, as `opencode --server` and `opencode serve --stdio`.
 //!
 //! The TUI sends each line typed at it, `{"method", "path", "body", "headers"}`, as a request with its password, or with
-//! `"headers"` for all that says who asks, and prints each answer with its status. The server answers a prompt by
+//! `"headers"` for all that says who asks, and prints each answer with its status as it comes. The server answers a prompt by
 //! running Meridian with the prompt's `args`, as the agent of that session would, and with what the session's instructions
-//! are. It keeps those in Meridian's home, as OpenCode keeps them.
+//! are. It keeps those in Meridian's home, as OpenCode keeps them. While a session's file says `waits`, it answers nothing about it.
 
 use data_encoding::BASE64;
 use serde_json::{Value, json};
@@ -43,7 +43,7 @@ fn read(stream: &TcpStream) -> (String, String, Value) {
 }
 
 pub fn tui(url: &str, session: Option<&str>) {
-    let address = url.strip_prefix("http://").expect("a URL");
+    let address = url.strip_prefix("http://").expect("a URL").to_owned();
     let own = json!({ "Authorization": authorization() });
     let _ = writeln!(
         stdout(),
@@ -63,7 +63,7 @@ pub fn tui(url: &str, session: Option<&str>) {
             .map(|(name, value)| format!("{name}: {}\r\n", value.as_str().unwrap()))
             .collect();
         let body = ask["body"].to_string();
-        let mut stream = TcpStream::connect(address).unwrap();
+        let mut stream = TcpStream::connect(&address).unwrap();
         write!(
             stream,
             "{} {} HTTP/1.1\r\nHost: {address}\r\n{headers}Content-Length: {}\r\n\r\n{body}",
@@ -72,9 +72,11 @@ pub fn tui(url: &str, session: Option<&str>) {
             body.len()
         )
         .unwrap();
-        let (first, _, body) = read(&stream);
-        let status = first.split(' ').nth(1).unwrap();
-        let _ = writeln!(stdout(), "{}", json!({ "status": status, "body": body }));
+        std::thread::spawn(move || {
+            let (first, _, body) = read(&stream);
+            let status = first.split(' ').nth(1).unwrap();
+            let _ = writeln!(stdout(), "{}", json!({ "status": status, "body": body }));
+        });
     }
 }
 
@@ -117,35 +119,50 @@ fn keep(session: &Value) {
 }
 
 fn answer(method: &str, path: &str, body: &Value, number: usize) -> (u16, Value) {
-    let path = path.split('?').next().unwrap();
+    let no_session = (404, json!({ "message": "no such session" }));
+    let (path, query) = path.split_once('?').unwrap_or((path, ""));
     let below = path
         .strip_prefix("/api/session")
         .or_else(|| path.strip_prefix("/api/experimental/session"));
     let Some(below) = below else {
         // Its jobs, of which it has none, and the built-in terminal.
         let is_jobs = path == "/api/experimental/job";
-        return if is_jobs {
-            (200, json!({ "data": [] }))
-        } else {
-            (400, json!({}))
+        let of = query
+            .split('&')
+            .find_map(|it| it.strip_prefix("sessionID="));
+        return match of {
+            Some(of) if is_jobs && file(of).exists() => (200, json!({ "data": [] })),
+            Some(_) if is_jobs => no_session,
+            _ => (400, json!({})),
         };
     };
     let parts: Vec<_> = below.split('/').skip(1).collect();
     let mut session = match parts.first() {
         Some(&"active") => return (200, json!({ "data": {} })),
-        Some(id) => match std::fs::read(file(id)) {
-            Ok(kept) => serde_json::from_slice(&kept).unwrap(),
-            Err(_) => return (404, json!({ "message": "no such session" })),
+        Some(id) => loop {
+            let Ok(kept) = std::fs::read(file(id)) else {
+                return no_session;
+            };
+            let kept = serde_json::from_slice(&kept).unwrap_or(json!({ "waits": true }));
+            if kept["waits"] != true {
+                break kept;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
         },
         None => json!({ "parentID": body["parentID"] }),
     };
     match (method, parts.get(1..).unwrap_or_default()) {
-        ("GET", []) => {}
+        // The latter asks the model something beside the conversation.
+        ("GET", []) | ("POST", ["generate"]) => {}
+        ("DELETE", []) => {
+            std::fs::remove_file(file(parts[0])).unwrap();
+            return (204, Value::Null);
+        }
         ("POST", [] | ["fork"]) => {
             session["id"] = json!(format!("ses_{number}"));
             keep(&session);
         }
-        ("PUT", ["instructions", "entries", "meridian"]) => {
+        ("PUT" | "DELETE", ["instructions", "entries", "meridian"]) => {
             session["told"] = body["value"].clone();
             keep(&session);
             return (204, Value::Null);

@@ -10,7 +10,7 @@
 
 mod rest;
 
-pub use rest::{REST_LIMIT_MS, Rest};
+pub use rest::{REST_LIMIT_MS, Rest, Said};
 
 use crate::contract::{
     AdapterStep, CliAdapter, Connection, Harness, HarnessCapabilities, HttpFailure, HttpLine,
@@ -420,6 +420,13 @@ impl Reply {
         match self {
             Self::Status(200, body) => body.get("data"),
             _ => None,
+        }
+    }
+
+    fn said(&self) -> Said<'_> {
+        match self {
+            Self::Status(status, body) => Said::of(*status, body),
+            Self::Failed(..) => Said::Unknown,
         }
     }
 
@@ -1665,7 +1672,7 @@ impl OpenCodeAdapter {
         let Some(rest) = self.rest.as_mut().filter(|it| !it.is_over()) else {
             return;
         };
-        let asks = rest.on_reply(id, reply.data(), self.sending.is_some());
+        let asks = rest.on_reply(id, reply.said(), self.sending.is_some());
         if rest.is_over() {
             self.at_rest(out);
         }

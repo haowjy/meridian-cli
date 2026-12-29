@@ -10,6 +10,7 @@ use chats::Chat;
 use home::Home;
 use meridian::wire::HeldUp;
 use serde_json::{Value, json};
+use std::time::{Duration, Instant};
 
 const OPENCODE: [&str; 4] = [
     "--harness",
@@ -45,6 +46,12 @@ impl OpenCode {
     fn begin(&mut self, body: Value) -> String {
         let session = self.done("/api/session", body);
         session["id"].as_str().unwrap().to_owned()
+    }
+
+    fn delete(&mut self, session: &str) {
+        let path = format!("/api/session/{session}");
+        let (status, _) = self.ask(json!({ "method": "DELETE", "path": path }));
+        assert_eq!(status, "204");
     }
 
     fn prompt(&mut self, session: &str, body: Value) -> Value {
@@ -99,6 +106,63 @@ fn an_opencode_conversation_is_on_record_before_its_agent_does_anything() {
     assert_eq!(again.prompt(&a, spawn)["said"], "p3");
     assert_eq!(home.show("p3").parent.as_deref(), Some("c1"));
     again.0.exit();
+}
+
+/// One that a bare OpenCode began.
+fn keep(home: &Home, session: &str, waits: bool) {
+    let kept = json!({ "id": session, "waits": waits });
+    let file = home.root.path().join(format!("{session}.session"));
+    std::fs::write(file, kept.to_string()).unwrap();
+}
+
+#[test]
+fn an_opencode_conversation_is_taken_on_by_whatever_may_ask_its_model() {
+    let home = Home::new();
+    for old in ["ses_old", "ses_deleted"] {
+        keep(&home, old, false);
+    }
+    std::fs::create_dir(home.work.path().join("sub")).unwrap();
+    let there = [&OPENCODE[..], &["--task-dir", "sub"]].concat();
+    let mut chat = OpenCode::start(&home, &there);
+    let a = chat.begin(json!({}));
+    // What `/btw` sends.
+    let answered = chat.done("/api/session/ses_old/generate", json!({}));
+    assert!(answered["told"].is_string(), "{answered}");
+    home.wait_until("c2", |it| it.native_id.as_deref() == Some("ses_old"));
+    assert_eq!(home.show("c1").moved_to, None, "the person stays there");
+
+    chat.delete("ses_deleted");
+    chat.delete(&a);
+    let began = Instant::now();
+    chat.0.exit();
+    // Nothing runs in what isn't there. Meridian gives up after ten seconds.
+    assert!(began.elapsed() < Duration::from_secs(6));
+    assert!(!home.threads().join("c3").exists());
+}
+
+#[test]
+fn an_opencode_conversation_waits_for_no_other() {
+    let home = Home::new();
+    keep(&home, "ses_old", true);
+    let mut chat = OpenCode::start(&home, &OPENCODE);
+    let path = "/api/session/ses_old/generate";
+    let ask = json!({ "method": "POST", "path": path, "body": {} });
+    // Twice, and it is still taken on once.
+    for _ in 0..2 {
+        chat.0.enter(&ask.to_string());
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let new = chat.begin(json!({}));
+    assert_ne!(new, "ses_old");
+    keep(&home, "ses_old", false);
+    for _ in 0..2 {
+        let answer = chat.0.json();
+        assert_eq!(answer["body"]["data"]["id"], "ses_old", "{answer}");
+    }
+    chat.0.exit();
+    let ids = ["c1", "c2"].map(|it| home.show(it).native_id.unwrap());
+    assert_eq!(ids, [new, "ses_old".to_owned()]);
+    assert!(!home.threads().join("c3").exists());
 }
 
 #[test]

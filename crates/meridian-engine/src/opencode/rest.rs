@@ -20,13 +20,37 @@ pub const REST_LIMIT_MS: u64 = 10_000;
 pub(super) const REST: &str = "rest:";
 const JOBS: &str = "rest:jobs:";
 const ACTIVE: &str = "rest:active";
+const CANCEL: &str = "rest:cancel:";
+
+/// What OpenCode said to a request.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Said<'a> {
+    /// It did it, or has this to tell.
+    Done(&'a Value),
+    /// What the request names isn't there.
+    NotThere,
+    /// Neither can be told from it, if it said anything.
+    Unknown,
+}
+
+impl<'a> Said<'a> {
+    /// A body that isn't JSON is a string: a web page answers what isn't a route.
+    pub fn of(status: u16, body: &'a Value) -> Self {
+        match status {
+            200 => body.get("data").map_or(Self::Unknown, Self::Done),
+            204 => Self::Done(body),
+            404 if !body.is_string() => Self::NotThere,
+            _ => Self::Unknown,
+        }
+    }
+}
 
 #[derive(Debug)]
 pub struct Rest {
     /// The conversations whose jobs it ends, with those of their subagents. Of others the list has jobs that run elsewhere.
     sessions: Vec<String>,
     stage: Stage,
-    /// Each was told to end. The list has one of an earlier process as running for good, and nothing ends that.
+    /// OpenCode has ended them. The list has one of an earlier process as running for good, and nothing changes that.
     cancelled: BTreeSet<String>,
 }
 
@@ -88,13 +112,14 @@ impl Rest {
         asks
     }
 
-    /// `data` is what the reply holds, if it was a good one. `is_awaited` when something may still begin.
-    pub fn on_reply(
-        &mut self,
-        id: &str,
-        data: Option<&Value>,
-        is_awaited: bool,
-    ) -> Vec<HttpRequest> {
+    /// `is_awaited` when something may still begin.
+    pub fn on_reply(&mut self, id: &str, said: Said, is_awaited: bool) -> Vec<HttpRequest> {
+        if let Some(job) = id.strip_prefix(CANCEL) {
+            if let Said::Done(_) = said {
+                self.cancelled.insert(job.to_owned());
+            }
+            return Vec::new();
+        }
         let Stage::Asked {
             jobs,
             is_unsure,
@@ -103,13 +128,15 @@ impl Rest {
         else {
             return Vec::new();
         };
-        if id.starts_with(JOBS) {
-            match data.and_then(Value::as_array) {
-                Some(listed) => {
+        if let Some(session) = id.strip_prefix(JOBS) {
+            match said {
+                Said::Done(Value::Array(listed)) => {
                     let running = listed.iter().filter(|it| is_running(it));
                     jobs.extend(running.filter_map(|it| text(it, "/id").map(str::to_owned)));
                 }
-                None => *is_unsure = true,
+                // Somebody deleted it, and its jobs and subagents with it.
+                Said::NotThere => self.sessions.retain(|it| it != session),
+                _ => *is_unsure = true,
             }
         }
         if id != ACTIVE {
@@ -119,8 +146,10 @@ impl Rest {
         if !stopped {
             jobs.retain(|it| !self.cancelled.contains(it));
         }
-        let active = data.and_then(Value::as_object);
-        let active = active.map(|it| it.keys().cloned().collect::<Vec<_>>());
+        let active = match said {
+            Said::Done(Value::Object(active)) => Some(active.keys().cloned().collect::<Vec<_>>()),
+            _ => None,
+        };
         let is_idle = active.as_ref().is_some_and(Vec::is_empty);
         if jobs.is_empty() && !is_unsure && is_idle && !is_awaited {
             self.stage = Stage::Over;
@@ -133,8 +162,7 @@ impl Rest {
         let mut asks = Vec::new();
         for job in jobs {
             let path = format!("/api/experimental/job/{}/cancel?quiet=true", encoded(&job));
-            asks.push(request(format!("{REST}cancel:{job}"), "POST", path));
-            self.cancelled.insert(job);
+            asks.push(request(format!("{CANCEL}{job}"), "POST", path));
         }
         // Subagents have sessions and marks of their own.
         let sessions = active.unwrap_or_else(|| self.sessions.clone());

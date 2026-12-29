@@ -7,8 +7,8 @@
 //! logged, as that has the ticket in it.
 //!
 //! **A conversation is on record and goes by Meridian's instructions before anything runs in it**: a new one before the TUI
-//! hears that it was made, one that was there before the first request that has its agent do something. If that fails, the TUI
-//! gets the reason for an answer, and the request goes no further.
+//! hears that it was made, one that was there before the first request that may have its agent do something. If that fails, the
+//! TUI gets the reason for an answer, and the request goes no further. Requests for other conversations don't wait for that.
 //!
 //! Bodies pass through piece by piece, whatever their size. Each request has a connection of its own to the server, and none is
 //! ever repeated.
@@ -29,7 +29,7 @@ use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode, client, server, upgrade};
 use hyper_util::rt::TokioIo;
 use meridian_engine::adapter::opencode_tui::{
-    FromTui, REST_LIMIT_MS, Rest, USER, ask_for_session, choose_model, from_tui, has_ticket,
+    FromTui, REST_LIMIT_MS, Rest, Said, USER, ask_for_session, choose_model, from_tui, has_ticket,
     instruct, read_session, refusal,
 };
 use meridian_engine::adapter::{HttpRequest, Telling};
@@ -44,7 +44,7 @@ use std::rc::Rc;
 use std::time::Duration;
 use tokio::io::copy_bidirectional;
 use tokio::net::TcpStream;
-use tokio::sync::Mutex;
+use tokio::sync::OnceCell;
 use tokio::task::spawn_local;
 use tokio::time::{sleep, timeout};
 
@@ -67,10 +67,9 @@ pub struct Link {
     daemon: Asker,
     record: Rc<RefCell<Record>>,
     client: Rc<Client>,
-    /// Those that the TUI has used, and whether each is a subagent's. Meridian has nothing to do with those.
-    sessions: RefCell<BTreeMap<String, bool>>,
-    /// Whoever adds one waits for the others.
-    adding: Mutex<()>,
+    /// Those that the TUI has used, and whether each is a subagent's. Meridian has nothing to do with those. Whoever needs one
+    /// that isn't ready yet waits for that one alone.
+    sessions: RefCell<BTreeMap<String, Rc<OnceCell<bool>>>>,
     shown: RefCell<Option<String>>,
     is_ending: Cell<bool>,
 }
@@ -110,7 +109,6 @@ impl Link {
             record,
             client,
             sessions: RefCell::default(),
-            adding: Mutex::new(()),
             shown: RefCell::default(),
             is_ending: Cell::new(false),
         })
@@ -118,9 +116,8 @@ impl Link {
 
     /// Have the conversation ready that the TUI is about to open.
     pub async fn resume(&self, native_id: &str, model: Option<&str>) -> io::Result<()> {
-        self.enter(native_id).await?;
         // OpenCode would create one by that name.
-        if !self.sessions.borrow().contains_key(native_id) {
+        if !self.enter(native_id).await? {
             return Err(error(
                 io::ErrorKind::NotFound,
                 format!("OpenCode has no session {native_id} any more"),
@@ -172,8 +169,8 @@ impl Link {
                 native_id,
                 is_prompt,
             } => {
-                self.enter(native_id).await?;
-                if is_prompt {
+                // Of one that isn't there OpenCode says so itself.
+                if self.enter(native_id).await? && is_prompt {
                     self.show(native_id, None);
                 }
                 return self.forward(request).await;
@@ -194,41 +191,42 @@ impl Link {
         let session = session.ok_or_else(|| {
             io::Error::other("OpenCode began a conversation, and its answer doesn't say which")
         })?;
-        let _alone = self.adding.lock().await;
         let native_id = &session.native_id;
-        if session.is_subagent {
-            self.sessions.borrow_mut().insert(native_id.clone(), true);
-        } else if !self.sessions.borrow().contains_key(native_id) {
-            self.add(native_id, telling, is_new).await?;
-        }
+        let add = || async {
+            if !session.is_subagent {
+                self.add(native_id, telling, is_new).await?;
+            }
+            Ok::<_, io::Error>(session.is_subagent)
+        };
+        self.session(native_id).get_or_try_init(add).await?;
         Ok(Response::from_parts(head, Either::Right(Full::new(body))))
     }
 
-    /// The conversation goes on here, if it hasn't already.
-    async fn enter(&self, native_id: &str) -> io::Result<()> {
-        let is_known = || self.sessions.borrow().contains_key(native_id);
-        if is_known() {
-            return Ok(());
+    fn session(&self, native_id: &str) -> Rc<OnceCell<bool>> {
+        let mut sessions = self.sessions.borrow_mut();
+        sessions.entry(native_id.to_owned()).or_default().clone()
+    }
+
+    /// The conversation goes on here, if it hasn't already. Returns whether there is one.
+    async fn enter(&self, native_id: &str) -> io::Result<bool> {
+        let add = || async {
+            let (status, body) = self.ask(ask_for_session(native_id)).await?;
+            if Said::of(status.as_u16(), &body) == Said::NotThere {
+                return Err(None);
+            }
+            let session = read_session(&body)
+                .ok_or_else(|| io::Error::other(describe("say what it is", status, &body)))?;
+            if !session.is_subagent {
+                let telling = self.daemon.telling(native_id).await?;
+                self.add(native_id, telling, false).await?;
+            }
+            Ok(session.is_subagent)
+        };
+        match self.session(native_id).get_or_try_init(add).await {
+            Ok(_) => Ok(true),
+            Err(None) => Ok(false),
+            Err(Some(error)) => Err(error),
         }
-        let _alone = self.adding.lock().await;
-        if is_known() {
-            return Ok(());
-        }
-        let (status, session) = self.ask(ask_for_session(native_id)).await?;
-        if status == StatusCode::NOT_FOUND {
-            // For whoever asked for it to say.
-            return Ok(());
-        }
-        let session = read_session(&session)
-            .ok_or_else(|| io::Error::other(describe("say what it is", status, &session)))?;
-        if session.is_subagent {
-            self.sessions
-                .borrow_mut()
-                .insert(native_id.to_owned(), true);
-            return Ok(());
-        }
-        let telling = self.daemon.telling(native_id).await?;
-        self.add(native_id, telling, false).await
     }
 
     /// It has its instructions and is in the log once this returns.
@@ -249,14 +247,12 @@ impl Link {
             name,
             told_by,
         });
-        let mut sessions = self.sessions.borrow_mut();
-        sessions.insert(native_id.to_owned(), false);
         Ok(())
     }
 
     /// The person is in this one now.
     fn show(&self, native_id: &str, told_by: Option<String>) {
-        let is_subagents = self.sessions.borrow().get(native_id) == Some(&true);
+        let is_subagents = self.session(native_id).get() == Some(&true);
         let mut shown = self.shown.borrow_mut();
         if is_subagents || shown.as_deref() == Some(native_id) {
             return;
@@ -328,7 +324,7 @@ impl Link {
         sender.send_request(request).await.map_err(other)
     }
 
-    /// Something of our own. What isn't JSON is null.
+    /// Something of our own. A body that isn't JSON is a string, and an empty one is null.
     async fn ask(&self, ask: HttpRequest) -> io::Result<(StatusCode, Value)> {
         let body = ask.body.map(|it| it.to_string()).unwrap_or_default();
         let request = Request::builder()
@@ -342,8 +338,13 @@ impl Link {
             let response = self.send(request.map_err(other)?).await?;
             let status = response.status();
             let body = response.into_body().collect().await.map_err(other)?;
-            let body = serde_json::from_slice(&body.to_bytes());
-            Ok((status, body.unwrap_or_default()))
+            let body = body.to_bytes();
+            let text = || String::from_utf8_lossy(&body).into_owned().into();
+            let value = match body.is_empty() {
+                true => Value::Null,
+                false => serde_json::from_slice(&body).unwrap_or_else(|_| text()),
+            };
+            Ok((status, value))
         };
         let late = |_| {
             let seconds = ASK_LIMIT.as_secs();
@@ -364,7 +365,7 @@ impl Link {
     pub async fn bring_to_rest(&self) {
         self.is_ending.set(true);
         let sessions = self.sessions.take().into_iter();
-        let ours = sessions.filter(|(_, is_subagents)| !is_subagents);
+        let ours = sessions.filter(|(_, is_subagents)| is_subagents.get() == Some(&false));
         let (mut rest, mut asks) = Rest::begin(ours.map(|(id, _)| id).collect());
         let stopped = async {
             loop {
@@ -377,9 +378,11 @@ impl Link {
                         // It has ended by itself.
                         return;
                     }
-                    let answer = answer.ok().filter(|(status, _)| *status == StatusCode::OK);
-                    let data = answer.as_ref().and_then(|(_, body)| body.get("data"));
-                    asks.extend(rest.on_reply(&id, data, false));
+                    let said = match &answer {
+                        Ok((status, body)) => Said::of(status.as_u16(), body),
+                        Err(_) => Said::Unknown,
+                    };
+                    asks.extend(rest.on_reply(&id, said, false));
                 }
                 if rest.is_over() {
                     return;

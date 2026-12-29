@@ -937,10 +937,18 @@ fn opencode_server_ends_only_once_nothing_runs_in_it() {
     );
     run.expect(&["cancelled by itself"]);
 
-    // Something began meanwhile, and what can't be read isn't nothing. A job that still reads as running is an earlier process's.
+    // Something began meanwhile, and OpenCode didn't say that it cancelled the job.
+    reply(&mut run, "rest:cancel:j", 500, json!({}));
     runs(&mut run, running.clone(), json!({ "s": {} }));
     assert_eq!(paths(&mut run), [""; 0]);
     run.tick(1_000);
+    assert_eq!(paths(&mut run), ASKS);
+    runs(&mut run, running.clone(), json!({}));
+    assert_eq!(paths(&mut run), [&stops[..1], &ASKS].concat());
+    // Now it did, so what still reads as running is an earlier process's. What can't be read isn't nothing.
+    reply(&mut run, "rest:cancel:j", 204, Value::Null);
+    runs(&mut run, running.clone(), json!({}));
+    run.tick(2_000);
     assert_eq!(paths(&mut run), ASKS);
     runs(&mut run, running, json!("<!doctype html>"));
     let written = paths(&mut run);
@@ -949,6 +957,13 @@ fn opencode_server_ends_only_once_nothing_runs_in_it() {
     let nothing = json!({ "reply": "rest:active", "status": 200, "body": { "data": {} } });
     let step = run.engine.stdout_line(&nothing.to_string());
     assert!(step.close_stdin && !step.request_signal_interrupt);
+
+    // Somebody deleted the session.
+    let mut run = working();
+    run.input(Input::Close);
+    reply(&mut run, "rest:jobs:s", 404, json!({ "message": "no" }));
+    let step = run.engine.stdout_line(&nothing.to_string());
+    assert!(step.close_stdin);
 
     // One that asked for nothing yet has nothing to stop.
     let mut run = Run::new(HarnessKind::OpenCode, SessionMode::Fresh, false, "");
