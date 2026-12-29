@@ -381,12 +381,44 @@ fn an_offer_outlives_the_daemon_and_its_client_is_asked_about_it() {
     lead.chat.follow(&session);
     assert_eq!(
         lead.chat.told(),
-        json!({"answer": "ask", "native_id": lead.session, "offers": [id]})
+        json!({"answer": "ask", "native_id": lead.session, "offers": [id], "yours": true})
     );
     // Nothing says so, and no clock does.
     lead.has_nothing_for_a_prompt();
     lead.settle("arrived", &id);
     lead.has_nothing_for_a_prompt();
+    lead.chat.exit();
+}
+
+/// The daemon died before the chat got it, and its person went on in another conversation, which nobody else can know.
+#[test]
+fn a_chat_is_asked_about_its_own_offer_also_when_it_shows_something_else() {
+    let home = Home::new();
+    let mut lead = Lead::new(&home);
+    lead.spawn(&home, "the work", &[]);
+    lead.ready();
+    let (id, _) = offer(&lead.chat.told());
+    let first = lead.session.clone();
+    home.kill_daemon();
+    assert_eq!(lead.chat.told(), "gone");
+    home.show(&lead.handle);
+    let second = format!("{first}-2");
+    lead.chat.turn_to(&second);
+    let mut other = Lead {
+        handle: lead.handle.clone(),
+        ..Lead::new(&home)
+    };
+    other.chat.turn_to(&first);
+    other.session = first.clone();
+    // It is the other's to say, who isn't there.
+    other.has_nothing_for_a_prompt();
+    lead.chat.follow(&second);
+    let ask = json!({"answer": "ask", "native_id": first, "offers": [id], "yours": true});
+    assert_eq!(lead.chat.told(), ask);
+    lead.settle("not_arrived", &id);
+    let (_, text) = offer(&other.prompt());
+    assert!(text.contains("echo: the work") && !text.contains("may have had"));
+    other.chat.exit();
     lead.chat.exit();
 }
 
@@ -618,7 +650,7 @@ fn leave(home: &Home, lead: &mut Lead) {
     lead.chat.enter("leave");
     wait_for(|| {
         home.run(&["spawn", "show", &lead.handle])
-            .contains("plugin isn't there")
+            .contains("isn't connected to")
     });
 }
 
@@ -656,7 +688,7 @@ fn a_bridge_finds_the_next_daemon_and_ends_once_it_is_refused() {
     assert_eq!(lead.chat.told(), json!({"bridge": "connected"}));
     assert_eq!(
         lead.chat.told(),
-        json!({"answer": "ask", "native_id": lead.session, "offers": [id]})
+        json!({"answer": "ask", "native_id": lead.session, "offers": [id], "yours": true})
     );
     lead.settle("arrived", &id);
     lead.chat.enter("bridge");
@@ -967,14 +999,11 @@ fn a_message_that_a_chat_was_not_given_for_seven_days_goes_only_when_it_is_asked
         home.show(&handle);
         let session = lead.session.clone();
         lead.chat.follow(&session);
-        let told = lead.chat.told();
-        assert_eq!(told["answer"], "ask");
-        assert!(
-            told["offers"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(on_its_way))
-        );
+        let ask = |id: &str| json!({"answer": "ask", "native_id": session, "offers": [id]});
+        assert_eq!(lead.chat.told(), ask(&id));
+        let mut own = ask(&on_its_way);
+        own["yours"] = json!(true);
+        assert_eq!(lead.chat.told(), own);
     };
     restart(&mut lead, 6 * DAY_MS);
     assert_eq!(fates(&home)[2], is("h3", false, true, false));
@@ -1141,7 +1170,7 @@ fn what_waits_for_a_chat_is_listed_and_whether_it_comes_by_itself() {
     let ready = home.run(&["spawn", "show", &handle]);
     assert!(
         ready.contains(&format!("The report of {spawn} is ready: "))
-            && !ready.contains("plugin isn't there")
+            && !ready.contains("isn't connected to")
     );
     assert!(home.run(&["live"]).contains("reports ready: 1"));
     let (id, _) = offer(&lead.prompt());

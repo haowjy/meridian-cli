@@ -57,6 +57,7 @@ pub const RULES: Rules = Rules {
         "crates/meridian-engine/src/claude/sandbox.rs",
         "crates/meridian-engine/src/claude/users.rs",
         "crates/meridian-engine/src/codex.rs",
+        "crates/meridian-engine/src/codex/approvals.rs",
         "crates/meridian-engine/src/codex/attached.rs",
         "crates/meridian-engine/src/codex/sandbox.rs",
         "crates/meridian-engine/src/contract.rs",
@@ -68,6 +69,7 @@ pub const RULES: Rules = Rules {
         "crates/meridian-engine/src/sandbox.rs",
         "crates/meridian-engine/src/tui/claude.rs",
         "crates/meridian-engine/src/tui/codex.rs",
+        "crates/meridian-engine/src/tui/codex/talk.rs",
         "crates/meridian-engine/src/tui/pi.rs",
         "crates/meridian/src/config/schema.rs",
         "crates/meridian/src/daemon/peers.rs",
@@ -79,6 +81,7 @@ pub const RULES: Rules = Rules {
         "crates/meridian/src/hub/log.rs",
         "crates/meridian/src/hub/presence.rs",
         "crates/meridian/src/hub/retry.rs",
+        "crates/meridian/src/shim/chat.rs",
     ],
     impure_paths: &[
         "libc",

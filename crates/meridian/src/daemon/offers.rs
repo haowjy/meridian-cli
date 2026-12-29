@@ -4,8 +4,8 @@
 //! It is journaled before it is sent, its text never. The chat's client says what became of it, and no clock does. When
 //! the process that took it has ended, nobody can tell, and the next client that has the conversation is asked once more.
 
-use super::receipts::Fate;
 use super::state::Ask;
+use crate::wire::Fate;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -56,11 +56,10 @@ impl Offers {
         self.0.get(id).map(|it| &it.offer)
     }
 
-    /// Those that the client in this process may know more of than anybody here.
-    pub fn unknown_to(&self, process: &(String, u32)) -> impl Iterator<Item = &str> {
-        let may_know = |it: &Made| !it.is_open || it.offer.is_with(process);
-        let made = self.0.iter().filter(move |(_, it)| may_know(it));
-        made.map(|(id, _)| id.as_str())
+    /// Those that nobody could tell of so far.
+    pub fn uncertain(&self) -> impl Iterator<Item = &str> {
+        let uncertain = self.0.iter().filter(|(_, it)| !it.is_open);
+        uncertain.map(|(id, _)| id.as_str())
     }
 
     /// Nobody has said yet what became of these.

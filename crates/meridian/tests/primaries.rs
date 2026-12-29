@@ -6,7 +6,7 @@ mod chats;
 #[path = "support/home.rs"]
 mod home;
 
-use chats::{CLAUDE, Chat, PI};
+use chats::{CLAUDE, CODEX, Chat, Codex, PI};
 use home::{Home, kill, output_of, text};
 use meridian::limits::{Claim, Origin};
 use meridian::wire::{ClientRequest, ClientResponse, Status};
@@ -501,95 +501,6 @@ fn a_link_in_place_of_a_running_session_s_directory_is_not_followed() {
     let (waited, done) = first.cli("session-b", &["spawn", "wait", "p1"]);
     assert!(done, "{waited}");
     first.exit();
-}
-
-/// A chat with a stand-in for both halves of Codex.
-struct Codex {
-    chat: Chat,
-    asked: u32,
-    /// Answers that came while another was waited for.
-    early: Vec<Value>,
-}
-
-const CODEX: [&str; 6] = [
-    "--harness",
-    "codex",
-    "--program",
-    env!("CARGO_BIN_EXE_fake_agent"),
-    "--arg",
-    "--tui",
-];
-
-impl Codex {
-    /// Returns the conversation on its screen too.
-    fn start(home: &Home, args: &[&str]) -> (Self, String) {
-        let mut codex = Self {
-            chat: Chat::start(home, args),
-            asked: 1,
-            early: Vec::new(),
-        };
-        let opened = codex.answer(&json!(1));
-        let id = opened["thread"]["id"].as_str().unwrap().to_owned();
-        (codex, id)
-    }
-
-    fn ask(&mut self, id: &str, method: &str, params: Value) -> Value {
-        self.asked += 1;
-        let id = json!(format!("{id}{}", self.asked));
-        let message = json!({ "id": id, "method": method, "params": params });
-        self.chat.enter(&message.to_string());
-        id
-    }
-
-    fn answer(&mut self, id: &Value) -> Value {
-        self.reply(id)["result"].take()
-    }
-
-    fn reply(&mut self, id: &Value) -> Value {
-        loop {
-            if let Some(at) = self.early.iter().position(|it| it["id"] == *id) {
-                return self.early.remove(at);
-            }
-            let answer = self.chat.json();
-            self.early.push(answer);
-        }
-    }
-
-    #[cfg(unix)]
-    fn refused(&mut self, id: &Value) -> String {
-        let reply = self.reply(id);
-        let why = reply["error"]["message"].as_str();
-        why.unwrap_or_else(|| panic!("{reply}")).to_owned()
-    }
-
-    /// A new conversation. `id` is how the request's own ID begins.
-    fn open(&mut self, id: &str, params: Value) -> String {
-        let asked = self.ask(id, "thread/start", params);
-        let opened = self.answer(&asked);
-        opened["thread"]["id"].as_str().unwrap().to_owned()
-    }
-
-    fn resume(&mut self, thread: &str) {
-        let asked = self.ask("", "thread/resume", json!({ "threadId": thread }));
-        self.answer(&asked);
-    }
-
-    fn turn(&mut self, thread: &str, is: &str) {
-        let asked = self.ask("", "turn", json!({ "threadId": thread, "is": is }));
-        self.answer(&asked);
-    }
-
-    /// What an agent in this conversation gets from Meridian, by `shell` or `tool`.
-    fn meridian(&mut self, how: &str, thread: &str, args: &[&str]) -> (String, bool) {
-        let asked = self.ask("", how, json!({ "threadId": thread, "args": args }));
-        self.said(&asked)
-    }
-
-    fn said(&mut self, asked: &Value) -> (String, bool) {
-        let answer = self.answer(asked);
-        let text = answer["text"].as_str().unwrap().to_owned();
-        (text, answer["done"] == true)
-    }
 }
 
 fn log(home: &Home, handle: &str) -> String {

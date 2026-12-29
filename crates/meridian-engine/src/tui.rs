@@ -1,11 +1,9 @@
 //! What Meridian needs of a CLI that a person drives in their terminal: how to open it, and what tells which
-//! conversation is on its screen. Only [`is_session_saved`] does I/O.
+//! conversation is on its screen. Only [`is_session_saved`] and [`codex::Look::read`] do I/O.
 
 mod claude;
-mod codex;
+pub mod codex;
 mod pi;
-
-pub use codex::{Conversations, Instead, Telling, TuiLink};
 
 use crate::claude::Claude;
 use crate::codex::Codex;
@@ -17,6 +15,15 @@ use serde_json::Value;
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
+
+/// What became of something that was given to an agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fate {
+    Arrived,
+    /// It is proved that it didn't.
+    NotArrived,
+    Unknown,
+}
 
 /// What Meridian needs of one CLI's TUI. A CLI leaves out what it has nothing of.
 trait Tui: Harness {

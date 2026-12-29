@@ -1,10 +1,12 @@
-//! The clients inside people's chats: Meridian's plugin says there when something could be given, and what became of it.
+//! The clients of people's chats, which say when something could be given there and what became of it: Meridian's plugin inside
+//! the CLI, or the shim of the server that its TUI talks to.
 //!
 //! **A client is as live as its connection**, and what it says is only of its own process. What must outlast it is in the
 //! journal of the conversation ([`super::offers`]). So a client that comes back is asked what this daemon can't know.
 //!
-//! **Which conversation a chat shows, only `chat.report_conversation` says**, never a word of the client. A word for
-//! another one gets nothing.
+//! **Which conversation a chat shows, no word of the client says**: the CLI's hook reports it (`chat.report_conversation`), or
+//! the server's log has it (`HarnessEvent::ConversationShown`). A word for another one gets nothing, and what the person is to
+//! see names the one that it is for.
 //!
 //! **While a client is asked what became of an offer, no report that was in it is offered again**
 //! ([`Daemon::in_question`]). The proof may be about to come. Its answer, its end, or another conversation on its screen
@@ -13,16 +15,15 @@
 use super::courier::until;
 use super::openings::{Opening, OpeningKind, Taker};
 use super::permissions::Asking;
-use super::receipts::Fate;
 use super::state::{Conversation, Debt, Fact, Idle};
 use super::thread::Thread;
 use super::{Daemon, Shared};
-use crate::limits::Origin;
-use crate::platform::{ServerStream, client_pid};
+use crate::limits::{Origin, refused};
+use crate::platform::ServerStream;
 use crate::transport::Connection;
 use crate::wire::{
-    Awaited, ChatAnswer, ChatReports, ChatWord, ClientResponse, HeldUp, ThreadList, ThreadSummary,
-    now_ms,
+    Awaited, ChatAnswer, ChatReports, ChatWord, ClientResponse, Fate, HeldUp, ShimOf, ThreadList,
+    ThreadSummary, now_ms,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,6 +35,14 @@ use tokio::time::Instant;
 
 /// A thread and the number of its process: the one whose TUI the client is in.
 pub type Process = (String, u32);
+
+/// What a chat is given, once it is in the journal.
+pub struct Given {
+    pub offer: String,
+    pub text: String,
+    /// The line about it for the person.
+    pub shown: String,
+}
 
 struct Ready {
     id: String,
@@ -58,14 +67,17 @@ struct Client {
     number: u64,
     answers: UnboundedSender<ChatAnswer>,
     turn: Turn,
+    /// What can't be done with its CLI in this conversation.
+    lacks: Option<(String, HeldUp)>,
     /// The conversation on its screen, whose thread this keeps in memory.
     shows: Option<(Conversation, Shared)>,
-    /// The offers it was sent or asked about since it shows that one. It says by itself what it learns of them.
+    /// The offers it was sent or asked about since it shows that one. It says by itself what it learns of them. Those of its
+    /// own process may be to another.
     knows: BTreeSet<String>,
     /// Those of them that it was asked about and hasn't answered.
     asked: BTreeSet<String>,
-    /// What it was told that its person is asked for.
-    asks_person: Vec<Asking>,
+    /// What it was told that its person is asked for, and in which conversation.
+    asks_person: (Option<String>, Vec<Asking>),
 }
 
 #[derive(Default)]
@@ -99,7 +111,7 @@ impl Chats {
     /// When the first of the requests is over that this one's person is asked.
     fn next_over(&self, process: &Process) -> Option<Instant> {
         let clients = self.clients.borrow();
-        let over = clients.get(process)?.asks_person.first()?.until_ms();
+        let over = clients.get(process)?.asks_person.1.first()?.until_ms();
         Some(Instant::now() + Duration::from_millis(over.saturating_sub(now_ms())))
     }
 
@@ -121,19 +133,34 @@ impl Chats {
         client.is_some_and(|it| matches!(it.turn, Turn::Works))
     }
 
-    fn waits_for_person(&self, process: &Process, handle: &str) -> bool {
+    /// Why this chat's client can't be given anything there now.
+    fn why_not(&self, process: &Process, handle: &str) -> Option<HeldUp> {
         let clients = self.clients.borrow();
-        clients.get(process).is_some_and(|it| {
-            matches!((&it.turn, it.shows(handle)), (Turn::Waits { native_id }, Some(shown)) if shown.native_id == *native_id)
-        })
+        let client = clients.get(process)?;
+        let is_shown = |it: &String| {
+            client
+                .shows(handle)
+                .is_some_and(|shown| shown.native_id == *it)
+        };
+        match (&client.lacks, &client.turn) {
+            (Some((native_id, why)), _) if is_shown(native_id) => Some(*why),
+            (_, Turn::Waits { native_id }) if is_shown(native_id) => Some(HeldUp::WaitsForPerson),
+            _ => None,
+        }
     }
 
-    /// It is given something, so it isn't ready any more.
-    pub fn send_offer(&self, process: &Process, to: String, offer: String, text: String) {
+    /// It is given this offer for one of its words, so it isn't ready any more.
+    pub fn send_offer(&self, process: &Process, to: &str, given: Given) {
         if let Some(client) = self.clients.borrow_mut().get_mut(process) {
             client.turn = Turn::Works;
-            client.knows.insert(offer.clone());
-            client.answer(ChatAnswer::Offer { to, offer, text });
+            client.knows.insert(given.offer.clone());
+            let Given { offer, text, shown } = given;
+            client.answer(ChatAnswer::Offer {
+                to: to.to_owned(),
+                offer,
+                text,
+                shown: Some(shown),
+            });
         }
     }
 }
@@ -169,16 +196,39 @@ impl Drop for Present {
 }
 
 impl Daemon {
+    /// The chat that this program is Meridian's plugin in.
+    pub fn chat_of_plugin(&self, origin: &Origin, program: u32) -> io::Result<Process> {
+        let (thread, proc_num) = self.own_tui(origin, program)?;
+        let handle = thread.borrow().handle.clone();
+        Ok((handle, proc_num))
+    }
+
+    /// The chat whose server this shim runs. The token would be no proof: what the agent runs has it.
+    pub fn chat_of_shim(&self, shim: &ShimOf) -> io::Result<Process> {
+        let ShimOf {
+            thread_handle,
+            proc_num,
+            shim_key,
+        } = shim;
+        let refused = || refused("not the shim of a chat of ours");
+        if !self.key.is_shim_key(shim_key, thread_handle, *proc_num) {
+            return Err(refused());
+        }
+        let thread = self.thread(thread_handle)?;
+        let state = &thread.borrow().state;
+        let process = state.running_process(*proc_num);
+        let process = process.filter(|it| it.is_tui() && it.has_server());
+        process.ok_or_else(refused)?;
+        Ok((thread_handle.clone(), *proc_num))
+    }
+
     /// For as long as the client stays.
     pub async fn follow_chat(
         self: &Rc<Self>,
-        origin: &Origin,
+        chat: io::Result<Process>,
         mut connection: Connection<ServerStream>,
     ) -> io::Result<()> {
-        let process = client_pid(connection.stream())
-            .and_then(|it| self.own_tui(origin, it))
-            .map(|(thread, proc_num)| (thread.borrow().handle.clone(), proc_num));
-        let process = match process {
+        let process = match chat {
             Ok(process) => process,
             Err(error) => return connection.send(&super::refusal(&error)).await,
         };
@@ -239,10 +289,7 @@ impl Daemon {
             None => Some(HeldUp::NotOpen),
             Some(_) if self.is_shared(handle) => Some(HeldUp::OpenTwice),
             Some(chat) if !self.chats.has_client(&chat) => Some(HeldUp::NoClient),
-            Some(chat) if self.chats.waits_for_person(&chat, handle) => {
-                Some(HeldUp::WaitsForPerson)
-            }
-            Some(_) => None,
+            Some(chat) => self.chats.why_not(&chat, handle),
         }
     }
 
@@ -276,10 +323,11 @@ impl Daemon {
             number,
             answers: sender,
             turn: Turn::Works,
+            lacks: None,
             shows: None,
             knows: BTreeSet::new(),
             asked: BTreeSet::new(),
-            asks_person: Vec::new(),
+            asks_person: (None, Vec::new()),
         };
         let mut clients = self.chats.clients.borrow_mut();
         if let Some(older) = clients.insert(process.clone(), client) {
@@ -294,9 +342,18 @@ impl Daemon {
         (present, answers)
     }
 
-    /// Brings up to date which conversation each chat has on its screen, and asks its client about the offers to that
-    /// one of which it alone may know more.
+    /// Brings up to date which conversation each chat has on its screen, and asks its client about the offers to that one
+    /// that nobody could tell of, and about every open one of its own process. An offer that was lost on its way would
+    /// otherwise stay open for as long as that chat shows something else.
     pub fn look_at_chats(&self, note: &dyn Fn(&str, &io::Error)) {
+        if self.chats.clients.borrow().is_empty() {
+            return;
+        }
+        let mut open = Vec::new();
+        for thread in self.in_memory() {
+            let offers = &thread.borrow().state.offers;
+            open.extend(offers.open().map(|(id, it)| (id.to_owned(), it.clone())));
+        }
         for (process, client) in self.chats.clients.borrow_mut().iter_mut() {
             let shown = self.threads.borrow().get(&process.0).and_then(|it| {
                 let state = &it.borrow().state;
@@ -314,18 +371,26 @@ impl Daemon {
                     None
                 }
             });
-            let Some((shown, thread)) = &client.shows else {
-                continue;
-            };
-            let thread = thread.borrow();
-            let unknown = thread.state.offers.unknown_to(process);
-            let unknown = unknown.filter(|it| !client.knows.contains(*it));
-            let offers: Vec<_> = unknown.map(str::to_owned).collect();
-            if !offers.is_empty() {
-                client.knows.extend(offers.iter().cloned());
-                client.asked.extend(offers.iter().cloned());
-                let native_id = shown.native_id.clone();
-                client.answer(ChatAnswer::Ask { native_id, offers });
+            let mut asks = BTreeMap::<(String, bool), Vec<String>>::new();
+            if let Some((shown, thread)) = &client.shows {
+                let thread = thread.borrow();
+                let uncertain = thread.state.offers.uncertain().map(str::to_owned);
+                asks.insert((shown.native_id.clone(), false), uncertain.collect());
+            }
+            for (id, offer) in open.iter().filter(|(_, it)| it.is_with(process)) {
+                let offers = asks.entry((offer.native_id.clone(), true)).or_default();
+                offers.push(id.clone());
+            }
+            for ((native_id, yours), mut offers) in asks {
+                offers.retain(|it| client.knows.insert(it.clone()));
+                if !offers.is_empty() {
+                    client.asked.extend(offers.iter().cloned());
+                    client.answer(ChatAnswer::Ask {
+                        native_id,
+                        offers,
+                        yours,
+                    });
+                }
             }
         }
     }
@@ -339,12 +404,14 @@ impl Daemon {
         }
         let asked = self.ask_persons(&clients.values().filter_map(shown).collect(), note);
         for client in clients.values_mut() {
-            let now = shown(client).and_then(|it| asked.get(&it));
-            let now = now.map_or(&[][..], Vec::as_slice);
-            if client.asks_person != now {
-                client.asks_person = now.to_vec();
-                client.answer(self.text_for_person(now));
+            let now = shown(client).and_then(|it| asked.get(&it).cloned());
+            let native_id = client.shows.as_ref().map(|it| it.0.native_id.clone());
+            let now = (native_id, now.unwrap_or_default());
+            let (before, is_empty) = (&client.asks_person, now.1.is_empty());
+            if *before != now && !(is_empty && before.1.is_empty()) {
+                client.answer(self.text_for_person(now.0.clone(), &now.1));
             }
+            client.asks_person = now;
         }
     }
 
@@ -387,7 +454,11 @@ impl Daemon {
                 native_id,
                 since_ms,
                 context_tokens,
+                why,
             } => {
+                if let Some(client) = self.chats.clients.borrow_mut().get_mut(process) {
+                    client.lacks = why.map(|why| (native_id.clone(), why));
+                }
                 let Some(thread) = self.on_screen(process, &native_id) else {
                     return self.answer_chat(process, ChatAnswer::Nothing { to: id });
                 };
@@ -400,7 +471,9 @@ impl Daemon {
             ChatWord::Prompt { id, native_id } => {
                 self.set_turn(process, Turn::Works);
                 let thread = self.on_screen(process, &native_id);
-                let is_given = thread.is_some_and(|thread| {
+                let takes_some =
+                    |it: &Shared| self.held_up(&it.borrow()) != Some(HeldUp::NotWithThisCli);
+                let is_given = thread.filter(takes_some).is_some_and(|thread| {
                     let given = self.offer_along(&thread, process, &id);
                     given.unwrap_or_else(|error| {
                         let handle = &thread.borrow().handle;

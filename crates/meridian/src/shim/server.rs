@@ -1,5 +1,4 @@
-//! The server behind a person's TUI, and what goes between the two. What it
-//! tells of the TUI's conversations is in the log before the TUI hears of it.
+//! The server behind a person's TUI. What goes between the two is in [`super::proxy`].
 //!
 //! **The process ends once both are gone**, the TUI and the server: the daemon closes the server after the TUI, never
 //! before. The server runs what the agent calls, so it gets the person's environment, and the TUI's own record is
@@ -8,17 +7,6 @@
 //! **A server's shim never leaves by itself** (no `ALONE_LIMIT`): the person's TUI would lose its conversation to a
 //! daemon that is away. A TUI that disconnects means nothing either, as it may come back.
 //!
-//! **The proxy writes down a conversation before the TUI hears of it.** The one thing that it changes is what a
-//! conversation is opened with: it adds Meridian's instructions, as every user of the machine could read them among the
-//! server's arguments (`TuiLink::open`), and has one that may not go by them yet take them before the TUI hears that it is
-//! open. For a conversation that goes on, the daemon says which and whose they are, as it
-//! may have begun in another chat (`Daemon::chat_instructions`). Only that conversation waits for the answer, for
-//! `ASK_LIMIT` at most, and as long for Codex to take new instructions. One that they don't reach isn't opened.
-//!
-//! The daemon reads that log before it refuses a call or opens a chat again (`learn_conversation`, `catch_up_chats`), so a
-//! call can't be earlier than its conversation. The proxy passes on none of the TUI's headers: one of them turns on compression, and then
-//! the proxy could read nothing.
-//!
 //! **Every user of the machine can reach the proxy and the server behind it**, so both take only who has the
 //! process's proxy secret. Codex gets its hash as an argument, and the TUI the name of the variable that holds it.
 //!
@@ -26,18 +14,14 @@
 //! what the agent runs has to have it; Codex also writes the server's environment into its shell snapshots. With the
 //! secret, those could drive the person's TUI.
 
+use super::client::Client;
+use super::proxy::{Asker, Link, let_in};
 use super::{Complaint, Event, Log, connect, environment, read_complaints};
-use crate::limits::{Claim, Origin, TOKEN_VARIABLE};
-use crate::transport::{Home, error, hash};
-use crate::wire::{
-    ClientRequest, ClientResponse, CommandKind, LogEvent, Opening, SERVER_COMMANDS, ShimCommand,
-    ShimLaunch, refusal,
-};
-use futures_util::stream::FuturesUnordered;
-use futures_util::{SinkExt, StreamExt};
-use meridian_engine::adapter::{
-    Conversations, Instead, Telling, TuiLink, TuiServerRequest, plan_tui_server, tui_server_port,
-};
+use crate::limits::TOKEN_VARIABLE;
+use crate::transport::{Home, hash};
+use crate::wire::{CommandKind, LogEvent, SERVER_COMMANDS, ShimCommand, ShimLaunch, ShimOf};
+use meridian_engine::adapter::codex_tui::Telling;
+use meridian_engine::adapter::{TuiServerRequest, plan_tui_server, tui_server_port};
 use meridian_engine::{
     ATTEMPT_VARIABLE, AttemptSpec, DEFAULT_GRACE, EngineError, ExitOutcome, LaunchMode, RunningCli,
     start_cli,
@@ -47,38 +31,23 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::net::Ipv4Addr;
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::sync::{Notify, mpsc};
 use tokio::task::{LocalSet, spawn_local};
-use tokio::time::{Instant, interval, sleep, timeout, timeout_at};
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
-use tokio_tungstenite::tungstenite::http::header::{AUTHORIZATION, ORIGIN};
-use tokio_tungstenite::tungstenite::http::{HeaderValue, StatusCode};
-use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
-use tokio_tungstenite::tungstenite::{self, Message};
-use tokio_tungstenite::{accept_hdr_async_with_config, client_async_with_config};
+use tokio::time::{Instant, interval, timeout_at};
 
 /// How long the server has to say where it listens. With the time it then gets to end, that is less than the
 /// daemon waits for it, which couldn't say what it printed instead.
 const LISTEN_LIMIT: Duration = Duration::from_secs(20);
 
-/// How long the daemon has to say what a conversation is opened with, its start included. The TUI waits for that.
-const ASK_LIMIT: Duration = Duration::from_secs(10);
-
 /// Until the daemon says that the TUI has ended, or the server ends by itself. Without a daemon it goes on.
 pub async fn serve(launch: ShimLaunch, log: Log) -> io::Result<()> {
     let (sender, events, logged) = connect(&launch, SERVER_COMMANDS)?;
-    let record = Record {
-        log,
-        logged,
-        conversations: Conversations::default(),
-    };
+    let record = Record { log, logged };
     let server = Server {
         launch,
         record: Rc::new(RefCell::new(record)),
@@ -88,6 +57,7 @@ pub async fn serve(launch: ShimLaunch, log: Log) -> io::Result<()> {
         secret: None,
         instructions: None,
         daemon: None,
+        client: None,
         listen_by: None,
         ends_because: None,
     };
@@ -96,15 +66,14 @@ pub async fn serve(launch: ShimLaunch, log: Log) -> io::Result<()> {
 }
 
 /// The log, and what it says so far, which all the TUI's connections share.
-struct Record {
+pub(super) struct Record {
     log: Log,
     logged: Arc<Notify>,
-    conversations: Conversations,
 }
 
 impl Record {
     /// On disk once this returns, and the daemon is told to look.
-    fn write(&mut self, events: Vec<LogEvent>) {
+    pub fn write(&mut self, events: Vec<LogEvent>) {
         if !events.is_empty() {
             self.log.append(events);
             self.logged.notify_one();
@@ -125,6 +94,8 @@ struct Server {
     instructions: Option<String>,
     /// Present from the start of the server until it listens.
     daemon: Option<Asker>,
+    /// The chat's, once TUIs are let in.
+    client: Option<Rc<Client>>,
     /// Until it listens.
     listen_by: Option<Instant>,
     /// Why this shim ends it, unless it was told to.
@@ -136,6 +107,8 @@ impl Server {
         let mut tick = interval(Duration::from_secs(1));
         let (mut begun, mut told_to_close) = (false, false);
         let mut taken = Vec::new();
+        // Known once the server has ended for certain. Whoever couldn't end it leaves that to the daemon.
+        let mut exit = None;
         let error = loop {
             let event = tokio::select! {
                 Some(event) = events.recv() => event,
@@ -191,13 +164,20 @@ impl Server {
                 }
                 // It ends with the server, or just before.
                 Event::ComplaintsEnded => self.end(),
-                Event::Ended(Ok(_)) if told_to_close => break None,
                 Event::Ended(outcome) => {
+                    exit = outcome.as_ref().ok().cloned();
+                    if told_to_close && exit.is_some() {
+                        break None;
+                    }
                     break Some(self.why_it_ended(outcome, &mut events).await);
                 }
                 _ => {}
             }
         };
+        // First, as the daemon gives up what is open once the server has ended.
+        if let Some(client) = &self.client {
+            client.leave(exit.as_ref()).await;
+        }
         let exited = LogEvent::ServerExited { error };
         self.record.borrow_mut().write(vec![exited]);
     }
@@ -264,6 +244,13 @@ impl Server {
         self.listen_by = None;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let url = format!("ws://{}", listener.local_addr()?);
+        let shim = ShimOf {
+            thread_handle: self.launch.thread_handle.clone(),
+            proc_num: self.launch.proc_num,
+            shim_key: self.launch.shim_key.clone(),
+        };
+        let client = Client::start(Home::open(&self.launch.home)?, shim);
+        self.client = Some(client.clone());
         let record = self.record.clone();
         let link = Link {
             port,
@@ -275,6 +262,7 @@ impl Server {
             },
             daemon,
             record,
+            client,
         };
         spawn_local(let_in(listener, Rc::new(link)));
         let ready = LogEvent::ProxyReady { url };
@@ -322,238 +310,6 @@ impl Server {
     }
 }
 
-/// What it takes to ask the daemon something as this session.
-struct Asker {
-    home: Home,
-    image: PathBuf,
-    token: String,
-}
-
-impl Asker {
-    /// What the agent of a conversation that goes on here is told.
-    async fn telling(&self, native_id: &str) -> io::Result<Telling> {
-        let late = |_| {
-            let seconds = ASK_LIMIT.as_secs();
-            let problem = format!("the daemon didn't answer in {seconds} seconds. Try again");
-            error(io::ErrorKind::TimedOut, problem)
-        };
-        timeout(ASK_LIMIT, self.ask(native_id))
-            .await
-            .map_err(late)?
-    }
-
-    async fn ask(&self, native_id: &str) -> io::Result<Telling> {
-        let origin = Origin {
-            claim: Claim::Token(self.token.clone()),
-            ..Origin::owner()
-        };
-        let native_id = native_id.to_owned();
-        let request = ClientRequest::ChatInstructions { native_id };
-        let mut daemon = self.home.connect_or_start(&self.image).await?;
-        daemon
-            .send(&Opening::client_of(None, origin, None, request))
-            .await?;
-        match daemon.receive().await? {
-            Some(ClientResponse::ChatInstructions {
-                file,
-                name,
-                told_by,
-                is_changed,
-            }) => Ok(Telling {
-                instructions: file.map(fs::read_to_string).transpose()?,
-                name,
-                told_by,
-                is_changed,
-            }),
-            Some(ClientResponse::Error { message, code }) => Err(refusal(message, code)),
-            _ => Err(io::Error::other("the daemon went away before it answered")),
-        }
-    }
-}
-
-/// Between the TUI and its server.
-struct Link {
-    port: u16,
-    secret: String,
-    /// For the agent of a conversation that begins here.
-    telling: Telling,
-    daemon: Asker,
-    record: Rc<RefCell<Record>>,
-}
-
-/// For as long as the server runs: a TUI may connect again.
-async fn let_in(listener: TcpListener, link: Rc<Link>) {
-    loop {
-        match listener.accept().await {
-            Ok((stream, _)) => {
-                let link = link.clone();
-                spawn_local(async move {
-                    if let Err(error) = link.pass_on(stream).await {
-                        eprintln!("a TUI's connection broke off: {error}");
-                    }
-                });
-            }
-            Err(error) => {
-                eprintln!("can't let a TUI in: {error}");
-                sleep(Duration::from_millis(100)).await;
-            }
-        }
-    }
-}
-
-impl Link {
-    /// Any user of this machine can reach the port, and so can any page in a browser.
-    fn is_ours(&self, request: &Request) -> bool {
-        let given = request.headers().get(AUTHORIZATION);
-        let given = given.and_then(|it| it.as_bytes().strip_prefix(b"Bearer "));
-        // How long it takes says nothing about the secret, as only hashes are compared.
-        let is_right = given.is_some_and(|given| hash(given) == hash(&self.secret));
-        is_right && !request.headers().contains_key(ORIGIN)
-    }
-
-    /// Returns once either side has closed. Each hop answers its own pings. None of the TUI's headers go
-    /// on: one of them would have the server compress what it says.
-    async fn pass_on(&self, stream: TcpStream) -> tungstenite::Result<()> {
-        stream.set_nodelay(true)?;
-        // A long conversation comes in one message.
-        let config = WebSocketConfig::default()
-            .max_message_size(None)
-            .max_frame_size(None);
-        let check = |request: &Request, response: Response| match self.is_ours(request) {
-            true => Ok(response),
-            false => {
-                let mut refused = ErrorResponse::new(None);
-                *refused.status_mut() = StatusCode::UNAUTHORIZED;
-                Err(refused)
-            }
-        };
-        let tui = accept_hdr_async_with_config(stream, check, Some(config)).await?;
-        let server = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port)).await?;
-        server.set_nodelay(true)?;
-        let mut request = format!("ws://127.0.0.1:{}", self.port).into_client_request()?;
-        let bearer = HeaderValue::from_str(&format!("Bearer {}", self.secret));
-        let bearer = bearer.map_err(|_| error(io::ErrorKind::InvalidData, "not a header"))?;
-        request.headers_mut().insert(AUTHORIZATION, bearer);
-        let (server, _) = client_async_with_config(request, server, Some(config)).await?;
-
-        let (mut to_tui, mut from_tui) = tui.split();
-        let (mut to_server, mut from_server) = server.split();
-        let link = RefCell::new(TuiLink::default());
-        let (release, mut released) = mpsc::unbounded_channel();
-        let (refuse, mut refused) = mpsc::unbounded_channel();
-        let mut asked = FuturesUnordered::new();
-        let mut late = FuturesUnordered::new();
-        let is_own = |message: &Message| matches!(message, Message::Ping(_) | Message::Pong(_));
-        let up = async {
-            loop {
-                let message = tokio::select! {
-                    message = from_tui.next() => match message {
-                        Some(message) => message?,
-                        None => break,
-                    },
-                    Some(request) = released.recv() => {
-                        to_server.send(Message::text::<String>(request)).await?;
-                        continue;
-                    }
-                    // The TUI's other requests don't wait for it.
-                    Some((opening, telling)) = asked.next() => {
-                        match telling {
-                            Ok(telling) => {
-                                let request = link.borrow_mut().open(opening, telling);
-                                to_server.send(Message::text(request)).await?;
-                            }
-                            // Without that its agent could be told one directory, and its children be given another.
-                            Err(error) => {
-                                let why = format!("Meridian doesn't open this conversation: {error}");
-                                let _ = refuse.send(TuiLink::refuse(&opening, &why));
-                            }
-                        }
-                        continue;
-                    }
-                };
-                let opening = match &message {
-                    Message::Text(text) => link.borrow().asks(text),
-                    _ => None,
-                };
-                if let Some(opening) = opening {
-                    asked.push(async {
-                        let telling = match opening.goes_on_with() {
-                            Some(native_id) => self.daemon.telling(native_id).await,
-                            None => Ok(self.telling.clone()),
-                        };
-                        (opening, telling)
-                    });
-                    continue;
-                }
-                if !is_own(&message) {
-                    to_server.send(message).await?;
-                }
-            }
-            Ok(())
-        };
-        let down = async {
-            loop {
-                let mut message = tokio::select! {
-                    message = from_server.next() => match message {
-                        Some(message) => message?,
-                        None => break,
-                    },
-                    Some(answer) = refused.recv() => {
-                        to_tui.send(Message::text::<String>(answer)).await?;
-                        continue;
-                    }
-                    Some(id) = late.next() => {
-                        let seconds = ASK_LIMIT.as_secs();
-                        let why = format!(
-                            "Meridian doesn't open this conversation: Codex didn't take its new instructions in {seconds} \
-                             seconds. Try again"
-                        );
-                        let answer = link.borrow_mut().give_up(&id, &why);
-                        if let Some(answer) = answer {
-                            to_tui.send(Message::text(answer)).await?;
-                        }
-                        continue;
-                    }
-                };
-                if let Message::Text(text) = &message {
-                    let instead = {
-                        let record = &mut *self.record.borrow_mut();
-                        let told = link.borrow_mut().is_told(text, &mut record.conversations);
-                        record.write(told.events.into_iter().map(LogEvent::Harness).collect());
-                        told.instead
-                    };
-                    match instead {
-                        None => {}
-                        Some(Instead::ToServer(request)) => {
-                            // Its other end is in this very task.
-                            let _ = release.send(request);
-                            continue;
-                        }
-                        Some(Instead::Instruct { id, request }) => {
-                            let _ = release.send(request);
-                            late.push(async {
-                                sleep(ASK_LIMIT).await;
-                                id
-                            });
-                            continue;
-                        }
-                        Some(Instead::Nothing) => continue,
-                        Some(Instead::ToTui(answer)) => message = Message::text(answer),
-                    }
-                }
-                if !is_own(&message) {
-                    to_tui.send(message).await?;
-                }
-            }
-            Ok(())
-        };
-        tokio::select! {
-            ended = up => ended,
-            ended = down => ended,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -591,7 +347,6 @@ mod tests {
         let record = Record {
             log: Log::create(&launch.log_path).unwrap(),
             logged: Arc::default(),
-            conversations: Conversations::default(),
         };
         let (sender, events) = mpsc::channel(4);
         let server = Server {
@@ -603,6 +358,7 @@ mod tests {
             secret: None,
             instructions: None,
             daemon: None,
+            client: None,
             listen_by: None,
             ends_because: None,
         };

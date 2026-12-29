@@ -43,7 +43,7 @@ pub const USAGE: &str = "\
       --work <name>                the work item it is part of; by default yours
       --desc <text>                what it is for, in one line, for the lists
       --bg                         return at once. A spawn gets the report by itself once its turn has ended,
-                                   and so does a chat in Claude or Pi, or with its person's next prompt. A
+                                   and so does a chat in Claude, Codex or Pi, or with its person's next prompt. A
                                    person or another chat gets it with `spawn wait`
       --continue <handle>          go on with an ended spawn, which becomes yours. It keeps its harness,
                                    directory and instructions
@@ -75,7 +75,7 @@ pub const USAGE: &str = "\
       given; a report that came to you names its own with --assignment.
   meridian-next spawn wait [<handle>] [--timeout <seconds>]
       Wait for the report of what it is working on now, by default `timeouts.wait_seconds`, 1800. Without a
-      handle: for every report that you are owed. A spawn, or a chat in Claude or Pi, is given the reports of the spawns
+      handle: for every report that you are owed. A spawn, or a chat in Claude, Codex or Pi, is given the reports of the spawns
       it started by itself, once its turn has ended, so waiting is for when you need one before you go on. That starts a
       turn, also when the prompt cache has expired. A report that you got from here doesn't come again. It also returns when the spawn asks for a permission that is yours to give, both
       with exit code 3. It cancels nothing and can be repeated. For a spawn on another machine all of this is the same. It also returns, once for each spawn and
@@ -1167,7 +1167,7 @@ fn held_text(held: &HeldBack, json: bool) -> String {
         }
         (HeldBecause::NoClient, _) => {
             return in_chat(
-                "Nothing in that chat takes messages now: Meridian's plugin isn't there. It gets this once it is.",
+                "Nothing in that chat takes messages now: Meridian isn't connected to its CLI, or that doesn't take them. It gets this once that is so.",
             );
         }
         (HeldBecause::NeverWoken, _) => {
@@ -1477,11 +1477,14 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
             Some(HeldUp::WaitsForPerson) => Some(
                 "It is idle and waits for its person: reports and messages come with their next prompt",
             ),
+            Some(HeldUp::NotWithThisCli) => Some(
+                "It gets no reports or messages by itself until it is closed and continued: its CLI didn't take them, or cuts them by its configuration",
+            ),
             Some(HeldUp::OpenTwice) => {
                 Some("It gets no reports or messages by itself: it is open in two programs at once")
             }
             Some(HeldUp::NoClient) => Some(
-                "It gets no reports or messages by itself: Meridian's plugin isn't there in this chat",
+                "It gets no reports or messages by itself: Meridian isn't connected to this chat's CLI",
             ),
         };
         lines.extend(why.map(str::to_owned));

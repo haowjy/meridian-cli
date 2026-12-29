@@ -7,7 +7,7 @@ mod simulated_cli;
 
 use meridian::daemon::held::HeldMessage;
 use meridian::daemon::offers::ChatOffer;
-use meridian::daemon::receipts::{Fate, Receipts};
+use meridian::daemon::receipts::Receipts;
 use meridian::daemon::state::{
     Ask, Debt, Entry, Fact, Message, MessageState, Outcome, Position, ProcessEnd, Purpose, Recipe,
     State, first_message_id,
@@ -15,6 +15,7 @@ use meridian::daemon::state::{
 use meridian::grants::Grants;
 use meridian::limits::{Limits, Sandbox};
 use meridian::places::Places;
+use meridian::wire::Fate;
 use meridian::wire::{CommandKind, Status};
 use meridian_engine::LaunchMode;
 use meridian_engine::adapter::HarnessKind;

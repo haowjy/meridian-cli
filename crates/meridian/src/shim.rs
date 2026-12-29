@@ -5,7 +5,10 @@
 //! connection. A step's events are in the log before its lines go to the CLI, and one step is one write. An event
 //! exists once, in the engine's `events.rs`; `LogEvent` adds only what a shim alone knows.
 
+pub mod chat;
+mod client;
 mod fork;
+mod proxy;
 mod server;
 
 pub use fork::fork_attempt;
