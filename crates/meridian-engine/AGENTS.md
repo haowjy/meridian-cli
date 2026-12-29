@@ -175,6 +175,9 @@ and what it takes for proof that a message arrived is in `Session` in `codex.rs`
 `tests/live_codex_tui.rs` runs it beside a real TUI in a private tmux server, and needs a Codex login:
 `cargo test -p meridian-engine --test live_codex_tui -- --ignored`.
 
+A person's OpenCode has a server of its own too. What the requests between the two mean is in `tui/opencode.rs`, and the proxy between
+them in `crates/meridian`, which alone does HTTP as a server.
+
 A person's Codex chat gets its reports through the shim of that server, by what goes between it and the TUI. That rests on much that
 Codex documents nowhere, and `tests/live_codex_chat.rs` asks it of the real server, without a login. Run it after each update of Codex.
 

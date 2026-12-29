@@ -1,7 +1,8 @@
 //! The client of a person's chat whose CLI has a server: it runs [`Chat`], keeps its time and its connection to the daemon, and
 //! stays for as long as the server does, over every connection of the TUI's and every daemon.
 //!
-//! What only the CLI's side can do ([`Act`]) it hands over to that: [`super::codex::Client`] for Codex.
+//! What only the CLI's side can do ([`Act`]) it hands over to that: [`super::codex::Client`] for Codex. OpenCode's
+//! has nothing to do, as its chats take nothing yet.
 
 use super::chat::{Act, Chat};
 use crate::transport::Home;

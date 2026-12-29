@@ -230,8 +230,8 @@ impl Daemon {
     /// was told and where its children go both follow from this**, and neither is asked anywhere else.
     ///
     /// Claude and Pi are told once, as their TUI starts, so there it is the process for all of its conversations, though Claude
-    /// may show the agent of one that began elsewhere its first text. Codex is told with the
-    /// request that opens a conversation, and keeps to what that one's history says until it summarizes. So there it is the
+    /// may show the agent of one that began elsewhere its first text. Codex and OpenCode are
+    /// told for each conversation, and keep to what that one's history says, Codex until it summarizes. So there it is the
     /// conversation's own thread, whichever TUI shows it.
     fn told_by(
         &self,

@@ -402,6 +402,20 @@ What each CLI does with another text for a conversation that is there, by `crate
 - **OpenCode's system prompt is an instruction entry of the session** (`…/instructions/entries/meridian`), so the
   conversation keeps it in the bare CLI, a resume and a fork, as with Codex. A config agent would be missing in the bare
   CLI, and the `instructions` of a config are declared void there, after which the model distrusts them.
+- **An OpenCode TUI's conversations are read from its requests** (`from_tui` in `tui/opencode.rs`). It opens one, or goes to another
+  tab, without a request that says so, and asks for things in tabs at the back too. So a conversation is entered at the first request
+  that has its agent do something, and only a prompt, a `/command` or a skill shows where the person is. A subagent's session has a
+  `parentID`. The TUI chooses the ID of a prompt, and the server that of a session.
+- **The built-in terminal's WebSocket comes without the password**: the TUI fetches a ticket with it and puts that in the address
+  (`has_ticket`). It is the one route on which OpenCode takes a ticket, and it answers 400 for a bad one.
+- **`opencode --server` has no option for the model.** A new conversation takes the one of the server's configuration, and one that goes on
+  is told by `POST …/model`. The TUI needs `provider/model`.
+- **For an unknown `--session` the TUI begins a new session by that ID**, without an error. So the shim asks for the session first.
+- **`!command` and the built-in terminal get no `OPENCODE_SESSION_ID`**, though what the agent runs does.
+- **OpenCode keeps the open tabs by the server's address**, and ours has another port each time. So they aren't there the next time, and
+  each start leaves two small files in OpenCode's state directory.
+- **A fork takes the instruction entry with it**, so only one that began elsewhere is given a new one. OpenCode then says in the
+  conversation that its instructions were updated.
 - **OpenCode is made to ask by a policy in `OPENCODE_CONFIG_CONTENT`**: it lasts as long as the process and leaves the
   user's `deny` rules. A session's own `permissions` would override those, and stay. Then the project's
   config is left out, with its `deny` rules, MCP servers and plugins, as Claude's is: a policy in it would come first
