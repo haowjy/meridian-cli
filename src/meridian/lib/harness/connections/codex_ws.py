@@ -321,6 +321,7 @@ class CodexConnection(HarnessConnection[ResolvedLaunchSpec]):
         self._thread_id = None
         self._liveness.reset()
         self._cancel_requested = False
+        self._instructions_refused = None
 
         host = config.ws_bind_host
         port = config.ws_port if config.ws_port > 0 else _reserve_port(host)
@@ -421,7 +422,7 @@ class CodexConnection(HarnessConnection[ResolvedLaunchSpec]):
                 *project_codex_inject_request(self._require_thread_id("thread/inject_items"), text),
                 timeout_seconds=self._connect_timeout(),
             )
-        except Exception as exc:
+        except _CodexRpcError as exc:
             reason = shorten(str(exc), 200)
             self._instructions_refused = (
                 "Codex refused the update to this session's instructions, so the model ran with "
