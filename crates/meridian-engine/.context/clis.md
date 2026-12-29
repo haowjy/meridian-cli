@@ -382,8 +382,9 @@ What each CLI does with another text for a conversation that is there, by `crate
   away. One that ends with its server keeps it, also after a closed stdin, SIGINT or SIGTERM. When the service starts, it
   gives each marked session a message ("The server restarted while you were working…") and runs it, whichever process it was
   of and however old it is. Our server (`serve --stdio`) never does that.
-- **So nothing may run in our server when it ends.** `bring_to_rest` cancels the jobs, interrupts every session that
-  `/api/session/active` names, waits for each and looks again. A subagent has a session and a mark of its own, and runs
+- **So nothing may run in our server when it ends.** `opencode/rest.rs` cancels the jobs, interrupts every session that
+  `/api/session/active` names, waits for each and looks again. A job that still reads as running after that is one that an
+  earlier process was killed with: OpenCode lists it for good, and it is let be. A subagent has a session and a mark of its own, and runs
   on while its parent is idle. Jobs come first, with `quiet=true`, or the result of each would start its parent again.
   Every end goes through this, by `on_close` or `give_up`. After 10 seconds the adapter reports `session.interrupt` and lets the server end.
   `crates/meridian/tests/live_rerun.rs` shows with a real service that nothing runs on. Run it after an update of OpenCode.
