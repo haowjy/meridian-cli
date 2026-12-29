@@ -152,7 +152,7 @@ impl Home {
         let (before, after) = config.split_once("[hub]\n").unwrap();
         let after: Vec<_> = after
             .lines()
-            .filter(|it| !it.starts_with("remote_"))
+            .filter(|it| !it.starts_with("remote_") && !it.starts_with("sandbox_"))
             .collect();
         let config = format!("{before}[hub]\n{hub}\n{}\n", after.join("\n"));
         std::fs::write(&path, config).unwrap();

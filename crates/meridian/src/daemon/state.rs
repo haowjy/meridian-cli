@@ -4,6 +4,7 @@
 //! **After `harness.exited` an assignment ends only with its process.** Until cleanup is done nobody can say why the
 //! CLI died, and the lines just before it look like an ordinary failure.
 
+use crate::hub::keys::Kind;
 use crate::limits::{Limits, Who};
 use crate::wire::{
     CommandKind, LeftoverProcess, Permission, RemoteStart, ShimCommand, Status, TerminalInfo,
@@ -444,11 +445,18 @@ pub struct Message {
     interrupt_asked: bool,
 }
 
+fn sandbox() -> Kind {
+    Kind::Sandbox
+}
+
 /// A start as the machine that asked for it knows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReportTo {
     /// Its ID.
     pub machine: String,
+    /// What it was when it asked. A journal from before this was kept doesn't say, and then the one that may do less counts.
+    #[serde(default = "sandbox")]
+    pub kind: Kind,
     pub key: String,
     /// What the spawn is called there.
     pub handle: String,

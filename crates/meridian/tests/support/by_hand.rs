@@ -114,8 +114,14 @@ pub struct Here {
 
 impl Here {
     pub async fn new(hub: &Hub, name: &str) -> Self {
-        let mine = Mine::new(name);
-        mine.enroll(hub, &hub.token(&[])).await.unwrap();
+        Self::of_kind(hub, name, Kind::Machine).await
+    }
+
+    pub async fn of_kind(hub: &Hub, name: &str, kind: Kind) -> Self {
+        let mut mine = Mine::new(name);
+        mine.identity = Identity::sign(&mine.key, mine.id(), kind);
+        let token = hub.token(&["--kind", kind.name()]);
+        mine.enroll(hub, &token).await.unwrap();
         Self::connect(hub, mine).await
     }
 

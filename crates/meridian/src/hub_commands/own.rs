@@ -58,9 +58,10 @@ pub const USAGE: &str = "\
       you can: start agents, and follow, message and end any that run here. An agent there can start agents
       here in a project that both machines have, and follow, message and end those. It can look at all others
       and send them notes. You can do all this there once it trusts this one.
-      From a machine that joined as a sandbox only its agents can ask, and they can do the same.
-      `hub.remote_access` in config.toml limits it for every machine: read-only lets others only look, and
-      off lets them ask for nothing new.
+      From a machine that joined as a sandbox only its agents can ask. They can look and send notes, but
+      start nothing here, unless you set `sandbox_may_spawn = true` under [hub] in config.toml.
+      `hub.remote_access` in the same file limits every machine: read-only lets others only look, and off
+      lets them ask for nothing new.
       --fingerprint <fingerprint>  the one `hub status` shows there, instead of comparing here. For one
                                    machine, and needed without a terminal
       --replace                    trust its new key in place of the old one, after it has joined again.
