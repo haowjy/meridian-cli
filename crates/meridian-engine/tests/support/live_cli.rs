@@ -139,12 +139,12 @@ impl LiveCli {
     pub fn directory(&self, name: &str) -> PathBuf {
         let path = self.scratch.path().join(name);
         fs::create_dir_all(&path).unwrap();
-        path
+        path.canonicalize().unwrap()
     }
 
     /// The directory that the CLI works in.
     pub fn work(&self) -> PathBuf {
-        self.scratch.path().join("work")
+        self.directory("work")
     }
 
     /// For an attempt's record: a new one each time.

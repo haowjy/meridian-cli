@@ -9,7 +9,7 @@
 mod live_cli;
 
 use live_cli::LiveCli;
-use meridian_engine::adapter::{HarnessKind, StreamState, attach_to_tui, tui_server_port};
+use meridian_engine::adapter::{HarnessKind, StreamState, tui_server_port};
 use meridian_engine::core::{Engine, EngineStep, Input};
 use meridian_engine::events::HarnessEvent as Event;
 use meridian_engine::{AttemptSpec, LaunchMode, RunningCli, start_cli};
@@ -41,7 +41,7 @@ impl Person {
     fn new() -> Self {
         let live = LiveCli::new("codex");
         let (_, account) = live.account.clone().unwrap();
-        let directory = live.work().canonicalize().unwrap();
+        let directory = live.work();
         let config = format!(
             "model = \"gpt-5.6-luna\"\nmodel_reasoning_effort = \"low\"\n\
              approval_policy = \"on-request\"\napprovals_reviewer = \"user\"\n\
@@ -68,6 +68,7 @@ impl Person {
             cwd: Some(directory.clone()),
             env: live.environment(),
             mode: LaunchMode::Contained,
+            mount_points: Default::default(),
             stdin_piped: false,
             stdout_piped: false,
             stderr_piped: true,
@@ -260,11 +261,10 @@ struct Attached<'a> {
 
 impl<'a> Attached<'a> {
     fn new(person: &'a Person, thread: &str) -> Self {
-        let adapter = attach_to_tui(HarnessKind::Codex, thread).unwrap();
         let mut attached = Self {
             person,
             thread: thread.into(),
-            engine: Engine::new(adapter, None),
+            engine: Engine::attached(HarnessKind::Codex, thread).unwrap(),
             socket: None,
             started: Instant::now(),
             events: Vec::new(),

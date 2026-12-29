@@ -2,12 +2,15 @@
 //! none of it does I/O.
 
 use crate::events::HarnessEvent;
+use crate::sandbox::{
+    Enforcement, EnforcementReport, MountPoints, SandboxPolicy, System, UserSetup,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// `adapter.rs` says which module each one is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +26,19 @@ pub enum HarnessKind {
     OpenCode,
     /// A test program that takes `FakeLine`s and prints [`HarnessEvent`]s.
     Fake,
+}
+
+/// The user's files, for a CLI that keeps settings there. Errors are for a person, and name the file.
+pub struct UserFiles<'a> {
+    pub home: &'a Path,
+    /// Of the environment that the CLI will have.
+    pub variable: &'a dyn Fn(&str) -> Option<PathBuf>,
+    /// Empty where there is no such file.
+    pub text: &'a dyn Fn(&Path) -> Result<String, String>,
+    /// What a directory has, in the order of the names. Nothing where there is none.
+    pub names: &'a dyn Fn(&Path) -> Result<Vec<PathBuf>, String>,
+    /// Where a path leads, through every link.
+    pub real: &'a dyn Fn(&Path) -> PathBuf,
 }
 
 /// One coding CLI, run without a screen.
@@ -45,8 +61,18 @@ pub trait Harness: Sync {
     fn cache_lifetime(&self, _env: &[(OsString, OsString)]) -> Option<u64> {
         None
     }
-    /// What is launched in this one's place, where the CLI has another way in for what is asked.
-    fn stand_in(&self, _request: &LaunchRequest) -> Option<LaunchRequest> {
+    /// What the user's files say of the directory of this launch, and what they let the CLI do.
+    fn read_setup(&self, _: &LaunchRequest, _: &UserFiles) -> Result<UserSetup, String> {
+        Ok(UserSetup::default())
+    }
+    /// The file in a project's directory that it reads its settings from, and one that sets nothing and that it takes
+    /// without a complaint.
+    fn empty_project_file(&self) -> Option<(&'static str, &'static str)> {
+        None
+    }
+    /// What is launched in this one's place to make a fork, where [`HarnessCapabilities::forks_apart`]. It keeps the policy as
+    /// far as that process can be held to it, and the report is of the CLI that goes on with the fork.
+    fn fork_launch(&self, _request: &LaunchRequest) -> Option<LaunchRequest> {
         None
     }
     /// Whether a fork on this model is known to begin without its parent's prompt cache.
@@ -145,9 +171,17 @@ pub struct LaunchRequest {
     /// The same text on disk, for a CLI that takes it as an argument: one argument holds at most
     /// 128 KiB on Linux, and a whole command line 32 KiB on Windows.
     pub system_prompt_file: Option<PathBuf>,
-    /// The CLI is to ask the host, or to refuse, before it does more than read. A launch sets what it can for that,
-    /// and it is no guarantee: `.context/clis.md` says for each CLI what can still approve.
-    pub lockdown: bool,
+    /// Absent, the CLI does what the user's own settings let it. How much of it holds is in
+    /// [`LaunchPlan::enforcement`].
+    pub sandbox: Option<SandboxPolicy>,
+    /// A directory of the host's, by its canonical path and outside of every repository, where the engine writes down what it
+    /// lays among the agents' work. A launch with a policy needs it, and it has to be there. All launches of a host have the
+    /// same. No CLI with a policy may read or write it, which is the engine's to see to.
+    pub ledger: PathBuf,
+    /// From [`crate::setup::read_user_setup`]. Without it a policy takes the directory for one that the user doesn't trust,
+    /// and nothing counts as enforced.
+    pub user: Option<UserSetup>,
+    pub system: System,
     pub account_dir: Option<PathBuf>,
     pub skills: Vec<PathBuf>,
     pub extensions: Vec<PathBuf>,
@@ -170,7 +204,10 @@ impl LaunchRequest {
             cwd,
             system_prompt: None,
             system_prompt_file: None,
-            lockdown: false,
+            sandbox: None,
+            ledger: PathBuf::new(),
+            user: None,
+            system: System::CURRENT,
             account_dir: None,
             skills: Vec::new(),
             extensions: Vec::new(),
@@ -179,6 +216,24 @@ impl LaunchRequest {
             acp: None,
             cli_version: None,
         }
+    }
+
+    /// A report to begin with: all is native on Linux and macOS from this version of the CLI on, which is the one
+    /// that the live tests ran.
+    pub(crate) fn report_from(&self, cli: &str, shown: &str) -> EnforcementReport {
+        let mut report = EnforcementReport::native();
+        let found = self.cli_version.as_deref().and_then(version);
+        if self.system == System::Windows {
+            let why = format!("{cli} has no sandbox that holds on Windows");
+            report.limit_all(Enforcement::Unsupported, &why);
+        } else if found.is_none() {
+            let why = format!("the version of {cli} isn't known");
+            report.limit_all(Enforcement::Partial, &why);
+        } else if found < version(shown) {
+            let why = format!("Meridian has confirmed it only for {cli} {shown} and later");
+            report.limit_all(Enforcement::Partial, &why);
+        }
+        report
     }
 }
 
@@ -192,6 +247,11 @@ pub struct LaunchPlan {
     pub cache_lifetime_secs: Option<u64>,
     /// What carries the engine's lines.
     pub connection: Connection,
+    /// Of a launch with a policy, how much of it holds. Of one that only makes a fork, it is about the CLI that goes on with
+    /// that fork, in which every turn and tool runs.
+    pub enforcement: Option<EnforcementReport>,
+    /// For [`crate::AttemptSpec`].
+    pub mount_points: Option<MountPoints>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -229,7 +289,7 @@ pub enum StreamState {
 }
 
 impl StreamState {
-    /// The [`StreamLine`] that a host gives an engine.
+    /// The `StreamLine` that a host gives an engine.
     pub fn line(self, detail: Option<String>) -> String {
         let stream = self;
         json!(StreamLine { stream, detail }).to_string()
@@ -280,6 +340,10 @@ pub enum HttpFailure {
 /// inside Claude and start one itself, so it is removed for all of them.
 pub(crate) const NESTED_VARIABLE: &str = "CLAUDECODE";
 
+/// Each names a file that a shell runs when it starts. A CLI starts one around its sandbox, and the file may lie where an
+/// agent writes.
+pub(crate) const SHELL_FILES: [&str; 3] = ["BASH_ENV", "ENV", "ZDOTDIR"];
+
 impl LaunchPlan {
     /// What the launches of all CLIs have in common, with the refusals that follow from what this one can do.
     /// `program` is the CLI's usual name, and `account_variable` holds its account directory.
@@ -324,21 +388,36 @@ impl LaunchPlan {
                 return Err(LaunchError::SettingUnsupported { cli, setting });
             }
         }
+        if let Some(policy) = &request.sandbox {
+            policy
+                .check(&request.ledger)
+                .map_err(|reason| LaunchError::PolicyInvalid { reason })?;
+        }
         let program = match &request.cli_path {
             Some(given) => given.clone(),
             None if can.needs_program => return Err(LaunchError::ProgramNotGiven { cli }),
             None => program.into(),
         };
+        let mut env_remove = vec![NESTED_VARIABLE.into()];
+        if request.sandbox.is_some() {
+            env_remove.extend(SHELL_FILES.map(OsString::from));
+        }
         let account = account_variable.zip(request.account_dir.as_ref());
         let mut env = request.extra_env.clone();
+        env.retain(|(name, _)| !env_remove.contains(name));
         env.extend(account.map(|(variable, dir)| (variable.into(), dir.into())));
         Ok(Self {
             program,
             args,
             env,
-            env_remove: vec![NESTED_VARIABLE.into()],
+            env_remove,
             cache_lifetime_secs: can.default_cache_lifetime_secs,
             connection: Connection::Stdio,
+            // For a CLI whose module says nothing.
+            enforcement: request.sandbox.as_ref().map(|_| {
+                EnforcementReport::unsupported(&format!("{cli} has nothing that confines it"))
+            }),
+            mount_points: None,
         })
     }
 }
@@ -365,6 +444,9 @@ pub enum LaunchError {
         cli: &'static str,
         setting: &'static str,
     },
+    PolicyInvalid {
+        reason: String,
+    },
 }
 
 impl fmt::Display for LaunchError {
@@ -380,6 +462,7 @@ impl fmt::Display for LaunchError {
                 )
             }
             Self::SettingUnsupported { cli, setting } => write!(f, "{cli} can't take {setting}"),
+            Self::PolicyInvalid { reason } => write!(f, "the sandbox policy is invalid: {reason}"),
         }
     }
 }
@@ -450,6 +533,14 @@ pub trait CliAdapter: Send {
     fn on_interrupt(&mut self) -> AdapterStep;
     /// Called every second or so, with a clock that only goes forward.
     fn on_tick(&mut self, now_ms: u64) -> AdapterStep;
+    /// The host is about to end the CLI, and no message comes any more. What still has to be said to it goes out now, and its
+    /// stdin stays open for as long as the adapter `holds_open`. Never for a CLI that has ended by itself.
+    fn on_close(&mut self) -> AdapterStep {
+        AdapterStep::default()
+    }
+    fn holds_open(&self) -> bool {
+        false
+    }
     /// Only what the CLI's end tells: the core settles the rest.
     fn on_process_exit(&mut self, _code: Option<i32>, _signal: Option<i32>) -> AdapterStep {
         AdapterStep::default()

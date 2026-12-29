@@ -140,21 +140,8 @@ pub fn plan_tui_server(
     })
 }
 
-/// Drives a conversation that a person has open in a TUI, over a connection of its own to the TUI's server. `None`
-/// for a CLI whose TUI has no server.
-///
-/// Nothing can be asked of it but that conversation, as every setting is the person's. The host connects, and
-/// again whenever the connection is lost. It tells the engine of each with [`StreamState::line`], in order with
-/// the server's messages, and gives those as lines. `harness.exited` then says that the adapter gave up, or, from
-/// `Engine::exited`, that the host did: the host closes its connection, and the TUI goes on.
-///
-/// An execution that began without a message of the engine's is the person's (`Execution::began_alone`). An
-/// interrupt of it does nothing, also where it names a message that joined, and what it asks for is left to the
-/// person. One that began with a message of ours can be interrupted, also once the person has typed into it: the
-/// CLI then drops what it hasn't taken of theirs. Whoever offers an interrupt here has to say so, or not offer it.
-///
-/// [`StreamState::line`]: crate::contract::StreamState::line
-pub fn attach_to_tui(kind: HarnessKind, native_id: &str) -> Option<Box<dyn CliAdapter>> {
+/// An adapter for a conversation that a person has open in a TUI. For [`crate::core::Engine::attached`].
+pub(crate) fn attach_to_tui(kind: HarnessKind, native_id: &str) -> Option<Box<dyn CliAdapter>> {
     match kind {
         HarnessKind::Codex => Some(crate::codex::attach(native_id)),
         _ => None,

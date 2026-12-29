@@ -700,6 +700,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "toml",
  "tungstenite",
  "windows-sys 0.59.0",
 ]
