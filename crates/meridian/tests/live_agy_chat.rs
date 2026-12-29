@@ -329,7 +329,7 @@ fn live_agy_sets_up_a_home_only_where_it_is() {
     let after = scene.migrations();
     assert_eq!(
         after, before,
-        "this agy has more to migrate than 1.6.5, and did it in a chat: `chat::agy::set_up` has to have it done before"
+        "this agy has more to migrate than 1.6.5, and did it in a chat: `chat::agy::links::set_up` has to have it done before"
     );
     scene.is_theirs_alone();
     println!("[LIVE] agy: it moves a person's files only in their own home");

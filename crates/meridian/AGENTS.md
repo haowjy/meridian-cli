@@ -313,7 +313,7 @@ What it doesn't hold, and a person has to be told:
 - **A chat's client may never cost the person anything**: their prompt waits less than 500 ms for it, their draft is left alone,
   no turn begins after an interrupt, an error or a "no", and when it breaks the CLI goes on without it. In Claude and Pi the client is
   Meridian's plugin; for a CLI with a server behind it, which is Codex or OpenCode, it is the server's shim (`shim/client.rs`). For `agy`,
-  which has neither, it is `meridian-next chat` itself (`chat/agy.rs`), with the same client. **Which of the three a CLI has is said once**,
+  which has neither, it is `meridian-next chat` itself (`chat/agy/client.rs`), with the same client. **Which of the three a CLI has is said once**,
   in `HarnessCapabilities::chat_client`, and the daemon hears nobody else for that chat, whatever they can prove (`Daemon::chat_of_shim`,
   `Daemon::own_tui`).
 - **OpenCode takes a turn of ours in beside the person's**, where Codex refuses it. So all of the person's requests to a conversation pass
@@ -370,7 +370,7 @@ What it doesn't hold, and a person has to be told:
   `tui_plugin` has for the CLI), so a conversation that is resumed without Meridian runs nothing of ours. A written-out
   directory never changes.
 - **`agy` takes no plugin as an argument, so each launch has a directory in the place of the person's `~/.gemini`** (`procs/<n>.links`,
-  by `chat/agy.rs`): Meridian's plugin, `config/plugins.json` that names it, and a link to everything else that is theirs. What a new version of `agy` keeps in there needs
+  by `chat/agy/links.rs`): Meridian's plugin, `config/plugins.json` that names it, and a link to everything else that is theirs. What a new version of `agy` keeps in there needs
   nothing from us. **It is made once and never written to, linked anew or deleted**: another launch gets another one, so a window that is
   open keeps the plugin of its build, and nothing of ours ever goes through a link into the person's files. `platform::link` makes only
   links that a recursive delete takes away without what they lead to: a symlink, and on Windows a junction or a hard link. Don't clear
