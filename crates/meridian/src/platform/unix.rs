@@ -3,6 +3,9 @@
 mod linux;
 #[path = "login.rs"]
 mod login;
+#[cfg(target_os = "macos")]
+#[path = "macos.rs"]
+mod macos;
 #[path = "no_directory.rs"]
 mod no_directory;
 #[cfg(target_os = "linux")]
@@ -12,7 +15,11 @@ pub mod service;
 #[path = "launchd.rs"]
 pub mod service;
 
+#[cfg(target_os = "linux")]
+pub use linux::open_in;
 pub use login::LoginShell;
+#[cfg(target_os = "macos")]
+pub use macos::open_in;
 use no_directory::no_directory;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
@@ -353,7 +360,12 @@ pub fn link_program(image: &Path, directory: &Path, name: &str) -> io::Result<()
     fs::rename(&temporary, directory.join(name))
 }
 
-/// Names this boot of the machine.
+/// Make `link` mean what is at `target`, a whole path. Whoever deletes the link, or the directory that it is in, leaves the
+/// target as it is.
+pub fn link(target: &Path, link: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
 /// Have the connection say that it is full once a little waits to be sent. By itself the system takes megabytes, and
 /// what must go first can't pass those: on a slow link a ping would be answered too late.
 #[cfg(target_os = "linux")]
@@ -368,6 +380,7 @@ pub fn limit_unsent(tcp: &TcpStream) -> io::Result<()> {
     socket2::SockRef::from(tcp).set_send_buffer_size(128 << 10)
 }
 
+/// Names this boot of the machine.
 #[cfg(target_os = "linux")]
 pub fn boot_id() -> Option<String> {
     let id = fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;

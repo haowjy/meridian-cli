@@ -68,6 +68,7 @@ windows = { version = "0.62", features = [
     "Win32_System_Variant",
 ] }
 windows-sys = { version = "0.59", features = [
+    "Wdk_Storage_FileSystem",
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
@@ -75,6 +76,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Console",
     "Win32_System_Environment",
     "Win32_System_IO",
+    "Win32_System_Ioctl",
     "Win32_System_Pipes",
     "Win32_System_Registry",
     "Win32_System_RemoteDesktop",

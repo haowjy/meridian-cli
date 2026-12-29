@@ -5,11 +5,14 @@
 //! `/L`. Run it as another administrator too, for which a task that runs as SYSTEM will do, and look at the owner of
 //! the home itself afterwards: Meridian checks that of the directories in it, and wouldn't tell you.
 
+#[path = "links.rs"]
+mod links;
 #[path = "no_directory.rs"]
 mod no_directory;
 #[path = "tasks.rs"]
 pub mod service;
 
+pub use links::{link, open_in};
 pub use service::run_as_service;
 
 use meridian_engine::ATTEMPT_VARIABLE;
