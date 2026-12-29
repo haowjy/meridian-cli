@@ -6,10 +6,11 @@
 //! the client asks the next one again, environment included, and nothing is lost. One whose client leaves first is
 //! dropped, with nothing journaled.
 
+use super::clearance::{Checked, Launching};
 use super::deliver::{LONGEST, MOST_IN_CHAT};
 use super::environment::Environment;
 use super::held::HeldMessage;
-use super::instructions::{Renewal, Version};
+use super::instructions::Renewal;
 use super::launch::{Profile, check_headless};
 use super::openings::Opening;
 use super::process::Start;
@@ -17,7 +18,7 @@ use super::requests::{Asked, Reader, change_model, invalid, may_control, must_be
 use super::settings::Project;
 use super::state::{Fact, Message, ProcessEnd, Purpose, Recipe, State};
 use super::{Daemon, Shared};
-use crate::limits::{Audience, Caller, refused, with_configured};
+use crate::limits::{Audience, Caller, refused};
 use crate::wire::{Accepted, ClientResponse, HeldBack, HeldBecause, HeldUp, now_ms, utc};
 use std::io;
 use std::path::PathBuf;
@@ -52,8 +53,7 @@ struct Readied {
     leftovers: ProcessEnd,
     project: Project,
     profile: Option<Profile>,
-    /// Of the CLI that is started, once that was asked.
-    version: Version,
+    checked: Checked,
     env: Vec<(String, String)>,
 }
 
@@ -165,11 +165,11 @@ impl Daemon {
                 let profile = ready.profile.as_ref();
                 let (recipe, note) = self.woken(asked, &thread, takeover, project, profile)?;
                 let may_lack = thread.borrow().state.may_lack(&recipe);
-                if !ready.version.is_needed(may_lack, &recipe) {
-                    return self.wake(asked, thread, delivery, ready, recipe, note);
+                let launching = Launching::new(recipe, project, &asked.caller, &ready.env);
+                if !ready.checked.is_needed(may_lack, &launching) {
+                    return self.wake(asked, thread, delivery, ready, launching, note);
                 }
-                let version = self.version_of(recipe, project, &asked.caller, &ready.env);
-                ready.version = version.await;
+                ready.checked = self.check(launching).await?;
                 readied = Some(ready);
             } else {
                 // A login shell and Mars run only for what isn't refused already. A variable only ever narrows what it goes by.
@@ -365,7 +365,7 @@ impl Daemon {
         Ok(Readied {
             after,
             leftovers,
-            version: Version::default(),
+            checked: Checked::default(),
             profile,
             project,
             env,
@@ -432,11 +432,10 @@ impl Daemon {
             leftovers,
             project,
             profile,
-            version,
-            env,
+            checked,
             ..
         }: Readied,
-        recipe: Recipe,
+        launching: Launching,
         note: bool,
     ) -> io::Result<ClientResponse> {
         let takeover = delivery.takeover.take();
@@ -452,7 +451,8 @@ impl Daemon {
             }
         }
         let mut warnings = profile.as_ref().map(Profile::warnings).unwrap_or_default();
-        let renewal = Renewal::of_next(&thread.borrow().state, &recipe, &project, &version);
+        let recipe = &launching.recipe;
+        let renewal = Renewal::of_next(&thread.borrow().state, recipe, &project, checked.version());
         warnings.extend(renewal.warning);
         let attempt = self.next_attempt(&thread);
         let response = ClientResponse::Accepted(Accepted {
@@ -466,11 +466,10 @@ impl Daemon {
         let notice = thread.borrow().notice(&leftovers)?;
         let start = Start {
             facts,
-            recipe,
+            launch: self.clear(launching)?,
             instructions_changed: renewal.is_due,
             message: delivery.into_message(attempt.2.clone(), asked, note, notice),
             request: asked.record(&response)?,
-            env: with_configured(env, project.env_for(caller)),
         };
         let over = {
             let thread = thread.borrow();

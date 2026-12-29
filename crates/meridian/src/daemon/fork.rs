@@ -5,8 +5,9 @@
 //! the provider's cache is hit only while that stays the same. What is the fork's own goes into its first message.
 
 use super::Daemon;
+use super::clearance::{Checked, Launching};
 use super::environment::Environment;
-use super::instructions::{Renewal, Version};
+use super::instructions::Renewal;
 use super::requests::{Asked, Prepared, Source, invalid};
 use super::run_there::name_there;
 use super::settings::Project;
@@ -123,26 +124,32 @@ impl Daemon {
         let (_, limits) = self.may_begin(&asked.caller, &project, &place, &task, harness)?;
         copied.recipe_within(limits)?;
         let env = env.read().await?;
-        let mut version = Version::default();
+        let mut checked = Checked::default();
         let (mut copied, project, place) = loop {
             self.identify_again(asked)?;
             if let Some(answer) = self.repeated(asked)? {
                 return Ok(answer);
             }
             let (copied, project, place) = self.to_copy(asked, parent)?;
-            if !version.is_needed(copied.lacks_instructions(), &copied.recipe) {
+            let project = project.with_variables(&asked.caller, &env)?;
+            let (_, limits) = self.may_begin(&asked.caller, &project, &place, &task, harness)?;
+            let recipe = copied.recipe_within(limits)?;
+            let launching = Launching::new(recipe, &project, &asked.caller, &env);
+            if !checked.is_needed(copied.lacks_instructions(), &launching) {
                 break (copied, project, place);
             }
             // The parent may go on by another recipe while this one's CLI is asked.
-            let project = project.with_variables(&asked.caller, &env)?;
-            let said = self.version_of(copied.recipe, &project, &asked.caller, &env);
-            version = said.await;
+            checked = self.check(launching).await?;
         };
-        let renewal = Renewal::new(copied.lacks_instructions(), &copied.recipe, &version);
+        let renewal = Renewal::new(
+            copied.lacks_instructions(),
+            &copied.recipe,
+            checked.version(),
+        );
         copied.instructions_changed = renewal.is_due;
         let warnings = copied.warning().into_iter().chain(renewal.warning);
         let prepared = Prepared {
-            project: project.with_variables(&asked.caller, &env)?,
+            project,
             warnings: warnings.collect(),
             place,
             source: Source::Copy(Box::new(copied)),

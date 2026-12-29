@@ -10,6 +10,7 @@
 //! as `ok`. It may say so after the process has ended (`chat_exited`). The wait has a thread of its own: chats last
 //! for days, and would use up the runtime's few blocking ones.
 
+use super::clearance::Cleared;
 use super::courier::until;
 use super::state::{
     Fact, Message, ProcessEnd, ProcessState, Recipe, RequestRecord, Server, first_message_id,
@@ -99,11 +100,10 @@ impl Retry {
 pub struct Start {
     /// Journaled in the same entry, before the start.
     pub facts: Vec<Fact>,
-    pub recipe: Recipe,
+    pub launch: Cleared,
     pub instructions_changed: bool,
     pub message: Message,
     pub request: Option<RequestRecord>,
-    pub env: Vec<(String, String)>,
 }
 
 impl Daemon {
@@ -123,11 +123,12 @@ impl Daemon {
         (proc_num, attempt_id, _): (u32, String, String),
         start: Start,
     ) -> io::Result<()> {
-        let mut recipe = start.recipe;
-        recipe.cache_ttl_seconds = cache_lifetime(recipe.harness, &start.env);
+        let (launch, mut recipe) =
+            self.shim_launch(&thread.borrow(), proc_num, &attempt_id, start.launch)?;
+        recipe.cache_ttl_seconds = cache_lifetime(recipe.harness, &launch.env);
         let launch = ShimLaunch {
             instructions_changed: start.instructions_changed,
-            ..self.shim_launch(&thread.borrow(), proc_num, &attempt_id, &recipe, start.env)?
+            ..launch
         };
         let mut facts = start.facts;
         facts.push(Fact::ProcessStarted {
@@ -149,13 +150,13 @@ impl Daemon {
         thread: &Thread,
         proc_num: u32,
         attempt_id: &str,
-        recipe: &Recipe,
-        env: Vec<(String, String)>,
-    ) -> io::Result<ShimLaunch> {
+        launch: Cleared,
+    ) -> io::Result<(ShimLaunch, Recipe)> {
+        let (recipe, env) = launch.into_parts();
         let token = self.key.token(&thread.handle, proc_num);
         let tui_server = recipe.mode == LaunchMode::NativeTui;
         let prompt = recipe.system_prompt_hash.as_ref();
-        Ok(ShimLaunch {
+        let launch = ShimLaunch {
             attempt_id: attempt_id.to_owned(),
             thread_handle: thread.handle.clone(),
             proc_num,
@@ -184,7 +185,8 @@ impl Daemon {
             daemon_image: self.image.path.clone(),
             tui_server,
             proxy_secret: tui_server.then(|| self.key.proxy_secret(&thread.handle, proc_num)),
-        })
+        };
+        Ok((launch, recipe))
     }
 
     pub async fn serve_shim(

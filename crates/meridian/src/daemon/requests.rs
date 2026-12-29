@@ -2,12 +2,13 @@
 //! have come meanwhile. Each request then checks what it needs of its caller, and nothing may `await`
 //! between those checks and the journal.
 
+use super::clearance::{Checked, Launching};
 use super::converse::{Delivery, Takeover, first_message};
 use super::environment::Environment;
 use super::fork::Copied;
-use super::instructions::{Renewal, Version};
+use super::instructions::Renewal;
 use super::launch::{
-    Profile, Wanted as WantedProfile, check_description, check_headless, is_model_of,
+    Keep, Profile, Wanted as WantedProfile, check_description, check_headless, is_model_of,
     keep_instructions, where_a_chat_works,
 };
 use super::live::Look;
@@ -926,6 +927,42 @@ impl Daemon {
         caller.child_limits(place, config.spawn.max_depth)
     }
 
+    /// What a new spawn is started by, as things stand now.
+    fn new_recipe(
+        &self,
+        caller: &Caller,
+        project: &Project,
+        place: &Place,
+        source: &Source,
+        task: &Task,
+        keep: Keep,
+    ) -> io::Result<Recipe> {
+        let harness = match source {
+            Source::New(new, profile) => {
+                let harness = profile.as_ref().map(|it| it.harness).or(new.harness);
+                harness.ok_or_else(|| invalid("name an --agent or a --harness"))?
+            }
+            Source::Copy(copied) => copied.recipe.harness,
+        };
+        let (task_dir, limits) = self.may_begin(caller, project, place, task, Some(harness))?;
+        let (new, profile) = match source {
+            Source::Copy(copied) => return copied.recipe_within(limits),
+            Source::New(new, profile) => (new, profile),
+        };
+        let places = Places::new(project.root.as_deref(), task_dir)?;
+        let mut recipe = Recipe {
+            program: new.program.clone(),
+            args: new.args.clone(),
+            model: new.model.clone(),
+            ..Recipe::new(harness, LaunchMode::Contained, places, limits)
+        };
+        match profile {
+            Some(profile) => profile.apply(&mut recipe, keep)?,
+            None => keep_instructions(&mut recipe, keep, new.system_prompt.clone())?,
+        }
+        Ok(recipe)
+    }
+
     /// Check all of it as it stands now, and have the spawn on disk before anything of it runs. `report_to` when it is
     /// another machine's, which gets its report.
     pub fn begin(
@@ -941,39 +978,16 @@ impl Daemon {
         }: Prepared,
         report_to: Option<ReportTo>,
     ) -> io::Result<ClientResponse> {
-        let harness = match &source {
-            Source::New(new, profile) => {
-                let harness = profile.as_ref().map(|it| it.harness).or(new.harness);
-                harness.ok_or_else(|| invalid("name an --agent or a --harness"))?
-            }
-            Source::Copy(copied) => copied.recipe.harness,
-        };
         let caller = &asked.caller;
-        let (task_dir, limits) = self.may_begin(caller, &project, &place, &task, Some(harness))?;
+        let thread = self.next_thread(&project.id, 'p')?;
+        let keep = |text: &str| thread.keep_input(text);
+        let recipe = self.new_recipe(caller, &project, &place, &source, &task, &keep)?;
+        let launch = self.clear(Launching::new(recipe, &project, caller, &env))?;
+        let recipe = launch.recipe();
         let work = self.work_of(asked, task.work)?;
-        let (thread, recipe, copied) = match source {
-            Source::Copy(copied) => {
-                let recipe = copied.recipe_within(limits)?;
-                (self.next_thread(&project.id, 'p')?, recipe, Some(copied))
-            }
-            Source::New(new, profile) => {
-                let places = Places::new(project.root.as_deref(), task_dir)?;
-                let mut recipe = Recipe {
-                    program: new.program,
-                    args: new.args,
-                    model: new.model,
-                    ..Recipe::new(harness, LaunchMode::Contained, places, limits)
-                };
-                if let Some(profile) = &profile {
-                    recipe.limits = profile.narrow(recipe.limits)?;
-                }
-                let thread = self.next_thread(&project.id, 'p')?;
-                match profile {
-                    Some(profile) => profile.apply(&mut recipe, &thread)?,
-                    None => keep_instructions(&mut recipe, &thread, new.system_prompt)?,
-                }
-                (thread, recipe, None)
-            }
+        let copied = match source {
+            Source::Copy(copied) => Some(copied),
+            Source::New(..) => None,
         };
         let handle = thread.handle.clone();
         let thread = Rc::new(RefCell::new(thread));
@@ -1006,11 +1020,10 @@ impl Daemon {
         message.report_to = report_to;
         let start = Start {
             facts: vec![Fact::ThreadCreated(Box::new(created))],
-            recipe,
+            launch,
             instructions_changed,
             message,
             request: asked.record(&response)?,
-            env: with_configured(env, project.env_for(&asked.caller)),
         };
         self.start_process(thread.clone(), attempt, start)?;
         self.threads.borrow_mut().insert(handle, thread);
@@ -1053,7 +1066,7 @@ impl Daemon {
                 Some(profile.await?)
             }
         };
-        let mut version = Version::default();
+        let mut checked = Checked::default();
         let begins = loop {
             if thread.is_some() {
                 self.catch_up_chats().await?;
@@ -1073,13 +1086,14 @@ impl Daemon {
             };
             let (native_id, recipe) =
                 self.continued_chat(asked, thread, &request, &project, profile.as_ref())?;
-            if !version.is_needed(thread.borrow().state.may_lack(&recipe), &recipe) {
-                break ChatBegins::Again(native_id, Box::new(recipe));
+            let may_lack = thread.borrow().state.may_lack(&recipe);
+            let launching = Launching::new(recipe, &project, &asked.caller, &request.env);
+            if !checked.is_needed(may_lack, &launching) {
+                break ChatBegins::Again(native_id, Box::new(launching.recipe));
             }
-            let said = self.version_of(recipe, &project, &asked.caller, &request.env);
-            version = said.await;
+            checked = self.check(launching).await?;
         };
-        let launch = self.start_chat(asked, request, &project, begins, profile, &version)?;
+        let launch = self.start_chat(asked, request, &project, begins, profile, &checked)?;
         self.complete(asked, launch, &project).await
     }
 
@@ -1092,7 +1106,7 @@ impl Daemon {
         project: &Project,
         begins: ChatBegins,
         profile: Option<Profile>,
-        version: &Version,
+        checked: &Checked,
     ) -> io::Result<ChatLaunch> {
         self.takes_new_work()?;
         let max_depth = project.config.effective_config.spawn.max_depth;
@@ -1118,10 +1132,10 @@ impl Daemon {
         };
         let mut warnings = profile.as_ref().map(Profile::warnings).unwrap_or_default();
         if request.resume.is_none() && recipe.agent.is_none() {
-            keep_instructions(&mut recipe, &thread.borrow(), None)?;
+            keep_instructions(&mut recipe, &|text| thread.borrow().keep_input(text), None)?;
         }
         warnings.extend(where_a_chat_works(&recipe));
-        let renewal = Renewal::of_next(&thread.borrow().state, &recipe, project, version);
+        let renewal = Renewal::of_next(&thread.borrow().state, &recipe, project, checked.version());
         warnings.extend(renewal.warning);
         let plan = self.plan_chat(
             &thread.borrow(),
@@ -1153,13 +1167,15 @@ impl Daemon {
             cwd: recipe.places.cwd.clone(),
             warnings,
         };
-        let server = match has_server {
+        // The client starts the TUI, and this machine at most the server behind it.
+        let cleared = self.clear(Launching::new(recipe, project, &asked.caller, &request.env))?;
+        let (server, recipe) = match has_server {
             true => {
                 let thread = thread.borrow();
-                let env = with_configured(request.env, project.env_for(&asked.caller));
-                Some(self.shim_launch(&thread, proc_num, &attempt_id, &recipe, env)?)
+                let (server, recipe) = self.shim_launch(&thread, proc_num, &attempt_id, cleared)?;
+                (Some(server), recipe)
             }
-            false => None,
+            false => (None, cleared.into_parts().0),
         };
         let kept = asked.record(&ClientResponse::ChatLaunch(launch.clone()))?;
         let mut facts = Vec::new();
@@ -1569,8 +1585,7 @@ pub fn change_model(
     thread: &Thread,
 ) -> io::Result<()> {
     if let Some(profile) = profile {
-        recipe.limits = profile.narrow(recipe.limits.clone())?;
-        return profile.apply(recipe, thread);
+        return profile.apply(recipe, &|text| thread.keep_input(text));
     }
     if let Some(model) = model.filter(|it| !is_model_of(recipe, it)) {
         recipe.model = Some(model.to_owned());

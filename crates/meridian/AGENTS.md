@@ -169,9 +169,13 @@ is said at its head: read that before you change it.
 - **How a CLI is given them is the adapter's** (`NewInstructions`). The daemon names no CLI for it, and sets
   `LaunchRequest::instructions_changed` only where they are lacking: a session that changed nothing starts as ever and keeps
   its cache. So a text that is made for a launch must be the same each time: no date, number or path that changes.
-- **A CLI is asked for its version only where the option for it may be needed** (`Version`).
+- **A CLI is asked for its version only where the option for it may be needed** (`Checked::is_needed`).
   One that is too old, or doesn't say, starts without it, and whoever asked is told that the old ones may stay. Decide and
   ask about the recipe that is started, never the one before it.
+
+- **Nothing starts a CLI but by a `Cleared`, and `Daemon::clear` alone makes one** (`daemon/clearance.rs`), so what was asked
+  of a CLI is about the recipe and the environment that start. What decides about a launch goes there, and not into one
+  of the ways to begin one.
 
 ## Forks
 

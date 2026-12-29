@@ -12,7 +12,6 @@
 use super::requests::{Asked, invalid};
 use super::settings::Project;
 use super::state::{CallerRecord, Recipe};
-use super::thread::Thread;
 use super::{Daemon, Shared};
 use crate::config::schema::{MeridianConfig, SkillDelivery};
 use crate::limits::{Claim, Limits, Sandbox, is_meridians, refused};
@@ -41,6 +40,10 @@ pub struct Profile {
     system_prompt: String,
 }
 
+/// Puts a large text where a recipe finds it, and returns its name there. That is its hash, so a launch that is only looked at
+/// has the same one with nothing kept.
+pub type Keep<'a> = &'a dyn Fn(&str) -> io::Result<String>;
+
 /// What to ask Mars for.
 pub struct Wanted {
     pub agent: String,
@@ -51,17 +54,18 @@ pub struct Wanted {
 
 impl Profile {
     /// The limits it is to have, also of what is continued later.
-    pub fn narrow(&self, limits: Limits) -> io::Result<Limits> {
+    fn narrow(&self, limits: Limits) -> io::Result<Limits> {
         limits.in_sandbox(self.sandbox)
     }
 
-    /// Into the recipe, with its texts kept for as long as recipes name them.
-    pub fn apply(&self, recipe: &mut Recipe, thread: &Thread) -> io::Result<()> {
+    /// Into the recipe, whose limits it narrows, with its texts kept for as long as recipes name them.
+    pub fn apply(&self, recipe: &mut Recipe, keep: Keep) -> io::Result<()> {
+        recipe.limits = self.narrow(recipe.limits.clone())?;
         let bundle = &self.bundle;
         let policy = json!({ "execution": bundle.execution_policy, "tools": bundle.tools });
         let name = |text: &String| Some(text.clone()).filter(|it| !it.is_empty());
-        recipe.policy_hash = Some(thread.keep_input(&policy.to_string())?);
-        keep_instructions(recipe, thread, name(&self.system_prompt))?;
+        recipe.policy_hash = Some(keep(&policy.to_string())?);
+        keep_instructions(recipe, keep, name(&self.system_prompt))?;
         recipe.agent = Some(self.agent.clone());
         recipe.model = name(&bundle.routing.model);
         recipe.harness_model = name(&bundle.routing.harness_model);
@@ -148,17 +152,13 @@ fn denies_headless(config: &MeridianConfig, harness: &str) -> bool {
 
 /// What the agent is told ahead of everything: its own instructions, and where it works. It stays in `inputs/`, so that a
 /// process that goes on and a fork get the same bytes.
-pub fn keep_instructions(
-    recipe: &mut Recipe,
-    thread: &Thread,
-    own: Option<String>,
-) -> io::Result<()> {
+pub fn keep_instructions(recipe: &mut Recipe, keep: Keep, own: Option<String>) -> io::Result<()> {
     let is_tui = recipe.mode == LaunchMode::NativeTui;
     let places = recipe.places.instructions();
     let places = places.filter(|_| !is_tui || tui_takes_instructions(recipe.harness));
     let all: Vec<_> = own.into_iter().chain(places).collect();
     let all = Some(all.join("\n\n")).filter(|it| !it.is_empty());
-    recipe.system_prompt_hash = all.map(|it| thread.keep_input(&it)).transpose()?;
+    recipe.system_prompt_hash = all.map(|it| keep(&it)).transpose()?;
     Ok(())
 }
 
