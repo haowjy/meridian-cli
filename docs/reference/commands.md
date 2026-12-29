@@ -50,8 +50,8 @@ Teaching: [Getting started](../getting-started.md), [Delegating work](../spawnin
 | `meridian --fork-fresh [REF]` | Fork and allow `-m` and `-a` to change them |
 | `meridian --from [REF]` | Fresh primary session with `REF`'s context as reference material only (`<machine>/<id>` reads a saved machine's session) |
 | `meridian --task-dir PATH` | Override the task directory for this launch only. Rejected with `--continue`; use `--fork --task-dir` |
-| `meridian bootstrap [--add SOURCE] [--link TARGET...]` | Primary session with the installed bootstrap docs injected. Takes the primary launch flags; `--add` and `--link` run the `init` setup first (linking several harnesses at once, e.g. `claude codex` or `.claude`) and can't combine with `--dry-run` |
-| `meridian init [PATH] [--add SOURCE] [--link TARGET...]` | Initialize the project (writes `meridian.toml` with its ID) and optionally install a Mars package and link several harnesses at once (`claude`, `codex`, `opencode`, `pi`, `agy`, or dotted directories; `grok` installs skills into `.grok/skills/` only — Meridian can't launch Grok) |
+| `meridian bootstrap [--add SOURCE] [--link NAME,...]` | Primary session with the installed bootstrap docs injected. Takes the primary launch flags; `--add` and `--link` run the `init` setup first and can't combine with `--dry-run` |
+| `meridian init [PATH] [--add SOURCE] [--link NAME,...]` | Initialize the project (writes `meridian.toml` with its ID) and optionally install a Mars package and link harnesses, separated by commas: `--link claude,codex`. Names: `claude`, `codex`, `opencode`, `pi`, `agy`, `agents`, and `grok`, which only gets skills in `.grok/skills/` because Meridian can't launch it. A directory of your own needs its dot: `.mytool`. A name Mars doesn't know changes nothing and exits 2. Spaces between names and repeating the flag also work |
 
 `meridian spawn -m neon -p "reply OK"` routes to agy headless. It supports profiles,
 messages, reports, usage, resume, cancellation and background-child wake-up like other spawns.
@@ -468,12 +468,12 @@ own CLI reference is the `cli/commands.md` page in the docs folder `meridian mar
 
 | Command | Does |
 | --- | --- |
-| `meridian mars init [--link DIR]` | Create `mars.toml` and optionally the first link target |
+| `meridian mars init [--link NAME,...]` | Create `mars.toml` and optionally link harnesses |
 | `meridian mars add SOURCE` | Add an agent or skill package |
 | `meridian mars remove NAME` | Remove a dependency and prune its installed items |
 | `meridian mars sync` | Compile packages and your user-level items into `.mars/` and materialize the configured targets. Keeps each dependency at its locked version and names the ones with a newer release |
 | `meridian mars upgrade [NAME]` | Move dependencies to their newest compatible release and sync; the only command that does. A launch by hand [offers to run it](configuration.md#package-updates-at-launch) |
-| `meridian mars link DIR`, `unlink DIR` | Link or unlink compiled output in a harness tool directory |
+| `meridian mars link NAME,...`, `unlink NAME,...` | Link or unlink compiled output in harness tool directories: `meridian mars link claude,codex` |
 | `meridian mars list` | Installed agents, skills and bootstrap docs |
 | `meridian mars check [PATH]` | Validate a package's schema, structure and plugin output |
 | `meridian mars repair`, `doctor` | Rebuild managed state; check for drift and integrity problems |

@@ -28,8 +28,11 @@ except `<project>/.mars/machine.lock`'s `[dependencies._provided-meridian]` row 
 needed. Where the user level lives (`MARS_HOME`, else `~/.mars`) is Mars's rule;
 Meridian never computes it. Launch bootstrap docs are read from
 the store `root` names (`BootstrapRegistry`), since Mars reports no path for them; `meridian
-init` reports content from `mars list --json` and runs `mars init`, a no-op on an existing
-project, instead of checking for `mars.toml` itself.
+init` reports content from `mars list --json` and runs `mars init`, which leaves an existing
+project's setup alone, instead of checking for `mars.toml` itself. It passes `--link` names to
+`mars init` unread: Mars checks them before it creates a project, so a wrong one leaves nothing
+behind, `meridian.toml` included. `mars init` takes no `--provided-root`, so an `add` or `sync`
+must follow it to install Meridian's bundle.
 
 A `meridian mars` command someone types is the exception to the session's project winning: it
 passes `--root` only when Mars finds no project from the working directory
