@@ -2,11 +2,15 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use meridian::config::load::{
     CompiledConfig, ReloadError, load, resolve_project_identity, resolve_project_root,
 };
+#[cfg(unix)]
+use meridian::config::schema::RemoteAccess;
 use meridian::config::schema::{
     Access, ApplyTier, Approval, ConfigScope, HookAction, KEY_CATALOG, ValueKind,
 };
@@ -149,6 +153,34 @@ fn layers_combine_as_each_key_says() {
     let files = Files::new();
     files.project("spawn.max_depth = 9");
     assert_eq!(files.valid().effective_config.spawn.max_depth, 3);
+}
+
+/// It would then allow what the user had switched off. Not on Windows, where opening such a file can itself fail as if
+/// there were none.
+#[cfg(unix)]
+#[test]
+fn a_file_that_is_being_replaced_never_counts_as_missing() {
+    let files = Files::new();
+    let text = "[hub]\nremote_access = \"off\"\n";
+    files.user(text);
+    let (config, next) = (files.home.join("config.toml"), files.home.join("next"));
+    let is_done = AtomicBool::new(false);
+    let opened = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !is_done.load(Ordering::Relaxed) {
+                fs::write(&next, text).unwrap();
+                fs::rename(&next, &config).unwrap();
+            }
+        });
+        let loads = (0..2000).filter(|_| {
+            let config = files.load().map(|it| it.effective_config.hub.remote_access);
+            config.is_ok_and(|it| it != RemoteAccess::Off)
+        });
+        let opened = loads.count();
+        is_done.store(true, Ordering::Relaxed);
+        opened
+    });
+    assert_eq!(opened, 0);
 }
 
 #[test]
