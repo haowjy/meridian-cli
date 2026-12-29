@@ -3,7 +3,7 @@ import { open, readFile, readdir } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 
-import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, InputEvent, Theme } from "@earendil-works/pi-coding-agent";
 
 import { readBashRecords } from "../../shared/bash_records";
 import { readPrivateJson, writeJsonAtomic } from "../../shared/json_file";
@@ -64,6 +64,17 @@ type NotificationFrame = {
 type NotificationCandidate = { item: NotificationItem; mandatoryBytes: number };
 type ClearedLaunchesFile = { v: 1; spawn_id: string; updated_at_ms: number; cleared_launches: string[] };
 type LegacyClearedSpawnsFile = { v: 1; spawn_id: string; updated_at_ms: number; cleared_spawn_ids: string[] };
+/** What delivery reads from Pi: whether a run is active, and what the session holds. */
+type Host = Pick<ExtensionContext, "isIdle" | "sessionManager">;
+/**
+ * Which deliveries the chat's last run allows.
+ * - `fresh`: no run has ended in this session yet. Tool boundaries only.
+ * - `open`: the last run ended normally. Tool boundaries and idle.
+ * - `stopped`: a run was interrupted or failed. Nothing.
+ * - `prompted`: stopped, and the person has sent a prompt since. Nothing until a run ends normally.
+ */
+type Gate = "fresh" | "open" | "stopped" | "prompted";
+type Delivery = { id: string; workIds: string[] };
 type ConsumptionSource = "receipts" | "legacy-receipts" | "observations" | "legacy-observations" | "cleared" | "legacy-cleared";
 // Each current file and its legacy (bare-ID, launch 1) predecessor are separate sources, as in core's
 // read_pi_consumption_state: a damaged one must not drop the other's ids.
@@ -73,9 +84,12 @@ const FULL_RECONCILE_MS = 30_000;
 const MAX_REPORT_BYTES = 64 * 1024;
 const MAX_NOTIFICATION_BYTES = 64 * 1024;
 const MAX_NOTIFICATION_MEMBERS = 32;
+const DELIVERY_TYPE = "meridian-spawn-watch";
+/** An input handler can swallow a prompt, and then no run follows it. */
+const SENDING_LIMIT_MS = 30_000;
 const NOTIFICATION_SEPARATOR = "\n\n";
 
-/** Launch-scoped owner: durable rows are obligations; queue claims are only mechanics. */
+/** One session's deliveries: durable rows are obligations; the outstanding claim is only mechanics. */
 export class SpawnWatchRuntime {
   private readonly currentSpawnId = currentSpawnIdFromEnv();
   private readonly parentIds = owedParentIdsFromEnv(this.currentSpawnId);
@@ -85,7 +99,13 @@ export class SpawnWatchRuntime {
   private readonly clearedPath = resolveClearedLaunchesPath(this.currentSpawnId);
   private readonly receiptsPath = resolveDeliveryReceiptsPath(this.currentSpawnId);
   private readonly spawnDir = path.join(this.spawnsDir, this.currentSpawnId);
-  private readonly queued = new Map<string, string[]>();
+  private gate: Gate = "fresh";
+  private host: Host | null = null;
+  /** Until when a sent prompt that has not started its run yet holds off idle delivery. */
+  private sendingUntil = 0;
+  private endedNormally = false;
+  /** Handed to Pi, and not yet known to be in the session or dropped. */
+  private outstanding: Delivery | null = null;
   private candidates = new Map<string, LaunchRef>();
   /** Damaged consumption sources already reported, so a skip logs once. */
   private readonly skippedSources = new Set<string>();
@@ -93,25 +113,46 @@ export class SpawnWatchRuntime {
   private polling: NodeJS.Timeout | null = null;
   private reconciliation: NodeJS.Timeout | null = null;
   private running = false;
-  private hostGeneration = 0;
+  /** Moves whenever a run starts or ends, so a collection never outlives the moment it began in. */
+  private generation = 0;
   private discoveryRevision = 1;
   private reconciledRevision = 0;
   private drainTail: Promise<void> = Promise.resolve();
   private idleRequest: Promise<void> | null = null;
 
-  constructor(private pi: ExtensionAPI, private isIdle: () => boolean = () => false) {}
-  rebind(pi: ExtensionAPI): void {
-    this.hostGeneration++;
-    this.discoveryRevision++;
-    this.pi = pi;
-    this.isIdle = () => false;
+  constructor(private readonly pi: ExtensionAPI) {}
+
+  /** The person, or another extension, sent a prompt. Pi still says idle until its run starts. */
+  inputReceived({ source, streamingBehavior }: InputEvent): void {
+    // A prompt sent during a run joins that run, so no gap follows it.
+    if (streamingBehavior === undefined) this.sendingUntil = Date.now() + SENDING_LIMIT_MS;
+    if (source !== "extension" && this.gate === "stopped") this.gate = "prompted";
   }
-  observeActive(check: () => boolean): void {
-    this.hostGeneration++;
-    this.isIdle = check;
+
+  runStarted(): void {
+    this.generation++;
+    this.sendingUntil = 0;
+    this.endedNormally = false;
   }
-  observeIdle(check: () => boolean): void {
-    this.isIdle = check;
+
+  /** A retry or compaction can follow, so this only notes how the attempt ended. */
+  attemptEnded(messages: readonly { role: string; stopReason?: string }[]): void {
+    const reply = messages.findLast((message) => message.role === "assistant");
+    this.endedNormally = reply !== undefined && reply.stopReason !== "error" && reply.stopReason !== "aborted";
+  }
+
+  /** The run is over: Pi will not retry, compact or continue it. */
+  async runSettled(aborted: boolean, host: Host): Promise<void> {
+    this.generation++;
+    this.host = host;
+    // Before any await: the person's next prompt can arrive while the receipt is written.
+    const normal = !aborted && this.endedNormally;
+    if (!normal) this.gate = "stopped";
+    else if (this.gate !== "stopped") this.gate = "open";
+    await this.confirmArrival(host);
+    if (!normal) return;
+    // Pi empties its queue before a run ends normally, so what is still missing was dropped.
+    this.outstanding = null;
     this.requestIdleDelivery();
   }
 
@@ -149,8 +190,8 @@ export class SpawnWatchRuntime {
 
   stop(): void {
     this.running = false;
-    this.hostGeneration++;
-    this.isIdle = () => false;
+    this.generation++;
+    this.host = null;
     for (const watcher of this.watchers) watcher.close();
     this.watchers = [];
     if (this.polling) clearInterval(this.polling);
@@ -159,27 +200,28 @@ export class SpawnWatchRuntime {
   }
 
   private requestIdleDelivery(): void {
-    if (!this.running || this.idleRequest || !this.isIdle()) return;
-    const generation = this.hostGeneration;
+    if (!this.running || this.idleRequest || !this.mayDeliver("followUp")) return;
+    const generation = this.generation;
     const request = this.enqueueCollector("followUp", generation, undefined,
       this.discoveryRevision !== this.reconciledRevision);
     this.idleRequest = request;
     void request.catch(async (error) => {
-      if (this.running && generation === this.hostGeneration) await this.recordFault("scan", error);
+      if (this.running && generation === this.generation) await this.recordFault("scan", error);
     }).finally(() => {
       if (this.idleRequest === request) this.idleRequest = null;
     });
   }
 
-  async deliverAtBoundary(signal?: AbortSignal): Promise<void> {
-    if (!this.running || signal?.aborted) return;
-    const generation = this.hostGeneration;
+  async deliverAtBoundary(host: Host, signal?: AbortSignal): Promise<void> {
+    this.host = host;
+    if (!this.running || signal?.aborted || !this.mayDeliver("steer")) return;
+    const generation = this.generation;
     try {
       // Tool completion can create a child whose root event was missed. Always
       // rebuild candidate discovery at this awaited native boundary.
       await this.enqueueCollector("steer", generation, signal, true);
     } catch (error) {
-      if (this.running && generation === this.hostGeneration) await this.recordFault("scan", error);
+      if (this.running && generation === this.generation) await this.recordFault("scan", error);
     }
   }
 
@@ -204,25 +246,23 @@ export class SpawnWatchRuntime {
     return terminal.length;
   }
 
-  async admitMessage(message: unknown): Promise<void> {
-    if (!message || typeof message !== "object") return;
-    const custom = message as { role?: unknown; customType?: unknown; details?: unknown };
-    if (custom.role !== "custom" || custom.customType !== "meridian-spawn-watch") return;
-    const details = custom.details as { delivery_id?: unknown; work_ids?: unknown } | undefined;
-    if (typeof details?.delivery_id !== "string" || !Array.isArray(details.work_ids)) return;
-    const workIds = this.queued.get(details.delivery_id);
-    if (!workIds || JSON.stringify(workIds) !== JSON.stringify(details.work_ids)) return;
-    // Admission of a triggerTurn message closes this native opportunity even
-    // if persisting its receipt fails. Do not queue another backlog batch before
-    // the admitted message's inference starts.
-    this.hostGeneration++;
-    this.isIdle = () => false;
+  /**
+   * Write the outstanding delivery's receipt once Pi has it in the session. Pi's message events
+   * come before it saves the message, so they do not prove arrival; the session's entries do.
+   */
+  async confirmArrival(host: Host): Promise<void> {
+    const delivery = this.outstanding;
+    if (!delivery || !arrivedDeliveries(host).some(({ id }) => id === delivery.id)) return;
+    await this.writeReceipt(delivery);
+    this.outstanding = null;
+  }
+
+  /** On failure the work stays unconsumed; the collector finds it in the session and writes again. */
+  private async writeReceipt({ id, workIds }: Delivery): Promise<void> {
     try {
-      await admitDelivery(details.delivery_id, workIds, this.currentSpawnId, this.receiptsPath);
+      await admitDelivery(id, workIds, this.currentSpawnId, this.receiptsPath);
       await this.clearFault("admission");
-    }
-    catch (error) { await this.recordFault("admission", error); return; }
-    this.queued.delete(details.delivery_id);
+    } catch (error) { await this.recordFault("admission", error); }
   }
 
   private enqueueCollector(
@@ -241,27 +281,42 @@ export class SpawnWatchRuntime {
   }
 
   private requestIsCurrent(generation: number, signal?: AbortSignal): boolean {
-    return this.running && this.hostGeneration === generation && !signal?.aborted;
+    return this.running && this.generation === generation && !signal?.aborted;
   }
 
   private canContinue(deliverAs: "steer" | "followUp", generation: number, signal?: AbortSignal): boolean {
-    return this.requestIsCurrent(generation, signal) && (deliverAs === "steer" || this.isIdle());
+    return this.requestIsCurrent(generation, signal) && this.mayDeliver(deliverAs);
   }
 
-  private claimedWorkIds(): Set<string> {
-    return new Set([...this.queued.values()].flat());
+  /** The whole rule for when a delivery may be handed to Pi. */
+  private mayDeliver(deliverAs: "steer" | "followUp"): boolean {
+    if (!this.host || this.outstanding) return false;
+    if (deliverAs === "steer") return this.gate === "fresh" || this.gate === "open";
+    return this.gate === "open" && Date.now() >= this.sendingUntil && this.host.isIdle();
+  }
+
+  /**
+   * Drop what the session already holds: Pi died before the receipt was written, or the write
+   * failed. Its receipt is written now.
+   */
+  private async withoutArrived(items: NotificationItem[]): Promise<NotificationItem[]> {
+    if (!items.length || !this.host) return items;
+    const arrived = arrivedDeliveries(this.host);
+    const missing = arrived.filter(({ workIds }) => items.some((item) => workIds.includes(item.workId)));
+    for (const delivery of missing) await this.writeReceipt(delivery);
+    const inSession = new Set(missing.flatMap(({ workIds }) => workIds));
+    return items.filter((item) => !inSession.has(item.workId));
   }
 
   private async collectEligible(scan: ChildScan): Promise<NotificationItem[]> {
     // Only a background child is owed back; a launcher that waited saw its result.
     // Mirrors core's `spawn_ownership.is_owed_child`.
     const owedStates = scan.rows.filter(isBackgroundLaunch);
-    const claimed = this.claimedWorkIds();
     // This spawn's own sources are always read: Bash records belong to it, and they
     // decide whether any child still needs the wider union.
     const [bash, own] = await Promise.all([this.readBash(), this.readConsumption([this.currentSpawnId])]);
     const open = (key: string, consumed: Set<string>, reserved: Set<string>) =>
-      !consumed.has(key) && !reserved.has(key) && !claimed.has(key);
+      !consumed.has(key) && !reserved.has(key);
     const undecided = owedStates.some((row) => row.terminal !== null
       && open(launchKey(row.id, launchNumber(row)), own.consumed, own.reserved))
       || scan.moved.some((ref) => open(launchKey(ref.id, ref.n), own.consumed, own.reserved));
@@ -304,7 +359,7 @@ export class SpawnWatchRuntime {
       const outcome = bashOutcome(record);
       if (isTrackedBackground(record) && isTerminalBashStatus(record.status)
           && record.notification_consumed_at_ms == null && !correlated.has(record.bash_id)
-          && !consumed.has(record.bash_id) && !claimed.has(record.bash_id)) eligible.push({
+          && !consumed.has(record.bash_id)) eligible.push({
         id: record.bash_id, workId: record.bash_id, kind: "bash", status: outcome.status, label: record.command,
         duration: formatDurationSecs(((record.ended_at_ms ?? Date.now()) - record.started_at_ms) / 1000),
         exitCode: outcome.exit_code ?? undefined, error: outcome.error,
@@ -333,7 +388,7 @@ export class SpawnWatchRuntime {
     const discovered = discover ? await this.discoverChildStates(mayRead) : undefined;
     const initialScan = discovered ?? await this.readCandidateStates(this.candidates.values(), mayRead);
     if (!this.canContinue(deliverAs, generation, signal)) return false;
-    const initial = await this.collectEligible(initialScan);
+    const initial = await this.withoutArrived(await this.collectEligible(initialScan));
     if (!this.canContinue(deliverAs, generation, signal)) return false;
     if (!initial.length) return true;
 
@@ -412,16 +467,13 @@ export class SpawnWatchRuntime {
 
     const deliveryId = randomUUID();
     const workIds = batch.map(({ item }) => item.workId);
-    this.queued.set(deliveryId, workIds);
+    this.outstanding = { id: deliveryId, workIds };
     try {
-      this.pi.sendMessage({ customType: "meridian-spawn-watch", content, display: true,
+      this.pi.sendMessage({ customType: DELIVERY_TYPE, content, display: true,
         details: { delivery_id: deliveryId, work_ids: workIds } },
         { triggerTurn: true, deliverAs });
-      // The triggering message owns this native opportunity as soon as it is
-      // queued. Suppress idle wakeups until Pi reports the ensuing lifecycle.
-      this.isIdle = () => false;
     } catch (error) {
-      this.queued.delete(deliveryId);
+      this.outstanding = null;
       throw error;
     }
     return true;
@@ -635,6 +687,16 @@ export class SpawnWatchRuntime {
   }
 }
 
+/** Every delivery the session holds, on any branch. */
+function arrivedDeliveries(host: Host): Delivery[] {
+  return host.sessionManager.getEntries().flatMap((entry) => {
+    if (entry.type !== "custom_message" || entry.customType !== DELIVERY_TYPE) return [];
+    const details = entry.details as { delivery_id?: unknown; work_ids?: unknown } | undefined;
+    return typeof details?.delivery_id === "string" && Array.isArray(details.work_ids)
+      ? [{ id: details.delivery_id, workIds: details.work_ids as string[] }] : [];
+  });
+}
+
 // The file holds the line ready to print (``state/usage_limit.py``). An unreadable one drops the
 // line, never the notice.
 async function readUsageLimitMessage(file: string): Promise<string | undefined> {
@@ -797,29 +859,26 @@ const SPAWN_PANEL_COLUMNS: SelectablePanelColumn<SpawnStateFile>[] = [
 ];
 
 export default function meridianSpawnWatchExtension(pi: ExtensionAPI): void {
-  const key = Symbol.for("meridian.spawn-watch.runtimes");
-  const registry = globalThis as typeof globalThis & { [key]: Map<string, SpawnWatchRuntime> | undefined };
-  const owners = registry[key] ??= new Map();
-  const ownerPath = resolvePiBashDir();
-  const runtime = owners.get(ownerPath) ?? new SpawnWatchRuntime(pi);
-  owners.set(ownerPath, runtime);
-  runtime.rebind(pi);
-  // A session start never makes delivery possible: a resumed or reloaded lead's
-  // prompt cache is cold, so a turn the user did not ask for re-bills the whole
-  // context for a status ping. Watchers and polling may run; only the first
-  // `agent_end` opens an idle stretch.
+  // Pi refuses a reload during a run and tells the old copy to shut down, so a new copy starts
+  // clean: the session's entries say what arrived.
+  const runtime = new SpawnWatchRuntime(pi);
+  // A session start never makes idle delivery possible: a resumed or reloaded lead's prompt
+  // cache is cold, so a turn the user did not ask for re-bills the whole context for a status
+  // ping. Watchers and polling may run.
   pi.on?.("session_start", () => runtime.start());
-  pi.on?.("agent_start", (_event, ctx) => runtime.observeActive(() => ctx.isIdle()));
-  pi.on?.("agent_end", (_event, ctx) => runtime.observeIdle(() => ctx.isIdle()));
+  // Never await here: Pi says idle until the prompt's run starts, and a run started meanwhile
+  // makes Pi refuse the prompt.
+  pi.on?.("input", (event) => runtime.inputReceived(event));
+  pi.on?.("agent_start", () => runtime.runStarted());
+  pi.on?.("agent_end", (event) => runtime.attemptEnded(event.messages));
+  pi.on?.("agent_settled", (event, ctx) => runtime.runSettled(event.aborted, ctx));
   pi.on?.("turn_end", async (event, ctx) => {
     if (event.outcome !== "completed" || event.toolResults.length === 0 || ctx.signal?.aborted) return;
-    await runtime.deliverAtBoundary(ctx.signal);
+    await runtime.deliverAtBoundary(ctx, ctx.signal);
   });
-  pi.on?.("message_start", async (event) => runtime.admitMessage(event.message));
-  pi.on?.("session_shutdown", (event) => {
-    runtime.stop();
-    if (event.reason !== "reload") owners.delete(ownerPath);
-  });
+  // The first event after Pi saves a message it was handed.
+  pi.on?.("context", (_event, ctx) => runtime.confirmArrival(ctx));
+  pi.on?.("session_shutdown", () => runtime.stop());
 
   pi.registerCommand("spawn", {
     description: "List Meridian spawns correlated to this Pi session.",

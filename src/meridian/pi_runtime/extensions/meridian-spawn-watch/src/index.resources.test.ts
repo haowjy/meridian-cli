@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { writeJsonAtomic } from "../../shared/json_file";
@@ -20,11 +20,15 @@ type Notice = {
 class DeliveryResourceFixture {
   readonly notices: Notice[] = [];
   readonly pi = {
-    sendMessage: (message: Notice) => { this.notices.push(message); },
+    sendMessage: (message: Notice) => { this.notices.push(message); this.idle = false; },
   } as unknown as ExtensionAPI;
   readonly writers: ChildProcess[] = [];
   root = "";
   idle = false;
+  readonly entries: unknown[] = [];
+  readonly ctx = {
+    isIdle: () => this.idle, sessionManager: { getEntries: () => this.entries },
+  } as unknown as ExtensionContext;
   runtime: SpawnWatchRuntime | undefined;
   private readonly savedStateDir = process.env._MERIDIAN_PI_STATE_DIR;
   private readonly savedSpawnId = process.env.MERIDIAN_SPAWN_ID;
@@ -33,8 +37,25 @@ class DeliveryResourceFixture {
     this.root = await mkdtemp(path.join(tmpdir(), "delivery-resources-"));
     process.env._MERIDIAN_PI_STATE_DIR = this.root;
     process.env.MERIDIAN_SPAWN_ID = "p-parent";
-    this.runtime = new SpawnWatchRuntime(this.pi, () => this.idle);
+    this.runtime = new SpawnWatchRuntime(this.pi);
     this.runtime.start();
+  }
+
+  deliverAtBoundary(signal?: AbortSignal): Promise<void> {
+    return this.runtime!.deliverAtBoundary(this.ctx, signal);
+  }
+
+  /** A run ends normally, as Pi reports it. */
+  settle(): Promise<void> {
+    this.runtime!.runStarted();
+    this.runtime!.attemptEnded([{ role: "assistant", stopReason: "stop" }]);
+    return this.runtime!.runSettled(false, this.ctx);
+  }
+
+  /** Pi saves the message, then asks for the next model request's context. */
+  arrive(notice: Notice): Promise<void> {
+    this.entries.push({ type: "custom_message", ...notice });
+    return this.runtime!.confirmArrival(this.ctx);
   }
 
   async child(id: string, overrides: Record<string, unknown> = {}): Promise<void> {
@@ -121,15 +142,15 @@ describe("bounded result delivery", () => {
       writeFileSync(path.join(fixture.root, "spawns", id, "report.md"), `result ${id}`);
     }
 
-    await fixture.runtime!.deliverAtBoundary();
+    await fixture.deliverAtBoundary();
     expect(fixture.notices).toHaveLength(1);
     expect(fixture.notices[0]!.details.work_ids).toHaveLength(32);
-    await fixture.runtime!.admitMessage({ role: "custom", ...fixture.notices[0] });
+    await fixture.arrive(fixture.notices[0]!);
 
-    await fixture.runtime!.deliverAtBoundary();
+    await fixture.deliverAtBoundary();
     expect(fixture.notices).toHaveLength(2);
     expect(fixture.notices[1]!.details.work_ids).toHaveLength(3);
-    await fixture.runtime!.admitMessage({ role: "custom", ...fixture.notices[1] });
+    await fixture.arrive(fixture.notices[1]!);
 
     const delivered = fixture.notices.flatMap((notice) => notice.details.work_ids);
     expect(new Set(delivered).size).toBe(35);
@@ -149,7 +170,7 @@ describe("bounded result delivery", () => {
       writeFileSync(path.join(fixture.root, "spawns", id, "report.md"), "x".repeat(64 * 1024));
     }
 
-    await fixture.runtime!.deliverAtBoundary();
+    await fixture.deliverAtBoundary();
     const first = fixture.notices[0]!;
     const workIds = ids.map((id) => `${id}:1`);
     expect(first.details.work_ids).toEqual(workIds.slice(0, 32));
@@ -160,12 +181,12 @@ describe("bounded result delivery", () => {
       expect(first.content).toContain(`meridian session log ${id}`);
     }
     expect(first.content.match(/Optional spawn details truncated/g)).toHaveLength(32);
-    await fixture.runtime!.admitMessage({ role: "custom", ...first });
+    await fixture.arrive(first);
 
-    await fixture.runtime!.deliverAtBoundary();
+    await fixture.deliverAtBoundary();
     const second = fixture.notices[1]!;
     expect(second.details.work_ids).toEqual([workIds[32]]);
-    await fixture.runtime!.admitMessage({ role: "custom", ...second });
+    await fixture.arrive(second);
 
     const delivered = fixture.notices.flatMap((notice) => notice.details.work_ids);
     expect(delivered).toEqual(workIds);
@@ -186,15 +207,16 @@ describe("bounded result delivery", () => {
     }
 
     fixture.idle = true;
-    fixture.runtime!.observeIdle(() => fixture.idle);
+    void fixture.settle();
     await eventually(() => fixture.notices.length === 1);
     await new Promise((resolve) => setTimeout(resolve, 700));
     expect(fixture.notices).toHaveLength(1);
-    await fixture.runtime!.admitMessage({ role: "custom", ...fixture.notices[0] });
+    await fixture.arrive(fixture.notices[0]!);
     await new Promise((resolve) => setTimeout(resolve, 700));
     expect(fixture.notices).toHaveLength(1);
 
-    fixture.runtime!.observeIdle(() => fixture.idle);
+    fixture.idle = true;
+    void fixture.settle();
     await eventually(() => fixture.notices.length === 2);
     expect(fixture.notices[1]!.details.work_ids).toHaveLength(2);
   });
@@ -210,7 +232,7 @@ describe("bounded result delivery", () => {
     writeFileSync(path.join(fixture.root, "spawns", "p002", "report.md"), "second result");
     await fixture.bash({ ...bashRecord(`printf ${"命".repeat(30_000)}`), bash_id: "b001" });
 
-    await fixture.runtime!.deliverAtBoundary();
+    await fixture.deliverAtBoundary();
     expect(fixture.notices).toHaveLength(1);
     expect(fixture.notices[0]!.details.work_ids).toEqual(["p001:1", "p002:1", "b001"]);
     expect(Buffer.byteLength(fixture.notices[0]!.content, "utf8")).toBeLessThanOrEqual(64 * 1024);
@@ -230,7 +252,7 @@ describe("bounded result delivery", () => {
       // Force the optional body to exceed even the reserved truncation notice. A short
       // diagnostic can fit in full and would not exercise loss of failure evidence.
       started_at_ms: 1000, ended_at_ms: 2000, execution_error: `EIO: required failure evidence ${"detail".repeat(200)}` });
-    await fixture.runtime!.deliverAtBoundary();
+    await fixture.deliverAtBoundary();
     // Either the full mandatory outcome fits, or the item must stay owed. Optional text is insufficient.
     for (const notice of fixture.notices) {
       expect(Buffer.byteLength(notice.content)).toBeLessThanOrEqual(64 * 1024);
@@ -246,7 +268,7 @@ describe("bounded result delivery", () => {
   it("keeps a giant Bash result's identity, outcome, and concrete lookup visible", async () => {
     await fixture.bash(bashRecord("命".repeat(30_000)));
 
-    await fixture.runtime!.deliverAtBoundary();
+    await fixture.deliverAtBoundary();
 
     const notice = fixture.notices[0]!;
     expect(notice.details.work_ids).toEqual(["b-demo"]);
@@ -258,9 +280,9 @@ describe("bounded result delivery", () => {
   it("reserves a visible Bash outcome inside a packet constrained by a preceding spawn", async () => {
     await fixture.child("p000");
     writeFileSync(path.join(fixture.root, "spawns", "p000", "report.md"), "x");
-    await fixture.runtime!.deliverAtBoundary();
+    await fixture.deliverAtBoundary();
     const sampleBytes = Buffer.byteLength(fixture.notices[0]!.content, "utf8");
-    await fixture.runtime!.admitMessage({ role: "custom", ...fixture.notices[0] });
+    await fixture.arrive(fixture.notices[0]!);
 
     const oldGenericSuffix = "[Notification metadata truncated to fit 65536 UTF-8 bytes; use bash_manage(action='output') with the exact work ID from message details.]";
     const remainingBytes = Buffer.byteLength(`\n\n${oldGenericSuffix}`, "utf8");
@@ -269,7 +291,7 @@ describe("bounded result delivery", () => {
       "x".repeat(64 * 1024 - 2 - remainingBytes - (sampleBytes - 1)));
     await fixture.bash(bashRecord("命".repeat(30_000)));
 
-    await fixture.runtime!.deliverAtBoundary();
+    await fixture.deliverAtBoundary();
     expect(fixture.notices[1]!.details.work_ids).toEqual(["p001:1", "b-demo"]);
     expect(Buffer.byteLength(fixture.notices[1]!.content, "utf8")).toBeLessThanOrEqual(64 * 1024);
     expect(fixture.notices[1]!.content).toContain("p001 succeeded (exit 0");
@@ -284,7 +306,7 @@ describe("bounded result delivery", () => {
     const second = fixture.holdReport("p002");
     const controller = new AbortController();
 
-    const delivery = fixture.runtime!.deliverAtBoundary(controller.signal);
+    const delivery = fixture.deliverAtBoundary(controller.signal);
     await eventually(() => exists(first.entered));
     expect(await exists(second.entered)).toBe(false);
     controller.abort();

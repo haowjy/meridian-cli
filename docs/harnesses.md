@@ -392,7 +392,8 @@ Meridian package, so a launch builds nothing.
 - **meridian-spawn-watch**, when `harness.pi.spawn_watch.enabled` is true (default): the
   `/spawn` commands to see children and wait, and delivery of finished children's results at a
   tool boundary or when the lead is idle. It never starts a turn on a resumed or reloaded lead
-  before you act.
+  before you act. After you stop a turn with Esc, or a turn ends in an error, results wait too:
+  they arrive once a turn you prompt for ends normally. To read one sooner, use `/spawn`.
 - **session-boundary**, always, no toggle: records Pi's own lifecycle so Meridian can verify
   which session exited. Only a clean `quit` counts; a session switch or reload does not.
 - **user-append-prompt**, launches without an agent, no toggle: adds your own
