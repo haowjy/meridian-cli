@@ -158,7 +158,7 @@ fn a_person_asks_another_machine_what_they_ask_here() {
 /// A directory in the project that every machine here has.
 fn shared(home: &Home) -> PathBuf {
     let directory = home.work.path().join("shared");
-    std::fs::create_dir_all(directory.join(".git")).unwrap();
+    std::fs::create_dir(&directory).unwrap();
     let id = "[project]\nid = \"both\"\n";
     std::fs::write(directory.join("meridian.toml"), id).unwrap();
     directory

@@ -886,7 +886,7 @@ fn a_start_that_this_machine_cannot_place_says_what_to_do() {
     laptop.next().done();
     // A second checkout.
     let other = desk.root.path().join("other");
-    std::fs::create_dir_all(other.join(".git")).unwrap();
+    std::fs::create_dir(&other).unwrap();
     std::fs::write(other.join("meridian.toml"), "[project]\nid = \"both\"\n").unwrap();
     let args = ["spawn", "--harness", "fake", "--program", AGENT];
     desk.run_in(&other, &[&args[..], &["--prompt", "x"]].concat());

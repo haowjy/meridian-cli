@@ -3,6 +3,8 @@
 
 pub mod config;
 pub mod daemon;
+pub mod git;
+pub mod grants;
 pub mod hub;
 pub mod image;
 pub mod limits;
@@ -10,6 +12,7 @@ pub mod machine;
 mod mars;
 pub mod places;
 pub mod registry;
+pub mod sandbox;
 pub mod service;
 pub mod shim;
 pub mod transport;

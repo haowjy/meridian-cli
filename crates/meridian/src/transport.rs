@@ -109,8 +109,7 @@ impl Home {
                 .join(".meridian-next"),
         };
         let real = resolved(&root)?;
-        let set = std::env::var_os("MERIDIAN_HOME").filter(|home| !home.is_empty());
-        for python in set.map(PathBuf::from).into_iter().chain(python_home()) {
+        for python in other_homes() {
             if resolved(&python)? == real {
                 let problem = format!(
                     "{} is Python Meridian's home; set {HOME_VARIABLE} to another directory",
@@ -141,7 +140,7 @@ impl Home {
 
     /// Goes first on every CLI's `PATH`: there `meridian` is this build.
     pub fn launchers(&self) -> PathBuf {
-        self.run("bin")
+        self.root.join("bin")
     }
 
     /// All that the daemon and its shims get of the environment they are started from.
@@ -386,7 +385,17 @@ impl DaemonLog {
 /// How this program begins to say what it failed of.
 pub const FAILED: &str = "meridian-next: ";
 
-/// Where Python Meridian keeps its state unless `MERIDIAN_HOME` says otherwise.
+/// Where Python Meridian may keep its state, as far as this process's environment says: they needn't be there. The daemon
+/// gets no `MERIDIAN_HOME` ([`Home::environment`]), so it knows only the usual place.
+pub fn other_homes() -> Vec<PathBuf> {
+    let set = std::env::var_os("MERIDIAN_HOME").filter(|home| !home.is_empty());
+    set.map(PathBuf::from)
+        .into_iter()
+        .chain(python_home())
+        .collect()
+}
+
+/// Unless `MERIDIAN_HOME` says otherwise.
 fn python_home() -> Option<PathBuf> {
     if cfg!(windows) {
         let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);

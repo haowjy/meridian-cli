@@ -10,11 +10,11 @@ pub(crate) use attached::attach;
 
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    Owed, Phase, Readiness, SessionMode, Usage, UserFiles, cancelled, failed, text, text_if_any,
-    withdrawn,
+    Owed, Phase, ProjectFile, Readiness, SessionMode, Usage, UserFiles, UsersPlace, cancelled,
+    failed, text, text_if_any, withdrawn,
 };
 use crate::events::HarnessEvent;
-use crate::sandbox::UserSetup;
+use crate::sandbox::{System, UserSetup};
 use attached::Shared;
 use sandbox::{Projection, READ_ONLY};
 use serde_json::{Map, Value, json};
@@ -102,6 +102,18 @@ impl Harness for Codex {
             default_cache_lifetime_secs: Some(1800),
             min_version: "0.179.0",
         }
+    }
+
+    fn project_files(&self) -> &'static [ProjectFile] {
+        &[(".codex", None), (".agents", None)]
+    }
+
+    fn users_places(&self) -> &'static [UsersPlace] {
+        &[(".codex", Some((HOME_VARIABLE, "")))]
+    }
+
+    fn follows_replaced_roots(&self, system: System) -> bool {
+        system == System::Linux
     }
 
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {

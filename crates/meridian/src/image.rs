@@ -31,10 +31,18 @@ impl Image {
             found.find(runs)
         };
         let mut path = named.map_or_else(std::env::current_exe, Ok)?;
+        // An older build had them in `run`, and an agent that it started finds this one there.
+        let launchers = [home.launchers(), home.root.join("run").join("bin")];
+        let is_launcher = |path: &Path| {
+            let directory = path.parent().map(Path::canonicalize);
+            matches!(directory, Some(Ok(directory)) if launchers.contains(&directory))
+        };
         // An agent's `meridian` is a link that the daemon makes to what is wanted here. Windows's is a hard
-        // link, which leads nowhere, so a file beside it says it.
-        let directory = path.parent().map(Path::canonicalize);
-        if matches!(directory, Some(Ok(directory)) if directory == home.launchers()) {
+        // link, which leads nowhere, so a file beside it says it. A link may lead to the older one.
+        for _ in &launchers {
+            if !is_launcher(&path) {
+                break;
+            }
             let written = || {
                 let target = fs::read_to_string(path.with_extension("target")).ok()?;
                 let target = target.trim();

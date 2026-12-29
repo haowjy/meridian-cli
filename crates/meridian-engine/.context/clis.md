@@ -340,7 +340,43 @@ and the CLI starts from that. So a host gives its canonical path.
 What no policy promises, whatever the report says: a protected name deeper down (`sub/.claude/`), a script in a writable
 directory that a committed hook runs, a hard link into a denied directory from before the launch, the MCP
 servers that the host gives a CLI, and with every CLI but Claude the hooks and MCP servers of the user or of a project that they
-trust. All of these run outside of the sandbox.
+trust. All of these run outside of the sandbox. **Nor a repository that the agent makes
+further in and adds with `git add`:** their owner's next `git status` in the checkout around it goes into it, and obeys its
+`config`, so a program named in `core.fsmonitor` runs (git 2.43.0).
+
+**A path that is itself a link isn't held**, so a host refuses one: in Claude's sandbox on Linux an agent can put a directory in the
+place of a protected link, and Codex on Linux runs no command at all then. On macOS both hold it.
+
+**On Linux a closed file that is replaced is open to a command that runs then**, with either CLI, and so is one that is made
+meanwhile: the sandbox lies over the file that was there when the command began. The next command finds it closed. A closed
+directory stays closed whatever is replaced in it, and on macOS a file does too. `tests/live_confinement.rs` in
+`crates/meridian` shows it.
+
+**Git takes a directory for a repository if it has `HEAD`, `objects` and `refs`**, and obeys the `config` in it, wherever its `.git` holds
+none. An agent can bring that about by renaming `.git/HEAD`. With a file `commondir` git looks for all but `HEAD` where that leads. So a host
+has to keep `commondir` and one of the others missing at each root, whatever several agents do together: the rule is with
+`Signs` in `crates/meridian/src/git.rs`, and what follows from it in `sandbox.rs` there. A stand-in for `objects` or `refs` is a file
+that nobody can run, which git doesn't take for them. Never keep `HEAD` while another will do: whatever lies there makes `git diff HEAD`,
+`git reset HEAD` and `git show HEAD` fail as ambiguous, for the person too.
+
+### What each CLI runs or obeys in a project
+
+Traced in a scratch home without a network, and tried where it says so. `project_files` has these names. `AGENTS.md`, `CLAUDE.md` and such are left
+out: they only go to the model.
+
+| | |
+|---|---|
+| Claude 2.1.358 | `.claude`, `.mcp.json` |
+| Codex 0.180.0 | `.codex`, `.agents` (skills, plugins) |
+| OpenCode 2.6.7 | `.opencode`, `opencode.json`, `opencode.jsonc` (an MCP server in it was started), and the skills in `.agents` and `.claude`. It doesn't look for a `tui.json` |
+| Pi 1.12.0 | `.pi`, `.agents` |
+| Antigravity 1.6.4 | `.agents`, `.agent`, `_agents` and `_agent`, each with its `hooks.json` and `plugins`, and `.gemini/config.json`. Before a sign-in it runs nothing, so only the reading was seen. It also looks for `.codeium.yaml`, whose use nobody knows. It doesn't look for `.agy` |
+
+### The version that runs
+
+`--version` is asked before the start, and a launcher could start another one then. **Both say it once they run and before the first
+message:** Claude in its answer to `initialize` (`claude_code_version`), Codex in its answer to `initialize` (`userAgent`,
+`<client>/<version> (…)`). Nothing compares it yet.
 
 ### Claude's sandbox
 
@@ -524,8 +560,9 @@ place. As tried with Codex 0.180.0 and Claude 2.1.358:
   stops at an empty `.git/commondir`.
 
 So `start_cli` lays stand-ins of its own before the CLI runs (`MountPoints`), and a CLI that finds something there leaves it alone:
-empty directories, which git doesn't see, an empty `config.worktree`, and a `commondir` that says `.`. A CLI that starts there
-meanwhile reads its own project file, so that one is a file which sets nothing (`empty_project_file`): over a directory
+empty directories, which git doesn't see, an empty `config.worktree`, a `commondir` that says `.`, an empty file for a `.toml`, since
+Mars fails over a directory (`mars.local.toml`), and one for `refs` or `objects`. A CLI that starts there
+meanwhile reads its own project file, so that one is a file which sets nothing (`project_files`): over a directory
 OpenCode answers every request for the project with a 500 (`EISDIR`), and Claude complains of one, and of `{}` too.
 
 - **The ledger says what is laid and which CLIs need it**, by PID and birth: `stand-ins.json` in `LaunchRequest::ledger`, which `for_cli`

@@ -468,6 +468,43 @@ fn a_project_is_found_from_below_and_from_its_worktrees() {
     assert_eq!(found(&root.join("alone")), root.join("alone"));
 }
 
+/// What a person's spawn may write in is the project that its settings come from.
+#[test]
+fn a_workspace_is_the_root_of_the_project() {
+    use meridian::limits::Caller;
+    use meridian::places::Place;
+    let files = Files::new();
+    let project = &files.project;
+    let status = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(project)
+        .status();
+    assert!(status.unwrap().success());
+    for directory in ["empty/.git/x", "named/meridian.toml", "own/deep"] {
+        fs::create_dir_all(project.join(directory)).unwrap();
+    }
+    fs::remove_dir(project.join("empty/.git/x")).unwrap();
+    write(&project.join("own/meridian.toml"), "");
+    for (at, root) in [
+        ("", ""),
+        // Neither an empty `.git` nor a directory of that name makes a project.
+        ("empty", ""),
+        ("named", ""),
+        ("own/deep", "own"),
+    ] {
+        let at = project.join(at);
+        let (_, limits) = Caller::owner()
+            .child_limits(&Place::Named(at.clone()), 3)
+            .unwrap();
+        assert_eq!(
+            limits.workspace,
+            resolve_project_root(&at).unwrap(),
+            "{at:?}"
+        );
+        assert_eq!(limits.workspace, project.join(root));
+    }
+}
+
 #[test]
 fn a_reload_reports_by_tier_and_keeps_the_last_valid_reading() {
     let files = Files::new();

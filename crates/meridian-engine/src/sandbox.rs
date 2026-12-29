@@ -43,7 +43,8 @@ pub struct ExtraRoot {
     pub mode: RootMode,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// The narrower first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RootMode {
     Ro,
@@ -107,19 +108,20 @@ impl SandboxPolicy {
             .map(PathBuf::as_path)
     }
 
-    /// A directory above a writable root that can be replaced by a link, since it lies in another one. What the policy names
-    /// itself can't be: it is mounted.
+    /// Whether something else, such as a link, can be put in its place, since it lies in a root. What the policy names itself
+    /// can't be replaced: it is mounted.
+    pub fn can_replace(&self, path: &Path) -> bool {
+        let roots = self.extra_roots.iter().map(|it| it.real_path.as_path());
+        let is_named = self.denied().chain(roots).any(|it| it == path);
+        !is_named && path.parent().is_some_and(|it| self.is_writable(it))
+    }
+
+    /// A directory above a writable root that can be replaced.
     pub(crate) fn replaceable_above_root(&self) -> Option<&Path> {
-        let is_named = |path: &Path| {
-            let roots = self.extra_roots.iter().map(|it| it.real_path.as_path());
-            self.denied().chain(roots).any(|it| it == path)
-        };
-        let is_replaceable =
-            |path: &&Path| !is_named(path) && path.parent().is_some_and(|it| self.is_writable(it));
         let mut above = self
             .roots(RootMode::Rw)
             .flat_map(|root| root.ancestors().skip(1));
-        above.find(is_replaceable)
+        above.find(|path| self.can_replace(path))
     }
 
     /// The directories that can only be read inside one that can be written.
@@ -407,10 +409,8 @@ pub struct MountPoints {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StandIn {
     pub path: PathBuf,
-    /// Of a file. Without it, it is a directory, which git doesn't see.
+    /// Of a file, which the `info/exclude` of its repository then hides. Without it, it is a directory, which git doesn't see.
     pub text: Option<String>,
-    /// Whether the `info/exclude` of its repository has to hide it.
-    pub is_excluded: bool,
 }
 
 impl MountPoints {
@@ -426,16 +426,22 @@ impl MountPoints {
                 path.parent()
                     .is_some_and(|parent| policy.is_writable(parent))
             })
-            .map(|path| StandIn {
-                text: match path.file_name().and_then(|name| name.to_str()) {
+            .map(|path| {
+                let text = match path.file_name().and_then(|name| name.to_str()) {
                     // Git reads it as a file, and an empty one changes nothing.
-                    Some("config.worktree") => Some(String::new()),
+                    Some("config.worktree") => Some(""),
                     // Git takes it for the way to the directory that all worktrees share, which `.` leaves where it is.
-                    Some("commondir") => Some(".\n".into()),
+                    Some("commondir") => Some(".\n"),
+                    // As a file, git doesn't take the directory around it for a repository.
+                    Some("refs" | "objects") => Some(""),
+                    // It sets nothing. Over a directory whoever reads it fails.
+                    Some(name) if name.ends_with(".toml") => Some(""),
                     _ => None,
-                },
-                path: path.clone(),
-                is_excluded: false,
+                };
+                StandIn {
+                    path: path.clone(),
+                    text: text.map(str::to_owned),
+                }
             })
             .collect();
         Self {

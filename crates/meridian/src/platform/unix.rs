@@ -310,6 +310,15 @@ pub fn ignore_interrupts(ignored: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// Of a directory whether names in it can be looked up, and of a file whether it can be run: the system asks both alike, and so
+/// does git where it looks for a directory.
+pub fn can_enter(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes());
+    // SAFETY: the text lives until the call is over.
+    path.is_ok_and(|it| unsafe { libc::access(it.as_ptr(), libc::X_OK) } == 0)
+}
+
 /// Make `name` in the directory mean this program.
 pub fn link_program(image: &Path, directory: &Path, name: &str) -> io::Result<()> {
     let temporary = directory.join(format!("{name}.tmp"));
@@ -359,15 +368,22 @@ pub type ClientStream = UnixStream;
 const LONGEST_SOCKET_PATH: usize = 100;
 
 fn socket(home: &Path, id: &str) -> io::Result<PathBuf> {
-    let mut directory = home.join("s");
     let name = format!("{id}.sock");
-    if directory.join(&name).as_os_str().len() > LONGEST_SOCKET_PATH {
+    Ok(socket_directory(home, id)?
+        .expect("there is one")
+        .join(name))
+}
+
+/// Where the daemon's socket is. It is made if it isn't there.
+pub fn socket_directory(home: &Path, id: &str) -> io::Result<Option<PathBuf>> {
+    let mut directory = home.join("s");
+    if directory.join(format!("{id}.sock")).as_os_str().len() > LONGEST_SOCKET_PATH {
         // SAFETY: it only reads this process's user.
         directory = format!("/tmp/meridian-next-{}", unsafe { libc::geteuid() }).into();
     }
     let is_in_home = directory.starts_with(home);
     private_directory(&directory, if is_in_home { home } else { &directory })?;
-    Ok(directory.join(name))
+    Ok(Some(directory))
 }
 
 pub struct Listener {
@@ -407,6 +423,15 @@ pub fn client_pid(stream: &ServerStream) -> io::Result<u32> {
 
 pub async fn connect(home: &Path, id: &str) -> io::Result<ClientStream> {
     UnixStream::connect(socket(home, id)?).await
+}
+
+/// What a program that the engine started has left behind in its own session. Only before its exit is collected: until then
+/// its number is still its own.
+pub fn end_left_by(pid: u32) {
+    if let Ok(group) = libc::pid_t::try_from(pid) {
+        // SAFETY: a system call that takes no pointer.
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+    }
 }
 
 /// A shim this program started.

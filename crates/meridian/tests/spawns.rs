@@ -1092,8 +1092,11 @@ fn a_session_of_python_meridian_starts_spawns_where_it_was_told_that_it_works() 
     let work = home.work.path().canonicalize().unwrap();
     let [project, other] = ["project", "other"].map(|it| work.join(it));
     let task = project.join("task");
-    for directory in [&project.join(".git"), &other.join(".git"), &task] {
+    for directory in [&task, &other] {
         std::fs::create_dir_all(directory).unwrap();
+    }
+    for root in [&project, &other] {
+        std::fs::write(root.join("meridian.toml"), "").unwrap();
     }
     let run = |project: &Path, task: &Path| {
         let mut command = home.command(&spawn("one", &[]));

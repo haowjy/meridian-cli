@@ -103,7 +103,7 @@ fn zero(home: &Home) {
 /// An agent may name no program, so this one has to be where the machine looks for a harness's own.
 fn install_agent(home: &Home) {
     let name = std::path::Path::new(AGENT).file_name().unwrap();
-    std::fs::copy(AGENT, home.file("run/bin").join(name)).unwrap();
+    std::fs::copy(AGENT, home.file("bin").join(name)).unwrap();
 }
 
 #[test]
@@ -261,7 +261,7 @@ impl Home {
     /// Another project of this machine's, which it has worked in.
     fn project_of(&self, id: &str) -> PathBuf {
         let directory = self.file(id).canonicalize().unwrap_or_else(|_| {
-            std::fs::create_dir_all(self.file(id).join(".git")).unwrap();
+            std::fs::create_dir_all(self.file(id)).unwrap();
             self.file(id).canonicalize().unwrap()
         });
         std::fs::write(

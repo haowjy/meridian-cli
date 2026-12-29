@@ -682,7 +682,7 @@ fn a_codex_conversation_keeps_its_directory_in_another_ones_tui() {
     for directory in ["a", "b"] {
         std::fs::create_dir(work.join(directory)).unwrap();
     }
-    std::fs::create_dir(outside.join(".git")).unwrap();
+    std::fs::write(outside.join("meridian.toml"), "").unwrap();
     let start = |task_dir: &Path| {
         let place = ["--task-dir", task_dir.to_str().unwrap()];
         Codex::start(&home, &[&CODEX[..], &place].concat())

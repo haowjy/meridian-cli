@@ -33,7 +33,12 @@ impl Home {
     pub fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
-        std::fs::create_dir(work.path().join(".git")).unwrap();
+        // A repository, so that it is a project.
+        let git = work.path().join(".git");
+        for name in ["objects", "refs"] {
+            std::fs::create_dir_all(git.join(name)).unwrap();
+        }
+        std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
         let program = env!("CARGO_BIN_EXE_meridian-next").into();
         Self {
             root,

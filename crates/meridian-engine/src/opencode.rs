@@ -10,8 +10,8 @@
 
 use crate::contract::{
     AdapterStep, CliAdapter, Connection, Harness, HarnessCapabilities, HttpFailure, HttpLine,
-    HttpRequest, HttpServer, LaunchError, LaunchPlan, LaunchRequest, Owed, Phase, Readiness,
-    SessionMode, StreamState, Usage, cancelled, failed, text, withdrawn,
+    HttpRequest, HttpServer, LaunchError, LaunchPlan, LaunchRequest, Owed, Phase, ProjectFile,
+    Readiness, SessionMode, StreamState, Usage, UsersPlace, cancelled, failed, text, withdrawn,
 };
 use crate::events::HarnessEvent;
 use crate::sandbox::{Approvals, EnforcementReport, SandboxPolicy};
@@ -114,8 +114,23 @@ impl Harness for OpenCode {
         }
     }
 
-    fn empty_project_file(&self) -> Option<(&'static str, &'static str)> {
-        Some(("opencode.json", "{}\n"))
+    fn project_files(&self) -> &'static [ProjectFile] {
+        &[
+            (".opencode", None),
+            ("opencode.json", Some("{}\n")),
+            ("opencode.jsonc", Some("{}\n")),
+            // It takes skills from these.
+            (".agents", None),
+            (".claude", None),
+        ]
+    }
+
+    fn users_places(&self) -> &'static [UsersPlace] {
+        &[
+            (".config/opencode", Some(("XDG_CONFIG_HOME", "opencode"))),
+            (".config/opencode", Some(("OPENCODE_CONFIG_DIR", ""))),
+            (".local/share/opencode", Some(("XDG_DATA_HOME", "opencode"))),
+        ]
     }
 
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {

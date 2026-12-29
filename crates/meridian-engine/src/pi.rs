@@ -2,7 +2,8 @@
 
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    Owed, Phase, Readiness, SessionMode, Timer, Usage, cancelled, failed, text, withdrawn,
+    Owed, Phase, ProjectFile, Readiness, SessionMode, Timer, Usage, UsersPlace, cancelled, failed,
+    text, withdrawn,
 };
 use crate::events::HarnessEvent;
 use crate::sandbox::{Approvals, EnforcementReport};
@@ -53,6 +54,8 @@ const QUOTA: [&str; 11] = [
     "run out of credits",
 ];
 
+const ACCOUNT_VARIABLE: &str = "PI_CODING_AGENT_DIR";
+
 pub(crate) struct Pi;
 
 impl Harness for Pi {
@@ -90,6 +93,14 @@ impl Harness for Pi {
         model.is_some_and(|model| model.starts_with("openai") || model.contains("gpt"))
     }
 
+    fn project_files(&self) -> &'static [ProjectFile] {
+        &[(".pi", None), (".agents", None)]
+    }
+
+    fn users_places(&self) -> &'static [UsersPlace] {
+        &[(".pi", Some((ACCOUNT_VARIABLE, "")))]
+    }
+
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
         let effort = request.effort.as_deref();
         let policy = request.sandbox.as_ref();
@@ -114,7 +125,7 @@ impl Harness for Pi {
                 return Err(LaunchError::SettingUnsupported { cli, setting });
             }
         }
-        let account_variable = Some("PI_CODING_AGENT_DIR");
+        let account_variable = Some(ACCOUNT_VARIABLE);
         let mut plan = LaunchPlan::new(self, request, "pi", args(request), account_variable)?;
         plan.enforcement = policy.map(|_| {
             let why = "Pi has neither a sandbox nor permissions of its own";
