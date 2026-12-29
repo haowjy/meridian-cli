@@ -454,8 +454,18 @@ What each CLI does with another text for a conversation that is there, by `crate
   (`has_ticket`). It is the one route on which OpenCode takes a ticket, and it answers 400 for a bad one.
 - **`opencode --server` has no option for the model.** A new conversation takes the one of the server's configuration, and one that goes on
   is told by `POST …/model`. The TUI needs `provider/model`.
-- **A server that has just started has no models for half a second or so**, and answers `/api/model` with an empty list. A prompt
-  sent then opens the TUI's dialog "Connect an integration", with the text kept. The proxy adds nothing to it.
+- **A server that has just started has no models for about a second.** A prompt sent then opens the TUI's dialog "Connect an integration",
+  with the text kept. So the shim starts the TUI once `GET /api/plugin` names something, or after 5 s. `/api/model` isn't the one to ask: it lists
+  the built-in models a moment before those of the person's configuration are there.
+- **`POST …/synthetic` gives a conversation a text that isn't the person's**, under an ID that we choose. The TUI shows its `description`. OpenCode
+  saves it, begins the turn and then answers, and it documents none of that order. In a turn that runs, it is read at the next call
+  of the model instead of being refused. A post that is saved may begin its turn after its connection broke.
+- **The person's prompts have IDs of the TUI's making**, and `session.inbox.delivered` names them when a turn takes them in.
+- **Events come up to 70 ms after what they tell of**, and a stream of events says nothing of what was before it.
+- **To decline without ending the turn, a permission needs a `message`** with the `reject`, and a question is cancelled with one
+  (`DELETE …/form/<id>?message=…`). The agent reads it.
+- **`tui.toast.show` shows a box in the corner of the TUI**, if it names the directory of the tab in front. The person can close it, and an
+  error of OpenCode's takes its place.
 - **For an unknown `--session` the TUI begins a new session by that ID**, without an error. So the shim asks for the session first.
 - **`!command` and the built-in terminal get no `OPENCODE_SESSION_ID`**, though what the agent runs does.
 - **OpenCode keeps the open tabs by the server's address**, and ours has another port each time. So they aren't there the next time, and

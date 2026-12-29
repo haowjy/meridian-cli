@@ -116,7 +116,10 @@ impl Played {
                 };
                 return self.chat.settle(offer, fate);
             }
-            Act::Show { open, .. } => vec![json!("shows"), json!(open[0].spawn)],
+            Act::Show { open, .. } => match open.first() {
+                Some(first) => vec![json!("shows"), json!(first.spawn)],
+                None => return,
+            },
             Act::End => return,
             Act::Say(word) => self.said(&word),
         };

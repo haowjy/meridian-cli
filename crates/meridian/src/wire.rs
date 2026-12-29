@@ -1354,7 +1354,7 @@ pub enum HeldUp {
     /// It is idle, and what is there for it goes along with the person's next prompt: they stopped its last turn or refused
     /// it something, it failed, or it has had none since it was opened.
     WaitsForPerson,
-    /// Meridian can't give a chat in its CLI anything yet, or this version of it, or how it is set up, takes nothing of ours, or it
+    /// This version of its CLI, or how it is set up, takes nothing of ours, or it
     /// failed with a prompt that had something of ours. So for this conversation until the chat is closed.
     NotWithThisCli,
 }

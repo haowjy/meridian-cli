@@ -313,8 +313,13 @@ What it doesn't hold, and a person has to be told:
 - **A chat's client may never cost the person anything**: their prompt waits less than 500 ms for it, their draft is left alone,
   no turn begins after an interrupt, an error or a "no", and when it breaks the CLI goes on without it. In Claude and Pi the client is
   Meridian's plugin; for a CLI with a server behind it, which is Codex or OpenCode, it is the server's shim (`shim/client.rs`).
-- **OpenCode's chats are given nothing yet**, and say so by `Chat::takes_nothing` for each conversation that comes on the screen: the
-  daemon then offers nothing, and whoever asks reads why (`HeldUp::NotWithThisCli`).
+- **OpenCode takes a turn of ours in beside the person's**, where Codex refuses it. So all of the person's requests to a conversation pass
+  its `Gate` (engine, `tui/opencode/gate.rs`): nothing is posted while one of them is unanswered, and they wait while OpenCode owes the
+  answer to a post. It goes by requests and answers. Events come too late for that.
+- **After a post without an answer an OpenCode chat starts nothing by itself until it has a new server** (`Talk::lost_one`): OpenCode may
+  begin a turn with that one at any time. Reports go along with the person's prompts then.
+- **An OpenCode TUI's stream of events keeps its order** (`shim/opencode/events.rs`): a request for permission that would come after its own
+  answer stays on the screen for good.
 - **The client's rules are written twice, and one list of cases holds both to them**: `chat.ts` in the engine's `clients/`, as a plugin
   runs in the CLI, and `shim/chat.rs`. Change both, and add the case to `clients/cases.json`. `cargo xtask check-clients` also plays
   2000 made-up orders of events in both.
@@ -327,11 +332,11 @@ What it doesn't hold, and a person has to be told:
   that couldn't be ended may still write, so then the client says only what it found (`Client::leave`).
 - **The daemon asks what became of an offer as soon as a client connects**, which is before Codex's TUI has opened the conversation that it
   goes on with. The client looks once that is open: "unknown" at once would give a report twice that is in the file.
-- **In a turn that Meridian began in Codex the shim declines what needs approval** (`DECLINES_IN_OUR_TURN` in the engine's
-  `tui/codex/talk.rs`), as a key that was meant for the person's draft could approve it. Once Codex has taken in a prompt of theirs, they
-  are asked. The agent is told so with the offer, since Codex calls it the user's "no".
-- **Limit: after the connection between Codex's TUI and its shim broke, the person is asked in every turn that runs**, also in one that a
-  report began. Whose turn it is is known only from what the connection has carried. Don't work it out from Codex's history or the
+- **In a turn that Meridian began in Codex or OpenCode the shim declines what needs approval** (`DECLINES_IN_OUR_TURN` in the engine's
+  `tui/codex/talk.rs` and `tui/opencode/talk.rs`), as a key that was meant for the person's draft could approve it. Once the CLI has taken in a prompt of theirs, they
+  are asked. OpenCode's agent reads that it was Meridian. Codex's is told with the offer, since Codex calls it the user's "no".
+- **Limit: after the connection between the TUI of Codex or OpenCode and its shim broke, the person is asked in every turn that runs**, also in one that a
+  report began. Whose turn it is is known only from what the connection has carried. Don't work it out from the CLI's history or the
   thread's file: each way to do that had an order of events in which it declined for a person who was there.
 - **Limit: a message that goes along with the first prompt of a new Codex conversation is listed as one that may have arrived, if the
   server is killed before the thread has a file**, and waits for somebody to send it again (`held.rs`). A file that isn't found proves
@@ -340,7 +345,8 @@ What it doesn't hold, and a person has to be told:
   person has gone to another one.
 - **What a plugin shows the person** (`Cli.show`) **is in no conversation, stays until it is taken away, and takes no key.** It gets
   text without control characters and decides nothing but the look and the person's own time of day. Codex has no such place: there a
-  request is shown once, as an item that only the TUI hears of (`Talk::notice`), and it scrolls away.
+  request is shown once, as an item that only the TUI hears of (`Talk::notice`), and it scrolls away. In OpenCode it is a box in the
+  corner, put into the TUI's events, which the person can close.
 - **Which row or turn is Meridian's a plugin knows by where it came from, never by its text.** A person may quote our line, and
   such a prompt was once taken for ours and swallowed.
 - **A client says `not_arrived` only after a look that would have found the last write of whoever had the offer.** What a CLI

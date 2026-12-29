@@ -168,6 +168,45 @@ pub fn from_tui<'a>(method: &str, path: &'a str) -> FromTui<'a> {
     FromTui::Use { native_id, asks }
 }
 
+/// Whether this is a TUI's stream of all that happens in the server.
+pub fn is_event_stream(method: &str, path: &str) -> bool {
+    (method, path) == ("GET", "/api/event")
+}
+
+/// The directory of a tab, which the TUI names in most of its requests.
+pub fn directory(query: &str) -> Option<String> {
+    let mut given = query.split('&').filter_map(|it| it.split_once('='));
+    let (_, directory) = given.find(|(name, _)| decoded(name) == "location[directory]")?;
+    Some(decoded(directory))
+}
+
+fn decoded(text: &str) -> String {
+    let mut bytes = Vec::new();
+    let mut rest = text.as_bytes();
+    while let [first, after @ ..] = rest {
+        let hex = after.get(..2).and_then(|it| std::str::from_utf8(it).ok());
+        let byte = hex.and_then(|it| u8::from_str_radix(it, 16).ok());
+        let (byte, after) = match (first, byte) {
+            (b'%', Some(byte)) => (byte, &after[2..]),
+            (b'+', _) => (b' ', after),
+            _ => (*first, after),
+        };
+        bytes.push(byte);
+        rest = after;
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+pub fn ask_for_plugins() -> HttpRequest {
+    ask_server("/api/plugin")
+}
+
+/// Whether a server that has just begun has its models, by what it says to [`ask_for_plugins`]. Plugins bring them, and until
+/// all are there the list is empty.
+pub fn is_ready(plugins: Said) -> bool {
+    !matches!(plugins, Said::Done(Value::Array(plugins)) if plugins.is_empty())
+}
+
 /// Whether this opens the built-in terminal. The TUI then has no password with it, but a ticket in the address that it was
 /// given for its password. Only OpenCode knows whether that is good.
 pub fn has_ticket(method: &str, path: &str, query: Option<&str>) -> bool {
@@ -210,6 +249,15 @@ pub fn instruct(native_id: &str, telling: &Telling) -> Option<HttpRequest> {
     telling
         .is_changed
         .then(|| instructions(native_id, ours, String::new()))
+}
+
+fn ask_server(path: &str) -> HttpRequest {
+    HttpRequest {
+        id: String::new(),
+        method: "GET".into(),
+        path: path.into(),
+        body: None,
+    }
 }
 
 fn request(method: &str, native_id: &str, rest: &str, body: Option<Value>) -> HttpRequest {

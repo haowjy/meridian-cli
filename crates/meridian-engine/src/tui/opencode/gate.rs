@@ -4,7 +4,7 @@
 //! **It goes by requests and their answers, not by events**, which come up to 70 ms later. A turn is among the active ones by the
 //! time that its prompt is answered.
 
-use super::{Said, encoded, request, text};
+use super::{Said, ask_server, encoded, request, text};
 use crate::contract::HttpRequest;
 use serde_json::{Value, json};
 
@@ -74,7 +74,7 @@ impl Gate {
     }
 
     /// Unless it was sent already.
-    pub fn withdraw(&mut self) {
+    fn withdraw(&mut self) {
         if let Ours::Asking(_) = self.ours {
             self.ours = Ours::None;
         }
@@ -161,12 +161,7 @@ fn message_id(offer: &str) -> String {
 }
 
 pub fn ask_for_active() -> HttpRequest {
-    HttpRequest {
-        id: String::new(),
-        method: "GET".into(),
-        path: "/api/session/active".into(),
-        body: None,
-    }
+    ask_server("/api/session/active")
 }
 
 pub fn ask_for_inbox(native_id: &str) -> HttpRequest {
@@ -178,7 +173,7 @@ pub fn ask_for_message(native_id: &str, offer: &str) -> HttpRequest {
     request("GET", native_id, &path, None)
 }
 
-/// What of Meridian's goes to OpenCode. The person sees `shown` of it, and nothing of the text.
+/// What of Meridian's goes to OpenCode. The person sees `shown` of it, which is Markdown, and nothing of the text.
 #[derive(Debug, Clone, Copy)]
 pub struct Gift<'a> {
     pub offer: &'a str,
@@ -190,6 +185,8 @@ pub struct Gift<'a> {
 /// `along`: it starts no turn, and is read with the prompt that follows it.
 pub fn give(gift: Gift, along: bool) -> HttpRequest {
     let shown = gift.shown.unwrap_or("Something for this conversation");
+    // OpenCode shows it as it is.
+    let shown = shown.replace("**", "");
     let body = json!({
         "id": message_id(gift.offer), "text": gift.text, "description": shown, "resume": !along,
     });

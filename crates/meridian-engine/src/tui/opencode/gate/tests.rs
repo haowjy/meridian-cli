@@ -115,12 +115,13 @@ fn with_a_prompt_goes_what_that_one_was_to_take_and_nothing_else() {
 fn an_offer_that_was_withdrawn_says_nothing_of_the_next() {
     let mut gate = Gate::default();
     assert!(gate.ask("a", false));
-    gate.withdraw();
+    gate.came();
+    gate.answered();
     assert!(gate.ask("b", false));
     assert!(!gate.post("a"));
     gate.is_over("a");
     assert!(gate.post("b"));
-    gate.withdraw();
+    gate.came();
     gate.is_over("a");
     assert!(gate.is_shut(), "it was sent");
 }

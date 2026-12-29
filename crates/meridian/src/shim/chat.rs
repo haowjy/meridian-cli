@@ -31,7 +31,8 @@ pub enum Act {
         native_id: String,
         offer: String,
     },
-    /// The person is asked to permit these, and as many more after them, in the conversation on the screen.
+    /// The person is asked to permit these, and as many more after them, in the conversation on the screen. If there are none,
+    /// what was shown counts no more.
     Show {
         open: Vec<AsksPerson>,
         others: usize,
@@ -188,7 +189,12 @@ impl Chat {
 
     pub fn disconnected(&mut self) {
         // Whoever knows whether it still counts is gone.
-        self.asks = None;
+        if self.asks.take().is_some() {
+            self.acts.push(Act::Show {
+                open: Vec::new(),
+                others: 0,
+            });
+        }
         (self.is_connected, self.is_answering) = (false, false);
         self.unsay();
         if self.waiting.is_some() {
@@ -387,13 +393,13 @@ impl Chat {
 
     /// The daemon may not have heard yet which conversation came on the screen.
     fn show_asks(&mut self) {
-        if let Some(asks) = &self.asks
-            && (asks.native_id.is_none() || asks.native_id == self.shown)
-        {
-            self.acts.push(Act::Show {
-                open: asks.open.clone(),
-                others: asks.others,
-            });
+        if let Some(asks) = &self.asks {
+            let fits = asks.native_id.is_none() || asks.native_id == self.shown;
+            let (open, others) = match fits {
+                true => (asks.open.clone(), asks.others),
+                false => (Vec::new(), 0),
+            };
+            self.acts.push(Act::Show { open, others });
         }
     }
 

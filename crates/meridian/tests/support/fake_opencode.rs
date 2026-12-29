@@ -1,16 +1,23 @@
 //! What an OpenCode TUI and its server do that Meridian sees, as `opencode --server` and `opencode serve --stdio`.
 //!
 //! The TUI sends each line typed at it, `{"method", "path", "body", "headers"}`, as a request with its password, or with
-//! `"headers"` for all that says who asks, and prints each answer with its status as it comes. The server answers a prompt by
-//! running Meridian with the prompt's `args`, as the agent of that session would, and with what the session's instructions
-//! are. It keeps those in Meridian's home, as OpenCode keeps them. While a session's file says `waits`, it answers nothing about it.
+//! `"headers"` for all that says who asks, and prints each answer with its status as it comes. It prints the events of its own
+//! stream too, and opens that again whenever it ends.
+//!
+//! The server keeps its sessions in Meridian's home, as OpenCode keeps them: what is in the inbox, and what the model has got.
+//! While a session's file says `waits`, it answers nothing about it. A turn begins with what comes, takes in whatever comes
+//! while it runs, and goes on until a request to `/test/…` ends it, as those have it do all that a person or a model would.
 
 use data_encoding::BASE64;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read, Write, stdin, stdout};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 const PASSWORD: &str = "OPENCODE_PASSWORD";
 
@@ -42,36 +49,63 @@ fn read(stream: &TcpStream) -> (String, String, Value) {
     (first, headers, body)
 }
 
+/// Sends a request, and returns its connection.
+fn request(address: &str, method: &str, path: &str, headers: &Value, body: &Value) -> TcpStream {
+    let headers = headers.as_object().unwrap().iter();
+    let headers: String = headers
+        .map(|(name, value)| format!("{name}: {}\r\n", value.as_str().unwrap()))
+        .collect();
+    let body = body.to_string();
+    let mut stream = TcpStream::connect(address).unwrap();
+    write!(
+        stream,
+        "{method} {path} HTTP/1.1\r\nHost: {address}\r\n{headers}Content-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    stream
+}
+
 pub fn tui(url: &str, session: Option<&str>) {
     let address = url.strip_prefix("http://").expect("a URL").to_owned();
     let own = json!({ "Authorization": authorization() });
-    let _ = writeln!(
-        stdout(),
-        "READY {} {}",
-        std::process::id(),
-        session.unwrap_or("new")
+    let (_, _, plugins) = read(&request(&address, "GET", "/api/plugin", &own, &Value::Null));
+    assert_ne!(
+        plugins["data"],
+        json!([]),
+        "it would ask the person to sign in"
     );
+    let session = session.unwrap_or("new");
+    let _ = writeln!(stdout(), "READY {} {session}", std::process::id());
+    let (connected, is_connected) = channel();
+    std::thread::spawn({
+        let (address, own) = (address.clone(), own.clone());
+        move || {
+            // Or the end of the stream isn't that of the connection.
+            let mut own = own;
+            own["Connection"] = json!("close");
+            while TcpStream::connect(&address).is_ok() {
+                let stream = request(&address, "GET", "/api/event", &own, &Value::Null);
+                for line in BufReader::new(stream).lines().map_while(Result::ok) {
+                    if let Some(event) = line.strip_prefix("data: ") {
+                        let _ = writeln!(stdout(), "{{\"event\":{event}}}");
+                        let _ = connected.send(());
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    });
+    is_connected.recv().unwrap();
     for line in stdin().lines().map_while(Result::ok) {
         if let Some(code) = line.strip_prefix("exit ") {
             std::process::exit(code.parse().expect("a number"));
         }
         let ask: Value = serde_json::from_str(&line).unwrap();
         let text = |name: &str| ask[name].as_str().unwrap();
-        let headers = ask.get("headers").unwrap_or(&own).as_object().unwrap();
-        let headers = headers.iter();
-        let headers: String = headers
-            .map(|(name, value)| format!("{name}: {}\r\n", value.as_str().unwrap()))
-            .collect();
-        let body = ask["body"].to_string();
-        let mut stream = TcpStream::connect(&address).unwrap();
-        write!(
-            stream,
-            "{} {} HTTP/1.1\r\nHost: {address}\r\n{headers}Content-Length: {}\r\n\r\n{body}",
-            text("method"),
-            text("path"),
-            body.len()
-        )
-        .unwrap();
+        let headers = ask.get("headers").unwrap_or(&own);
+        let (method, path) = (text("method"), text("path"));
+        let stream = request(&address, method, path, headers, &ask["body"]);
         std::thread::spawn(move || {
             let (first, _, body) = read(&stream);
             let status = first.split(' ').nth(1).unwrap();
@@ -80,11 +114,86 @@ pub fn tui(url: &str, session: Option<&str>) {
     }
 }
 
+struct Server {
+    streams: Vec<Sender<Value>>,
+    active: BTreeSet<String>,
+    /// What to do with the next post, or with the next answer to a request for permission.
+    next: Value,
+    /// Those to requests for permission.
+    answers: Vec<Value>,
+    asked: usize,
+}
+
+static SERVER: Mutex<Server> = Mutex::new(Server {
+    streams: Vec::new(),
+    active: BTreeSet::new(),
+    next: Value::Null,
+    answers: Vec::new(),
+    asked: 0,
+});
+
+impl Server {
+    fn tell(&mut self, kind: &str, data: Value) {
+        let event = json!({ "type": kind, "data": data });
+        self.streams.retain(|it| it.send(event.clone()).is_ok());
+    }
+
+    fn enqueue(&mut self, session: &mut Value, item: Value) {
+        let id = session["id"].clone();
+        let data = json!({ "sessionID": id, "inboxID": item["id"], "item": item });
+        push(session, "inbox", item);
+        keep(session);
+        self.tell("session.inbox.enqueued", data);
+    }
+
+    /// The turn that runs takes in all that waits, or one begins with it.
+    fn run(&mut self, session: &mut Value) {
+        let id = session["id"].clone();
+        if self.active.insert(id.as_str().unwrap().to_owned()) {
+            session["time"]["busy"] = json!(session["time"]["busy"].as_u64().unwrap_or(0) + 1);
+            self.tell("session.execution.started", json!({ "sessionID": id }));
+        }
+        let Value::Array(items) = session["inbox"].take() else {
+            return keep(session);
+        };
+        for item in items {
+            let data = json!({ "sessionID": id, "inboxID": item["id"] });
+            push(session, "messages", item);
+            self.tell("session.inbox.delivered", data);
+        }
+        keep(session);
+    }
+
+    fn end(&mut self, session: &mut Value, how: &str) {
+        let id = session["id"].clone();
+        if self.active.remove(id.as_str().unwrap()) {
+            session["time"]["idle"] = session["time"]["busy"].clone();
+            keep(session);
+            self.tell(
+                &format!("session.execution.{how}"),
+                json!({ "sessionID": id }),
+            );
+        }
+    }
+}
+
+fn push(session: &mut Value, to: &str, item: Value) {
+    match session[to].as_array_mut() {
+        Some(items) => items.push(item),
+        None => session[to] = json!([item]),
+    }
+}
+
+fn lock() -> MutexGuard<'static, Server> {
+    SERVER.lock().unwrap()
+}
+
 pub fn server() {
     std::thread::spawn(|| {
         let _ = stdin().read_to_end(&mut Vec::new());
         std::process::exit(0);
     });
+    let began = Instant::now();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
     println!("{}", json!({ "url": url }));
@@ -97,7 +206,17 @@ pub fn server() {
             let (method, path) = (parts.next().unwrap(), parts.next().unwrap());
             let is_known = headers.contains(&authorization);
             assert!(is_known || path.contains("ticket="), "{first}{headers}");
-            let (status, body) = answer(method, path, &body, number);
+            if path == "/api/event" {
+                return follow(stream);
+            }
+            let (status, body) = match path {
+                // Its models come with them.
+                "/api/plugin" if began.elapsed() < Duration::from_millis(200) => {
+                    (200, json!({ "data": [] }))
+                }
+                "/api/plugin" => (200, json!({ "data": [{ "id": "models" }] })),
+                _ => answer(method, path, &body, number),
+            };
             let body = body.to_string();
             let _ = write!(
                 stream,
@@ -108,19 +227,58 @@ pub fn server() {
     }
 }
 
+fn follow(mut stream: TcpStream) {
+    let (sender, events) = channel();
+    lock().streams.push(sender);
+    let head = "HTTP/1.1 200 -\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+    let connected = json!({ "type": "server.connected" });
+    let _ = write!(stream, "{head}data: {connected}\n\n");
+    // In two pieces, as an end may come anywhere.
+    for event in events {
+        let event = format!("data: {event}\n\n: heartbeat\n\n");
+        let (one, other) = event.split_at(event.len() / 2);
+        for piece in [one, other] {
+            if stream.write_all(piece.as_bytes()).is_err() {
+                return;
+            }
+        }
+        // The rest of a test's request to end it.
+        if event.contains("test.cut") {
+            return;
+        }
+    }
+}
+
 fn file(session: &str) -> PathBuf {
     let home = std::env::var_os("MERIDIAN_NEXT_HOME").expect("a home");
     PathBuf::from(home).join(format!("{session}.session"))
 }
 
+/// In one step, as the test reads it at any time.
 fn keep(session: &Value) {
     let file = file(session["id"].as_str().unwrap());
-    std::fs::write(file, session.to_string()).unwrap();
+    let new = file.with_extension("new");
+    std::fs::write(&new, session.to_string()).unwrap();
+    std::fs::rename(new, file).unwrap();
+}
+
+/// Of one that isn't kept back.
+fn kept(id: &str) -> Option<Value> {
+    loop {
+        let kept: Value = serde_json::from_slice(&std::fs::read(file(id)).ok()?).unwrap();
+        if kept["waits"] != true {
+            return Some(kept);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn answer(method: &str, path: &str, body: &Value, number: usize) -> (u16, Value) {
     let no_session = (404, json!({ "message": "no such session" }));
     let (path, query) = path.split_once('?').unwrap_or((path, ""));
+    if let Some(what) = path.strip_prefix("/test/") {
+        return (200, json!({ "data": test(what, body) }));
+    }
     let below = path
         .strip_prefix("/api/session")
         .or_else(|| path.strip_prefix("/api/experimental/session"));
@@ -137,19 +295,22 @@ fn answer(method: &str, path: &str, body: &Value, number: usize) -> (u16, Value)
         };
     };
     let parts: Vec<_> = below.split('/').skip(1).collect();
-    let mut session = match parts.first() {
-        Some(&"active") => return (200, json!({ "data": {} })),
-        Some(id) => loop {
-            let Ok(kept) = std::fs::read(file(id)) else {
-                return no_session;
-            };
-            let kept = serde_json::from_slice(&kept).unwrap_or(json!({ "waits": true }));
-            if kept["waits"] != true {
-                break kept;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        },
-        None => json!({ "parentID": body["parentID"] }),
+    let id = match parts.first() {
+        Some(&"active") => {
+            let active = lock().active.clone().into_iter();
+            let active: serde_json::Map<_, _> = active.map(|id| (id, json!({}))).collect();
+            return (200, json!({ "data": active }));
+        }
+        Some(id) => Some(*id),
+        None => None,
+    };
+    if id.is_some_and(|id| kept(id).is_none()) {
+        return no_session;
+    }
+    let mut server = lock();
+    let mut session = match id {
+        Some(id) => kept(id).unwrap(),
+        None => json!({ "parentID": body["parentID"], "time": {} }),
     };
     match (method, parts.get(1..).unwrap_or_default()) {
         // The latter asks the model something beside the conversation.
@@ -167,20 +328,120 @@ fn answer(method: &str, path: &str, body: &Value, number: usize) -> (u16, Value)
             keep(&session);
             return (204, Value::Null);
         }
+        ("GET", ["inbox"]) => {
+            let inbox = session["inbox"].as_array().cloned().unwrap_or_default();
+            return (200, json!({ "data": inbox }));
+        }
+        ("GET", ["message", id]) => {
+            let messages = session["messages"].as_array().into_iter().flatten();
+            let found = messages.into_iter().find(|it| it["id"] == **id);
+            return match found {
+                Some(found) => (200, json!({ "data": found })),
+                None => (404, json!({ "message": "no such message" })),
+            };
+        }
         ("POST", ["prompt"]) => {
-            assert!(std::env::var_os("OPENCODE_SESSION_ID").is_none());
-            let args = body["args"].as_array().unwrap();
-            let mut command = Command::new("meridian");
-            command.args(args.iter().filter_map(Value::as_str));
-            // The person's own commands name none.
-            if body["is_persons"] != true {
-                command.env("OPENCODE_SESSION_ID", parts[0]);
+            assert!(body["id"].as_str().unwrap().starts_with("msg_"), "{body}");
+            if body["text"] == "refuse" {
+                return (400, json!({ "message": "no" }));
             }
-            let output = command.output().unwrap();
-            let text = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
-            session["said"] = json!(text.trim());
+            let mut item = body.clone();
+            item["type"] = json!("user");
+            server.enqueue(&mut session, item.clone());
+            server.run(&mut session);
+            return (200, json!({ "data": item }));
+        }
+        ("POST", ["synthetic"]) => {
+            let next = server.next.take();
+            if let Some(status) = next["status"].as_u64() {
+                return (u16::try_from(status).unwrap(), json!({ "message": "no" }));
+            }
+            if next["dies"] == "before" {
+                std::process::exit(1);
+            }
+            let mut item = body.clone();
+            item["type"] = json!("synthetic");
+            server.enqueue(&mut session, item.clone());
+            if next["dies"] == "saved" {
+                std::process::exit(1);
+            }
+            // The turn begins later than that, if the answer does.
+            drop(server);
+            let late = next["late"].as_u64().unwrap_or(0);
+            std::thread::sleep(Duration::from_millis(late));
+            let mut server = lock();
+            let mut session = kept(parts[0]).unwrap();
+            if body["resume"] != false {
+                server.run(&mut session);
+            }
+            if next["is_silent"] == true {
+                drop(server);
+                std::thread::sleep(Duration::from_secs(60));
+            }
+            return (200, json!({ "data": item }));
+        }
+        ("POST", ["interrupt"]) => {
+            server.end(&mut session, "interrupted");
+            return (204, Value::Null);
+        }
+        ("POST", ["wait"]) => return (204, Value::Null),
+        ("POST", ["permission", ..]) | ("DELETE", ["form", ..]) => {
+            if let Some(status) = server.next.take()["status"].as_u64() {
+                return (u16::try_from(status).unwrap(), Value::Null);
+            }
+            let answer = json!({ "path": path, "query": query, "body": body });
+            server.answers.push(answer);
+            return (204, Value::Null);
         }
         other => panic!("{other:?}"),
     }
     (200, json!({ "data": session }))
+}
+
+/// What a person, a model or a fault does, by a request that says so.
+fn test(what: &str, body: &Value) -> Value {
+    let session = || kept(body["session"].as_str().unwrap()).unwrap();
+    if what == "run" {
+        assert!(std::env::var_os("OPENCODE_SESSION_ID").is_none());
+        let args = body["args"].as_array().unwrap();
+        let mut command = Command::new("meridian");
+        command.args(args.iter().filter_map(Value::as_str));
+        // The person's own commands name none.
+        if body["is_persons"] != true {
+            command.env("OPENCODE_SESSION_ID", body["session"].as_str().unwrap());
+        }
+        let output = command.output().unwrap();
+        let text = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+        return json!(text.trim());
+    }
+    let mut server = lock();
+    match what {
+        "next" => server.next = body.clone(),
+        "answers" => return json!(server.answers),
+        "end" => server.end(&mut session(), body["how"].as_str().unwrap()),
+        // A subagent has finished, or a job.
+        "begin" => {
+            let mut session = session();
+            let item = json!({ "id": "msg_result", "type": "synthetic" });
+            server.enqueue(&mut session, item);
+            server.run(&mut session);
+        }
+        "cut" => {
+            server.tell("test.cut", Value::Null);
+            server.streams.clear();
+        }
+        "ask" => {
+            server.asked += 1;
+            let id = format!("per_{}", server.asked);
+            let data = json!({ "id": id, "sessionID": body["session"] });
+            server.tell("permission.asked", data);
+            return json!(id);
+        }
+        "question" => {
+            let form = json!({ "id": "frm_1", "sessionID": body["session"] });
+            server.tell("form.created", json!({ "form": form }));
+        }
+        _ => panic!("{what}"),
+    }
+    Value::Null
 }

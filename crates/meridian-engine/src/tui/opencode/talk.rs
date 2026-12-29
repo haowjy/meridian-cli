@@ -23,8 +23,7 @@ const DECLINES_IN_OUR_TURN: bool = true;
 
 /// The agent gets it as the answer, and its turn goes on.
 const NOBODY_IS_THERE: &str = "[Meridian] Declined by Meridian, not by the person: a report or a message has started this turn, \
-    and nobody may be there to answer. To start spawns, read reports or send messages, use the `meridian` tool, which needs no \
-    approval. Say what you could not do.";
+    and nobody may be there to answer. Go on without it, and say in your answer what you could not do.";
 
 /// For the chat's client. **Each names its conversation**: what comes late for another than the one that the person is in changes
 /// nothing there.
@@ -124,6 +123,12 @@ impl Talk {
     fn draw_boundary(&mut self) {
         self.clock += 1;
         self.boundary = self.clock;
+    }
+
+    /// It moves when the person stops something or goes elsewhere, when a turn doesn't end well, and when something may have been
+    /// missed. Nothing starts a turn that was asked for before that.
+    pub fn boundary(&self) -> u64 {
+        self.boundary
     }
 
     fn stop(&mut self) {
