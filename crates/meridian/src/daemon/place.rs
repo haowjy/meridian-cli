@@ -110,6 +110,8 @@ impl Daemon {
         let find = |root: PathBuf| {
             let found = self.project_at(&root).ok()?;
             let is_it = found.shared && found.id == project && found.root.as_ref() == Some(&root);
+            // An agent that works there may have given it this ID.
+            let is_it = is_it && self.may_be(&root, project).ok()?;
             is_it.then_some((found, root))
         };
         let found: Vec<_> = self.index.roots_of(project)?;

@@ -1021,6 +1021,9 @@ impl Daemon {
         let launch = cleared.launch;
         let recipe = launch.recipe();
         let work = self.work_of(asked, task.work)?;
+        if caller.is_owner() {
+            self.confirm_project(&project, false)?;
+        }
         let copied = match source {
             Source::Copy(copied) => Some(copied),
             Source::New(..) => None,
@@ -1216,6 +1219,9 @@ impl Daemon {
             }
             false => (None, cleared.launch.into_parts().0),
         };
+        if asked.caller.is_owner() {
+            self.confirm_project(project, false)?;
+        }
         let kept = asked.record(&ClientResponse::ChatLaunch(launch.clone()))?;
         let mut facts = Vec::new();
         if request.resume.is_none() {

@@ -211,6 +211,11 @@ impl Daemon {
                     format!("{}{stays}", unusable(&problem)),
                 )
             })?;
+            if asked.caller.is_owner()
+                && let Some(root) = root
+            {
+                self.confirm_project(&self.project_at(root)?, true)?;
+            }
             (report.generation, report.diff, report.warnings)
         };
         let forced = match force {

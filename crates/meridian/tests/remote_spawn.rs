@@ -117,6 +117,63 @@ fn a_limited_session_names_no_program_for_another_machine() {
     assert_eq!((laptop.spawns(), desk.spawns()), (0, 1));
 }
 
+/// An agent can write its project's file, and with another project's ID there it would be given that one's directory.
+#[test]
+fn a_project_with_another_id_is_what_its_owner_says_it_is() {
+    let hub = Hub::start();
+    let [laptop, desk] = two(&hub);
+    desk.project_of("aaa");
+    install_agent(&desk);
+    let limited = || {
+        let start = ["spawn", "--harness", "fake", "--prompt", "one"];
+        laptop.as_limited(&[&start[..], &DESK].concat(), &[])
+    };
+    let unknown = limited();
+    assert!(
+        unknown.contains("isn't one that the user has confirmed"),
+        "{unknown}"
+    );
+    zero(&laptop);
+    // It gets that far.
+    let known = limited();
+    assert!(known.contains("desk answers: "), "{known}");
+    let rename = |home: &Home, id: &str| {
+        let file = home.work.path().join("meridian.toml");
+        std::fs::write(file, format!("[project]\nid = \"{id}\"\n")).unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+    };
+    rename(&laptop, "aaa");
+    laptop.as_limited(&["config", "reload", "--force"], &[]);
+    let renamed = limited();
+    assert!(
+        renamed.contains("An agent may have written that"),
+        "{renamed}"
+    );
+    let by_owner = laptop.output(&start("one", &[]));
+    let warned = text(&by_owner.stderr);
+    assert!(
+        by_owner.status.success() && warned.contains("has changed: it is `aaa` now"),
+        "{by_owner:?}"
+    );
+    laptop.run(&["config", "reload"]);
+    let known = limited();
+    assert!(known.contains("desk answers: "), "{known}");
+
+    // And over there, where another machine asks for a project by its ID.
+    rename(&laptop, "bbb");
+    rename(&desk, "bbb");
+    zero(&desk);
+    let answer = || text(&laptop.output(&start("one", &[])).stderr);
+    let nowhere = answer();
+    assert!(
+        nowhere.contains("doesn't know where this project is"),
+        "{nowhere}"
+    );
+    desk.run(&["config", "reload"]);
+    let found = laptop.output(&start("one", &[]));
+    assert!(found.status.success(), "{found:?}");
+}
+
 #[test]
 fn a_person_starts_a_spawn_on_another_machine_and_gets_its_report() {
     let hub = Hub::start();

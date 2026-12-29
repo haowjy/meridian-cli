@@ -30,6 +30,7 @@ mod permissions;
 mod place;
 mod plugins;
 mod process;
+mod project_ids;
 pub mod receipts;
 mod remote;
 mod requests;

@@ -184,6 +184,13 @@ impl Daemon {
                 )));
             }
         };
+        let mut warnings = Vec::new();
+        if project_id.is_some() {
+            if is_owner {
+                self.confirm_project(&project, false)?;
+            }
+            warnings.extend(self.check_project(&project, caller)?);
+        }
         let thread = self.next_thread(&project.id, 'p')?;
         let handle = thread.handle.clone();
         let prompt = std::mem::take(&mut task.prompt);
@@ -226,7 +233,7 @@ impl Daemon {
             assignment: message_id.clone(),
             joined: false,
             note: false,
-            warnings: Vec::new(),
+            warnings,
         };
         let there = There {
             machine: machine.to_owned(),
@@ -272,7 +279,7 @@ impl Daemon {
                     return Err(refusal(why, end.code.clone()));
                 }
                 if remote.handle.is_some() || process.ended.is_some() {
-                    accepted.warnings.clone_from(&remote.warnings);
+                    accepted.warnings.extend(remote.warnings.clone());
                     break;
                 }
             }

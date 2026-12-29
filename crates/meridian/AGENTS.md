@@ -412,6 +412,9 @@ What it doesn't hold, and a person has to be told:
   `remote_scope`. Before you give it one, take out in `make_portable` what means something on one machine only, such
   as a directory, or an environment, which is also secret. An agent's grants cross as places in the project
   (`PortableLimits`), and every part of its limits is required: a build that doesn't know one would let it do more.
+- **The ID that a project has is its owner's word, not its file's** (`daemon/project_ids.rs`), since an agent can write
+  `meridian.toml`, and grants mean a place in whichever project has the ID. Another one counts for a limited agent, and for
+  a machine that asks, once the owner has run `config reload` there. What turns an ID into a root asks `Daemon::may_be`.
 - **Whom a request is from is settled by the connection** (`Via`). What such a caller may do is said by `Policy` in
   `daemon/remote.rs` and nowhere else. **What makes an agent run here for another machine asks it in the scope `Spawn`**,
   and once more right before the CLI begins (`may_run_for`): by default a sandbox's agents start nothing here
