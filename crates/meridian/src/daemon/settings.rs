@@ -236,7 +236,7 @@ impl Daemon {
     }
 
     /// Have each spawn whose process runs or whose cache may be warm start by the new configuration next
-    /// time. Nothing that runs is ended. One that is cold does so anyway.
+    /// time. Nothing that runs is ended. One that is cold keeps its own.
     async fn rebuild_warm(
         &self,
         user_before: Option<Arc<CompiledConfig>>,
@@ -254,8 +254,8 @@ impl Daemon {
         });
         let longest = longest.max().unwrap_or(CACHE_TTL_SECONDS * 1000);
         let mut forced = ForcedRebuild {
-            warning: "a rebuilt thread reads its whole conversation again, uncached, when it next \
-                      starts, which costs more"
+            warning: "a rebuilt thread whose instructions or model changed may read its whole conversation \
+                      again, uncached, when it next starts, which costs more"
                 .to_owned(),
             ..ForcedRebuild::default()
         };

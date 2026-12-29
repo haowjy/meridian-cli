@@ -2,7 +2,11 @@
 //! --listen`. The TUI sends each line typed at it as a message, and prints every answer. The server runs
 //! `shell` and `tool` in a thread as an agent there would: Meridian, with Codex's own environment and
 //! `_meta`. `turn` only says that an execution started or ended. What a thread's agent was told is kept in Meridian's home, as
-//! Codex keeps it: `summarize` alone replaces it by what the thread was last opened with, and `told` returns it.
+//! Codex keeps it: what is added to its history or `summarize` replaces it, the latter by what the thread was last opened
+//! with, and `told` returns it.
+//!
+//! As `codex app-server --stdio` it runs one spawn, and answers a message with what that thread's agent was told. While
+//! there is a file `gone` in Meridian's home, it is killed as soon as something is added to the history.
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -147,6 +151,87 @@ fn keep_history(thread: &str, history: &Value) {
     std::fs::write(history_file(thread), history.to_string()).unwrap();
 }
 
+fn open_thread(method: &str, params: &Value, number: u32) -> Value {
+    let thread = params["threadId"].as_str().unwrap_or_default();
+    let id = match method {
+        "thread/resume" => thread.to_owned(),
+        _ => format!("thread-{}-{number}", std::process::id()),
+    };
+    let opened_with = params["developerInstructions"].clone();
+    let from = match method {
+        "thread/fork" => json!(thread),
+        _ => history(thread).map_or(Value::Null, |it| it["forked_from"].clone()),
+    };
+    let before = history(thread).unwrap_or(json!({ "told": opened_with, "added": 0 }));
+    let (told, added) = (&before["told"], &before["added"]);
+    let all =
+        json!({ "told": told, "added": added, "opened_with": opened_with, "forked_from": from });
+    keep_history(&id, &all);
+    json!({ "thread": {
+        "id": id,
+        "ephemeral": params["ephemeral"] == true,
+        "parentThreadId": params["parent"],
+        "forkedFromId": from,
+        "status": { "type": "idle" },
+        "told": opened_with,
+    }})
+}
+
+fn add_to_history(params: &Value) -> Value {
+    let thread = params["threadId"].as_str().unwrap();
+    let item = &params["items"][0];
+    assert_eq!(item["role"], "developer");
+    let mut history = history(thread).unwrap();
+    history["told"] = item["content"][0]["text"].clone();
+    history["added"] = json!(history["added"].as_u64().unwrap_or(0) + 1);
+    keep_history(thread, &history);
+    json!({})
+}
+
+pub fn headless() {
+    let say = |line: Value| println!("{line}");
+    for (number, line) in (0..).zip(stdin().lines().map_while(Result::ok)) {
+        let asked: Value = serde_json::from_str(&line).unwrap();
+        let (params, thread) = (&asked["params"], &asked["params"]["threadId"]);
+        let result = match asked["method"].as_str().unwrap() {
+            "initialized" => continue,
+            "initialize" => json!({}),
+            "config/read" => json!({ "config": {} }),
+            method @ ("thread/start" | "thread/resume" | "thread/fork") => {
+                open_thread(method, params, number)
+            }
+            "thread/inject_items" => {
+                let added = add_to_history(params);
+                if history_file("").with_file_name("gone").exists() {
+                    std::process::exit(9);
+                }
+                added
+            }
+            "turn/start" => json!({ "turn": { "id": "turn" } }),
+            other => panic!("{other}"),
+        };
+        say(json!({ "id": asked["id"], "result": result }));
+        if asked["method"] != "turn/start" {
+            continue;
+        }
+        let tell = |method: &str, mut more: Value| {
+            more["threadId"] = thread.clone();
+            say(json!({ "method": method, "params": more }));
+        };
+        let told = &history(thread.as_str().unwrap()).unwrap()["told"];
+        let message = json!({
+            "type": "userMessage", "id": "m", "clientId": params["clientUserMessageId"],
+        });
+        let answer = json!({ "type": "agentMessage", "id": "a", "text": told });
+        tell("turn/started", json!({ "turn": { "id": "turn" } }));
+        for item in [message, answer] {
+            tell("item/completed", json!({ "turnId": "turn", "item": item }));
+        }
+        let ended = json!({ "id": "turn", "status": "completed" });
+        tell("turn/completed", json!({ "turn": ended }));
+    }
+}
+
 impl Server {
     fn answer(&self, message: Value, sender: &Sender<String>) {
         let params = &message["params"];
@@ -154,36 +239,15 @@ impl Server {
         let result = match message["method"].as_str().unwrap() {
             method @ ("thread/start" | "thread/resume" | "thread/fork") => {
                 let number = self.threads.fetch_add(1, Ordering::Relaxed);
-                let id = match method {
-                    "thread/resume" => thread.to_owned(),
-                    _ => format!("thread-{}-{number}", std::process::id()),
-                };
-                let opened_with = params["developerInstructions"].clone();
-                let from = match method {
-                    "thread/fork" => json!(thread),
-                    _ => history(thread).map_or(Value::Null, |it| it["forked_from"].clone()),
-                };
-                let history = history(thread).map(|it| it["told"].clone());
-                let told = history.unwrap_or_else(|| opened_with.clone());
-                keep_history(
-                    &id,
-                    &json!({ "told": told, "opened_with": opened_with, "forked_from": from }),
-                );
-                let parent = &params["parent"];
-                json!({ "thread": {
-                    "id": id,
-                    "ephemeral": params["ephemeral"] == true,
-                    "parentThreadId": parent,
-                    "forkedFromId": from,
-                    "status": { "type": "idle" },
-                    "told": params["developerInstructions"],
-                }})
+                open_thread(method, params, number)
             }
+            "thread/inject_items" => add_to_history(params),
             "config/read" => json!({ "config": { "developer_instructions": "Mine." } }),
             "told" => json!({ "text": history(thread).unwrap()["told"], "done": true }),
             "summarize" => {
                 let opened_with = history(thread).unwrap()["opened_with"].take();
-                let history = json!({ "told": opened_with, "opened_with": opened_with });
+                let history =
+                    json!({ "told": opened_with, "opened_with": opened_with, "added": 0 });
                 keep_history(thread, &history);
                 json!({})
             }

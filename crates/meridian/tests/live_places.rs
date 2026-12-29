@@ -152,6 +152,31 @@ fn a_cli_starts_in_the_project_and_its_agent_knows_where_it_works(cli: &Cli) {
         let handle = scene.run(&["spawn", "--bg", how, &first, "--prompt", "go on"]);
         ends(&handle, how);
     }
+
+    // What its agent goes by changes while the conversation is there, and stays so.
+    let last = |handle: &str| {
+        let state = home.end(handle);
+        assert_eq!(state.status, Status::Ok, "{}: {state:?}", cli.name);
+        model.asked().last().expect("a request").to_string()
+    };
+    model.then(Vec::new());
+    home.define_agent(main, "You are Heron-58.");
+    let handle = scene.begin(&["--agent", "probe", "--prompt", "go"]);
+    let asked = last(&handle);
+    assert_eq!(asked.matches("Heron-58").count(), 1, "{asked}");
+    home.define_agent(main, "You are Plover-31.");
+    scene.run(&["config", "reload", "--force"]);
+    for how in ["with changed instructions", "after that"] {
+        model.then(Vec::new());
+        scene.run(&["spawn", "--bg", "--continue", &handle, "--prompt", "go on"]);
+        let asked = last(&handle);
+        // These two keep what they were told before, and are told that this replaces it.
+        let old = usize::from(["codex", "opencode"].contains(&cli.name));
+        for (text, times) in [("Heron-58", old), ("Plover-31", 1)] {
+            assert_eq!(asked.matches(text).count(), times, "{}: {asked}", cli.name);
+        }
+        println!("[LIVE] {} {how}: goes by the new ones", cli.name);
+    }
 }
 
 fn git(directory: &Path, args: &[&str]) {

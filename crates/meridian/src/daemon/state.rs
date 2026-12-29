@@ -49,6 +49,9 @@ pub struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process: Option<u32>,
     pub facts: Vec<Fact>,
+    /// The conversation is known to go by these from here on. It is no [`Fact`], which an older build couldn't read past.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions_held: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -107,6 +110,17 @@ impl Recipe {
     /// What to tell the harness.
     pub fn model_there(&self) -> Option<&str> {
         self.harness_model.as_deref().or(self.model.as_deref())
+    }
+
+    /// Whether its conversation was there before it.
+    fn goes_on(&self) -> bool {
+        self.resume.is_some() || self.fork.is_some()
+    }
+
+    /// Whether it goes on with a conversation, known to go by the instructions `held`, that may not go by its own.
+    pub fn may_miss_in(&self, held: Option<&String>) -> bool {
+        let own = self.system_prompt_hash.as_ref();
+        self.goes_on() && own.is_some() && own != held
     }
 
     /// The model as last heard of. What its harness calls another one, nobody has said.
@@ -262,6 +276,9 @@ pub struct Created {
     pub old_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked_by: Option<CallerRecord>,
+    /// Of a fork: the instructions that its parent's conversation went by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions_held: Option<String>,
 }
 
 impl Created {
@@ -282,6 +299,7 @@ impl Created {
             description: None,
             old_ids: Vec::new(),
             asked_by: None,
+            instructions_held: None,
         }
     }
 }
@@ -826,6 +844,8 @@ pub struct State {
     pub old_ids: Vec<String>,
     pub asked_by: Option<CallerRecord>,
     pub rebuild_recipe_on_next_start: bool,
+    /// The instructions that its conversation is known to go by, named as in a recipe.
+    pub instructions_held: Option<String>,
     /// Absent once anything else was journaled.
     pub last_refusal: Option<Refusal>,
     /// Absent while it works.
@@ -990,6 +1010,9 @@ impl State {
                 state.apply_fact(fact, entry.ts_ms);
             }
         });
+        if entry.instructions_held.is_some() {
+            self.instructions_held = entry.instructions_held;
+        }
         self.moved_on.retain(|it| it.ended.is_none());
         self.settle_brought();
     }
@@ -1073,6 +1096,7 @@ impl State {
                 self.description = created.description;
                 self.old_ids = created.old_ids;
                 self.asked_by = created.asked_by;
+                self.instructions_held = created.instructions_held;
                 if let Some(recipe) = &created.recipe {
                     self.follow_recipe(recipe);
                     self.process.ended = Some(ProcessEnd::default());
@@ -1088,6 +1112,12 @@ impl State {
                 recipe,
             } => {
                 self.follow_recipe(&recipe);
+                if !recipe.goes_on() {
+                    self.instructions_held = recipe.system_prompt_hash.clone();
+                } else if self.instructions_held != recipe.system_prompt_hash {
+                    // Its CLI may be given them, and be gone before that is known.
+                    self.instructions_held = None;
+                }
                 self.start(proc_num, attempt_id, Runs::Here(recipe), ts_ms);
             }
             Fact::ProcessAsked {
@@ -1260,6 +1290,11 @@ impl State {
                 self.idle = Some(idle);
             }
         }
+    }
+
+    /// Whether a process by this recipe goes on with a conversation that may not go by its instructions.
+    pub fn may_lack(&self, recipe: &Recipe) -> bool {
+        recipe.may_miss_in(self.instructions_held.as_ref())
     }
 
     fn start(&mut self, proc_num: u32, attempt_id: String, runs: Runs, ts_ms: u64) {
@@ -1473,6 +1508,7 @@ impl State {
             // The daemon finds their threads, and the facts name those.
             HarnessEvent::ConversationHeld { .. }
             | HarnessEvent::ConversationShown { .. }
+            | HarnessEvent::InstructionsHeld { .. }
             | HarnessEvent::Phase { .. }
             | HarnessEvent::Stream { .. }
             | HarnessEvent::UnknownMessage { .. } => {}

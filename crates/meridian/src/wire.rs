@@ -10,7 +10,7 @@ pub use hub::*;
 pub use listed::*;
 
 use crate::limits::{Origin, Sandbox};
-use meridian_engine::adapter::{HarnessKind, NetworkPolicy, RootMode};
+use meridian_engine::adapter::{HarnessKind, HookedInstructions, NetworkPolicy, RootMode};
 use meridian_engine::events::HarnessEvent;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -104,6 +104,9 @@ pub struct ShimLaunch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork: Option<String>,
     pub system_prompt_file: Option<PathBuf>,
+    /// The conversation that it goes on with may not go by these. A TUI's server asks about each one instead.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub instructions_changed: bool,
     /// The CLI's environment.
     pub env: Vec<(String, String)>,
     /// Proves to any daemon of this home which attempt the shim runs. The CLI never sees it.
@@ -301,6 +304,10 @@ pub enum ClientRequest {
         /// The call of the `meridian` tool that it is about to make, which then needs no other name.
         #[serde(default)]
         tool_use_id: Option<String>,
+        /// Which ones the conversation goes by, where the TUI says it.
+        #[serde(default)]
+        #[schemars(with = "Option<String>")]
+        instructions: Option<HookedInstructions>,
     },
     /// This program stays with the chat, as [`ReportConversation`](Self::ReportConversation)'s does with its TUI. After
     /// the answer both sides write lines on this connection: it writes [`ChatWord`]s and gets [`ChatAnswer`]s. A newer one
@@ -786,8 +793,8 @@ pub struct ChatStartRequest {
     /// client can tell: where the harness keeps sessions follows from its environment.
     #[serde(default)]
     pub begin_again: bool,
-    /// For the server behind the TUI, and for Mars. Where neither is needed, only what sets a launch's
-    /// configuration.
+    /// For the server behind the TUI, for Mars, and to ask a CLI for its version. Where none of that is needed, only what sets
+    /// a launch's configuration.
     #[serde(default)]
     pub env: Vec<(String, String)>,
     #[serde(default)]
@@ -961,6 +968,9 @@ pub enum ClientResponse {
         file: Option<PathBuf>,
         /// The thread that they are of, unless it is the TUI's own.
         told_by: Option<String>,
+        /// The conversation may not go by them yet.
+        #[serde(default)]
+        is_changed: bool,
     },
     /// While attached. `line` is a [`LogLine`], perhaps from a newer shim than the daemon.
     Line {

@@ -5,6 +5,7 @@
 use super::converse::{Delivery, Takeover, first_message};
 use super::environment::Environment;
 use super::fork::Copied;
+use super::instructions::Renewal;
 use super::launch::{
     Profile, Wanted as WantedProfile, check_description, check_headless, is_model_of,
     keep_instructions, where_a_chat_works,
@@ -992,9 +993,11 @@ impl Daemon {
             work,
             description: task.description.filter(|it| !it.is_empty()),
             forked_from: copied.as_ref().map(|it| it.parent.clone()),
+            instructions_held: copied.as_ref().and_then(|it| it.instructions_held.clone()),
             asked_by: Some(self.caller_record(asked)),
             ..project.created(handle.clone(), recipe.limits.clone())
         };
+        let instructions_changed = copied.as_ref().is_some_and(|it| it.instructions_changed);
         let introduction = copied.map(|it| it.introduction(&handle, &asked.caller));
         let mut message =
             first_message(attempt.2.clone(), &asked.caller, task.prompt, introduction);
@@ -1002,6 +1005,7 @@ impl Daemon {
         let start = Start {
             facts: vec![Fact::ThreadCreated(Box::new(created))],
             recipe,
+            instructions_changed,
             message,
             request: asked.record(&response)?,
             env: with_configured(env, project.env_for(&asked.caller)),
@@ -1047,8 +1051,22 @@ impl Daemon {
                 Some(profile.await?)
             }
         };
-        if profile.is_some() {
-            if request.resume.is_some() {
+        let can_be_given = match &thread {
+            Some(thread) => {
+                self.can_renew(
+                    asked,
+                    thread,
+                    &project,
+                    profile.as_ref(),
+                    request.program.as_ref(),
+                    &request.env,
+                )
+                .await
+            }
+            None => true,
+        };
+        if profile.is_some() || thread.is_some() {
+            if thread.is_some() {
                 self.catch_up_chats().await?;
             }
             self.identify_again(asked)?;
@@ -1060,7 +1078,7 @@ impl Daemon {
                 None => {}
             }
         }
-        let launch = self.start_chat(asked, request, &project, place, profile)?;
+        let launch = self.start_chat(asked, request, &project, place, profile, can_be_given)?;
         self.complete(asked, launch, &project).await
     }
 
@@ -1073,6 +1091,7 @@ impl Daemon {
         project: &Project,
         place: Option<Place>,
         profile: Option<Profile>,
+        can_be_given: bool,
     ) -> io::Result<ChatLaunch> {
         self.takes_new_work()?;
         let max_depth = project.config.effective_config.spawn.max_depth;
@@ -1104,7 +1123,15 @@ impl Daemon {
             keep_instructions(&mut recipe, &thread.borrow(), None)?;
         }
         warnings.extend(where_a_chat_works(&recipe));
-        let plan = self.plan_chat(&thread.borrow(), &recipe, native_id.as_deref(), None)?;
+        let renewal = Renewal::of_next(&thread.borrow().state, &recipe, project, can_be_given);
+        warnings.extend(renewal.warning);
+        let plan = self.plan_chat(
+            &thread.borrow(),
+            &recipe,
+            native_id.as_deref(),
+            renewal.is_due,
+            None,
+        )?;
         let handle = thread.borrow().handle.clone();
         let (proc_num, attempt_id, _) = self.next_attempt(&thread);
         let process = ProcessState::new(
@@ -1174,6 +1201,7 @@ impl Daemon {
         thread: &Thread,
         recipe: &Recipe,
         native_id: Option<&str>,
+        instructions_changed: bool,
         server: Option<TuiServer>,
     ) -> io::Result<TuiPlan> {
         let meridian = self.image.path.to_str();
@@ -1189,6 +1217,7 @@ impl Daemon {
             meridian,
             plugin: plugin.as_deref(),
             instructions: instructions.as_deref(),
+            instructions_changed,
             has_profile: recipe.agent.is_some(),
             server,
             passed: &recipe.args,
@@ -1233,7 +1262,8 @@ impl Daemon {
                         };
                         let native_id = recipe.resume.as_deref();
                         launch.args = self
-                            .plan_chat(&thread, recipe, native_id, Some(server))?
+                            // Its server is told that of each conversation.
+                            .plan_chat(&thread, recipe, native_id, false, Some(server))?
                             .args;
                         let secret = self.key.proxy_secret(&launch.handle, launch.proc_num);
                         launch.proxy_secret = Some(secret);

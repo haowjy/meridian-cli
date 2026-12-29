@@ -2,7 +2,7 @@
 
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    SessionMode,
+    NewInstructions, SessionMode,
 };
 use crate::events::HarnessEvent;
 use serde::{Deserialize, Serialize};
@@ -34,6 +34,7 @@ impl Harness for Fake {
             closing_check: false,
             default_cache_lifetime_secs: None,
             min_version: "0",
+            new_instructions: NewInstructions::Taken,
         }
     }
 

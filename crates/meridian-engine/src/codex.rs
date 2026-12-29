@@ -11,8 +11,8 @@ pub(crate) use attached::attach;
 
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    Owed, Phase, ProjectFile, Readiness, SessionMode, Usage, UserFiles, UsersPlace, cancelled,
-    failed, text, text_if_any, withdrawn,
+    NewInstructions, Owed, Phase, ProjectFile, Readiness, SessionMode, Usage, UserFiles,
+    UsersPlace, cancelled, failed, text, text_if_any, withdrawn,
 };
 use crate::events::HarnessEvent;
 use crate::sandbox::{System, UserSetup};
@@ -44,6 +44,7 @@ const REQUIREMENTS: &str = "engine:requirements";
 const CONFIG: &str = "engine:config";
 const PARENT: &str = "engine:parent";
 const THREAD: &str = "engine:thread";
+const NEW_INSTRUCTIONS: &str = "engine:new-instructions";
 const INTERRUPT: &str = "engine:interrupt";
 const HAND_BACK: &str = "engine:hand-back";
 
@@ -103,6 +104,7 @@ impl Harness for Codex {
             closing_check: true,
             default_cache_lifetime_secs: Some(1800),
             min_version: "0.179.0",
+            new_instructions: NewInstructions::Added,
         }
     }
 
@@ -167,14 +169,27 @@ pub(crate) fn config_params(cwd: &Value) -> Value {
 }
 
 /// Put ours into the request that opens a thread, after the person's own, whose place they would take. A request may bring
-/// those itself, and else they are as `configured`. A thread that goes on needs them too: its history has them only until
-/// Codex summarizes it, and then writes down anew what the thread was opened with.
+/// those itself, and else they are as `configured`. A thread that goes on needs them too, though Codex goes by what its
+/// history says of them: once it summarizes that, it writes down anew what the thread was opened with.
 pub(crate) fn add_instructions(params: &mut Value, configured: Option<&str>, ours: &str) {
     let given = text(params, "/developerInstructions");
     let given = given.or_else(|| text(params, "/config/developer_instructions"));
     let own = given.or(configured).filter(|it| !it.trim().is_empty());
     let all = own.map_or_else(|| ours.to_owned(), |own| format!("{own}\n\n{ours}"));
     params["developerInstructions"] = json!(all);
+}
+
+/// The request that adds ours to the history of a thread, which has others or none.
+pub(crate) const ADD_TO_HISTORY: &str = "thread/inject_items";
+
+pub(crate) fn new_instructions(thread_id: &str, ours: &str) -> Value {
+    let text = format!(
+        "[Meridian] Your instructions from Meridian are now those below. They replace all that you were given of these \
+         before, wherever they differ. Everything else in this conversation stands.\n\n{ours}"
+    );
+    let content = json!([{ "type": "input_text", "text": text }]);
+    let item = json!({ "type": "message", "role": "developer", "content": content });
+    json!({ "threadId": thread_id, "items": [item] })
 }
 
 fn projection(request: &LaunchRequest) -> Option<Projection> {
@@ -284,6 +299,8 @@ enum Link {
         awaited: bool,
     },
     Opening,
+    /// It is open, and has yet to take our new instructions.
+    Telling(String),
     /// Shared, and without its first turn: it takes a message, and can't be subscribed to.
     Unsaved(String),
     /// With the thread's ID.
@@ -467,6 +484,7 @@ impl CodexAdapter {
                 Session::Own(..) => self.on_thread(result, error, out),
                 Session::Shared(_) => self.on_subscribed(result, error, out),
             },
+            NEW_INSTRUCTIONS => self.on_told(error, out),
             attached::HISTORY => self.on_history(result, error, out),
             INTERRUPT => {}
             HAND_BACK => {
@@ -628,9 +646,37 @@ impl CodexAdapter {
             let why = "Codex didn't take the permissions of this launch";
             return self.give_up("sandbox_unsafe", why, out);
         }
-        self.link = Link::Ready(id.into());
-        let native_id = id.into();
-        out.events.push(HarnessEvent::NativeBound { native_id });
+        let native_id = id.to_owned();
+        let ours = request.system_prompt.as_deref();
+        let changed = ours.filter(|_| request.instructions_changed);
+        let changed = changed.map(|ours| new_instructions(id, ours));
+        out.events.push(HarnessEvent::NativeBound {
+            native_id: native_id.clone(),
+        });
+        match changed {
+            None => self.link = Link::Ready(native_id),
+            Some(params) => {
+                self.link = Link::Telling(native_id);
+                self.call(NEW_INSTRUCTIONS, ADD_TO_HISTORY, params, out);
+            }
+        }
+    }
+
+    /// Codex has written them down by now.
+    fn on_told(&mut self, error: Option<&str>, out: &mut AdapterStep) {
+        let (Link::Telling(id), Session::Own(request, _)) = (&self.link, &self.session) else {
+            return;
+        };
+        if let Some(error) = error {
+            let why = format!("it didn't take the new instructions: {error}");
+            return self.give_up(request.mode.failure(), &why, out);
+        }
+        let native_id = id.clone();
+        self.link = Link::Ready(native_id.clone());
+        out.events.push(HarnessEvent::InstructionsHeld {
+            native_id,
+            told_by: None,
+        });
     }
 
     fn on_message_reply(
@@ -1031,7 +1077,7 @@ impl CodexAdapter {
         let execution = self.execution.as_ref();
         let waits = self.sending.is_some() || execution.is_some();
         let is_behind = match self.link {
-            Link::Opening => true,
+            Link::Opening | Link::Telling(_) => true,
             // The host may take its time while nobody waits.
             Link::Lost { awaited } => awaited || waits,
             Link::Ready(_) | Link::Unsaved(_) => self.session.is_unsettled(),
@@ -1107,9 +1153,11 @@ impl CliAdapter for CodexAdapter {
         match &self.link {
             Link::Ready(_) | Link::Unsaved(_) if !self.session.is_unsettled() => Readiness::Ready,
             Link::New => Readiness::NotYet,
-            Link::Lost { .. } | Link::Opening | Link::Ready(_) | Link::Unsaved(_) => {
-                Readiness::Behind
-            }
+            Link::Lost { .. }
+            | Link::Opening
+            | Link::Telling(_)
+            | Link::Ready(_)
+            | Link::Unsaved(_) => Readiness::Behind,
             Link::Broken(reason) => Readiness::Never(reason.clone()),
         }
     }
@@ -1194,7 +1242,7 @@ impl CliAdapter for CodexAdapter {
 
     /// The saved thread names the profile it ran under, and without one of that name a bare Codex doesn't open it.
     fn on_close(&mut self) -> AdapterStep {
-        if let (Session::Own(_, Some(_)), Link::Opening | Link::Ready(_)) =
+        if let (Session::Own(_, Some(_)), Link::Opening | Link::Telling(_) | Link::Ready(_)) =
             (&self.session, &self.link)
         {
             self.hand_back = HandBack::Due;

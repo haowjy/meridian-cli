@@ -216,9 +216,9 @@ worktree of it (Claude 2.1.358, Codex 0.180.0, `agy` 1.6.5, OpenCode 2.6.7, Pi 1
   too, and every user of the machine can read an argument.
 - **Codex keeps them in a conversation that goes on only if it gets them again.** Its history has them until it is
   summarized. Then Codex writes down anew what the thread was last opened with, so without them the agent forgets where
-  it works. They don't come twice before that. Give it the ones it began with: with those of another chat, whose TUI it was
+  it works. They don't come twice before that. Give it its own: with those of another chat, whose TUI it was
   opened in, its agent went by one directory before the summary and by another after it. A copy (`thread/fork`)
-  goes by its parent's.
+  goes by its parent's. What its history doesn't have yet is [added to that](#a-system-prompt-that-changed).
 - **`agy` keeps them as rules**, not in a message ([How `agy` is given its instructions](#how-agy-is-given-its-instructions)).
 
 `crates/meridian/tests/live_places.rs` shows where each starts and what it is told, against a scripted model and without an
@@ -244,6 +244,32 @@ Where a person finds the session without Meridian, by what they run:
 | `agy --conversation <id>` | opens it, and works in the main checkout | opens it |
 
 So the main checkout is the place to look. `spawn show` names it as "Its CLI starts in", with the session's ID.
+
+## A system prompt that changed
+
+What each CLI does with another text for a conversation that is there, by `crates/meridian/tests/live_places.rs`:
+
+- **Claude sends the one it wrote down with the first request**, also after `--fork-session` and `/resume`. With
+  `--system-prompt-snapshot off` it sends the launch's own, and leaves what it wrote down, so that the next launch without
+  the option has the old one again. Then the first turn reads the whole conversation again (Haiku: 7,114 tokens written to the
+  cache in place of 45), and later ones don't. The option came with 2.1.257 (2.1.253 to 2.1.256 were never published). A
+  Claude before it takes each launch's own, but ends with `unknown option` if it is given that. Why the option isn't
+  always there: Claude's own part of the prompt would be made anew too, and every update of Claude would cost the cache.
+- **A compaction and `/clear` end what Claude wrote down before, with the option too.** So a chat needs the option no more after
+  them, and `read_tui_hook` says so for the hook's sources `compact` and `clear`. Tried with 2.1.358 by the requests that it
+  sends: begun with one text, resumed with a second and the option, then resumed without it. After `/compact`, also with no turn
+  before the exit, and in the conversation that `/clear` begins, the second one is sent, and still when that launch has a
+  third. After an automatic compaction nothing is written down: the next launch without the option sends its own text and
+  writes that down. The conversation that `/clear` left keeps the first text. A headless Claude does the same
+  after an automatic compaction, but its adapter doesn't tell the host, so there the option stays.
+- **In a TUI with the option every conversation gets the window's text**, `/resume` of another one too. Without it that one
+  has its own.
+- **Codex goes by what its history has**, so `thread/inject_items` adds the text there as a developer's message. That is in
+  the thread's file once Codex has answered, also if it is killed right then. What came before stays in the cache.
+  A person's TUI doesn't show it.
+- **OpenCode tells the model by itself**, in a `<system-update>` after the conversation, once the session's entry is another one.
+  So the adapter writes that again. It is on disk once OpenCode has answered.
+- **Pi and `agy` take the text of each launch.** The first turn after a change reads the conversation again.
 
 ## Agent Client Protocol
 
@@ -464,11 +490,12 @@ and hand it over (`Carried`):
 - **A `CLAUDE_CODE_SHELL_PREFIX` in the user's settings isn't used**, and the notes say so. The host's own is.
 - **The instructions** go into the system prompt through `initialize`, on standard input: an argument is too short for some, and
   everybody on the machine can read it. `appendSystemPrompt` there replaces the flag of that name, so the host's own text goes the same way.
-  Claude records the prompt with the conversation, and a resume or a fork keeps the first word for word: the provider's cache
-  holds. A conversation that began without a policy keeps the instructions and the skill list that it was shown then.
+  Claude records the prompt with the conversation, and a resume or a fork keeps the first word for word, unless
+  [the instructions changed](#a-system-prompt-that-changed): the provider's cache holds. A conversation that began without a policy keeps the instructions and the skill list that it was shown then.
 - **Subagents aren't shown that prompt.** They get the same text by `--append-subagent-system-prompt`. Where it is too long for an
   argument, the instructions are only named there, and the lists stay.
-- **After a resume the conversation has the instructions that it began with, and its subagents have today's.** Without a policy a
+- **After a resume the conversation has the project's instructions that it began with, and its subagents have today's**, until the
+  host's own text changes, with which both have today's. Without a policy a
   conversation is shown the new ones beside the old.
 - **`AGENTS.md` counts where neither the project nor a directory above has a `CLAUDE.md` or `CLAUDE.local.md`**, also in `.claude/` and also from above. That is what
   Claude does (`live_sandbox_takes_agents_md_as_claude_does`). Whoever tries it needs a directory with none above: a home often has one.

@@ -65,7 +65,9 @@ impl Home {
             .parent()
             .unwrap();
         let path = std::env::var_os("PATH").unwrap_or_default();
-        let path = std::iter::once(programs.to_owned()).chain(std::env::split_paths(&path));
+        let path = [self.mars(), programs.to_owned()]
+            .into_iter()
+            .chain(std::env::split_paths(&path));
         command
             .env("PATH", std::env::join_paths(path).unwrap())
             .args(args)
@@ -73,6 +75,28 @@ impl Home {
             .current_dir(self.work.path())
             .stdin(Stdio::null());
         command
+    }
+
+    /// A stand-in for Mars is found there, once [`Home::define_agent`] put it there.
+    fn mars(&self) -> PathBuf {
+        self.root.path().join("mars")
+    }
+
+    /// Every agent in the project with this root is told this, whatever its name.
+    #[allow(dead_code, reason = "not every test needs one")]
+    pub fn define_agent(&self, root: &Path, instructions: &str) {
+        std::fs::write(root.join("agent.md"), instructions).unwrap();
+        let program = Path::new(env!("CARGO_BIN_EXE_fake_agent"));
+        let mars = self
+            .mars()
+            .join(format!("mars{}", std::env::consts::EXE_SUFFIX));
+        if !mars.exists() {
+            std::fs::create_dir(self.mars()).unwrap();
+            // It is large, and may be on another disk.
+            if std::fs::hard_link(program, &mars).is_err() {
+                std::fs::copy(program, &mars).unwrap();
+            }
+        }
     }
 
     /// As a session that Python Meridian holds to its workspace runs it, with variables of its own.

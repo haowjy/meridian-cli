@@ -163,6 +163,7 @@ fn request(launch: &ShimLaunch, mode: SessionMode) -> io::Result<LaunchRequest> 
         model: launch.model.clone(),
         system_prompt: system_prompt.map(fs::read_to_string).transpose()?,
         system_prompt_file: launch.system_prompt_file.clone(),
+        instructions_changed: launch.instructions_changed,
         own_dir: thread_directory.map(|it| it.join("instructions")),
         cli_path: launch.program.clone(),
         ..LaunchRequest::new(launch.harness, mode, launch.cwd.clone())

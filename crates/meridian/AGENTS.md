@@ -123,16 +123,18 @@ is said at its head: read that before you change it.
   `Daemon::placed` adds what the request names. The project never follows from `--task-dir`. The one exception is a start
   from another machine that names a directory, as nothing else says there which project is meant.
 - **Whoever told an agent where it works says where its children go, and `Daemon::told_by` alone says who that is.** For
-  Claude and Pi it is the process, which tells it once for all of its conversations. For a Codex chat it is the conversation's own
+  Claude and Pi it is the process, which is told once for all of its conversations. For a Codex chat it is the conversation's own
   thread, whichever TUI shows it, as its history keeps what it was told first. Limits are always the process's, so a child
   may be refused where the agent works.
 - **Who tells a Codex conversation is decided once, before it opens** (`Daemon::chat_instructions`), from the ID that the
   request goes on with: the thread that has it, or else the TUI's own. The places are checked as for `--continue`. The log
   says the decision with the conversation (`told_by`), and `Daemon::visit` records that thread's recipe. Decide nothing by
   what Codex answers: by then the agent has its text.
-- **Limit: a conversation that no thread has goes by the TUI that opens it first**, for its text and its children. If its
-  history tells of another directory, as with a copy made by `codex fork` or the chat of another Meridian home, its agent
-  goes by that until Codex summarizes, and its children don't. Meridian can't know that.
+- **A Codex conversation that no thread has goes by the TUI that opens it first**, for its text and its children. Its
+  history gets that text, as it may tell of another directory: a copy made by `codex fork`, or the chat of another
+  Meridian home.
+- **Limit: a Claude conversation that `/resume` opens in another chat's window has its own first text**, while its children
+  go by the window's directory. Only a window that was started with changed instructions tells it the same.
 - **`places.rs` alone looks at such a directory.** A saved one that is gone, or that now leads somewhere else, is refused:
   never follow it, as the agent was told of the old one. So a path stays a `Place`, saved or named just now, until it is
   looked at for the last time. Don't take the bare path out before that, and don't look at one that the request doesn't use.
@@ -141,6 +143,18 @@ is said at its head: read that before you change it.
   has mostly loaded the same file from the main checkout, and a quote would leave out imports and rules.
 - **Each thread has a directory for a CLI that reads its instructions only from files**, `threads/<handle>/instructions`
   (`LaunchRequest::own_dir`, given by the shim). The engine replaces what is in it at every launch, so keep nothing there.
+
+## What a conversation goes by
+
+- **Which instructions a conversation has is journaled with its thread** (`State::instructions_held`, by the name in
+  `inputs/`), and `State::may_lack` alone says from that whether the next process has to give them anew. Unknown counts
+  as lacking, so a kill between giving them and the record gives them twice and never not at all. Older journals say it too: it
+  follows from their recipes.
+- **How a CLI is given them is the adapter's** (`NewInstructions`). The daemon names no CLI for it, and sets
+  `LaunchRequest::instructions_changed` only where they are lacking: a session that changed nothing starts as ever and keeps
+  its cache. So a text that is made for a launch must be the same each time: no date, number or path that changes.
+- **A CLI is asked for its version only where the option for it may be needed** (`Daemon::can_give_new_instructions`).
+  One that is too old, or doesn't say, starts without it, and whoever asked is told that the old ones may stay.
 
 ## Forks
 

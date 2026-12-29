@@ -27,9 +27,8 @@ use tokio::sync::Notify;
 /// How long the daemon reads one log before everyone else gets a turn.
 pub const PIECE: Duration = Duration::from_millis(2);
 
-/// What to journal when the process with this number has been in a conversation, by its native ID, and
-/// whether it shows that one.
-pub type TakeVisit<'a> = dyn Fn(&Thread, u32, Visit) -> io::Result<Vec<Fact>> + 'a;
+/// What to journal when the process with this number has been in a conversation.
+pub type TakeVisit<'a> = dyn Fn(&Thread, u32, Visit) -> io::Result<Visited> + 'a;
 
 /// A TUI is in a conversation.
 pub struct Visit {
@@ -38,6 +37,31 @@ pub struct Visit {
     pub told_by: Option<String>,
     /// It is on the screen.
     pub shown: bool,
+    pub goes_by: GoesBy,
+}
+
+/// The instructions of a conversation that a process is in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum GoesBy {
+    /// Nothing says it.
+    Unsaid,
+    /// Those that it was told.
+    Told,
+    /// Those of the process, and nobody else's.
+    OfTheProcess,
+    /// Those of the conversation before it on the screen, whose copy it is.
+    OfTheOneBefore,
+}
+
+/// What follows from that.
+#[derive(Default)]
+pub struct Visited {
+    /// The conversation's thread.
+    pub handle: String,
+    /// For the journal of the thread that the process belongs to.
+    pub facts: Vec<Fact>,
+    /// The instructions that this one's conversation goes by, when that is news.
+    pub instructions_held: Option<String>,
 }
 
 /// What another machine said last of a spawn that it runs for this one. It is what was said, and settles nothing: it is
@@ -224,12 +248,20 @@ impl Thread {
 
     /// On disk first, then in effect.
     pub fn record(&mut self, facts: Vec<Fact>) -> io::Result<()> {
-        self.append(None, None, None, facts)
+        self.append(None, None, None, facts, None)
+    }
+
+    /// The conversation is known to go by these instructions.
+    pub fn hold_instructions(&mut self, name: String) -> io::Result<()> {
+        match self.state.instructions_held.as_ref() == Some(&name) {
+            true => Ok(()),
+            false => self.append(None, None, None, Vec::new(), Some(name)),
+        }
     }
 
     /// About a process that may not be the last one.
     pub fn record_of(&mut self, proc_num: u32, facts: Vec<Fact>) -> io::Result<()> {
-        self.append(None, None, self.earlier(proc_num), facts)
+        self.append(None, None, self.earlier(proc_num), facts, None)
     }
 
     /// The number, unless it is the last process's, for which none is written.
@@ -249,7 +281,7 @@ impl Thread {
         facts: Vec<Fact>,
         request: Option<RequestRecord>,
     ) -> io::Result<()> {
-        self.append(None, request, None, facts)
+        self.append(None, request, None, facts, None)
     }
 
     fn append(
@@ -258,6 +290,7 @@ impl Thread {
         request: Option<RequestRecord>,
         process: Option<u32>,
         facts: Vec<Fact>,
+        instructions_held: Option<String>,
     ) -> io::Result<()> {
         if !self.marked_open {
             self.index.mark_open(&self.handle, &self.project)?;
@@ -273,6 +306,7 @@ impl Thread {
             request,
             process,
             facts,
+            instructions_held,
         };
         self.journal_length = append_line(&self.journal_path(), self.journal_length, &entry)?;
         let requests: Vec<_> = entry.request.clone().into_iter().collect();
@@ -533,30 +567,22 @@ impl Thread {
             read.offset = log.offset;
             let mut seen = None;
             let mut kept = Vec::new();
+            let mut instructions_held = None;
             // What can't be read is from another build, and is only passed over.
             if let Ok(line) = line {
                 read.line = line.line;
                 match line.event {
-                    LogEvent::Harness(HarnessEvent::ConversationHeld { native_id, told_by }) => {
-                        let visited = Visit {
-                            native_id,
-                            told_by,
-                            shown: false,
-                        };
-                        kept = visit(self, proc_num, visited)?;
-                    }
-                    LogEvent::Harness(HarnessEvent::ConversationShown { native_id, told_by }) => {
-                        let visited = Visit {
-                            native_id,
-                            told_by,
-                            shown: true,
-                        };
-                        kept = visit(self, proc_num, visited)?;
-                    }
-                    LogEvent::Harness(event) if is_kept(&event) => {
-                        kept = self.kept_facts(event, line.ts_ms)?;
-                    }
-                    LogEvent::Harness(event) => seen = Some((event, line.ts_ms)),
+                    LogEvent::Harness(event) => match visit_of(event) {
+                        Ok(it) => {
+                            let visited = visit(self, proc_num, it)?;
+                            kept = visited.facts;
+                            instructions_held = visited.instructions_held;
+                        }
+                        Err(event) if is_kept(&event) => {
+                            kept = self.kept_facts(event, line.ts_ms)?;
+                        }
+                        Err(event) => seen = Some((event, line.ts_ms)),
+                    },
                     LogEvent::ProxyReady { url } => kept = vec![Fact::ServerReady { url }],
                     LogEvent::ServerExited { error } => {
                         kept = vec![Fact::ServerEnded { error }];
@@ -565,8 +591,9 @@ impl Thread {
                     LogEvent::ShimStarted { .. } | LogEvent::Unknown(_) => {}
                 }
             }
-            if !kept.is_empty() {
-                self.append(Some(read), None, self.earlier(proc_num), kept)?;
+            if !kept.is_empty() || instructions_held.is_some() {
+                let process = self.earlier(proc_num);
+                self.append(Some(read), None, process, kept, instructions_held)?;
                 continue;
             }
             self.state.with_process(proc_num, |state| {
@@ -1008,6 +1035,28 @@ fn terminal_label(terminal: &TerminalInfo) -> Option<&str> {
         TerminalInfo::Plain => None,
         TerminalInfo::Herdr { id, name } => Some(name.as_ref().unwrap_or(id)),
     }
+}
+
+/// Of an event that tells where a process is, or what a conversation there goes by.
+fn visit_of(event: HarnessEvent) -> Result<Visit, HarnessEvent> {
+    let (native_id, told_by, shown, goes_by) = match event {
+        HarnessEvent::ConversationHeld { native_id, told_by } => {
+            (native_id, told_by, false, GoesBy::Unsaid)
+        }
+        HarnessEvent::ConversationShown { native_id, told_by } => {
+            (native_id, told_by, true, GoesBy::Unsaid)
+        }
+        HarnessEvent::InstructionsHeld { native_id, told_by } => {
+            (native_id, told_by, false, GoesBy::Told)
+        }
+        other => return Err(other),
+    };
+    Ok(Visit {
+        native_id,
+        told_by,
+        shown,
+        goes_by,
+    })
 }
 
 /// Whether the journal keeps it. The others only show how an execution goes, and a restarted daemon reads

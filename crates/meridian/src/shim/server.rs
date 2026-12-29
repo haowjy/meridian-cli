@@ -10,7 +10,8 @@
 //!
 //! **The proxy writes down a conversation before the TUI hears of it.** The one thing that it changes is what a
 //! conversation is opened with: it adds Meridian's instructions, as every user of the machine could read them among the
-//! server's arguments (`TuiLink::open`). For a conversation that goes on, the daemon says which and whose they are, as it
+//! server's arguments (`TuiLink::open`), and has one that may not go by them yet take them before the TUI hears that it is
+//! open. For a conversation that goes on, the daemon says which and whose they are, as it
 //! may have begun in another chat (`Daemon::chat_instructions`). Only that conversation waits for the answer, for
 //! `ASK_LIMIT` at most.
 //!
@@ -35,7 +36,7 @@ use crate::wire::{
 use futures_util::stream::FuturesUnordered;
 use futures_util::{SinkExt, StreamExt};
 use meridian_engine::adapter::{
-    Conversations, Telling, TuiLink, TuiServerRequest, plan_tui_server, tui_server_port,
+    Conversations, Instead, Telling, TuiLink, TuiServerRequest, plan_tui_server, tui_server_port,
 };
 use meridian_engine::{
     ATTEMPT_VARIABLE, AttemptSpec, DEFAULT_GRACE, EngineError, ExitOutcome, LaunchMode, RunningCli,
@@ -349,9 +350,14 @@ impl Asker {
             .send(&Opening::client_of(None, origin, None, request))
             .await?;
         match daemon.receive().await? {
-            Some(ClientResponse::ChatInstructions { file, told_by }) => Ok(Telling {
+            Some(ClientResponse::ChatInstructions {
+                file,
+                told_by,
+                is_changed,
+            }) => Ok(Telling {
                 instructions: file.map(fs::read_to_string).transpose()?,
                 told_by,
+                is_changed,
             }),
             Some(ClientResponse::Error { message, code }) => Err(refusal(message, code)),
             _ => Err(io::Error::other("the daemon went away before it answered")),
@@ -469,6 +475,7 @@ impl Link {
                             None => Ok(Telling {
                                 instructions: self.instructions.clone(),
                                 told_by: None,
+                                is_changed: false,
                             }),
                         };
                         (opening, telling)
@@ -483,7 +490,7 @@ impl Link {
         };
         let down = async {
             loop {
-                let message = tokio::select! {
+                let mut message = tokio::select! {
                     message = from_server.next() => match message {
                         Some(message) => message?,
                         None => break,
@@ -494,13 +501,20 @@ impl Link {
                     }
                 };
                 if let Message::Text(text) = &message {
-                    let record = &mut *self.record.borrow_mut();
-                    let told = link.borrow_mut().is_told(text, &mut record.conversations);
-                    record.write(told.events.into_iter().map(LogEvent::Harness).collect());
-                    if let Some(request) = told.instead {
-                        // Its other end is in this very task.
-                        let _ = release.send(request);
-                        continue;
+                    let instead = {
+                        let record = &mut *self.record.borrow_mut();
+                        let told = link.borrow_mut().is_told(text, &mut record.conversations);
+                        record.write(told.events.into_iter().map(LogEvent::Harness).collect());
+                        told.instead
+                    };
+                    match instead {
+                        None => {}
+                        Some(Instead::ToServer(request)) => {
+                            // Its other end is in this very task.
+                            let _ = release.send(request);
+                            continue;
+                        }
+                        Some(Instead::ToTui(answer)) => message = Message::text(answer),
                     }
                 }
                 if !is_own(&message) {
@@ -540,6 +554,7 @@ mod tests {
             resume: None,
             fork: None,
             system_prompt_file: None,
+            instructions_changed: false,
             env: Vec::new(),
             shim_key: String::new(),
             home: directory.path().to_owned(),

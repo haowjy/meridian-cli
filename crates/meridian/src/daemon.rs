@@ -18,6 +18,7 @@ mod hub_problems;
 mod hub_requests;
 mod hub_trust;
 mod index;
+mod instructions;
 mod launch;
 mod link;
 mod live;
@@ -57,6 +58,7 @@ use guests::{Guests, MOST_STARTING_FOR_ALL};
 use heard::Others;
 use index::{Found, Index};
 use link::Link;
+use meridian_engine::adapter::HookedInstructions;
 use remote::Via;
 use silence::Unmet;
 use state::ProcessState;
@@ -68,7 +70,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::time::Duration;
-use thread::Thread;
+use thread::{GoesBy, Thread, Visit};
 use tokio::sync::{Mutex, Notify};
 use tokio::task::{LocalSet, spawn_local, yield_now};
 use tokio::time::{Instant, interval, sleep};
@@ -331,11 +333,22 @@ impl Daemon {
                     native_id,
                     shown,
                     tool_use_id,
+                    instructions,
                 } => {
                     let reporter = client_pid(connection.stream())?;
+                    let goes_by = match instructions {
+                        None => GoesBy::Unsaid,
+                        Some(HookedInstructions::OfTheTui) => GoesBy::OfTheProcess,
+                        Some(HookedInstructions::OfTheOneBefore) => GoesBy::OfTheOneBefore,
+                    };
+                    let visit = Visit {
+                        native_id,
+                        told_by: None,
+                        shown,
+                        goes_by,
+                    };
                     let call = tool_use_id.as_deref();
-                    let reported =
-                        self.report_conversation(&hello.origin, reporter, native_id, shown, call);
+                    let reported = self.report_conversation(&hello.origin, reporter, visit, call);
                     let answer = reported.unwrap_or_else(|error| refusal(&error));
                     connection.send(&answer).await
                 }
@@ -506,10 +519,8 @@ impl Daemon {
     /// Take in a piece of what its logs gained and, once there is no more, what follows from it.
     async fn take_in(&self, thread: &Shared) -> io::Result<()> {
         let _reading = self.reading.lock().await;
-        thread.borrow_mut().read_logs(&|thread, proc_num, visit| {
-            let visited = self.visit(thread, proc_num, visit);
-            visited.map(|(_, facts)| facts)
-        })?;
+        let visit = |thread: &Thread, proc_num, visit| self.visit(thread, proc_num, visit);
+        thread.borrow_mut().read_logs(&visit)?;
         if thread.borrow().behind {
             yield_now().await;
             return Ok(());

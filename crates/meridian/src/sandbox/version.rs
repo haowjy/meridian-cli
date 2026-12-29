@@ -15,9 +15,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// The first run of a program can take that long where a virus scanner reads it.
 const LIMIT: Duration = Duration::from_secs(30);
 
-/// `None` where the program doesn't say it, and then nothing counts as enforced. It runs as the CLI will: in its directory,
+/// `None` where the program doesn't say it. It runs as the CLI will: in its directory,
 /// with its environment, and nothing it started outlives it. `records` is where that is written down meanwhile.
-pub(super) fn ask(
+pub fn ask(
     program: &Path,
     cwd: &Path,
     environment: Vec<(OsString, OsString)>,
