@@ -6,7 +6,7 @@
 //! exists once, in the engine's `events.rs`; `LogEvent` adds only what a shim alone knows.
 
 pub mod chat;
-mod client;
+pub mod client;
 mod codex;
 mod fork;
 mod opencode;
@@ -16,6 +16,7 @@ mod server;
 pub use fork::fork_attempt;
 
 use crate::ShimLock;
+use crate::sandbox::temporary;
 use crate::transport::{Home, START_LIMIT, random_id};
 use crate::wire::{
     BUILD, COMMANDS, CommandKind, DaemonHello, LogEvent, LogLine, LogNotice, Opening, ShimCommand,
@@ -64,8 +65,11 @@ pub fn run() -> io::Result<()> {
     if launch.tui_server {
         return in_runtime(server::serve(launch, log));
     }
-    let (plan, engine) = match prepare(&launch, session_mode(&launch)) {
-        Ok(prepared) => prepared,
+    let (plan, engine) = match plan(&launch) {
+        Ok((request, plan)) => {
+            let engine = Engine::new(&request, plan.cache_lifetime_secs);
+            (plan, engine)
+        }
         Err(error) => {
             log.append(vec![LogEvent::Harness(HarnessEvent::HarnessExited {
                 code: None,
@@ -160,11 +164,11 @@ fn session_mode(launch: &ShimLaunch) -> SessionMode {
     }
 }
 
-fn request(launch: &ShimLaunch, mode: SessionMode) -> io::Result<LaunchRequest> {
+fn request(launch: &ShimLaunch) -> io::Result<LaunchRequest> {
     let system_prompt = launch.system_prompt_file.as_ref();
     // Its record is `procs/<n>.pid` in there.
     let thread_directory = launch.record_path.ancestors().nth(2);
-    let mut request = LaunchRequest {
+    Ok(LaunchRequest {
         model: launch.model.clone(),
         task_dir: launch.task_dir.clone(),
         system_prompt: system_prompt.map(fs::read_to_string).transpose()?,
@@ -173,8 +177,20 @@ fn request(launch: &ShimLaunch, mode: SessionMode) -> io::Result<LaunchRequest> 
         instructions_changed: launch.instructions_changed,
         own_dir: thread_directory.map(|it| it.join("instructions")),
         cli_path: launch.program.clone(),
-        ..LaunchRequest::new(launch.harness, mode, launch.cwd.clone())
-    };
+        ..LaunchRequest::new(launch.harness, session_mode(launch), launch.cwd.clone())
+    })
+}
+
+/// The one place where a shim plans a CLI's start. A fork that is made apart has two, and each is planned here. **What is read of
+/// the user's own setup holds their logins**, so it stays in this program.
+fn plan(launch: &ShimLaunch) -> io::Result<(LaunchRequest, LaunchPlan)> {
+    let mut request = request(launch)?;
+    if let Some(confinement) = &launch.confinement {
+        let directory = temporary::of_launch(&Home::open(&launch.home)?, &launch.shim_key)?;
+        temporary::make(&directory)?;
+        let planned = confinement.plan(&mut request, directory, &launch.env)?;
+        return Ok((request, planned.launch));
+    }
     if request.task_dir.is_some() {
         let environment = environment(launch.env.clone(), |_| false);
         // A CLI may read a file that we can't. The agent then only works there as it could without this.
@@ -182,14 +198,8 @@ fn request(launch: &ShimLaunch, mode: SessionMode) -> io::Result<LaunchRequest> 
             .inspect_err(|error| eprintln!("the agent isn't let into its directory: {error}"))
             .ok();
     }
-    Ok(request)
-}
-
-fn prepare(launch: &ShimLaunch, mode: SessionMode) -> io::Result<(LaunchPlan, Engine)> {
-    let request = request(launch, mode)?;
     let plan = plan_launch(&request).map_err(io::Error::other)?;
-    let engine = Engine::new(&request, plan.cache_lifetime_secs);
-    Ok((plan, engine))
+    Ok((request, plan))
 }
 
 struct Log {
@@ -577,11 +587,9 @@ impl Shim {
         }
         let opened = forked.and_then(|native_id| {
             self.launch.resume = Some(native_id);
-            let request = request(&self.launch, session_mode(&self.launch));
-            let request = request.map_err(|error| error.to_string())?;
-            self.plan = plan_launch(&request).map_err(|error| error.to_string())?;
-            let lifetime = self.plan.cache_lifetime_secs;
-            self.engine.go_on_with(&request, lifetime);
+            let (request, plan) = plan(&self.launch).map_err(|error| error.to_string())?;
+            self.engine.go_on_with(&request, plan.cache_lifetime_secs);
+            self.plan = plan;
             Ok(())
         });
         match opened {

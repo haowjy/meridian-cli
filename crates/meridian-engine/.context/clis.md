@@ -237,6 +237,51 @@ rules in `LaunchRequest::own_dir`, and `start_cli` writes them before `agy` star
 
 To see a summary soon, set `AGY_CLI_AUTO_COMPACT_OVERRIDE=40K`. It goes by the token count that the model reports.
 
+### A person's `agy`
+
+A chat rests on much that `agy` documents nowhere. `crates/meridian/tests/live_agy_chat.rs` asks the real one, with a scripted model and
+without an account. Run it after each update of `agy`. As seen with 1.6.5 on Linux and macOS, and 1.6.4 on Windows:
+
+- **`--gemini_dir=<directory>` takes the place of `~/.gemini`**, and `agy` follows links in it. `--add-dir` won't do for a chat: the
+  conversation remembers that directory, so a bare `agy --conversation` would go on with our text, and one that `/clear` begins has it too.
+- **`config/plugins.json` names directories of plugins elsewhere** (`entries`) and other such files (`inherits`), so ours stands beside the
+  person's `config/plugins/` and theirs is inherited. A broken one of theirs is skipped, as without us. On Windows a path may have either
+  separator, but no `/` before the drive.
+- **A plugin has two names.** By the `name` in its `plugin.json` `agy` tells it from others: of two with one name it takes the project's
+  (`.agents/plugins`, `.agents/plugins.json`), else the one whose path comes first in the alphabet, and drops the other without a word. The directory's name
+  is in its server's name, `<directory>_<server>`, and in `config/config.json`, where `plugins.<directory>.enabled` turns it off. Of two servers
+  with one name one is dropped too. `agy plugin list` knows only `config/plugins/`. `agy -p "/plugin list"` knows all of them and which are off, but not
+  where they are; it starts the person's MCP servers, and hangs without a sign-in.
+- **A plugin has its `rules/` and MCP server from the first turn on**, in every conversation of that window and in none
+  of another. A bare `agy` has nothing of it later. The two rule files that ours takes at most are sent whole.
+- **`agy` replaces `config/config.json` and `config/mcp_config.json` by a rename**, which puts a file in the place of the link.
+  Turning a plugin on or off in `/plugin` is the first of these. Installing or uninstalling one happens in `config/plugins/`, which is the person's own.
+  `antigravity-cli/settings.json` it writes through the link: `/model`, `/theme` and "always allow" are kept. So are the
+  permissions for one project, in `config/projects/`.
+- **`agy` moves a person's files when a server of it starts**, so in the TUI, `-p`, `agents` and `models`, but not in `--version`, `plugin list` or
+  `mcp list`. Without `config/.migrated` it renames `rules/`, `skills/`, `plugins/`, `hooks.json` and `mcp_config.json` from
+  `antigravity-cli/` into `config/`, leaves links with whole paths in the old places, and then writes that empty file. It does so in a home with nothing
+  to move too. `agy agents` does it without a turn, a sign-in, a window or the network, in about a second. Each start
+  makes `antigravity-cli/` and an empty `config/mcp_config.json` where there is none, but not always `config/plugins/`. In a home that is set up,
+  `agy agents` also starts the person's MCP servers. What else it has migrated stands in `antigravity-cli/jetski_state.pbtxt` (3, 4, 5 and 11), without
+  a word about which version did it. With one missing there it writes a `config/config.json` anew.
+- **It deletes `antigravity-cli/plugin_data/<name>` at each start for a plugin that isn't installed.** Those of the person's plugins stay in a chat, as
+  it finds them through the link. With `inherits` it doesn't clean there at all.
+- **Its onboarding offers to import a Gemini CLI's extensions.** They land in `config/plugins/`, and only the first
+  `config/import_manifest.json` in the launch.
+- **In the person's `~/.gemini` stay** `antigravity-cli/mcp/meridian-next-chat_meridian/meridian.json`, the description of our tool, and sometimes the
+  empty directory `antigravity-cli/plugin_data/meridian-next-chat/`. `agy` makes both, runs nothing by them, and doesn't tell its model of them.
+- **Only the last `--settings` counts, and a list in it takes the place of the saved one.** So what the person passed, or else saved, goes into
+  ours with the rule `mcp(meridian-next-chat_meridian/*)`. Their `deny` rules stay. A `settings.json` that isn't JSON, as with a
+  comment in it, `agy` ignores whole.
+- **It holds the lock `antigravity-cli/presence/<ID>.lock` for the conversation on its screen**: a new one from its first prompt on, half a second
+  after Enter, and one that goes on or that `/clear`, `/resume` or `/fork` shows at once. The file stays there without the lock.
+- **It says of each MCP call where that comes from** (`_meta`, `caller_of_tool`). In a subagent the root is the conversation on the screen.
+- **A conversation keeps paths into the launch's directory**, of files that a tool wrote or a long output was put in. With that directory gone all of it still opens
+  and runs, and only those paths lead nowhere.
+- **`agy server` and `--server` run conversations in a process that all windows of a home share**, and that finds the person's sign-in in
+  the system's keyring, whatever `HOME` is. Never start one in a test without a dead proxy and a dead session bus.
+
 ## An agent that works elsewhere than its CLI starts
 
 Seen on Linux with real CLIs and a scripted model, each started in a main checkout for an agent that works in a linked
@@ -454,10 +499,31 @@ What each CLI does with another text for a conversation that is there, by `crate
   (`has_ticket`). It is the one route on which OpenCode takes a ticket, and it answers 400 for a bad one.
 - **`opencode --server` has no option for the model.** A new conversation takes the one of the server's configuration, and one that goes on
   is told by `POST …/model`. The TUI needs `provider/model`.
-- **A server that has just started has no models for half a second or so**, and answers `/api/model` with an empty list. A prompt
-  sent then opens the TUI's dialog "Connect an integration", with the text kept. The proxy adds nothing to it.
+- **A server that has just started has no models for about a second.** A prompt sent then opens the TUI's dialog "Connect an integration",
+  with the text kept. So the shim starts the TUI once `GET /api/plugin` names something, or after 5 s. `/api/model` isn't the one to ask: it lists
+  the built-in models a moment before those of the person's configuration are there.
+- **`POST …/synthetic` gives a conversation a text that isn't the person's**, under an ID that we choose. The TUI shows its `description`. OpenCode
+  saves it, begins the turn and then answers, and it documents none of that order. In a turn that runs, it is read at the next call
+  of the model instead of being refused. A post that is saved may begin its turn after its connection broke.
+- **The person's prompts have IDs of the TUI's making**, and `session.inbox.delivered` names them when a turn takes them in.
+- **Events come up to 70 ms after what they tell of**, and a stream of events says nothing of what was before it.
+- **`tui.toast.show` shows a box in the corner of the TUI**, if it names the directory of the tab in front. The person can close it, and an
+  error of OpenCode's takes its place.
 - **For an unknown `--session` the TUI begins a new session by that ID**, without an error. So the shim asks for the session first.
 - **`!command` and the built-in terminal get no `OPENCODE_SESSION_ID`**, though what the agent runs does.
+- **An OpenCode MCP server says of each call which session it is from** (`_meta`, `ai.opencode/sessionID`): after `/new` and in a fork too.
+  A subagent's is its own, which `parentID` ties to the one that began it. So the shim asks OpenCode about each session that begins to work and that
+  no TUI has used (`Link::meet`), and about the sessions above it. In 38 tries, with a model that answers at once, that was on record before the subagent's first call.
+- **An MCP server in `OPENCODE_CONFIG_CONTENT` is there for one process**, in every directory, beside those of the person's files. One of the same name
+  replaces theirs. The variable may mix OpenCode's old and new forms, so ours goes under `mcp.servers` whatever else is in it. What
+  the agent's shell runs gets the variable too.
+- **OpenCode's rules can't say "allow, unless the person denies it"**: the last one that matches counts, an agent's own come after all others, and a policy can
+  only forbid. So there is no rule for our tool, and the shim answers `permission.asked` for it. In 1,370 looks at the TUI
+  the question never showed. A tool that is denied isn't offered to the model at all.
+- **OpenCode gives a tool call twelve hours**, and `mcp.*.timeout.execution` changes that. A server that isn't there within two seconds of the first prompt is
+  left out of that turn. One that dies in a call gives the model the reason, and is started again for the next.
+- **OpenCode keeps what tools a server has** for a month, in its database (`kv`, `mcp/tools/<hash>`): their names and descriptions, under a hash of the
+  configuration. Ours is always the same for one build, so it is one server's worth of rows, and OpenCode does nothing by them unless it is given that server.
 - **OpenCode keeps the open tabs by the server's address**, and ours has another port each time. So they aren't there the next time, and
   each start leaves two small files in OpenCode's state directory.
 - **A fork takes the instruction entry with it**, so only one that began elsewhere is given a new one. OpenCode then says in the
@@ -567,7 +633,7 @@ project's files, and it is there in a new, a resumed and a forked conversation (
 - **Codex in its code mode lets a call go after 30 seconds**, and the agent asks for it again with its `wait` tool.
 - **`agy` in strict mode (`Confirm`) refuses every call, whatever is allowed.** So the server isn't there, and the report's `notes` say so.
 - **OpenCode, Pi and an ACP agent get none** (`takes_server`): they have no sandbox, so their shell reaches the host. Pi has no MCP.
-  OpenCode would take one in `OPENCODE_CONFIG_CONTENT`.
+  A person's OpenCode chat gets one ([OpenCode](#opencode)).
 
 ### Temporary files
 

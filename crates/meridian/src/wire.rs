@@ -10,11 +10,13 @@ pub use hub::*;
 pub use listed::*;
 
 use crate::limits::{Origin, Sandbox};
+use crate::sandbox::Confinement;
 use meridian_engine::adapter::{HarnessKind, HookedInstructions, NetworkPolicy, RootMode};
 use meridian_engine::events::HarnessEvent;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -83,7 +85,7 @@ pub enum RemoteScope {
 }
 
 /// A shim's whole stdin. It holds secrets and is never written to disk.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub struct ShimLaunch {
     pub attempt_id: String,
     pub thread_handle: String,
@@ -126,10 +128,13 @@ pub struct ShimLaunch {
     /// Of such a server: what lets a TUI in. Never in `env`, which everything the agent runs gets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_secret: Option<String>,
+    /// Of a limited agent: its CLI starts with this policy, or not at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confinement: Option<Box<Confinement>>,
 }
 
 /// The first line of every connection to the daemon.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Opening {
     Shim(ShimHello),
@@ -138,8 +143,8 @@ pub enum Opening {
     Chat(ShimOf),
 }
 
-/// A shim, as only the daemon and that shim can name it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// A shim, as only the daemon and that shim can name it. Also the program that a chat was started by, where that follows it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ShimOf {
     pub thread_handle: String,
     pub proc_num: u32,
@@ -194,7 +199,10 @@ pub struct ShimCommand {
 }
 
 /// The names in [`CommandKind`], for a shim's greeting.
-pub const COMMANDS: &[&str] = &["start", "message", "answer", "interrupt", "close"];
+pub const COMMANDS: &[&str] = &["start", "message", "answer", "interrupt", "close", CONFINES];
+/// Not a command: the shim holds its CLI to [`ShimLaunch::confinement`]. One that doesn't say so has skipped that, and its
+/// CLI isn't let start.
+pub const CONFINES: &str = "confine";
 pub const SERVER_COMMANDS: &[&str] = &["start", "close"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -263,7 +271,7 @@ pub enum LogEvent {
     Unknown(Value),
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub struct ClientHello {
     pub build: String,
     /// Which machine is asked, by the name or ID it is trusted under, when the handle doesn't say. This one without
@@ -279,7 +287,7 @@ pub struct ClientHello {
 
 /// `op` is an operation's name, which `registry.rs` has too. Those that are named otherwise here are from
 /// before it, and an older build knows only that name.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ClientRequest {
     #[serde(alias = "daemon.ping")]
@@ -314,6 +322,9 @@ pub enum ClientRequest {
         #[serde(default)]
         #[schemars(with = "Option<String>")]
         instructions: Option<HookedInstructions>,
+        /// The chat that this program follows itself ([`ToFollow`]). Without one it has to be a child of the TUI.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chat: Option<ShimOf>,
     },
     /// This program stays with the chat, as [`ReportConversation`](Self::ReportConversation)'s does with its TUI. After
     /// the answer both sides write lines on this connection: it writes [`ChatWord`]s and gets [`ChatAnswer`]s. A newer one
@@ -705,7 +716,7 @@ impl ClientRequest {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SpawnRequest {
     pub task: Task,
     pub from: SpawnFrom,
@@ -780,7 +791,7 @@ pub enum ForkOf {
     Thread(String),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ChatStartRequest {
     /// Continue this chat. What else is absent stays as it was, and so does its directory.
     pub resume: Option<String>,
@@ -816,7 +827,7 @@ pub enum TerminalInfo {
 }
 
 /// The one attempt a client may start. The environment is the client's own to make, with `env` below it.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ChatLaunch {
     pub handle: String,
     pub proc_num: u32,
@@ -840,6 +851,37 @@ pub struct ChatLaunch {
     pub cwd: PathBuf,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// Where neither a plugin nor a server tells of the chat's conversations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow: Option<ToFollow>,
+}
+
+/// Its name alone, as many have an environment.
+impl fmt::Debug for ClientRequest {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let request = serde_json::to_value(self).unwrap_or_default();
+        write!(out, "ClientRequest({})", request["op"])
+    }
+}
+
+/// An answer that nobody expected is shown to the person, and this one has the chat's token, its TUI's secret and variables.
+impl fmt::Debug for ChatLaunch {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(out, "ChatLaunch({})", self.handle)
+    }
+}
+
+/// A chat that the client follows itself, in a directory that it makes for this one launch.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ToFollow {
+    /// What it proves with that it is this chat's. It is left out where the answer is kept on disk.
+    pub shim_key: String,
+    pub directory: PathBuf,
+    /// The program for the plugin in it.
+    pub meridian: String,
+    /// The file with those for its agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<PathBuf>,
 }
 
 /// A line of one process's log.
@@ -880,7 +922,7 @@ pub enum ChatWord {
         since_ms: Option<u64>,
         #[serde(default)]
         context_tokens: Option<u64>,
-        /// What this client can't do with this CLI in this conversation, until the chat is closed: `NotWithThisCli`.
+        /// If it is something else that keeps ours away: `NotWithThisCli`, `RequestOpen` or `OnlyWithPrompts`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         why: Option<HeldUp>,
     },
@@ -1122,6 +1164,8 @@ pub enum HeldBecause {
     NoClient,
     /// It is on a chat's screen, and only the person's next prompt brings it, however the message was sent.
     WaitsForPerson,
+    /// It has ended, and may do more than its sender, who is held to a sandbox. No message of theirs wakes it.
+    WiderLimits,
 }
 
 /// One assignment of a spawn, whose report somebody waits for.
@@ -1354,9 +1398,27 @@ pub enum HeldUp {
     /// It is idle, and what is there for it goes along with the person's next prompt: they stopped its last turn or refused
     /// it something, it failed, or it has had none since it was opened.
     WaitsForPerson,
-    /// Meridian can't give a chat in its CLI anything yet, or this version of it, or how it is set up, takes nothing of ours, or it
+    /// This version of its CLI, or how it is set up, takes nothing of ours, or it
     /// failed with a prompt that had something of ours. So for this conversation until the chat is closed.
     NotWithThisCli,
+    /// Something that its person asked for there runs without an answer yet, such as a shell command. Until that is done, what
+    /// is there for it only goes along with their next prompt.
+    RequestOpen,
+    /// Its CLI's server didn't say in time what became of a report, and may still begin a turn with it. So reports and
+    /// messages only go along with its person's prompts, until the chat is opened again.
+    OnlyWithPrompts,
+}
+
+impl HeldUp {
+    /// It is idle, and its person's next prompt brings what is there for it.
+    pub fn is_idle(self) -> bool {
+        self.is_for_a_prompt() || self == Self::RequestOpen
+    }
+
+    /// Nothing else brings it.
+    pub fn is_for_a_prompt(self) -> bool {
+        matches!(self, Self::WaitsForPerson | Self::OnlyWithPrompts)
+    }
 }
 
 /// The reports of its spawns that a chat's agent hasn't had.

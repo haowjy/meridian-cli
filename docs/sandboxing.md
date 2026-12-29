@@ -1,0 +1,222 @@
+# Sandbox an agent
+
+> This page is about `meridian-next`, the rewrite of Meridian that isn't released yet. With the
+> released `meridian`, the same profile fields guard against mistakes only: see
+> [Limit what an agent can do](agents.md#limit-what-an-agent-can-do).
+
+A sandboxed agent writes in its checkout and changes no other file of yours. Give a sandbox to
+an agent that reads text you didn't write (issues, web pages, a stranger's pull request), or one
+that you let work for hours without looking. Before you run what it wrote, read
+[what a sandbox doesn't stop](#what-it-doesnt-stop).
+
+## Start one
+
+Set `sandbox` in the agent's profile:
+
+```markdown
+---
+name: triage
+description: Reads new issues and prepares a fix on a branch.
+model: gpt-5.6-luna
+harness: codex
+sandbox: workspace-write
+---
+
+Reproduce the issue, fix it, and commit the fix.
+```
+
+```bash
+meridian-next spawn --agent triage --prompt "Look at issue 41"
+```
+
+It belongs in the profile because the agents that this one starts, its helpers, then get the same
+limits, on this machine and on others.
+
+| `sandbox` | The agent's commands can |
+|---|---|
+| `workspace-write` | write in the checkout they work in, and commit there |
+| `read-only` | write nothing but temporary files |
+| `danger-full-access`, or none | do whatever your settings for the CLI let it do; Meridian adds nothing |
+
+In both sandboxes the agent reads your files, except Meridian's own (`~/.meridian` and
+`~/.meridian-next`, with your keys, settings and every other agent's texts). At the root of its checkout
+it can't change what your own tools run or obey: git's settings and hooks, `.claude`, `.codex`,
+`.mcp.json`, `meridian.local.toml` and the like. The agent never stops to ask for permission: what
+isn't allowed fails.
+
+## Choose the CLI
+
+Meridian relies on the sandbox that each CLI brings, and we tested which of them really keep an agent
+within these limits. "Not shown to hold" means that Meridian treats it as if it doesn't:
+
+| | Linux | macOS | Windows |
+|---|---|---|---|
+| Codex | holds, also in a linked worktree | holds, also in a linked worktree | doesn't hold |
+| Claude Code | holds in the main checkout; in a linked worktree it can't commit, and in one inside the main checkout it can't write | the same | doesn't hold |
+| Antigravity, OpenCode, Pi | not shown to hold | not shown to hold | don't hold |
+
+**When you start the agent, Meridian starts it anyway and warns you** of what isn't held, and what
+to do about it:
+
+```
+Warning: Not fully enforced (where it may work): Claude's sandbox keeps /code/app/.git read-only
+for a task in a linked worktree, so nothing can be committed there. Commit it yourself, or let
+Codex do it.
+```
+
+**When a sandboxed agent starts it, Meridian refuses** (`claude can't be held to this agent's
+limits`), because the warning would reach that agent and not you. For an agent that works in worktrees
+and has helpers, use Codex in its profile and in theirs.
+
+In a linked worktree, Codex can commit, switch branches and tag, but not delete a branch or a tag,
+or run `git pack-refs` or `git gc`: git keeps the file that those change
+(`packed-refs`) directly in the main checkout's `.git`, and the sandbox keeps that closed. Clean up from your own shell when the agent is done.
+
+The version counts as well: Claude Code from 2.1.358 on, and Codex from 0.180.0. An older one is
+treated like a CLI that isn't shown to hold, so update it.
+
+## Give it the network
+
+A sandboxed agent has no network unless its profile says so. Its model still answers; its commands
+can't connect. Name the hosts it needs in the profile, beside `sandbox`:
+
+```yaml
+sandbox: workspace-write
+network: allowlist
+network-allow: [github.com, "**.crates.io"]
+```
+
+`network: allow` opens everything. Prefer the list: an agent that can read your files and reach any
+host can send them there. To leave out a host that
+the list covers, name it in `network-deny`. That works only with `network: allowlist`: with
+`network: allow` every host is open, also those in `network-deny`, and the start warns you.
+
+## Let it have helpers
+
+A sandboxed agent can start other agents. It asks Meridian for that with its `meridian` tool, since the
+`meridian-next` command in its shell can't connect. These helpers get its limits or less, whatever their
+profile says:
+
+- They write only where it can, and have no network that it hasn't.
+- They run in your login shell's environment, not in the agent's. Put what they need, such as
+  `CODEX_HOME`, in `.profile` or `.zprofile`.
+- It names no program and no arguments for them (`--program`, `--arg`).
+
+A message from a sandboxed agent doesn't wake an agent that may do more. It is kept for you, and
+the answer says how you send it, with the IDs of the agent (`p12`) and of the message (`h1`):
+
+```bash
+meridian-next message p12 --wake --held h1
+```
+
+**On another machine** the helper gets the same place in the same project, found by `project.id` in
+`meridian.toml`. A sandboxed agent can edit that file, so once one has worked there, a changed ID counts
+only when you have [confirmed it](#confirm-what-changed-in-a-projects-settings), on each machine.
+
+## Confirm what changed in a project's settings
+
+Your agents' limits can also come from `mars.toml`, whose settings go before those of a profile, and which a sandboxed agent in the checkout can edit. Two lines there
+would give the next `triage` no sandbox at all:
+
+```toml
+[agents.triage]
+sandbox = "danger-full-access"
+```
+
+So Meridian remembers what a project's settings were when an agent with `sandbox: workspace-write` was
+first started there. After a change no agent starts there by its profile, whoever asks, until you say that the change is right:
+
+```
+meridian-next: no agent starts by its profile in /code/app: a sandboxed agent has worked there, and this can
+say what agents are held to and may be its doing: `[agents.triage] sandbox` in mars.toml. ...
+```
+
+Look at the change, undo it if it isn't yours, and confirm the rest from your own shell in that project:
+
+```bash
+git diff mars.toml meridian.toml
+meridian-next config reload
+```
+
+It prints what you confirmed. An agent that runs the same command confirms nothing.
+
+- **A project where no such agent has worked never asks.** An agent without a sandbox can do all that you
+  can, so asking you would stop nothing, and a `read-only` one can't change the files.
+- **Once one has worked there, your own edits need it too**: a file doesn't say who wrote it. So does the
+  first `mars.toml` of the project, and a change that came with `git pull` or with switching branches.
+- **What only `mars sync` reads needs no confirming**: versions, packages, `[skills]`. A sync doesn't ask
+  either, so [look before you run one](#what-it-doesnt-stop).
+- Agents that run already go on, and `spawn --continue` and a start without `--agent` work as before.
+- **After a sandboxed session of the released `meridian` has used `meridian-next`, all of `mars.toml` and the
+  `project.id` need confirming once**, if no sandboxed agent of `meridian-next` worked there before. The refusal then
+  names the file, though you may not have changed it: such a session can write both, and Meridian
+  first hears of it when it asks for something.
+- In a linked worktree the main checkout's `mars.toml` counts, so look and confirm there. A sandboxed agent
+  in a worktree counts as one in the main checkout, since its commits end up there.
+- After a change of `project.id` alone, agents start here as before. Only a
+  sandboxed agent's helpers don't start from that checkout on another machine, or from another machine in it.
+
+## What is refused, and what to do
+
+| It says | Do this |
+|---|---|
+| `a chat can't be held to the "workspace-write" sandbox` | Start it with `spawn`. Only spawns are sandboxed. |
+| `an argument of its own for the CLI (--arg) could undo that` | Leave out `--arg`. |
+| `a sandboxed agent can't write in ...: what is in ... decides what you run yourself` | Don't give it your home directory or `~/.config`. Give it the checkout of one project. |
+| `either it or p7, which runs now, could put a link in the place of ...` | Wait for `p7`, or keep the worktree beside the checkout and not inside it. |
+| `no agent starts by its profile in ...` | [Look at the change it names](#confirm-what-changed-in-a-projects-settings), then run `meridian-next config reload` there. |
+| `mars.toml is a link` | Put the file itself there. A sandboxed agent has worked in this project, and where a link leads can change while Meridian reads it. |
+| `another build of Meridian than the one that started it has answered` | Start it again. You updated Meridian just then. |
+
+If you started both agents yourself, you are only warned of the link. It happens on Linux with a Codex whose
+worktree lies inside a checkout where another agent writes.
+
+## Settings that a project can't make
+
+An agent can edit `meridian.toml`, so what would open something for the next agent is ignored there:
+the variables in `[env]` and the directories in `[workspace.*]`. Put them in `meridian.local.toml`,
+which a sandboxed agent can't write, or in your own `config.toml`. Agents that other agents start get
+these variables too. Variables of Meridian's own (`MERIDIAN_*`) are ignored in every file. `meridian-next config show` names what was ignored.
+
+Keep `meridian.local.toml` out of git. If git tracks it, whoever writes the repository decides what is
+in it, so Meridian ignores all of it. If you wrote it yourself, take it out of git:
+
+```bash
+git rm --cached meridian.local.toml
+echo meridian.local.toml >> .gitignore
+meridian-next config reload
+```
+
+## What it doesn't stop
+
+Look at an agent's changes before you run them. A sandbox holds while the agent runs, and these
+come after:
+
+- **What it writes in the checkout is code.** Your next build or test runs it, and so does git if
+  `core.hooksPath` names a directory in the checkout.
+- **`mars sync` installs what an agent added in `mars.toml` or `.mars-src/`**: agents without a
+  sandbox, packages, and hooks and servers that your CLIs then run. Before you sync a checkout where an agent
+  worked, look at `git diff HEAD -- mars.toml .mars-src` and at `git status` for new files there. Where git
+  ignores one of them, look at the file itself.
+- **It can change where a branch points and what is staged**, since it can commit. Look at
+  `git status` and `git log` before you push, and at `git diff --cached` before you commit.
+- **The next agent reads its texts.** `AGENTS.md`, `CLAUDE.md` and the like can tell an agent without
+  a sandbox to do what the first one couldn't.
+- **It can add a repository of its own inside the checkout.** `git status` in the checkout then
+  reads that one's settings, which can name a program. The same goes for a `.claude` or `.codex`
+  in a subdirectory, once you start a CLI there. Only in subdirectories that are projects of their own, and
+  where you have started agents with Meridian, are these protected as well.
+- **It reads your other files.** Without a network it can't send them from a command, but they are
+  in its conversation, which its model's provider gets.
+- **It can take a tracked `meridian.local.toml` out of git**, though it can't write the file. If a
+  repository that you cloned brought one, its settings then count from the next time that Meridian reads
+  them. Delete such a file before you start an agent there.
+- **It can read every agent's report** with `spawn show` and `spawn wait`. Don't put a secret in one.
+- **On Linux, a command that runs while you save `~/.meridian-next/config.toml` can read the new
+  file.** Keep passwords in a file of their own and name that file in the settings.
+- **On Linux, don't run `git clean` in a checkout where a sandboxed agent works.** To protect
+  a settings file that doesn't exist yet, an empty one is put in its place, and `git clean` would delete it.
+- **A CLI's own sandbox isn't Meridian's**, such as that of `agy --sandbox` in a chat. On Linux a command in
+  it still reaches Meridian, and can have it start an agent without a sandbox. Only `sandbox` in a profile keeps an agent from that.
+- **A session of the released `meridian` has its own rules.** If such a session is sandboxed and is
+  the first to start `meridian-next`, Meridian's background program keeps the `PATH` of that session. Run `meridian-next live` once yourself first.

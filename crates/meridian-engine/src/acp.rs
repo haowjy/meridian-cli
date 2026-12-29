@@ -2,9 +2,9 @@
 //! What differs between the programs is asked of their capabilities or given by the launch.
 
 use crate::contract::{
-    AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    NewInstructions, Owed, Phase, Preamble, Readiness, SessionMode, Usage, cancelled, failed, text,
-    text_if_any, withdrawn,
+    AdapterStep, ChatClient, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan,
+    LaunchRequest, NewInstructions, Owed, Phase, Preamble, Readiness, SessionMode, Usage,
+    cancelled, failed, text, text_if_any, withdrawn,
 };
 use crate::events::HarnessEvent;
 use crate::sandbox::{Approvals, EnforcementReport};
@@ -70,7 +70,7 @@ impl Harness for Acp {
             needs_program: true,
             needs_whole_session_id: false,
             late_results_follow_the_screen: false,
-            tui_has_server: false,
+            chat_client: ChatClient::InTheTui,
             closing_check: false,
             default_cache_lifetime_secs: None,
             // Of no one program. The protocol's version is checked in the handshake.

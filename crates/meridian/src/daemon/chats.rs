@@ -15,16 +15,17 @@
 use super::courier::until;
 use super::openings::{Opening, OpeningKind, Taker};
 use super::permissions::Asking;
-use super::state::{Conversation, Debt, Fact, Idle};
+use super::state::{Conversation, Debt, Fact, Idle, ProcessState};
 use super::thread::Thread;
 use super::{Daemon, Shared};
-use crate::limits::{Origin, refused};
+use crate::limits::refused;
 use crate::platform::ServerStream;
 use crate::transport::Connection;
 use crate::wire::{
     Awaited, ChatAnswer, ChatReports, ChatWord, ClientResponse, Fate, HeldUp, ShimOf, ThreadList,
     ThreadSummary, now_ms,
 };
+use meridian_engine::adapter::ChatClient;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -59,6 +60,7 @@ enum Turn {
     /// Only the person's prompt, in this conversation.
     Waits {
         native_id: String,
+        why: HeldUp,
     },
     Ready(Ready),
 }
@@ -67,8 +69,8 @@ struct Client {
     number: u64,
     answers: UnboundedSender<ChatAnswer>,
     turn: Turn,
-    /// What can't be done with its CLI in this conversation.
-    lacks: Option<(String, HeldUp)>,
+    /// The conversation to which its CLI takes nothing, whatever goes on there.
+    refuses: Option<String>,
     /// The conversation on its screen, whose thread this keeps in memory.
     shows: Option<(Conversation, Shared)>,
     /// The offers it was sent or asked about since it shows that one. It says by itself what it learns of them. Those of its
@@ -142,9 +144,9 @@ impl Chats {
                 .shows(handle)
                 .is_some_and(|shown| shown.native_id == *it)
         };
-        match (&client.lacks, &client.turn) {
-            (Some((native_id, why)), _) if is_shown(native_id) => Some(*why),
-            (_, Turn::Waits { native_id }) if is_shown(native_id) => Some(HeldUp::WaitsForPerson),
+        match (&client.refuses, &client.turn) {
+            (Some(native_id), _) if is_shown(native_id) => Some(HeldUp::NotWithThisCli),
+            (_, Turn::Waits { native_id, why }) if is_shown(native_id) => Some(*why),
             _ => None,
         }
     }
@@ -196,15 +198,10 @@ impl Drop for Present {
 }
 
 impl Daemon {
-    /// The chat that this program is Meridian's plugin in.
-    pub fn chat_of_plugin(&self, origin: &Origin, program: u32) -> io::Result<Process> {
-        let (thread, proc_num) = self.own_tui(origin, program)?;
-        let handle = thread.borrow().handle.clone();
-        Ok((handle, proc_num))
-    }
-
-    /// The chat whose server this shim runs. The token would be no proof: what the agent runs has it.
-    pub fn chat_of_shim(&self, shim: &ShimOf) -> io::Result<Process> {
+    /// The chat whose server this shim runs, or which this program was allowed to start ([`ChatClient`]). The token would be no
+    /// proof: what the agent runs has it. One that is followed from inside its TUI is spoken for by nobody else, whatever they know
+    /// ([`Daemon::own_tui`]).
+    pub fn chat_of_shim(&self, shim: &ShimOf) -> io::Result<(Shared, u32)> {
         let ShimOf {
             thread_handle,
             proc_num,
@@ -215,21 +212,27 @@ impl Daemon {
             return Err(refused());
         }
         let thread = self.thread(thread_handle)?;
-        let state = &thread.borrow().state;
-        let process = state.running_process(*proc_num);
-        let process = process.filter(|it| it.is_tui() && it.has_server());
-        process.ok_or_else(refused)?;
-        Ok((thread_handle.clone(), *proc_num))
+        let is_its_own = {
+            let state = &thread.borrow().state;
+            state
+                .running_process(*proc_num)
+                .and_then(ProcessState::chat_client)
+                .is_some_and(|it| it != ChatClient::InTheTui)
+        };
+        if !is_its_own {
+            return Err(refused());
+        }
+        Ok((thread, *proc_num))
     }
 
     /// For as long as the client stays.
     pub async fn follow_chat(
         self: &Rc<Self>,
-        chat: io::Result<Process>,
+        chat: io::Result<(Shared, u32)>,
         mut connection: Connection<ServerStream>,
     ) -> io::Result<()> {
         let process = match chat {
-            Ok(process) => process,
+            Ok((thread, proc_num)) => (thread.borrow().handle.clone(), proc_num),
             Err(error) => return connection.send(&super::refusal(&error)).await,
         };
         connection.send(&ClientResponse::Done).await?;
@@ -273,7 +276,7 @@ impl Daemon {
             those.map(Awaited::from).collect()
         };
         Ok(Some(ChatReports {
-            come_by_themselves: matches!(held_up, None | Some(HeldUp::WaitsForPerson)),
+            come_by_themselves: held_up.is_none_or(HeldUp::is_idle),
             held_up,
             ready: those(&|it| {
                 receipts.is_free(it) && receipts.keeps_open(it) && !in_question.contains(it)
@@ -323,7 +326,7 @@ impl Daemon {
             number,
             answers: sender,
             turn: Turn::Works,
-            lacks: None,
+            refuses: None,
             shows: None,
             knows: BTreeSet::new(),
             asked: BTreeSet::new(),
@@ -456,8 +459,9 @@ impl Daemon {
                 context_tokens,
                 why,
             } => {
+                let why = why.unwrap_or(HeldUp::WaitsForPerson);
                 if let Some(client) = self.chats.clients.borrow_mut().get_mut(process) {
-                    client.lacks = why.map(|why| (native_id.clone(), why));
+                    client.refuses = (why == HeldUp::NotWithThisCli).then(|| native_id.clone());
                 }
                 let Some(thread) = self.on_screen(process, &native_id) else {
                     return self.answer_chat(process, ChatAnswer::Nothing { to: id });
@@ -465,7 +469,7 @@ impl Daemon {
                 if let Some(since_ms) = since_ms {
                     self.mark_idle(process, &thread, since_ms.min(now_ms()), context_tokens);
                 }
-                self.set_turn(process, Turn::Waits { native_id });
+                self.set_turn(process, Turn::Waits { native_id, why });
                 None
             }
             ChatWord::Prompt { id, native_id } => {

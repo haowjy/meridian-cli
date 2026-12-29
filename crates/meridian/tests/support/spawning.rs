@@ -148,6 +148,11 @@ impl ShimByHand {
     /// Kills the daemon and the real shim. It isn't connected yet.
     pub fn take_over(home: &Home, handle: &str, build: &str, commands: &[&str]) -> Self {
         kill_all(&[home.daemon(), home.shim(handle)]);
+        Self::of(home, handle, build, commands)
+    }
+
+    /// The real one is gone.
+    pub fn of(home: &Home, handle: &str, build: &str, commands: &[&str]) -> Self {
         let log = home.log(handle);
         let start = Instant::now();
         let lock = loop {
@@ -179,10 +184,15 @@ impl ShimByHand {
 
     /// To the daemon that runs now.
     pub fn connect(&mut self) {
+        assert!(self.introduce(), "it was turned away");
+    }
+
+    /// Whether the daemon goes on with it.
+    pub fn introduce(&mut self) -> bool {
         let daemon = self.runtime.block_on(self.place.connect()).unwrap();
         self.daemon = Some(daemon);
         self.send(&self.hello.clone());
-        assert!(self.receive()["build"].is_string());
+        self.try_receive().is_some_and(|it| it["build"].is_string())
     }
 
     pub fn send(&mut self, message: &serde_json::Value) {
@@ -191,10 +201,14 @@ impl ShimByHand {
     }
 
     pub fn receive(&mut self) -> serde_json::Value {
+        self.try_receive().unwrap()
+    }
+
+    fn try_receive(&mut self) -> Option<serde_json::Value> {
         let daemon = self.daemon.as_mut().unwrap();
         let received = async { tokio::time::timeout(LIMIT, daemon.receive()).await };
         let received = self.runtime.block_on(received).expect("in time");
-        received.unwrap().unwrap()
+        received.unwrap()
     }
 
     pub fn write(&mut self, event: serde_json::Value) {

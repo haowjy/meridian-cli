@@ -110,7 +110,7 @@ impl Disk {
     }
 
     fn confine(&self, grants: &Grants, root: &str, task: &str) -> io::Result<Confinement> {
-        self.confine_to(grants, root, task, &[])
+        self.confine_to(grants, root, task, &[], &[])
     }
 
     fn confine_to(
@@ -119,6 +119,7 @@ impl Disk {
         root: &str,
         task: &str,
         must_hold: &[Axis],
+        projects: &[PathBuf],
     ) -> io::Result<Confinement> {
         let (root, task) = (self.at(root), self.at(task));
         let made = Confinement::new(&Bounds {
@@ -135,6 +136,7 @@ impl Disk {
             home: &self.home,
             other_homes: &[self.python.clone(), self.at("nowhere")],
             password_file: None,
+            projects,
             must_hold,
         });
         Ok(made?.expect("it is sandboxed"))
@@ -518,7 +520,7 @@ fn a_plan_asks_the_program_that_will_run_and_refuses_one_that_does_not_hold() {
     let environment = environment.map(|(name, value)| (name.to_owned(), value.to_owned()));
     let plan = |must_hold: &[Axis]| {
         let made = disk
-            .confine_to(&grants, "all/main", "all/main", must_hold)
+            .confine_to(&grants, "all/main", "all/main", must_hold, &[])
             .unwrap();
         // For a directory that nothing is protected in.
         let mut request =
@@ -946,6 +948,30 @@ fn a_root_that_was_replaced_meanwhile_is_refused() {
         refused.contains("isn't what the agent was given"),
         "{refused}"
     );
+}
+
+/// What an agent leaves there would be obeyed by the next one that is started in it.
+#[test]
+fn another_project_further_in_is_protected_too() {
+    let disk = Disk::new();
+    let grants = disk.grants(&[("all", Rw)]);
+    let projects = ["all/main", "all/gone", "other"].map(|it| disk.at(it));
+    let policy = |projects: &[PathBuf]| {
+        let made = disk.confine_to(&grants, "all/plain", "all/plain", &[], projects);
+        made.unwrap().policy().clone()
+    };
+    let (without, with) = (policy(&[]), policy(&projects));
+    for kept in [".mars/agents/x.md", ".claude/settings.json", ".git/hooks/x"] {
+        let kept = disk.at("all/main").join(kept);
+        assert!(is_writable(&without, &kept) && !is_writable(&with, &kept));
+    }
+    for open in ["mars.toml", "crates/foo/x", ".git/objects/x"] {
+        assert!(
+            is_writable(&with, &disk.at("all/main").join(open)),
+            "{open}"
+        );
+    }
+    assert_held_in_place(&with);
 }
 
 #[test]

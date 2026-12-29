@@ -4,9 +4,9 @@
 //! waits for nothing but a prompt of the person's, and that for `chat::PROMPT_LIMIT` at most.
 
 use crate::shim::chat::{Act, Chat, Given};
-use crate::shim::client;
+use crate::shim::client::{self, in_words};
 use crate::transport::Home;
-use crate::wire::{AsksPerson, Fate, ShimOf, duration, now_ms, utc};
+use crate::wire::{AsksPerson, Fate, HeldUp, ShimOf, now_ms, utc};
 use meridian_engine::ExitOutcome;
 use meridian_engine::adapter::codex_tui::{Gift, Look, News, Prompt, Seen, Talk};
 use std::cell::RefCell;
@@ -138,7 +138,9 @@ impl Client {
                 News::Waits { native_id } => chat.waits(&native_id),
                 News::Look => self.look.notify_one(),
                 News::Settled { offer, fate } => chat.settle(offer, fate),
-                News::TakesNothing { native_id } => chat.takes_nothing(&native_id),
+                News::TakesNothing { native_id } => {
+                    chat.lacks(&native_id, Some(HeldUp::NotWithThisCli));
+                }
             }
         }
     }
@@ -184,6 +186,8 @@ impl Client {
                 state.finds.push((native_id, offer));
                 self.find(state);
             }
+            // It can't take back what it has shown, and that may still count.
+            Act::Show { open, .. } if open.is_empty() => {}
             Act::Show { open, others } => state.show_asks(&open, others),
             Act::Say(_) | Act::End => {}
         }
@@ -238,21 +242,7 @@ impl State {
             .retain(|shown| open.iter().any(|it| key(it) == *shown));
         let now = now_ms();
         for it in open {
-            let AsksPerson {
-                spawn,
-                tool,
-                detail,
-                answer,
-                until_ms,
-            } = it;
-            let left = duration(until_ms.saturating_sub(now) / 1000);
-            let mut lines = vec![
-                format!("[Meridian] {spawn} asks you to let it use {tool} {detail}"),
-                format!("Within {left}, in another terminal: {answer}"),
-            ];
-            if others > 0 {
-                lines.push(format!("More that wait for you after these: {others}"));
-            }
+            let lines = in_words(it, now, others);
             let is_new = !self.were_shown.contains(&key(it));
             if is_new
                 && let Some(link) = &self.link

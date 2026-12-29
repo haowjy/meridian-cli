@@ -1,5 +1,6 @@
 //! As much of `mars build launch-bundle` as a launch reads. An agent's instructions are what the file `agent.md` in the
-//! project's root holds at that moment.
+//! project's root holds at that moment, and `policy.json` beside it, if it is there, says what it may do. The sandbox that
+//! `mars.toml` names for the agent goes before that, as with the real one.
 
 use serde_json::{Value, json};
 use std::path::Path;
@@ -9,7 +10,7 @@ pub fn launch_bundle(value: impl Fn(&str) -> Option<String>) -> Value {
     let model = value("--model").unwrap_or_default();
     let told = std::fs::read_to_string(Path::new(&root).join("agent.md")).unwrap();
     let nothing: [Value; 0] = [];
-    json!({
+    let mut bundle = json!({
         "version": 5,
         "root": { "kind": "project", "path": root },
         "agent": value("--agent"),
@@ -42,5 +43,20 @@ pub fn launch_bundle(value: impl Fn(&str) -> Option<String>) -> Value {
         "subagents": nothing,
         "provenance": {},
         "warnings": nothing,
-    })
+    });
+    if let Ok(policy) = std::fs::read(Path::new(&root).join("policy.json")) {
+        let policy: Value = serde_json::from_slice(&policy).unwrap();
+        for (name, value) in policy.as_object().unwrap() {
+            bundle["execution_policy"][name] = value.clone();
+        }
+    }
+    let settings = std::fs::read_to_string(Path::new(&root).join("mars.toml")).unwrap_or_default();
+    let settings: toml::Table = settings.parse().unwrap();
+    let own = settings
+        .get("agents")
+        .and_then(|it| it.get(value("--agent")?));
+    if let Some(sandbox) = own.and_then(|it| it.get("sandbox")) {
+        bundle["execution_policy"]["sandbox"] = json!(sandbox.as_str());
+    }
+    bundle
 }

@@ -1,11 +1,13 @@
 //! What Meridian needs of a CLI that a person drives in their terminal: how to open it, and what tells which
 //! conversation is on its screen. Only [`is_session_saved`] and [`codex::Look::read`] do I/O.
 
+pub mod agy;
 mod claude;
 pub mod codex;
 pub mod opencode;
 mod pi;
 
+use crate::agy::Agy;
 use crate::claude::Claude;
 use crate::codex::Codex;
 use crate::contract::{CliAdapter, Harness, HarnessKind, NESTED_VARIABLE, text};
@@ -87,11 +89,14 @@ enum Instructions {
     ByOption(&'static str),
     /// By the server behind it, as it opens a conversation ([`codex::TuiLink::open`], [`opencode::instruct`]).
     ByServer,
+    /// By a file in the launch's own directory ([`agy::plugin`]).
+    InOwnDir,
 }
 
 /// `None` for a CLI whose TUI Meridian can't open yet.
 fn tui_of(kind: HarnessKind) -> Option<&'static dyn Tui> {
     match kind {
+        HarnessKind::Agy => Some(&Agy),
         HarnessKind::Claude => Some(&Claude),
         HarnessKind::Codex => Some(&Codex),
         HarnessKind::OpenCode => Some(&OpenCode),
@@ -248,9 +253,15 @@ pub struct ToolCaller {
 pub fn caller_of_tool(params: &Value) -> ToolCaller {
     let codex = text(params, "/_meta/sessionId");
     let codex = codex.map(|id| (HarnessKind::Codex, id.to_owned()));
+    // A subagent has one of its own, and works for the one on the screen.
+    let agy = text(params, "/_meta/antigravity.google~1root_conversation_id");
+    let agy = agy.or_else(|| text(params, "/_meta/antigravity.google~1conversation_id"));
+    let agy = agy.map(|id| (HarnessKind::Agy, id.to_owned()));
+    let opencode = text(params, "/_meta/ai.opencode~1sessionID");
+    let opencode = opencode.map(|id| (HarnessKind::OpenCode, id.to_owned()));
     let tool_use_id = text(params, "/_meta/claudecode~1toolUseId");
     ToolCaller {
-        conversations: codex.into_iter().collect(),
+        conversations: codex.into_iter().chain(agy).chain(opencode).collect(),
         tool_use_id: tool_use_id.map(str::to_owned),
     }
 }
@@ -274,6 +285,8 @@ pub struct TuiRequest<'a> {
     pub meridian: &'a str,
     /// The directory with the files of its plugin ([`tui_plugin`]).
     pub plugin: Option<&'a Path>,
+    /// The launch's own directory, where the TUI has one ([`ChatClient::Starter`]).
+    pub own_dir: Option<&'a Path>,
     /// The file with Meridian's instructions for its agent.
     pub instructions: Option<&'a Path>,
     /// The conversation that goes on may not have these.
@@ -295,6 +308,7 @@ pub fn plan_tui(request: &TuiRequest) -> Result<TuiPlan, &'static str> {
         (Some(Instructions::ByOption(option)), Some(file)) => {
             passed.extend([option.to_owned(), utf8(file)?.to_owned()]);
         }
+        (Some(Instructions::InOwnDir), _) => {}
         (_, Some(_)) if request.has_profile => {
             return Err(
                 "this build can't give this CLI's own screen an agent's instructions; start it as a \
@@ -340,21 +354,21 @@ pub struct Telling {
     pub is_changed: bool,
 }
 
-/// What the server behind a TUI is started with.
-#[derive(Debug, Clone, Copy)]
+/// What the server behind a TUI is started with. It has secrets, so it is never printed.
+#[derive(Clone, Copy)]
 pub struct TuiServerRequest<'a> {
     pub kind: HarnessKind,
     /// Of the secret that lets a TUI in.
     pub secret_sha256: &'a str,
     /// The program that its MCP server runs.
     pub meridian: &'a str,
-    /// The names of all in the server's environment, which Meridian's MCP server gets too: what it starts runs in that.
-    pub variables: &'a [&'a str],
+    /// What the server is given. Meridian's MCP server gets it too, as what that starts runs in it.
+    pub env: &'a [(String, String)],
     /// Of a conversation that begins there, where only the server can say it.
     pub model: Option<&'a str>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TuiServerPlan {
     pub program: PathBuf,
     pub args: Vec<String>,

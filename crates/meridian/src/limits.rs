@@ -5,14 +5,15 @@
 //! This keeps agents inside what they were given. It is no defence against a program that means to get out:
 //! one that sheds its environment and detaches itself is taken for the owner.
 
-use crate::git::root_around;
-use crate::grants::Grants;
+use crate::git::{Linked, root_around};
+use crate::grants::{Grant, Grants};
 use crate::places::{Place, Places};
 use crate::platform;
-use crate::transport::{HOME_VARIABLE, error};
-use meridian_engine::adapter::{HarnessKind, NetworkPolicy, ToolCaller};
+use crate::transport::{HOME_VARIABLE, error, hash};
+use meridian_engine::adapter::{HarnessKind, NetworkPolicy, RootMode, ToolCaller};
 use meridian_engine::plain_path;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -21,6 +22,9 @@ pub const TOKEN_VARIABLE: &str = "MERIDIAN_NEXT_TOKEN";
 /// Lets a TUI into the server behind it. Only the TUI's own environment has it: Codex writes its server's to
 /// a file, and what the agent runs could open the server with it.
 pub const PROXY_SECRET_VARIABLE: &str = "MERIDIAN_NEXT_PROXY_SECRET";
+/// In the environment of a chat's server: what Meridian has set there for that server alone, and what was there before
+/// ([`Before`]). An older build drops what begins with `MERIDIAN_` and leaves the rest, so this doesn't.
+const BEFORE_VARIABLE: &str = "BEFORE_MERIDIAN_NEXT";
 const PYTHON_BOUNDARY: &str = "_MERIDIAN_CALLER_BOUNDARY";
 /// How many spawns deep a person's own go in Python Meridian, unless its session says otherwise.
 const PYTHON_MAX_DEPTH: u32 = 3;
@@ -163,16 +167,24 @@ impl Limits {
             && self.network.covers(&others.network)
     }
 
-    /// Also kept to what the agent's own profile gives it.
-    pub fn in_sandbox(self, sandbox: Sandbox) -> io::Result<Self> {
-        self.capped(sandbox).enforceable()
+    /// Also kept to this sandbox.
+    pub fn capped(self, sandbox: Sandbox) -> Self {
+        let network = match self.sandbox.is_limited() {
+            true => self.network.clone(),
+            false => sandbox.network(),
+        };
+        self.capped_with(sandbox, network)
     }
 
-    pub fn capped(self, sandbox: Sandbox) -> Self {
+    /// Also kept to this sandbox, with that network where the sandbox is what limits it. An agent without limits isn't held to a
+    /// network either.
+    pub fn capped_with(self, sandbox: Sandbox, network: NetworkPolicy) -> Self {
+        let was_limited = self.sandbox.is_limited();
         let sandbox = self.sandbox.min(sandbox);
-        let network = match self.sandbox.is_limited() {
-            true => self.network,
-            false => sandbox.network(),
+        let network = match (was_limited, sandbox.is_limited()) {
+            (true, _) => self.network.and(&network),
+            (false, true) => network,
+            (false, false) => sandbox.network(),
         };
         Self::new(
             self.may_spawn,
@@ -181,17 +193,6 @@ impl Limits {
             self.grants,
             network,
         )
-    }
-
-    /// No adapter can yet be shown to hold its CLI to a sandbox.
-    fn enforceable(self) -> io::Result<Self> {
-        if self.sandbox.is_limited() {
-            let sandbox = serde_json::json!(self.sandbox);
-            return Err(refused(format!(
-                "it would have to run in the {sandbox} sandbox, and this build can't prove that its harness enforces one"
-            )));
-        }
-        Ok(self)
     }
 }
 
@@ -652,22 +653,20 @@ impl Caller {
                 "{task_dir} is outside of where this session may work: {grants}"
             )));
         }
-        let project = root_around(task_dir).unwrap_or(task_dir);
-        let project = Grants::to_write_in(project.to_owned()).map_err(refused)?;
+        let project = grants_around(task_dir)?;
         let levels = own.map_or(max_depth, |it| it.remaining_depth.min(max_depth));
         let none = || refused("`spawn.max_depth` is 0 here, so there are no spawns");
         let sandbox = match own {
             Some(limits) => limits.sandbox,
             None => self.ceiling().unwrap_or(Sandbox::Default),
         };
-        Limits::new(
+        Ok(Limits::new(
             true,
             levels.checked_sub(1).ok_or_else(none)?,
             sandbox,
             held_to.map_or_else(|| project.clone(), |it| it.and(&project)),
             own.map_or_else(|| sandbox.network(), |it| it.network.clone()),
-        )
-        .enforceable()
+        ))
     }
 
     /// What a dormant thread runs under when the caller wakes it: never more than it was given at birth, nor, when the
@@ -688,9 +687,18 @@ impl Caller {
             Some(_) => granted.and(&self.limits_in(&places.task_dir, max_depth)?),
             None => granted.clone(),
         };
-        match self.ceiling() {
-            Some(ceiling) => limits.in_sandbox(ceiling),
-            None => limits.enforceable(),
+        Ok(match self.ceiling() {
+            Some(ceiling) => limits.capped(ceiling),
+            None => limits,
+        })
+    }
+
+    /// Whether a note of the caller's may wake a dormant thread that was given these. That would run with all of them, so for a
+    /// limited caller only if it could do as much itself.
+    pub fn may_rouse(&self, granted: &Limits) -> bool {
+        match &self.authority {
+            Authority::Agent(own) => !own.sandbox.is_limited() || own.cover(granted),
+            Authority::Owner { .. } | Authority::Stranger { .. } => true,
         }
     }
 
@@ -725,6 +733,20 @@ impl Caller {
     }
 }
 
+/// What an agent gets that works here: the checkout to write in, and of a linked worktree the main one to read. Without that
+/// its policy opens nothing of the repository, and it can't commit.
+fn grants_around(task_dir: &Path) -> io::Result<Grants> {
+    let root = root_around(task_dir).unwrap_or(task_dir);
+    let own = |path: &Path, mode| Grant {
+        path: path.to_owned(),
+        mode,
+    };
+    let linked = Linked::read(root).filter(|it| it.is_registered_at(root));
+    let main = linked.as_ref().map(|it| own(it.main(), RootMode::Ro));
+    let all = [own(root, RootMode::Rw)].into_iter().chain(main);
+    Grants::new(all).map_err(refused)
+}
+
 /// Whether an environment's variable is this one. On Windows it is in any case.
 pub fn is_variable(name: &str, wanted: &str) -> bool {
     name == wanted || cfg!(windows) && name.eq_ignore_ascii_case(wanted)
@@ -736,13 +758,65 @@ pub fn is_meridians(name: &str) -> bool {
     name.starts_with("MERIDIAN_")
 }
 
+#[derive(Serialize, Deserialize)]
+struct Before {
+    /// The hash of Meridian's value. Whoever has set another since means that one.
+    ours: String,
+    /// None where it wasn't set.
+    theirs: Option<String>,
+}
+
+fn position(env: &[(String, String)], wanted: &str) -> Option<usize> {
+    env.iter().position(|(name, _)| is_variable(name, wanted))
+}
+
+/// For a server that gets `ours` and hands its environment on to all that it runs.
+pub fn for_itself(
+    mut env: Vec<(String, String)>,
+    ours: Vec<(&str, String)>,
+) -> io::Result<Vec<(String, String)>> {
+    let mut before = BTreeMap::new();
+    for (name, value) in ours {
+        let theirs = position(&env, name).map(|at| env.swap_remove(at).1);
+        let ours = hash(&value);
+        before.insert(name, Before { ours, theirs });
+        env.push((name.to_owned(), value));
+    }
+    if !before.is_empty() {
+        let before = serde_json::to_string(&before)?;
+        env.push((BEFORE_VARIABLE.to_owned(), before));
+    }
+    Ok(env)
+}
+
+/// Undoes [`for_itself`], for what is started from there.
+pub fn as_it_was(mut env: Vec<(String, String)>) -> Vec<(String, String)> {
+    let Some(at) = position(&env, BEFORE_VARIABLE) else {
+        return env;
+    };
+    let (_, before) = env.swap_remove(at);
+    // One that can't be read is from another build.
+    let before: BTreeMap<String, Before> = serde_json::from_str(&before).unwrap_or_default();
+    for (name, Before { ours, theirs }) in before {
+        let Some(at) = position(&env, &name).filter(|at| hash(&env[*at].1) == ours) else {
+            continue;
+        };
+        match theirs {
+            Some(theirs) => env[at].1 = theirs,
+            None => drop(env.swap_remove(at)),
+        }
+    }
+    env
+}
+
 /// The caller's environment with the `[env]` of its configuration, for what the caller hasn't set itself.
 pub fn with_configured<'a>(
-    mut env: Vec<(String, String)>,
+    env: Vec<(String, String)>,
     configured: impl IntoIterator<Item = (&'a String, &'a String)>,
 ) -> Vec<(String, String)> {
+    let mut env = as_it_was(env);
     for (name, value) in configured {
-        if !env.iter().any(|(it, _)| is_variable(it, name)) {
+        if position(&env, name).is_none() {
             env.push((name.clone(), value.clone()));
         }
     }
@@ -762,16 +836,21 @@ pub fn child_environment(
         let problem = |_| error(io::ErrorKind::InvalidData, "a path isn't UTF-8");
         path.into_string().map_err(problem)
     };
-    let at = env.iter().position(|(name, _)| is_variable(name, "PATH"));
-    let (name, path) = match at {
+    let (name, path) = match position(&env, "PATH") {
         Some(at) => env.swap_remove(at),
         None => ("PATH".to_owned(), "/usr/local/bin:/usr/bin:/bin".to_owned()),
     };
-    let directories = std::iter::once(launchers.to_owned()).chain(std::env::split_paths(&path));
+    let launchers = meridian_engine::plain_path(launchers);
+    let directories = std::iter::once(launchers).chain(std::env::split_paths(&path));
     let path = std::env::join_paths(directories).map_err(io::Error::other)?;
     env.push((name, utf8(path)?));
     env.push((HOME_VARIABLE.to_owned(), utf8(home.into())?));
     env.push((TOKEN_VARIABLE.to_owned(), token));
+    // As a terminal does. Without it bash 3.2, which macOS has, takes a command of an agent's for one over a network and reads
+    // `.bashrc`, but not in a sandbox.
+    if cfg!(unix) && !env.iter().any(|(name, _)| name == "SHLVL") {
+        env.push(("SHLVL".to_owned(), "1".to_owned()));
+    }
     env.extend(platform::pid_namespace());
     Ok(env)
 }

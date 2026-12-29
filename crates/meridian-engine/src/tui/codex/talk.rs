@@ -1,17 +1,13 @@
 //! What goes on in the conversations of a person's Codex, by what its TUI and its server say to each other: which is on the
-//! screen, whose turn runs, whether the person has stopped it, who answers an approval, and what became of what Meridian gave.
+//! screen, whether a turn runs, whether the person has stopped it, and what became of what Meridian gave.
 //!
 //! **There is one for each server, and it outlives a connection of the TUI's.** Only the end of the server proves that nothing
 //! more is written.
 //!
 //! **Only a prompt that was first sent after the last boundary brings the person back** to the conversation on the screen
-//! ([`Talk::draw_boundary`]). An older one still says whose turn it is in, and that what went along with it was seen.
+//! ([`Talk::draw_boundary`]). An older one still says that what went along with it was seen.
 //!
-//! **A turn is ours if this connection has carried its item, until the person joins it** with a prompt that Codex has taken in.
-//! Whatever isn't known to be ours is the person's: after a new connection they are asked. Who answers a request is settled when it
-//! comes.
-//!
-//! **Nothing here is worked out from several events where the person can be asked, or a report can come again with a mark.**
+//! **Nothing here is worked out from several events where a report can come again with a mark.**
 
 use super::offer::{self, Last, Look, Seen, Watch};
 use super::{Approval, Asked, FromTui, Instead, Telling};
@@ -20,17 +16,8 @@ use crate::contract::text;
 use crate::events::HarnessEvent;
 use crate::tui::Fate;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-
-/// What Codex asks to approve in a turn that a report or a message has started is declined, as nobody may be there. Were the TUI
-/// asked, the turn would wait for a person, and a key that was meant for their draft could approve it.
-const DECLINES_IN_OUR_TURN: bool = true;
-
-/// Codex tells its agent that the user has rejected what was declined.
-const NOBODY_IS_THERE: &str = "[Meridian] In this turn nobody is there to approve anything. What needs approval is declined by \
-    Meridian, not by the person. To start spawns, read reports or send messages, use the `meridian` tool, which needs no \
-    approval. Say what you could not do.";
 
 /// Our requests' IDs. The TUI's are numbers, or begin with its own name.
 const OURS: &str = "meridian:";
@@ -94,10 +81,6 @@ pub struct Gift<'a> {
 pub struct Talk {
     shown: Option<String>,
     threads: BTreeMap<String, Thread>,
-    /// By the turns that run and that something else led to, the first in that chain of work.
-    roots: BTreeMap<String, String>,
-    /// The turns of ours that no prompt of the person's has joined, as far as this connection has told.
-    ours: BTreeSet<String>,
     /// The person's prompts, each by when it was first sent. The TUI sends one again by itself.
     prompts: BTreeMap<String, u64>,
     clock: u64,
@@ -107,7 +90,7 @@ pub struct Talk {
     is_back: bool,
     /// The prompts on this connection that aren't answered.
     unanswered: BTreeMap<String, Unanswered>,
-    /// The requests that the TUI was asked to answer, and those that were declined for it.
+    /// The requests that the TUI was asked to answer.
     asked: BTreeMap<String, Request>,
     sent: BTreeMap<String, Sent>,
     news: Vec<News>,
@@ -124,7 +107,6 @@ struct Unanswered {
 struct Request {
     approval: Approval,
     native_id: String,
-    is_declined: bool,
 }
 
 #[derive(Debug, Default)]
@@ -249,10 +231,9 @@ impl Talk {
         is_new.then_some(HarnessEvent::ConversationActive { native_id, active })
     }
 
-    /// The TUI's connection is gone. What it was to be answered isn't answered any more, and nobody hears who joins a turn.
+    /// The TUI's connection is gone. What it was to be answered isn't answered any more.
     pub fn disconnected(&mut self) {
         self.unanswered.clear();
-        self.ours.clear();
         // No turn of ours can start, and nobody hears how one ends.
         if let Some(native_id) = self.shown.clone() {
             self.news.push(News::Waits { native_id });
@@ -298,7 +279,6 @@ impl Talk {
             None => {
                 // Whose subagent asked isn't known. It is the person's "no" now, so it counts where they are.
                 if let Some(asked) = self.asked.get(&id.to_string())
-                    && !asked.is_declined
                     && (self.is_shown(&asked.native_id) || !self.is_open(&asked.native_id))
                     && asked.approval.is_no(&parse())
                 {
@@ -360,12 +340,7 @@ impl Talk {
         if !may_start {
             return None;
         }
-        let text = format!("{}\n\n{NOBODY_IS_THERE}", given.text);
-        let text = match DECLINES_IN_OUR_TURN {
-            true => text.as_str(),
-            false => given.text,
-        };
-        let mut entries = offer::entries(given.offer, text, longest);
+        let mut entries = offer::entries(given.offer, given.text, longest);
         let shown = given.shown.unwrap_or("Something for this conversation.");
         entries.extend([offer::line_for_person(given.offer, shown, now_iso)]);
         self.send(&given, None);
@@ -558,7 +533,7 @@ impl Talk {
         let native_id = text(params, "/threadId").unwrap_or_default();
         let is_active = match method {
             "turn/started" => {
-                self.on_begin(native_id, &params["turn"]);
+                self.on_begin(native_id);
                 Some(true)
             }
             "turn/completed" => {
@@ -567,7 +542,7 @@ impl Talk {
             }
             "thread/status/changed" => Some(text(params, "/status/type") == Some("active")),
             "item/completed" => {
-                self.on_item(native_id, &params["item"], text(params, "/turnId"));
+                self.on_item(native_id, &params["item"]);
                 None
             }
             "thread/tokenUsage/updated" => {
@@ -586,10 +561,7 @@ impl Talk {
         self.set_active(native_id, is_active?)
     }
 
-    fn on_begin(&mut self, native_id: &str, turn: &Value) {
-        if let (Some(id), Some(root)) = (text(turn, "/id"), text(turn, "/rootTurnId")) {
-            self.roots.insert(id.to_owned(), root.to_owned());
-        }
+    fn on_begin(&mut self, native_id: &str) {
         if self.is_shown(native_id) {
             let native_id = native_id.to_owned();
             self.news.push(News::Began { native_id });
@@ -597,7 +569,6 @@ impl Talk {
     }
 
     fn on_end(&mut self, native_id: &str, turn: &Value) {
-        self.roots.remove(text(turn, "/id").unwrap_or_default());
         if !self.is_shown(native_id) {
             return self.news.push(News::Look);
         }
@@ -615,12 +586,9 @@ impl Talk {
         self.news.push(News::Look);
     }
 
-    fn on_item(&mut self, native_id: &str, item: &Value, turn: Option<&str>) {
+    fn on_item(&mut self, native_id: &str, item: &Value) {
         match text(item, "/type") {
             Some("userMessage") => {
-                if let Some(turn) = turn {
-                    self.ours.remove(turn);
-                }
                 let Some(prompt) = text(item, "/clientId") else {
                     return;
                 };
@@ -636,13 +604,8 @@ impl Talk {
                     self.news.push(News::Wrote { native_id });
                 }
             }
-            Some("functionCallOutput") if item["kind"] == "automation" => {
+            Some("functionCallOutput") if item["kind"] == "automation" && !self.sent.is_empty() => {
                 let output = item["output"].to_string();
-                if !offer::is_ours(&output) {
-                    return;
-                }
-                // The answer to our request may come after the item of a prompt that joined it.
-                self.ours.extend(turn.map(str::to_owned));
                 let mut sent = self.sent.iter_mut();
                 let is_it = |offer: &str| output.contains(&offer::automation(offer));
                 if let Some((_, sent)) = sent.find(|(offer, _)| is_it(offer)) {
@@ -654,32 +617,20 @@ impl Talk {
         }
     }
 
-    /// What takes the place of a request of the server's, if the person isn't to be asked.
-    pub(super) fn on_request(
-        &mut self,
-        id: &Value,
-        method: &str,
-        message: &str,
-    ) -> Option<Instead> {
-        let approval = Approval::of(method)?;
+    /// Records an approval request of the server's so a "no" from the TUI stops reports in that conversation.
+    pub(super) fn on_request(&mut self, id: &Value, method: &str, message: &str) {
+        let Some(approval) = Approval::of(method) else {
+            return;
+        };
         let request = serde_json::from_str::<Value>(message).unwrap_or_default();
-        let params = &request["params"];
-        // Codex names the turn that runs wherever one does.
-        let is_ours = text(params, "/turnId").is_some_and(|turn| {
-            let root = self.roots.get(turn).map_or(turn, String::as_str);
-            self.ours.contains(root)
-        });
+        let native_id = text(&request, "/params/threadId")
+            .unwrap_or_default()
+            .to_owned();
         // The server asks again on a new connection.
-        let asked = self.asked.entry(id.to_string());
-        let asked = asked.or_insert_with(|| Request {
+        self.asked.entry(id.to_string()).or_insert(Request {
             approval,
-            native_id: text(params, "/threadId").unwrap_or_default().to_owned(),
-            is_declined: is_ours && DECLINES_IN_OUR_TURN,
+            native_id,
         });
-        asked.is_declined.then(|| {
-            let result = approval.answer(params, false, None);
-            Instead::ToServer(json!({ "id": id, "result": result }).to_string())
-        })
     }
 }
 

@@ -16,17 +16,16 @@
 //! secret, those could drive the person's TUI.
 
 use super::proxy::{Asker, let_in};
-use super::{Complaint, Event, Log, client, codex, connect, environment, opencode};
+use super::{Complaint, Event, Log, codex, connect, environment, opencode};
 use super::{read_complaints, read_lines};
-use crate::limits::TOKEN_VARIABLE;
+use crate::limits::{TOKEN_VARIABLE, for_itself};
 use crate::transport::{Home, hash, random_id};
 use crate::wire::{CommandKind, LogEvent, SERVER_COMMANDS, ShimCommand, ShimLaunch, ShimOf};
 use meridian_engine::adapter::{
     Telling, TuiConnection, TuiServerRequest, plan_tui_server, tui_server_port,
 };
 use meridian_engine::{
-    ATTEMPT_VARIABLE, AttemptSpec, DEFAULT_GRACE, EngineError, ExitOutcome, LaunchMode, RunningCli,
-    start_cli,
+    AttemptSpec, DEFAULT_GRACE, EngineError, ExitOutcome, LaunchMode, RunningCli, start_cli,
 };
 use std::cell::RefCell;
 use std::ffi::OsString;
@@ -184,8 +183,10 @@ impl Server {
             }
         };
         // First, as the daemon gives up what is open once the server has ended.
-        if let Some(Link::Codex(client)) = &self.link {
-            client.leave(exit.as_ref()).await;
+        match &self.link {
+            Some(Link::Codex(client)) => client.leave(exit.as_ref()).await,
+            Some(Link::OpenCode(link)) => link.settled().await,
+            None => {}
         }
         let exited = LogEvent::ServerExited { error };
         self.record.borrow_mut().write(vec![exited]);
@@ -197,8 +198,6 @@ impl Server {
         let meridian = self.launch.daemon_image.to_str();
         let meridian = meridian.ok_or_else(|| io::Error::other("a path isn't UTF-8"))?;
         let harness = self.launch.harness;
-        let variables = self.launch.env.iter().map(|(name, _)| name.as_str());
-        let variables: Vec<_> = variables.chain([ATTEMPT_VARIABLE]).collect();
         let file = self.launch.system_prompt_file.as_ref();
         let telling = Telling {
             instructions: file.map(fs::read_to_string).transpose()?,
@@ -218,15 +217,12 @@ impl Server {
             kind: harness,
             secret_sha256: &secret_hash,
             meridian,
-            variables: &variables,
+            env: &self.launch.env,
             model: self.launch.model.as_deref(),
         });
         let plan = plan.map_err(io::Error::other)?;
-        let mut env = environment(std::mem::take(&mut self.launch.env), |name| {
-            plan.env_remove.iter().any(|it| *name == **it)
-        });
-        let own = plan.env.into_iter();
-        env.extend(own.map(|(name, value)| (name.into(), value.into())));
+        let env = for_itself(std::mem::take(&mut self.launch.env), plan.env)?;
+        let mut env = environment(env, |name| plan.env_remove.iter().any(|it| *name == **it));
         let password = match plan.connection {
             TuiConnection::WebSocket => None,
             TuiConnection::Http { password_variable } => {
@@ -327,14 +323,13 @@ impl Server {
                 format!("ws://{address}")
             }
             Some(server) => {
-                let passwords = opencode::Passwords {
-                    server,
-                    tui: secret,
-                };
-                // Nothing is given there yet, so it has nothing to do.
-                let client = client::Client::start(home, shim, |_, _| ());
-                let link = opencode::Link::new(port, &passwords, telling, daemon, record, client)?;
+                let server = Rc::new(opencode::Server::new(port, &server)?);
+                server.is_ready().await;
+                let directory = &self.launch.cwd;
+                let client = opencode::Client::start(home, shim, server.clone(), directory);
+                let link = opencode::Link::new(server, &secret, telling, daemon, record, client)?;
                 let link = Rc::new(link);
+                link.listen().await?;
                 if let Some(native_id) = &self.launch.resume {
                     link.resume(native_id, self.launch.model.as_deref()).await?;
                 }
@@ -439,6 +434,7 @@ mod tests {
             daemon_image: path("meridian-next"),
             tui_server: true,
             proxy_secret: None,
+            confinement: None,
         };
         let record = Record {
             log: Log::create(&launch.log_path).unwrap(),

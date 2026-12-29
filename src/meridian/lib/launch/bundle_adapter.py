@@ -948,6 +948,7 @@ def bundle_to_resolved_policy(
     terminal_surface_mode: TerminalSurfaceMode,
     skill_delivery: SkillDeliveryMode,
     provenance_overrides: dict[str, str] | None = None,
+    requested_skills: tuple[str, ...] = (),
 ) -> ResolvedLaunchPolicy:
 
     harness_id = resolved_harness
@@ -1016,6 +1017,8 @@ def bundle_to_resolved_policy(
         warnings=warnings,
         alias_catalog=alias_catalog,
         bundle_available_skills=bundle.skills_available,
+        bundle_subagents=bundle.subagents,
+        requested_skills=requested_skills,
         skill_delivery=skill_delivery,
         append_instructions=bundle.append_instructions,
     )

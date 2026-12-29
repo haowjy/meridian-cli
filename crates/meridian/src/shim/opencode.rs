@@ -10,36 +10,42 @@
 //! hears that it was made, one that was there before the first request that may have its agent do something. If that fails, the
 //! TUI gets the reason for an answer, and the request goes no further. Requests for other conversations don't wait for that.
 //!
-//! Bodies pass through piece by piece, whatever their size. Each request has a connection of its own to the server, and none is
-//! ever repeated.
+//! Bodies pass through piece by piece, whatever their size, but for those of requests to a conversation: such a request comes to its
+//! gate in [`Client`] once it is here whole and all is ready for it, as nothing that takes long may be before another there.
 
-use super::client::Client;
-use super::proxy::{ASK_LIMIT, Asker};
+mod client;
+mod events;
+mod server;
+
+pub use client::Client;
+pub use server::{Server, basic};
+
+use super::proxy::Asker;
 use super::server::Record;
 use crate::transport::{error, hash};
 use crate::wire::LogEvent;
-use data_encoding::BASE64;
+use events::Events;
 use http_body_util::{BodyExt, Either, Full};
 use hyper::body::{Body, Bytes, Incoming};
 use hyper::header::{
-    ACCEPT_ENCODING, AUTHORIZATION, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, EXPECT, HOST,
-    HeaderMap, HeaderName, HeaderValue, ORIGIN, TE, TRAILER, TRANSFER_ENCODING, UPGRADE,
+    ACCEPT_ENCODING, AUTHORIZATION, CONNECTION, CONTENT_TYPE, EXPECT, HOST, HeaderMap, HeaderName,
+    HeaderValue, ORIGIN, TE, TRAILER, TRANSFER_ENCODING, UPGRADE,
 };
 use hyper::service::service_fn;
-use hyper::{Request, Response, StatusCode, client, server, upgrade};
+use hyper::{Request, Response, StatusCode, upgrade};
 use hyper_util::rt::TokioIo;
+use meridian_engine::adapter::Telling;
 use meridian_engine::adapter::opencode_tui::{
-    FromTui, REST_LIMIT_MS, Rest, Said, USER, ask_for_session, choose_model, from_tui, has_ticket,
-    instruct, read_session, refusal,
+    Asks, FromTui, REST_LIMIT_MS, Rest, Said, ask_for_session, choose_model, conversation,
+    directory, from_tui, grant, has_ticket, instruct, is_event_stream, read_session, refusal,
 };
-use meridian_engine::adapter::{HttpRequest, Telling};
 use meridian_engine::events::HarnessEvent;
 use serde_json::Value;
+use server::{describe, other, said};
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::io;
-use std::net::Ipv4Addr;
 use std::rc::Rc;
 use std::time::Duration;
 use tokio::io::copy_bidirectional;
@@ -53,14 +59,12 @@ const OF_ONE_HOP: [HeaderName; 5] = [CONNECTION, TE, TRAILER, TRANSFER_ENCODING,
 /// Between two looks at what still runs in the server.
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
 
-type Answer = Response<Either<Incoming, Full<Bytes>>>;
+type Answer = Response<Either<Incoming, Either<Full<Bytes>, Events>>>;
 
 /// Between the TUI and its server.
 pub struct Link {
-    /// Of the server.
-    port: u16,
-    /// What its password makes of a request's header, and the hash of what the TUI's does.
-    ours: HeaderValue,
+    server: Rc<Server>,
+    /// The hash of what the TUI's password makes of a request's header.
     theirs: String,
     /// For the agent of a conversation that begins here.
     telling: Telling,
@@ -70,37 +74,24 @@ pub struct Link {
     /// Those that the TUI has used, and whether each is a subagent's. Meridian has nothing to do with those. Whoever needs one
     /// that isn't ready yet waits for that one alone.
     sessions: RefCell<BTreeMap<String, Rc<OnceCell<bool>>>>,
-    shown: RefCell<Option<String>>,
+    /// Those that the daemon was told of.
+    subagents: RefCell<BTreeSet<String>>,
     is_ending: Cell<bool>,
-}
-
-/// The server's own, and the TUI's.
-pub struct Passwords {
-    pub server: String,
-    pub tui: String,
 }
 
 impl Link {
     pub fn new(
-        port: u16,
-        passwords: &Passwords,
+        server: Rc<Server>,
+        password: &str,
         telling: Telling,
         daemon: Asker,
         record: Rc<RefCell<Record>>,
         client: Rc<Client>,
     ) -> io::Result<Self> {
-        let basic = |password: &str| {
-            let both = BASE64.encode(format!("{USER}:{password}").as_bytes());
-            format!("Basic {both}")
-        };
-        let mut ours =
-            HeaderValue::from_str(&basic(&passwords.server)).map_err(io::Error::other)?;
-        ours.set_sensitive(true);
         let is_changed = telling.instructions.is_some();
         Ok(Self {
-            port,
-            ours,
-            theirs: hash(basic(&passwords.tui)),
+            server,
+            theirs: hash(basic(password)?),
             telling: Telling {
                 is_changed,
                 ..telling
@@ -109,7 +100,7 @@ impl Link {
             record,
             client,
             sessions: RefCell::default(),
-            shown: RefCell::default(),
+            subagents: RefCell::default(),
             is_ending: Cell::new(false),
         })
     }
@@ -125,7 +116,7 @@ impl Link {
         }
         self.show(native_id, None);
         match model.and_then(|model| choose_model(native_id, model)) {
-            Some(ask) => self.must(ask, "take the model").await,
+            Some(ask) => self.server.must(ask, "take the model").await,
             None => Ok(()),
         }
     }
@@ -133,12 +124,12 @@ impl Link {
     /// One connection of the TUI's, until it closes.
     pub async fn serve(self: Rc<Self>, stream: TcpStream) -> hyper::Result<()> {
         let answer = |request| async { Ok::<_, Infallible>(self.answer(request).await) };
-        let connection = server::conn::http1::Builder::new();
+        let connection = hyper::server::conn::http1::Builder::new();
         let connection = connection.serve_connection(TokioIo::new(stream), service_fn(answer));
         connection.with_upgrades().await
     }
 
-    async fn answer(&self, request: Request<Incoming>) -> Answer {
+    async fn answer(self: &Rc<Self>, request: Request<Incoming>) -> Answer {
         if !self.may_pass(&request) {
             return say(StatusCode::UNAUTHORIZED, "Not a TUI of this chat");
         }
@@ -161,26 +152,33 @@ impl Link {
         }
     }
 
-    async fn pass_on(&self, request: Request<Incoming>) -> io::Result<Answer> {
-        let path = request.uri().path().to_owned();
-        let telling = match from_tui(request.method().as_str(), &path) {
-            FromTui::Pass => return self.forward(request).await,
-            FromTui::Use {
-                native_id,
-                is_prompt,
-            } => {
-                // Of one that isn't there OpenCode says so itself.
-                if self.enter(native_id).await? && is_prompt {
-                    self.show(native_id, None);
-                }
-                return self.forward(request).await;
+    async fn pass_on(self: &Rc<Self>, request: Request<Incoming>) -> io::Result<Answer> {
+        let (path, method) = (request.uri().path().to_owned(), request.method().clone());
+        if let Some(directory) = request.uri().query().and_then(directory) {
+            self.client.is_in(directory);
+        }
+        let to = conversation(method.as_str(), &path);
+        let telling = match from_tui(method.as_str(), &path) {
+            FromTui::Pass => {
+                let response = self.pass(to, request).await?;
+                let is_followed =
+                    is_event_stream(method.as_str(), &path) && response.status() == StatusCode::OK;
+                return Ok(response.map(|body| match body {
+                    Either::Left(events) if is_followed => {
+                        Either::Right(Either::Right(self.follow(events)))
+                    }
+                    body => body,
+                }));
+            }
+            FromTui::Use { native_id, asks } => {
+                return self.pass_to(native_id, asks, request).await;
             }
             FromTui::Begin => self.telling.clone(),
             // Asked before it is made, or one would be left behind that nobody was told of.
             FromTui::Copy(of) => self.daemon.telling(of).await?,
         };
         let is_new = !path.ends_with("/fork");
-        let response = self.forward(request).await?;
+        let response = self.pass(to, request).await?;
         if response.status() != StatusCode::OK {
             return Ok(response);
         }
@@ -193,13 +191,48 @@ impl Link {
         })?;
         let native_id = &session.native_id;
         let add = || async {
-            if !session.is_subagent {
-                self.add(native_id, telling, is_new).await?;
+            match &session.parent {
+                Some(parent) => self.hold_subagent(native_id, parent).await,
+                None => self.add(native_id, telling, is_new).await?,
             }
-            Ok::<_, io::Error>(session.is_subagent)
+            Ok::<_, io::Error>(session.parent.is_some())
         };
         self.session(native_id).get_or_try_init(add).await?;
-        Ok(Response::from_parts(head, Either::Right(Full::new(body))))
+        Ok(Response::from_parts(head, whole(body)))
+    }
+
+    /// `to`: the conversation, if it names one.
+    async fn pass(&self, to: Option<&str>, request: Request<Incoming>) -> io::Result<Answer> {
+        match to {
+            Some(native_id) => {
+                let request = gathered(request).await?;
+                let theirs = self.client.let_in(native_id, false).await;
+                theirs.send(self.forward(request.map(Full::new))).await
+            }
+            None => self.forward(request).await,
+        }
+    }
+
+    /// Something that the person wants of this conversation.
+    async fn pass_to(
+        &self,
+        native_id: &str,
+        asks: Asks,
+        request: Request<Incoming>,
+    ) -> io::Result<Answer> {
+        let request = gathered(request).await?;
+        let says = match asks {
+            Asks::Prompt | Asks::Answer => serde_json::from_slice(request.body()),
+            _ => Ok(Value::Null),
+        };
+        // Of one that isn't there OpenCode says so itself.
+        let is_there = self.enter(native_id).await?;
+        let theirs = self.client.let_in(native_id, asks.is_for_a_turn()).await;
+        if is_there && asks.is_for_a_turn() {
+            self.show(native_id, None);
+        }
+        theirs.hold(asks, &says.unwrap_or_default()).await;
+        theirs.send(self.forward(request.map(Full::new))).await
     }
 
     fn session(&self, native_id: &str) -> Rc<OnceCell<bool>> {
@@ -210,17 +243,21 @@ impl Link {
     /// The conversation goes on here, if it hasn't already. Returns whether there is one.
     async fn enter(&self, native_id: &str) -> io::Result<bool> {
         let add = || async {
-            let (status, body) = self.ask(ask_for_session(native_id)).await?;
-            if Said::of(status.as_u16(), &body) == Said::NotThere {
+            let answer = self.server.ask(ask_for_session(native_id)).await?;
+            if said(&answer) == Said::NotThere {
                 return Err(None);
             }
+            let (status, body) = answer;
             let session = read_session(&body)
                 .ok_or_else(|| io::Error::other(describe("say what it is", status, &body)))?;
-            if !session.is_subagent {
-                let telling = self.daemon.telling(native_id).await?;
-                self.add(native_id, telling, false).await?;
+            match &session.parent {
+                Some(parent) => self.hold_subagent(native_id, parent).await,
+                None => {
+                    let telling = self.daemon.telling(native_id).await?;
+                    self.add(native_id, telling, false).await?;
+                }
             }
-            Ok(session.is_subagent)
+            Ok(session.parent.is_some())
         };
         match self.session(native_id).get_or_try_init(add).await {
             Ok(_) => Ok(true),
@@ -232,7 +269,7 @@ impl Link {
     /// It has its instructions and is in the log once this returns.
     async fn add(&self, native_id: &str, telling: Telling, is_shown: bool) -> io::Result<()> {
         if let Some(ask) = instruct(native_id, &telling) {
-            self.must(ask, "take its instructions").await?;
+            self.server.must(ask, "take its instructions").await?;
         }
         let Telling { name, told_by, .. } = telling;
         match is_shown {
@@ -252,20 +289,69 @@ impl Link {
 
     /// The person is in this one now.
     fn show(&self, native_id: &str, told_by: Option<String>) {
-        let is_subagents = self.session(native_id).get() == Some(&true);
-        let mut shown = self.shown.borrow_mut();
-        if is_subagents || shown.as_deref() == Some(native_id) {
-            return;
+        if self.session(native_id).get() != Some(&true) && self.client.show(native_id) {
+            self.log(HarnessEvent::ConversationShown {
+                native_id: native_id.to_owned(),
+                told_by,
+            });
         }
-        *shown = Some(native_id.to_owned());
-        self.log(HarnessEvent::ConversationShown {
-            native_id: native_id.to_owned(),
-            told_by,
-        });
-        self.client.run(|chat| {
-            chat.switched(native_id.to_owned());
-            chat.takes_nothing(native_id);
-        });
+    }
+
+    /// Only of those that are Meridian's, so of no subagent's. One that begins to work here is known by its parent from then on.
+    fn log_what_runs(self: &Rc<Self>, events: impl IntoIterator<Item = HarnessEvent>) {
+        for event in events {
+            if let HarnessEvent::ConversationActive { native_id, .. } = &event
+                && self.session(native_id).get() != Some(&false)
+            {
+                if !self.subagents.borrow().contains(native_id) {
+                    let (link, native_id) = (self.clone(), native_id.clone());
+                    spawn_local(async move { link.meet(&native_id).await });
+                }
+                continue;
+            }
+            self.log(event);
+        }
+    }
+
+    /// An agent works in a session that isn't known to be of ours. If it isn't a subagent, OpenCode has begun it by itself, as
+    /// for an automation.
+    async fn meet(&self, native_id: &str) {
+        if let Some(parent) = self.parent(native_id).await {
+            self.hold_subagent(native_id, &parent).await;
+        }
+    }
+
+    async fn parent(&self, native_id: &str) -> Option<String> {
+        let answer = self.server.ask(ask_for_session(native_id)).await;
+        let (_, session) = answer.ok()?;
+        read_session(&session)?.parent
+    }
+
+    /// It works for the conversation of ours that its parents lead to, whichever of them is known by now. One that leads to none
+    /// is asked about again when it next begins to work.
+    async fn hold_subagent(&self, native_id: &str, parent: &str) {
+        let mut works_for = parent.to_owned();
+        while self.session(&works_for).get() != Some(&false) {
+            let Some(parent) = self.parent(&works_for).await else {
+                return;
+            };
+            works_for = parent;
+        }
+        let native_id = native_id.to_owned();
+        if self.subagents.borrow_mut().insert(native_id.clone()) {
+            self.log(HarnessEvent::SubagentHeld {
+                native_id,
+                works_for,
+            });
+        }
+    }
+
+    /// Its answer is of no use: OpenCode asks the person all the same if this comes to nothing.
+    fn allow_our_tool(self: &Rc<Self>, event: &str) {
+        if let Some(grant) = grant(event) {
+            let link = self.clone();
+            spawn_local(async move { link.server.ask(grant).await });
+        }
     }
 
     fn log(&self, event: HarnessEvent) {
@@ -274,7 +360,12 @@ impl Link {
     }
 
     /// Without what is between the TUI and this program alone.
-    async fn forward(&self, mut request: Request<Incoming>) -> io::Result<Answer> {
+    async fn forward<B>(&self, mut request: Request<B>) -> io::Result<Answer>
+    where
+        B: Body + 'static,
+        B::Data: Send,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         if self.is_ending.get() {
             return Err(io::Error::other("this chat is being closed"));
         }
@@ -287,10 +378,10 @@ impl Link {
         // Nothing that is compressed could be read.
         headers.remove(ACCEPT_ENCODING);
         if headers.remove(AUTHORIZATION).is_some() {
-            headers.insert(AUTHORIZATION, self.ours.clone());
+            headers.insert(AUTHORIZATION, self.server.authorization.clone());
         }
         keep_upgrade(headers, to.as_ref());
-        let mut response = self.send(request).await?;
+        let mut response = self.server.send(request).await?;
         let is_upgrade = response.status() == StatusCode::SWITCHING_PROTOCOLS;
         let server = is_upgrade.then(|| upgrade::on(&mut response));
         strip(response.headers_mut());
@@ -306,64 +397,14 @@ impl Link {
         Ok(response.map(Either::Left))
     }
 
-    async fn send<B>(&self, mut request: Request<B>) -> io::Result<Response<Incoming>>
-    where
-        B: Body + 'static,
-        B::Data: Send,
-        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
-    {
-        let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port)).await?;
-        stream.set_nodelay(true)?;
-        let host = HeaderValue::from_str(&format!("127.0.0.1:{}", self.port));
-        request.headers_mut().insert(HOST, host.map_err(other)?);
-        let (mut sender, connection) = client::conn::http1::handshake(TokioIo::new(stream))
-            .await
-            .map_err(other)?;
-        // Until the answer is over. If it breaks off, whoever reads the answer hears of it.
-        spawn_local(connection.with_upgrades());
-        sender.send_request(request).await.map_err(other)
-    }
-
-    /// Something of our own. A body that isn't JSON is a string, and an empty one is null.
-    async fn ask(&self, ask: HttpRequest) -> io::Result<(StatusCode, Value)> {
-        let body = ask.body.map(|it| it.to_string()).unwrap_or_default();
-        let request = Request::builder()
-            .method(ask.method.as_str())
-            .uri(ask.path)
-            .header(AUTHORIZATION, self.ours.clone())
-            .header(CONTENT_TYPE, "application/json")
-            .header(CONTENT_LENGTH, body.len())
-            .body(Full::new(Bytes::from(body)));
-        let answered = async {
-            let response = self.send(request.map_err(other)?).await?;
-            let status = response.status();
-            let body = response.into_body().collect().await.map_err(other)?;
-            let body = body.to_bytes();
-            let text = || String::from_utf8_lossy(&body).into_owned().into();
-            let value = match body.is_empty() {
-                true => Value::Null,
-                false => serde_json::from_slice(&body).unwrap_or_else(|_| text()),
-            };
-            Ok((status, value))
-        };
-        let late = |_| {
-            let seconds = ASK_LIMIT.as_secs();
-            let problem = format!("OpenCode didn't answer in {seconds} seconds. Try again");
-            error(io::ErrorKind::TimedOut, problem)
-        };
-        timeout(ASK_LIMIT, answered).await.map_err(late)?
-    }
-
-    async fn must(&self, ask: HttpRequest, what: &str) -> io::Result<()> {
-        match self.ask(ask).await? {
-            (StatusCode::NO_CONTENT, _) => Ok(()),
-            (status, body) => Err(io::Error::other(describe(what, status, &body))),
-        }
+    pub async fn settled(&self) {
+        self.client.settled().await;
     }
 
     /// Ends all that runs in the server, before that is ended. The TUI gets nothing more in.
     pub async fn bring_to_rest(&self) {
         self.is_ending.set(true);
+        self.client.end();
         let sessions = self.sessions.take().into_iter();
         let ours = sessions.filter(|(_, is_subagents)| is_subagents.get() == Some(&false));
         let (mut rest, mut asks) = Rest::begin(ours.map(|(id, _)| id).collect());
@@ -371,7 +412,7 @@ impl Link {
             loop {
                 for ask in std::mem::take(&mut asks) {
                     let id = ask.id.clone();
-                    let answer = self.ask(ask).await;
+                    let answer = self.server.ask(ask).await;
                     if let Err(error) = &answer
                         && error.kind() == io::ErrorKind::ConnectionRefused
                     {
@@ -379,10 +420,10 @@ impl Link {
                         return;
                     }
                     let said = match &answer {
-                        Ok((status, body)) => Said::of(status.as_u16(), body),
+                        Ok(answer) => said(answer),
                         Err(_) => Said::Unknown,
                     };
-                    asks.extend(rest.on_reply(&id, said, false));
+                    asks.extend(rest.on_reply(&id, said, self.client.is_giving()));
                 }
                 if rest.is_over() {
                     return;
@@ -418,18 +459,20 @@ fn keep_upgrade(headers: &mut HeaderMap, to: Option<&HeaderValue>) {
     }
 }
 
-fn describe(what: &str, status: StatusCode, body: &Value) -> String {
-    let why = body["message"].as_str().unwrap_or("no reason given");
-    format!("OpenCode didn't {what} for this conversation: {why} (HTTP {status})")
+/// Once all of its body is here.
+async fn gathered(request: Request<Incoming>) -> io::Result<Request<Bytes>> {
+    let (head, body) = request.into_parts();
+    let body = body.collect().await.map_err(other)?.to_bytes();
+    Ok(Request::from_parts(head, body))
 }
 
-fn other(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
-    io::Error::other(error)
+fn whole<A, C>(body: Bytes) -> Either<A, Either<Full<Bytes>, C>> {
+    Either::Right(Either::Left(Full::new(body)))
 }
 
 fn say(status: StatusCode, why: &str) -> Answer {
     let body = refusal(why).to_string();
-    let mut response = Response::new(Either::Right(Full::new(body.into())));
+    let mut response = Response::new(whole(body.into()));
     *response.status_mut() = status;
     let json = HeaderValue::from_static("application/json");
     response.headers_mut().insert(CONTENT_TYPE, json);

@@ -105,7 +105,7 @@ fn zero(home: &Home) {
 /// An agent may name no program, so this one has to be where the machine looks for a harness's own.
 fn install_agent(home: &Home) {
     let name = std::path::Path::new(AGENT).file_name().unwrap();
-    std::fs::copy(AGENT, home.file("bin").join(name)).unwrap();
+    home::put_program(AGENT.as_ref(), &home.file("bin").join(name));
 }
 
 #[test]
@@ -115,6 +115,181 @@ fn a_limited_session_names_no_program_for_another_machine() {
     let answer = laptop.as_limited(&start("one", &[]), &[]);
     assert!(answer.contains("no program and no arguments"), "{answer}");
     assert_eq!((laptop.spawns(), desk.spawns()), (0, 1));
+}
+
+/// Held to where it works, and able to write there.
+fn limited_one(home: &Home) {
+    let project = home.work.path();
+    home.define_agent(project, "Help.");
+    home.hold_agent(project, Some("workspace-write"));
+    let args = ["spawn", "--agent", "helper", "--harness", "fake"];
+    home.run(&[&args[..], &["--prompt", "limited"]].concat());
+    home.hold_agent(project, None);
+}
+
+/// An agent can write its project's file, and with another project's ID there it would be given that one's directory.
+#[test]
+fn a_project_with_another_id_is_what_its_owner_says_it_is() {
+    let hub = Hub::start();
+    let [laptop, desk] = two(&hub);
+    desk.project_of("aaa");
+    install_agent(&desk);
+    let limited = || {
+        let start = ["spawn", "--harness", "fake", "--prompt", "one"];
+        laptop.as_limited(&[&start[..], &DESK].concat(), &[])
+    };
+    // It is of the released Meridian, and may have written the ID itself.
+    let unknown = limited();
+    assert!(
+        unknown.contains("isn't one that the user has confirmed"),
+        "{unknown}"
+    );
+    laptop.run(&["config", "reload"]);
+    // It gets that far.
+    let known = limited();
+    assert!(known.contains("desk answers: "), "{known}");
+    let rename = |home: &Home, id: &str| {
+        let file = home.work.path().join("meridian.toml");
+        std::fs::write(file, format!("[project]\nid = \"{id}\"\n")).unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+    };
+    rename(&laptop, "aaa");
+    laptop.as_limited(&["config", "reload", "--force"], &[]);
+    let renamed = limited();
+    assert!(
+        renamed.contains("An agent may have written that"),
+        "{renamed}"
+    );
+    let by_owner = laptop.output(&start("one", &[]));
+    let warned = text(&by_owner.stderr);
+    assert!(
+        by_owner.status.success() && warned.contains("has changed: it is `aaa` now"),
+        "{by_owner:?}"
+    );
+    laptop.run(&["config", "reload"]);
+    let known = limited();
+    assert!(known.contains("desk answers: "), "{known}");
+
+    // And over there, where another machine asks for a project by its ID.
+    rename(&laptop, "bbb");
+    rename(&desk, "bbb");
+    limited_one(&desk);
+    rename(&laptop, "ccc");
+    rename(&desk, "ccc");
+    zero(&desk);
+    let answer = || text(&laptop.output(&start("one", &[])).stderr);
+    let nowhere = answer();
+    assert!(
+        nowhere.contains("`meridian-next config reload` in it"),
+        "{nowhere}"
+    );
+    desk.run(&["config", "reload"]);
+    let found = laptop.output(&start("one", &[]));
+    assert!(found.status.success(), "{found:?}");
+}
+
+/// None but the owner's own could have written it.
+#[test]
+fn an_id_asks_nothing_where_no_limited_agent_has_worked() {
+    let hub = Hub::start();
+    let both = trusting(&hub);
+    let [laptop, desk] = &both;
+    for id in ["aaa", "bbb"] {
+        for home in &both {
+            let file = home.work.path().join("meridian.toml");
+            std::fs::write(file, format!("[project]\nid = \"{id}\"\n")).unwrap();
+            std::thread::sleep(Duration::from_secs(1));
+            zero(home);
+        }
+        let found = laptop.output(&start("one", &[]));
+        let said = text(&found.stderr);
+        assert!(
+            found.status.success() && !said.contains("project.id"),
+            "{said}"
+        );
+    }
+    for home in [laptop, desk] {
+        assert!(!home.state().join("confirmed.json").exists());
+    }
+}
+
+/// So can one that works where there was none, or below that.
+#[test]
+fn an_id_that_comes_after_a_limited_agent_has_worked_there_is_its_owners_to_confirm() {
+    let hub = Hub::start();
+    let [laptop, desk] = trusting(&hub);
+    install_agent(&desk);
+    for home in [&laptop, &desk] {
+        std::fs::write(home.work.path().join("meridian.toml"), "").unwrap();
+        limited_one(home);
+        home.share();
+        std::thread::sleep(Duration::from_secs(1));
+        // The owner may not have seen it.
+        zero(home);
+    }
+    let limited = || {
+        let start = ["spawn", "--harness", "fake", "--prompt", "one"];
+        laptop.as_limited(&[&start[..], &DESK].concat(), &[])
+    };
+    let refused = limited();
+    assert!(
+        refused.contains("An agent may have written that"),
+        "{refused}"
+    );
+    laptop.run(&["config", "reload"]);
+    let there = limited();
+    assert!(
+        there.contains("desk answers: ") && there.contains("config reload"),
+        "{there}"
+    );
+    desk.run(&["config", "reload"]);
+    let known = limited();
+    assert!(!known.contains("config reload"), "{known}");
+
+    let below = laptop.work.path().join("below");
+    std::fs::create_dir(&below).unwrap();
+    std::fs::write(below.join("meridian.toml"), "[project]\nid = \"aaa\"\n").unwrap();
+    desk.project_of("aaa");
+    let warned = text(&laptop.output_in(&below, &start("one", &[])).stderr);
+    assert!(
+        warned.contains("isn't one that the user has confirmed"),
+        "{warned}"
+    );
+}
+
+/// The machine that it runs on asks its own Mars, by its own files.
+#[test]
+fn no_agent_starts_there_by_what_nobody_there_has_confirmed() {
+    let hub = Hub::start();
+    let [laptop, desk] = two(&hub);
+    install_agent(&desk);
+    let project = desk.work.path();
+    limited_one(&laptop);
+    limited_one(&desk);
+    // Where a login shell finds it.
+    let start = [
+        "spawn",
+        "--agent",
+        "helper",
+        "--harness",
+        "fake",
+        "--prompt",
+        "one",
+    ];
+    let start = [&start[..], &DESK].concat();
+    let overlay = "[agents.helper]\nsandbox = 'danger-full-access'\n";
+    std::fs::write(project.join("mars.toml"), overlay).unwrap();
+    let before = desk.spawns();
+    for refused in [
+        text(&laptop.output(&start).stderr),
+        laptop.as_limited(&start, &[]),
+    ] {
+        assert!(refused.contains("mars.toml (it is new)"), "{refused}");
+    }
+    assert_eq!(desk.spawns(), before);
+    desk.run(&["config", "reload"]);
+    let asked = text(&laptop.output(&start).stderr);
+    assert!(!asked.contains("mars.toml"), "{asked}");
 }
 
 #[test]
