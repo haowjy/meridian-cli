@@ -9,10 +9,11 @@ use crate::git::{Linked, root_around};
 use crate::grants::{Grant, Grants};
 use crate::places::{Place, Places};
 use crate::platform;
-use crate::transport::{HOME_VARIABLE, error};
+use crate::transport::{HOME_VARIABLE, error, hash};
 use meridian_engine::adapter::{HarnessKind, NetworkPolicy, RootMode, ToolCaller};
 use meridian_engine::plain_path;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -21,6 +22,9 @@ pub const TOKEN_VARIABLE: &str = "MERIDIAN_NEXT_TOKEN";
 /// Lets a TUI into the server behind it. Only the TUI's own environment has it: Codex writes its server's to
 /// a file, and what the agent runs could open the server with it.
 pub const PROXY_SECRET_VARIABLE: &str = "MERIDIAN_NEXT_PROXY_SECRET";
+/// In the environment of a chat's server: what Meridian has set there for that server alone, and what was there before
+/// ([`Before`]). An older build drops what begins with `MERIDIAN_` and leaves the rest, so this doesn't.
+const BEFORE_VARIABLE: &str = "BEFORE_MERIDIAN_NEXT";
 const PYTHON_BOUNDARY: &str = "_MERIDIAN_CALLER_BOUNDARY";
 /// How many spawns deep a person's own go in Python Meridian, unless its session says otherwise.
 const PYTHON_MAX_DEPTH: u32 = 3;
@@ -754,13 +758,65 @@ pub fn is_meridians(name: &str) -> bool {
     name.starts_with("MERIDIAN_")
 }
 
+#[derive(Serialize, Deserialize)]
+struct Before {
+    /// The hash of Meridian's value. Whoever has set another since means that one.
+    ours: String,
+    /// None where it wasn't set.
+    theirs: Option<String>,
+}
+
+fn position(env: &[(String, String)], wanted: &str) -> Option<usize> {
+    env.iter().position(|(name, _)| is_variable(name, wanted))
+}
+
+/// For a server that gets `ours` and hands its environment on to all that it runs.
+pub fn for_itself(
+    mut env: Vec<(String, String)>,
+    ours: Vec<(&str, String)>,
+) -> io::Result<Vec<(String, String)>> {
+    let mut before = BTreeMap::new();
+    for (name, value) in ours {
+        let theirs = position(&env, name).map(|at| env.swap_remove(at).1);
+        let ours = hash(&value);
+        before.insert(name, Before { ours, theirs });
+        env.push((name.to_owned(), value));
+    }
+    if !before.is_empty() {
+        let before = serde_json::to_string(&before)?;
+        env.push((BEFORE_VARIABLE.to_owned(), before));
+    }
+    Ok(env)
+}
+
+/// Undoes [`for_itself`], for what is started from there.
+pub fn as_it_was(mut env: Vec<(String, String)>) -> Vec<(String, String)> {
+    let Some(at) = position(&env, BEFORE_VARIABLE) else {
+        return env;
+    };
+    let (_, before) = env.swap_remove(at);
+    // One that can't be read is from another build.
+    let before: BTreeMap<String, Before> = serde_json::from_str(&before).unwrap_or_default();
+    for (name, Before { ours, theirs }) in before {
+        let Some(at) = position(&env, &name).filter(|at| hash(&env[*at].1) == ours) else {
+            continue;
+        };
+        match theirs {
+            Some(theirs) => env[at].1 = theirs,
+            None => drop(env.swap_remove(at)),
+        }
+    }
+    env
+}
+
 /// The caller's environment with the `[env]` of its configuration, for what the caller hasn't set itself.
 pub fn with_configured<'a>(
-    mut env: Vec<(String, String)>,
+    env: Vec<(String, String)>,
     configured: impl IntoIterator<Item = (&'a String, &'a String)>,
 ) -> Vec<(String, String)> {
+    let mut env = as_it_was(env);
     for (name, value) in configured {
-        if !env.iter().any(|(it, _)| is_variable(it, name)) {
+        if position(&env, name).is_none() {
             env.push((name.clone(), value.clone()));
         }
     }
@@ -780,8 +836,7 @@ pub fn child_environment(
         let problem = |_| error(io::ErrorKind::InvalidData, "a path isn't UTF-8");
         path.into_string().map_err(problem)
     };
-    let at = env.iter().position(|(name, _)| is_variable(name, "PATH"));
-    let (name, path) = match at {
+    let (name, path) = match position(&env, "PATH") {
         Some(at) => env.swap_remove(at),
         None => ("PATH".to_owned(), "/usr/local/bin:/usr/bin:/bin".to_owned()),
     };

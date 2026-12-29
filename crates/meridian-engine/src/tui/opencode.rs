@@ -2,6 +2,7 @@
 
 mod gate;
 mod talk;
+mod tool;
 
 use super::{
     Instructions, Telling, Tui, TuiConnection, TuiRequest, TuiServerPlan, TuiServerRequest,
@@ -18,6 +19,7 @@ pub use gate::{
     posted,
 };
 pub use talk::{Lack, News, Talk};
+pub use tool::grant;
 
 /// Whose password it is, for the server and for its TUI.
 pub const USER: &str = "opencode";
@@ -73,21 +75,19 @@ impl Tui for OpenCode {
 /// The TUI has no option for the model of a new conversation. It takes what the configuration says, unless the person or the
 /// agent that they chose in it says otherwise.
 pub(super) fn server_plan(request: &TuiServerRequest) -> Result<TuiServerPlan, &'static str> {
-    let mut env = Vec::new();
-    if let Some(model) = request.model {
-        if request.variables.contains(&CONFIG_VARIABLE) {
-            return Err(
-                "OPENCODE_CONFIG_CONTENT is set, and Meridian tells OpenCode the model by it. Leave out one of the two",
-            );
-        }
-        env.push((CONFIG_VARIABLE, json!({ "model": model }).to_string()));
-    }
+    let mut variables = request.env.iter();
+    let theirs = variables.find(|(name, value)| name == CONFIG_VARIABLE && !value.is_empty());
+    let theirs = theirs.map(|(_, value)| value.as_str());
+    let config = tool::with_tool(theirs, request.model, request.meridian).map_err(|_| {
+        "OPENCODE_CONFIG_CONTENT can't be read as JSON, and Meridian has to add its tool to what is in it. Take the \
+         comments out, or keep it in a file and set OPENCODE_CONFIG to that"
+    })?;
     Ok(TuiServerPlan {
         program: OpenCode.name().into(),
         args: ["serve", "--stdio", "--port", "0"]
             .map(str::to_owned)
             .into(),
-        env,
+        env: vec![(CONFIG_VARIABLE, config)],
         env_remove: NESTED.to_vec(),
         connection: TuiConnection::Http {
             password_variable: PASSWORD_VARIABLE,
@@ -234,14 +234,14 @@ pub fn has_ticket(method: &str, path: &str, query: Option<&str>) -> bool {
 /// A session, as OpenCode answers when it is asked for one, or makes one.
 pub struct Session {
     pub native_id: String,
-    /// Another one's agent began it and writes to it.
-    pub is_subagent: bool,
+    /// Whose agent began it and writes to it, if it is a subagent's.
+    pub parent: Option<String>,
 }
 
 pub fn read_session(reply: &Value) -> Option<Session> {
     Some(Session {
         native_id: text(reply, "/data/id")?.to_owned(),
-        is_subagent: text(reply, "/data/parentID").is_some(),
+        parent: text(reply, "/data/parentID").map(str::to_owned),
     })
 }
 

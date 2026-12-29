@@ -16,7 +16,7 @@ test = false
 # Claude takes its rules for files as patterns of `.gitignore`.
 ignore = "0.4"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 # Codex keeps in it whether the user trusts a project.
 toml = "0.8"
 # At the top of Claude's skills, agents and rules.

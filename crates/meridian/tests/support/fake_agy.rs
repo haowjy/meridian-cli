@@ -439,26 +439,11 @@ fn call(plugin: &Path, id: &str, input: &str) -> String {
     let mut command = Command::new(about["command"].as_str().expect("a program"));
     let args = about["args"].as_array().expect("arguments");
     command.args(args.iter().filter_map(Value::as_str));
-    let mut server = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("the MCP server");
     let input: Value = serde_json::from_str(input).expect("JSON");
     let of = |name: &str| format!("antigravity.google/{name}");
     let meta =
         json!({ of("root_conversation_id"): id, of("conversation_id"): "a-subagent-perhaps" });
-    let params = json!({ "name": "meridian", "arguments": input, "_meta": meta });
-    let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params });
-    let mut tool = server.stdin.take().expect("it is piped");
-    writeln!(tool, "{call}").expect("the MCP server reads this");
-    let mut answer = String::new();
-    let lines = server.stdout.take().expect("it is piped");
-    let read = BufReader::new(lines).read_line(&mut answer);
-    read.expect("the MCP server answers");
-    drop(tool);
-    let _ = server.wait();
-    answer.trim().to_owned()
+    super::call_tool(&mut command, &input, &meta)
 }
 
 /// Not `println!`, which panics once the terminal is gone.
