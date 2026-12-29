@@ -48,15 +48,16 @@ module chat_delivery {
     val written = if (keeps(t, JournalFirst)) record(t, j) else { ...t, now: j }
     (note(written, x => { ...x, given: x.given.union(Set(text)) }), text)
   }
-  // What was said of one that is settled changes nothing.
+  // What is said of one that is settled changes nothing, unless nobody could tell before.
   pure def settled(t: State, n: int, fate: Fate): State = {
     val its = t.now.made.filter(m => m.text.n == n)
     val others = t.now.made.exclude(its)
     its.fold(t, (u, m) => {
       val counts = m.isOpen or fate == Arrived
-      val debts = if (counts) u.now.debts.settle(m.text.reports, fate) else u.now.debts
+      val debts = if (counts) u.now.debts.settle(m.text.reports, fate)
+        else if (fate == NotArrived) u.now.debts.change(m.text.reports, notLost) else u.now.debts
       val left = if (m.isOpen and fate == Lost) Set({ ...m, isOpen: false }) else Set()
-      val said = if (m.isOpen and fate == NotArrived) note(u, x => { ...x, back: x.back.union(Set(n)) }) else u
+      val said = if (fate == NotArrived) note(u, x => { ...x, back: x.back.union(Set(n)) }) else u
       record(said, { debts: debts, made: others.union(left) })
     })
   }

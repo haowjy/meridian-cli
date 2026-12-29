@@ -107,8 +107,8 @@
       "crates/meridian/src/daemon/state.rs#Message::fate": "48e2f34bf39c130a04b21de2309634534f99e6ed6519706134c2da454b321ad5",
       "crates/meridian/src/daemon/state.rs#MessageState": "3ec4e1d4e7e9a82a79453915603d9da6885c73decfcf0b3d25b63dd15bfc5928",
       "crates/meridian/src/daemon/state.rs#MessageState::is_settled": "87f79347bb66db96b3b4a8f5a43a3ba792a7c2436258482513029e4e4b92e740",
-      "crates/meridian/src/daemon/receipts.rs#Receipts::intend": "3122dede1f8e11d33fc3784f9ef02e3bcea897ee3cac181456803cd1cb0b53bf",
-      "crates/meridian/src/daemon/receipts.rs#Receipts::settle": "158e8cf3145218e56b4d3a51dcb8c819c9868c8a7c39e6f2c699bc69bc65e558",
+      "crates/meridian/src/daemon/receipts.rs#Receipts::intend": "66c06e325469b6997a255558248c7ec16431938d9959de9404849944882b8f0b",
+      "crates/meridian/src/daemon/receipts.rs#Receipts::settle": "f6346d55f171e5300982dc91c3d7649e9dc5a1c44a42e43c528be3597a7e3d01",
       "crates/meridian/src/daemon/receipts.rs#Receipts::let_go": "005d9522edce37f51e103dc1abfdf89994ed6fec1e5cb01fe6d98e72deb2b798",
       "crates/meridian/src/daemon/receipts.rs#Receipts::keeps_open": "5c1ece918704b9243adeb5fb67fa8a645b21b1c1bbe31ca70fddcd485f1f1145",
       "crates/meridian/src/daemon/receipts.rs#Receipts::is_free": "2f24769af4af769f60b473020c306356892b9f390f571a7359b20031d327455a",
@@ -117,7 +117,7 @@
       "crates/meridian/src/daemon/deliver.rs#holds_of": "c73362eeca67347d024a2ff612e35811770eaf9f3c2c04e5faf8022cd623dec5",
       "crates/meridian/src/daemon/deliver.rs#Daemon::next_step": "7e24abc0cec2aac2eebeee8fec04edd27f5209c04f1f4d716c4fde5ab32eb306"
     },
-    "fingerprint": "cf3fd207bbf645033975d9ea9d37947690172a653cc2ad9ad1673119ffa0a610",
-    "specFingerprint": "fb91aed183cb86bb68f4efad9a7001171a19b8549540e55b4873624231673826"
+    "fingerprint": "5dea8df44c09199e63eecc8ae7451e9bb95df12cb1bd9f5498159d49d5e60061",
+    "specFingerprint": "a5200e84020e8df374776d1eab41c4e969420dd4b4bbfd67072dff1660e3e4b4"
   }
 }

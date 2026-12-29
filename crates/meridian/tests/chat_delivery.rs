@@ -263,7 +263,7 @@ fn an_offer_outlives_the_daemon_and_its_client_is_asked_about_it() {
 #[test]
 fn the_end_of_the_cli_leaves_its_offer_unknown_until_another_finds_it() {
     let home = Home::new();
-    for is_found in [true, false] {
+    for fate in ["arrived", "unknown", "not_arrived"] {
         let mut lead = Lead::new(&home);
         lead.spawn(&home, "the work", &[]);
         lead.ready();
@@ -279,14 +279,14 @@ fn the_end_of_the_cli_leaves_its_offer_unknown_until_another_finds_it() {
         lead.chat.turn_to(&session);
         lead.session = session;
         assert_eq!(lead.chat.told(), json!({"answer": "ask", "offers": [id]}));
-        if is_found {
-            lead.settle("arrived", &id);
+        lead.settle(fate, &id);
+        if fate == "arrived" {
             lead.has_nothing_for_a_prompt();
         } else {
-            lead.settle("unknown", &id);
             // It has been lost once, whoever says so.
             let (_, text) = offer(&lead.prompt());
-            assert!(text.contains("You may have had this report before"));
+            let is_marked = text.contains("You may have had this report before");
+            assert_eq!(is_marked, fate == "unknown");
         }
         lead.chat.exit();
     }
