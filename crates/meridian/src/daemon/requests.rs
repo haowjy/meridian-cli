@@ -13,7 +13,7 @@ use super::live::Look;
 use super::permissions::Decision;
 use super::process::{SERVER_ENDED, Start, tui_attempt};
 use super::remote::Via;
-use super::room::Room;
+use super::room::{Rest, Room};
 use super::settings::Project;
 use super::state::{
     Created, Debt, Fact, ProcessState, Recipe, ReportTo, RequestRecord, Runs, Server, server_ended,
@@ -707,7 +707,11 @@ impl Daemon {
         reader: Reader,
     ) -> io::Result<Box<ThreadState>> {
         let thread = thread.borrow();
-        let mut state = self.stands(&thread, assignment)?;
+        let rest = match reader {
+            Reader::Caller(caller) => Rest::of(caller),
+            Reader::Asker => Rest::InFiles,
+        };
+        let mut state = self.stands(&thread, assignment, rest)?;
         self.withhold(&thread, &mut state, reader)?;
         if let Reader::Caller(caller) = reader {
             let debt = Debt {
@@ -760,6 +764,7 @@ impl Daemon {
         &self,
         thread: &Thread,
         assignment: Option<&str>,
+        rest: Rest,
     ) -> io::Result<Box<ThreadState>> {
         if let Some(id) = assignment
             && let Some(state) = thread.left_behind(id)?
@@ -767,7 +772,7 @@ impl Daemon {
             return Ok(state);
         }
         let handle = &thread.handle;
-        let mut state = thread.describe(assignment, &self.holds(&thread.state)?)?;
+        let mut state = thread.describe(assignment, &self.holds(&thread.state)?, rest)?;
         state.conflicted_with = self.conflicts(handle);
         if let Some(covers) = &thread.state.cancel {
             // Its own may be gone, while it still waits for one below it, perhaps one on a machine that is away.
@@ -1440,7 +1445,8 @@ impl Daemon {
                                 last.line = number;
                                 let proc_num = last.proc_num;
                                 if is_long {
-                                    Room::new(Room::LINE).fit_line(&mut line, &path);
+                                    let rest = Rest::of(&asked.caller);
+                                    Room::new(Room::LINE, rest).fit_line(&mut line, &path);
                                 }
                                 let line = ClientResponse::Line { proc_num, line };
                                 connection.send(&line).await?;

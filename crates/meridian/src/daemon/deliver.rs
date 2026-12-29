@@ -9,6 +9,7 @@
 
 use super::permissions::{self, asks_of};
 use super::receipts::Receipts;
+use super::room::Rest;
 use super::state::{Debt, Fact, Message, Outcome, State};
 use super::thread::Thread;
 use super::waits::is_of_wait;
@@ -424,25 +425,27 @@ impl Daemon {
             }
             Step::Held(ids, texts) => Message::of_held(id, ids, texts.join("\n\n")),
             Step::Reports { given, open } => {
-                let text = self.reports_text(&thread.state.receipts, &given, &open);
+                let text = self.reports_text(thread, &given, &open);
                 Message::of_reports(id, given, text)
             }
             Step::End(..) => return None,
         })
     }
 
-    fn reports_text(&self, receipts: &Receipts, given: &[Debt], open: &[Debt]) -> String {
+    /// For that thread to read.
+    fn reports_text(&self, thread: &Thread, given: &[Debt], open: &[Debt]) -> String {
         let parts = given.iter().map(|debt| {
-            let may_have_arrived = receipts.may_have_arrived(debt);
-            Part::new(debt, self.report_of(debt), may_have_arrived)
+            let may_have_arrived = thread.state.receipts.may_have_arrived(debt);
+            let rest = Rest::told(&thread.state.process, debt);
+            Part::new(debt, self.report_of(debt, rest), may_have_arrived)
         });
         put_together(&parts.collect::<Vec<_>>(), &Debt::spawns(open))
     }
 
-    fn report_of(&self, debt: &Debt) -> io::Result<Box<ThreadState>> {
+    fn report_of(&self, debt: &Debt, rest: Rest) -> io::Result<Box<ThreadState>> {
         let is_known = self.threads.borrow().contains_key(&debt.spawn);
         let thread = self.thread(&debt.spawn)?;
-        let state = self.stands(&thread.borrow(), Some(&debt.assignment));
+        let state = self.stands(&thread.borrow(), Some(&debt.assignment), rest);
         if !is_known {
             self.threads.borrow_mut().remove(&debt.spawn);
         }

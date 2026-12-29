@@ -3,7 +3,7 @@
 
 use super::launch::check_work;
 use super::requests::{Asked, invalid};
-use super::room::Room;
+use super::room::{Rest, Room};
 use super::settings::Project;
 use super::{Daemon, Shared};
 use crate::config::schema::{
@@ -243,7 +243,7 @@ fn read_standing(contexts: &Contexts, agent: Option<&str>, orders: &mut Standing
         }
     };
     let agents = agent.map(|agent| ("agent", root.join("agents").join(format!("{agent}.md"))));
-    let mut room = Room::new(Room::REPLY);
+    let mut room = Room::new(Room::REPLY, Rest::InFiles);
     for (scope, path) in [("project", root.join("project.md"))]
         .into_iter()
         .chain(agents)
