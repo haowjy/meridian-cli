@@ -308,14 +308,15 @@ and its CLI's own sandbox holds it to that.
   is a checkout like any other, if its repository has it (`is_inside`): Codex's app makes them in `~/.codex`.
 - **What an agent can write is never proof.** A `.git` file opens a repository only if that repository has the worktree
   at this place, and the agent was given it (`Making::open_worktree`).
-- **After a change to a policy, or an update of a CLI, run `tests/live_confinement.rs`** on Linux and macOS. It runs the real
-  CLIs on a scripted model.
+- **After a change to a policy, or an update of a CLI, run `tests/live_confinement.rs` and `tests/live_limited.rs`** on Linux
+  and macOS. They run the real CLIs on a scripted model: the first by the policy alone, the second through `meridian-next`.
 
 What it doesn't hold, and a person has to be told (`docs/sandboxing.md` does, with what is refused and what to do then, so a change
 to either belongs there too):
 
-- **Claude writes nothing in a linked worktree inside the main checkout** (`trees/x`, `.claude/worktrees/x`) while that can only be
-  read, and so commits nothing. The report says `Partial`: a limited agent is refused, and an owner's starts and can do nothing.
+- **Claude commits nothing in any linked worktree**, since the main checkout with its `.git` can only be read, and in one inside the main
+  checkout (`trees/x`, `.claude/worktrees/x`) it writes nothing at all. The report says `Partial`: a limited agent's is refused, and an
+  owner's starts with a warning.
 - Hooks in the tree, by `core.hooksPath`: git runs them at the owner's next commit, and they are files like any other.
 - A launcher that goes by a file in the project, as asdf does by `.tool-versions`: whoever writes that file chooses which program
   is run for `claude` or `git`, outside of the sandbox too.

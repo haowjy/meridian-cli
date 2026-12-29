@@ -84,8 +84,8 @@ network-allow: [github.com, "**.crates.io"]
 ```
 
 `network: allow` opens everything. Prefer the list: an agent that can read your files and reach any
-host can send them there. `network-deny` works only inside a list. Beside `network: allow` it
-can't be held, and the start says so.
+host can send them there. `network-deny` works only inside a list. Beside `network: allow` the
+hosts that it names are open too, and the start warns you.
 
 ## Let it have helpers
 

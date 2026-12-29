@@ -314,11 +314,21 @@ fn a_policy_has_the_network_and_the_places_of_the_profile_alone() {
     let policy = its.policy("p2", 1)["policy"].take();
     assert_eq!(policy["network"], "off", "{policy}");
 
+    // Nothing opens all but some.
+    let network = json!({ "mode": "allow", "allow": [], "deny": ["x.example.org"] });
+    its.allow(&json!({ "sandbox": "workspace-write", "network": network }));
+    let (_, said) = its.by_owner(&HELPER);
+    assert!(
+        said.contains("can reach every host, also what its `network-deny` names (x.example.org)"),
+        "{said}"
+    );
+    assert_eq!(its.policy("p3", 1)["policy"]["network"], "open");
+
     // In a linked worktree it commits, so it has to read the main checkout.
     let tree = elsewhere.with_file_name("tree");
     person::git(&work, &["worktree", "add", "-q", tree.to_str().unwrap()]);
     its.by_owner(&[&HELPER[..], &["--task-dir", tree.to_str().unwrap()]].concat());
-    let mut roots = its.policy("p3", 1)["policy"]["extra_roots"].take();
+    let mut roots = its.policy("p4", 1)["policy"]["extra_roots"].take();
     let roots = roots.as_array_mut().unwrap();
     let mode = |of: &Path| {
         roots
@@ -597,7 +607,7 @@ fn it_is_told_of_no_file_that_it_cannot_read() {
     home.run(&["live"]);
     let_agents_start_agents(&home);
     two_that_reply_twice(&home);
-    // As if it had been started in a sandbox, which this build doesn't do yet.
+    // As if it had been started in a sandbox. The fake CLI has none.
     home.wait_until("p2", |it| it.status == Status::Waiting);
     let shim = home.shim("p1");
     home.kill_daemon();

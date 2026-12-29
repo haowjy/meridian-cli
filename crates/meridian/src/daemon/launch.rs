@@ -90,15 +90,25 @@ impl Profile {
         }
     }
 
-    /// Whether it says something of the network that nothing holds it to: without a sandbox there is nothing that could, and in one
-    /// everything can be open or some hosts, but not all but some.
+    /// Whether it says something of the network that nothing holds it to, as there is no sandbox.
     fn has_loose_network(&self) -> bool {
+        self.bundle.execution_policy.network.mode.is_some() && !self.sandbox.is_limited()
+    }
+
+    /// A sandbox opens everything or some hosts, but not all but some.
+    fn open_though_denied(&self) -> Option<String> {
         let rules = &self.bundle.execution_policy.network;
-        match rules.mode {
-            None => false,
-            Some(network::NetworkPolicy::Allow) if !rules.deny.is_empty() => true,
-            Some(_) => !self.sandbox.is_limited(),
+        let is_open = rules.mode == Some(network::NetworkPolicy::Allow);
+        if !is_open || rules.deny.is_empty() || !self.sandbox.is_limited() {
+            return None;
         }
+        let hosts: Vec<_> = rules.deny.iter().map(NetworkHost::as_str).collect();
+        Some(format!(
+            "{} can reach every host, also what its `network-deny` names ({}): beside `network: allow` that isn't held. Set \
+             `network: allowlist` and name the hosts that it needs in `network-allow`",
+            self.agent,
+            hosts.join(", ")
+        ))
     }
 
     /// Into the recipe, whose limits it narrows.
@@ -142,6 +152,7 @@ impl Profile {
         let mut warnings = self.bundle.warnings.clone();
         let notices = self.bundle.diagnostics.iter();
         warnings.extend(notices.map(|it| it.message.clone()));
+        warnings.extend(self.open_though_denied());
         if !ignored.is_empty() {
             warnings.push(format!(
                 "this build doesn't apply {}'s {} yet",
