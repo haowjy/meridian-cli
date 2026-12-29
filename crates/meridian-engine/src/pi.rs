@@ -77,6 +77,7 @@ impl Harness for Pi {
             reports_background: false,
             takes_skills: true,
             takes_extensions: true,
+            takes_server: false,
             needs_program: false,
             needs_whole_session_id: true,
             late_results_follow_the_screen: false,

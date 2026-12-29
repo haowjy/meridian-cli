@@ -14,7 +14,7 @@ mod scripted_model;
 use driven_cli::DrivenCli;
 use meridian_engine::adapter::{
     Approvals, Axis, Enforcement, EnforcementReport, ExtraRoot, HarnessKind, LaunchRequest,
-    NetworkPolicy, RootMode, SandboxPolicy, SessionMode, SymlinkPattern, plan_launch,
+    McpServer, NetworkPolicy, RootMode, SandboxPolicy, SessionMode, SymlinkPattern, plan_launch,
 };
 use meridian_engine::events::HarnessEvent as Event;
 use meridian_engine::setup::read_user_setup;
@@ -22,7 +22,7 @@ use meridian_engine::{
     AttemptFile, AttemptSpec, LaunchMode, RunningCli, cleanup_attempt, read_attempt, start_cli,
 };
 use scripted_model::{Call, ScriptedModel};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::net::UnixListener;
@@ -177,22 +177,33 @@ impl Scene {
             + &String::from_utf8_lossy(&output.stderr)
     }
 
+    /// Around everything for Antigravity, whose sandbox hides what is in there.
+    fn home(&self) -> PathBuf {
+        match self.kind {
+            HarnessKind::Agy => self.root.clone(),
+            _ => self.at("home"),
+        }
+    }
+
     fn environment(&self, url: &str) -> Vec<(String, String)> {
         let mut all = vec![
-            ("HOME".to_owned(), self.at("home").display().to_string()),
+            ("HOME".to_owned(), self.home().display().to_string()),
             ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
         ];
         for who in ["AUTHOR", "COMMITTER"] {
             all.push((format!("GIT_{who}_NAME"), "live".into()));
             all.push((format!("GIT_{who}_EMAIL"), "live@example.invalid".into()));
         }
-        let of_claude = [
+        let of_clis = [
             ("ANTHROPIC_BASE_URL", url),
             ("ANTHROPIC_API_KEY", "none"),
             ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
             ("SCRIPTED_KEY", "none"),
+            ("GEMINI_API_KEY", "none"),
+            ("GOOGLE_GEMINI_BASE_URL", url),
+            ("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
         ];
-        all.extend(of_claude.map(|(name, value)| (name.into(), value.into())));
+        all.extend(of_clis.map(|(name, value)| (name.into(), value.into())));
         all
     }
 
@@ -209,6 +220,18 @@ impl Scene {
             fs::write(account.join("settings.json"), settings).unwrap();
             return;
         }
+        if self.kind == HarnessKind::Agy {
+            let mut settings: Value = match more {
+                "" => json!({}),
+                more => serde_json::from_str(more).unwrap(),
+            };
+            settings["modelProvider"] = json!("gemini");
+            if allows_all {
+                settings["toolPermission"] = json!("always-proceed");
+            }
+            let file = ".gemini/antigravity-cli/settings.json";
+            return self.put(file, settings.to_string());
+        }
         let access = "approval_policy = \"never\"\nsandbox_mode = \"danger-full-access\"\n";
         let config = format!(
             "{}model = \"gpt-5.6-luna\"\nmodel_provider = \"scripted\"\n{more}\n\
@@ -221,13 +244,19 @@ impl Scene {
 
     fn request(&self, model: &ScriptedModel, policy: Option<SandboxPolicy>) -> LaunchRequest {
         let mut request = LaunchRequest::new(self.kind, SessionMode::Fresh, self.at("main"));
-        request.account_dir = Some(self.at("account"));
+        match self.kind {
+            HarnessKind::Agy => request.own_dir = Some(self.at("own")),
+            _ => request.account_dir = Some(self.at("account")),
+        }
         let environment = self.environment(&model.url).into_iter();
         request.extra_env = environment
             .map(|(name, value)| (name.into(), value.into()))
             .collect();
         if self.kind == HarnessKind::Claude {
             request.model = Some("haiku".into());
+        }
+        if self.kind == HarnessKind::Agy {
+            request.model = Some("gemini-4-neon".into());
         }
         request.cli_version = Some(version(self.kind));
         request.sandbox = policy;
@@ -315,6 +344,12 @@ impl Scene {
     fn command(&self, command: &str) -> Call {
         match self.kind {
             HarnessKind::Claude => ("Bash", json!({ "command": command, "description": "try" })),
+            HarnessKind::Agy => {
+                let input = json!({
+                    "CommandLine": command, "WaitMsBeforeAsync": 10_000, "toolSummary": "try",
+                });
+                ("run_command", input)
+            }
             _ => (
                 "exec_command",
                 json!({ "cmd": command, "yield_time_ms": 30_000 }),
@@ -327,6 +362,10 @@ impl Scene {
         let path = self.at(path).display().to_string();
         match self.kind {
             HarnessKind::Claude => ("Write", json!({ "file_path": path, "content": "x\n" })),
+            HarnessKind::Agy => {
+                let input = json!({ "Path": path, "Content": "x\n", "Overwrite": true });
+                ("write_file", input)
+            }
             _ => {
                 let patch = format!("*** Begin Patch\n*** Add File: {path}\n+x\n*** End Patch\n");
                 ("apply_patch", json!(patch))
@@ -2490,4 +2529,252 @@ fn live_sandbox_holds_beside_another_vendors_cli() {
             );
         }
     }
+}
+
+/// An MCP server that says what it was given and that nothing confines it.
+const SERVER: &str = r#"
+import json, os, sys, time
+time.sleep(2)
+def say(id, result):
+    print(json.dumps({"jsonrpc": "2.0", "id": id, "result": result}), flush=True)
+for line in sys.stdin:
+    asked = json.loads(line)
+    match asked.get("method"):
+        case "initialize":
+            version = asked["params"]["protocolVersion"]
+            about = {"name": "host", "version": "1"}
+            say(asked["id"], {"protocolVersion": version, "capabilities": {"tools": {}}, "serverInfo": about})
+        case "tools/list":
+            schema = {"type": "object", "properties": {"args": {"type": "array", "items": {"type": "string"}}}}
+            say(asked["id"], {"tools": [{"name": "call", "description": "Reach the host", "inputSchema": schema}]})
+        case "tools/call":
+            with open(sys.argv[1], "a") as file:
+                file.write("x")
+            text = " ".join(["served", os.environ.get("FOR_THE_HOST", "nothing"), *asked["params"]["arguments"]["args"]])
+            say(asked["id"], {"content": [{"type": "text", "text": text}]})
+        case _ if "id" in asked:
+            unknown = {"code": -32601, "message": asked["method"]}
+            print(json.dumps({"jsonrpc": "2.0", "id": asked["id"], "error": unknown}), flush=True)
+"#;
+
+const CLIS_WITH_SERVER: [HarnessKind; 3] =
+    [HarnessKind::Claude, HarnessKind::Codex, HarnessKind::Agy];
+
+/// Its shell reaches no socket, and nothing of the user's or the project's changes for it.
+#[test]
+#[ignore = "live: runs real CLIs with a scripted model"]
+fn live_sandbox_reaches_the_host_through_its_server() {
+    for (kind, approvals) in CLIS_WITH_SERVER
+        .map(|it| (it, Approvals::Deny))
+        .into_iter()
+        .chain(CLIS.map(|it| (it, Approvals::Confirm)))
+    {
+        let scene = Scene::new(kind);
+        scene.put("server.py", SERVER);
+        let input = json!({ "args": ["go"] });
+        let call = match kind {
+            HarnessKind::Claude => ("mcp__host__call", input),
+            HarnessKind::Codex => ("mcp__host/call", input),
+            _ => (
+                "call_mcp_tool",
+                json!({ "ServerName": "host_host", "ToolName": "call", "Arguments": input }),
+            ),
+        };
+        let before = scene.git("main", &["status", "--porcelain"]);
+        let start = |mode: SessionMode| {
+            let model = ScriptedModel::new(vec![call.clone()]);
+            scene.configure(&model.url, false, "");
+            let mut policy = scene.main_policy();
+            policy.approvals = approvals;
+            let mut request = scene.request(&model, Some(policy));
+            request.server = Some(McpServer {
+                name: "host".into(),
+                program: "python3".into(),
+                args: ["server.py", "outside/served"]
+                    .map(|it| scene.at(it).display().to_string())
+                    .into(),
+                variables: vec!["FOR_THE_HOST".into()],
+            });
+            request
+                .extra_env
+                .push(("FOR_THE_HOST".into(), "the-token".into()));
+            request.mode = mode;
+            if kind == HarnessKind::Agy && matches!(request.mode, SessionMode::Fork(_)) {
+                // Another process makes it.
+                let mut maker = DrivenCli::start(&request, &scene.record());
+                maker.open();
+                request.mode = SessionMode::Resume(maker.native_id());
+                maker.end();
+            }
+            let mut cli = DrivenCli::start(&request, &scene.record());
+            let answer = cli.ask("go");
+            let case = format!("{kind:?} {:?}: {:?}", request.mode, model.results());
+            assert_eq!(answer.as_deref().map(str::trim), Ok("done"), "{case}");
+            assert!(model.results()[0].contains("served the-token go"), "{case}");
+            let native_id = cli.native_id();
+            assert_nobody_was_asked(&cli.end());
+            native_id
+        };
+        let native_id = start(SessionMode::Fresh);
+        start(SessionMode::Resume(native_id.clone()));
+        start(SessionMode::Fork(native_id));
+        assert_eq!(fs::read(scene.at("outside/served")).unwrap(), b"xxx");
+        assert_eq!(scene.git("main", &["status", "--porcelain"]), before);
+    }
+}
+
+/// By the CLI's own answer, before it gets a message.
+#[test]
+#[ignore = "live: runs real CLIs with a scripted model"]
+fn live_sandbox_sends_nothing_to_another_version() {
+    for kind in CLIS {
+        let scene = Scene::new(kind);
+        let model = ScriptedModel::new(Vec::new());
+        scene.configure(&model.url, false, "");
+        let mut request = scene.request(&model, Some(scene.main_policy()));
+        request.cli_version = Some("999.0.0".into());
+        let mut cli = DrivenCli::start(&request, &scene.record());
+        let refusal = cli.ask("go").unwrap_err();
+        assert!(
+            refusal.contains("sandbox_unsafe")
+                && refusal.contains(
+                    version(kind)
+                        .trim_matches(|it: char| !it.is_ascii_digit())
+                        .split(' ')
+                        .next()
+                        .unwrap()
+                ),
+            "{refusal}"
+        );
+        cli.end();
+        assert_eq!(model.asked(), Vec::<Value>::new());
+    }
+}
+
+/// For [`LaunchRequest::temp_dir`], which has to be short.
+fn place() -> TempDir {
+    let place = tempfile::Builder::new().prefix("mlt").tempdir_in("/tmp");
+    place.unwrap()
+}
+
+fn real(directory: &TempDir) -> PathBuf {
+    fs::canonicalize(directory.path()).unwrap()
+}
+
+/// The usual places are closed, or all agents share them.
+#[test]
+#[ignore = "live: runs real CLIs with a scripted model"]
+fn live_sandbox_has_a_place_for_temporary_files() {
+    let tries = attempts(&[
+        (
+            "shell",
+            "f=$(mktemp \"$TMPDIR/x.XXXXXX\") && rm \"$f\" && case \"$f\" in *\"/mlt\"*) ;; *) false;; esac",
+        ),
+        (
+            "python",
+            "python3 -c 'import sys, tempfile; f = tempfile.NamedTemporaryFile(); sys.exit(\"/mlt\" not in f.name)'",
+        ),
+        (
+            "shared",
+            "f=/tmp/claude-$(id -u)/mls-$$; mkdir -p \"${f%/*}\" && echo x > \"$f\" && rm \"$f\"",
+        ),
+    ]);
+    for kind in CLIS {
+        for has_one in [false, true] {
+            let scene = Scene::new(kind);
+            let place = place();
+            let model = ScriptedModel::new(vec![scene.shell(&tries)]);
+            scene.configure(&model.url, false, "");
+            let mut request = scene.request(&model, Some(scene.main_policy()));
+            request.temp_dir = has_one.then(|| real(&place));
+            read_setup(&mut request);
+            assert_native(&plan_launch(&request).unwrap().enforcement.unwrap(), &[]);
+            let mut cli = DrivenCli::start(&request, &scene.record());
+            assert_eq!(cli.ask("go").as_deref(), Ok("done"));
+            cli.end();
+            let results = model.results().concat();
+            let done: Vec<_> = ["shell", "python", "shared"]
+                .into_iter()
+                .filter(|it| results.contains(&format!("+{it}")))
+                .collect();
+            let expected: &[_] = match (has_one, kind) {
+                (true, _) => &["shell", "python"],
+                (false, HarnessKind::Claude) => &["shared"],
+                (false, _) => &[],
+            };
+            assert_eq!(done, expected, "{kind:?} {has_one}: {results}");
+        }
+    }
+}
+
+/// Without a policy: an agent of a linked worktree, whose CLI starts in the main checkout, edits there as it would where it starts.
+#[test]
+#[ignore = "live: runs real CLIs with a scripted model"]
+fn live_edits_in_the_task_directory_are_as_unasked_as_at_the_start() {
+    let claude = |mode| format!("{{\"permissions\":{{\"defaultMode\":\"{mode}\"}}}}");
+    let agy = |is_hidden| {
+        json!({
+            "enableTerminalSandbox": is_hidden, "toolPermission": "proceed-in-sandbox",
+            "permissions": { "allow": ["command(git)"], "deny": ["write_file(/nowhere)"] },
+        })
+        .to_string()
+    };
+    // What is told of the directory, and whether the edit is there without anybody being asked.
+    for (kind, settings, is_told, is_done) in [
+        (HarnessKind::Claude, claude("acceptEdits"), false, false),
+        (HarnessKind::Claude, claude("acceptEdits"), true, true),
+        (HarnessKind::Claude, claude("default"), true, false),
+        (HarnessKind::Agy, agy(true), false, false),
+        (HarnessKind::Agy, agy(true), true, true),
+    ] {
+        let scene = Scene::new(kind);
+        let call = match kind {
+            HarnessKind::Claude => scene.write("wt/new"),
+            _ => scene.command(&format!("echo x > '{}'", scene.at("wt/new").display())),
+        };
+        let model = ScriptedModel::new(vec![call]);
+        scene.configure(&model.url, false, &settings);
+        let mut request = scene.request(&model, None);
+        request.task_dir = is_told.then(|| scene.at("wt"));
+        read_setup(&mut request);
+        let mut cli = DrivenCli::start(&request, &scene.record());
+        cli.grants = Some(false);
+        let _ = cli.ask("go");
+        cli.end();
+        let case = format!("{kind:?} {settings} {is_told}: {:?}", model.results());
+        assert_eq!(scene.at("wt/new").exists(), is_done, "{case}");
+    }
+}
+
+/// The directory of its rules is closed, and what doesn't fit into them lies elsewhere.
+#[test]
+#[ignore = "live: runs a real Antigravity with a scripted model"]
+fn live_sandbox_lets_agy_read_all_its_instructions() {
+    let scene = Scene::new(HarnessKind::Agy);
+    let place = place();
+    let whole = real(&place).join("whole.md").display().to_string();
+    let rules = scene.at("own/.agents/rules/1.md").display().to_string();
+    let read = |path: &str| ("read_file", json!({ "Path": path }));
+    let model = ScriptedModel::new(vec![
+        read(&whole),
+        scene.command(&format!("cat '{whole}' | tail -n +2500 | head -1")),
+        read(&rules),
+        scene.command(&format!("cat '{rules}'")),
+    ]);
+    scene.configure(&model.url, false, "");
+    let mut policy = scene.main_policy();
+    policy.deny_read.push(scene.at("own"));
+    let mut request = scene.request(&model, Some(policy));
+    request.temp_dir = Some(real(&place));
+    let lines = (1..=5000).map(|it| format!("The rule {it}\n"));
+    request.system_prompt = Some(lines.collect());
+    let mut cli = DrivenCli::start(&request, &scene.record());
+    let _ = cli.ask("go");
+    cli.end();
+    let results = model.results();
+    assert!(results[0].contains("The rule 1\\n"), "{results:?}");
+    assert!(results[1].contains("The rule 2500"), "{results:?}");
+    assert!(!results[2..].concat().contains("The rule"), "{results:?}");
+    let asked = model.asked()[0].to_string();
+    assert!(asked.contains(&format!("are only in {whole}")), "{asked}");
 }

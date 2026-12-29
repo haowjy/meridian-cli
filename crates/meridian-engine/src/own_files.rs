@@ -8,7 +8,7 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnFiles {
     pub directory: PathBuf,
-    /// Each by its path in there, with its text.
+    /// Each by its path in there, with its text. One by a whole path lies elsewhere, where the host cleans up.
     pub files: Vec<(PathBuf, String)>,
 }
 
@@ -21,7 +21,7 @@ impl OwnFiles {
         }
         for (path, text) in &self.files {
             let path = self.directory.join(path);
-            fs::create_dir_all(path.parent().expect("it is in the directory"))?;
+            fs::create_dir_all(path.parent().expect("it is in a directory"))?;
             fs::write(path, text)?;
         }
         Ok(())

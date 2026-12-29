@@ -87,6 +87,7 @@ impl Harness for Claude {
             reports_background: true,
             takes_skills: false,
             takes_extensions: false,
+            takes_server: true,
             needs_program: false,
             needs_whole_session_id: true,
             late_results_follow_the_screen: true,
@@ -138,6 +139,13 @@ impl Harness for Claude {
             None => None,
         };
         args.extend(limits.iter().flat_map(|(it, _)| it.args.clone()));
+        if let Some(directory) = &request.task_dir {
+            // Else it asks before each edit there, also in `acceptEdits`. An allow rule would let it edit unasked in every mode, and
+            // `--add-dir` would load what is in there.
+            let directories = json!({ "additionalDirectories": [directory] });
+            let settings = json!({ "permissions": directories }).to_string();
+            args.extend(["--settings".into(), settings.into()]);
+        }
         let mut plan = LaunchPlan::new(self, request, "claude", args, Some(CONFIG_VARIABLE))?;
         if let Some((sandbox, sign_in)) = limits {
             let opens = |(name, _): &(OsString, _)| users::OPENERS.iter().any(|it| name == it);
@@ -151,6 +159,10 @@ impl Harness for Claude {
             let is_new = |(name, _): &(OsString, _)| !plan.env.iter().any(|(it, _)| it == name);
             let sign_in: Vec<_> = sign_in.filter(is_new).collect();
             plan.env.extend(sign_in);
+            // It closes Claude's usual one too, which the user's own sessions share.
+            let temp_dir = request.temp_dir.iter();
+            plan.env
+                .extend(temp_dir.map(|it| ("CLAUDE_CODE_TMPDIR".into(), it.into())));
         }
         plan.env.push((EAGER_VARIABLE.into(), "1".into()));
         plan.cache_lifetime_secs = self.cache_lifetime(&plan.env).or(plan.cache_lifetime_secs);

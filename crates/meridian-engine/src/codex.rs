@@ -9,9 +9,9 @@ mod sandbox;
 pub(crate) use attached::attach;
 
 use crate::contract::{
-    AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    NewInstructions, Owed, Phase, ProjectFile, Readiness, SessionMode, Usage, UserFiles,
-    UsersPlace, cancelled, failed, text, text_if_any, withdrawn,
+    AdapterStep, CALL_LIMIT_SECS, CliAdapter, Harness, HarnessCapabilities, LaunchError,
+    LaunchPlan, LaunchRequest, NewInstructions, Owed, Phase, ProjectFile, Readiness, SessionMode,
+    Usage, UserFiles, UsersPlace, cancelled, failed, text, text_if_any, withdrawn,
 };
 use crate::events::HarnessEvent;
 use crate::sandbox::{System, UserSetup};
@@ -99,6 +99,7 @@ impl Harness for Codex {
             reports_background: false,
             takes_skills: false,
             takes_extensions: false,
+            takes_server: true,
             needs_program: false,
             needs_whole_session_id: false,
             late_results_follow_the_screen: false,
@@ -602,7 +603,7 @@ impl CodexAdapter {
             self.hand_back = HandBack::Idle;
             return;
         }
-        let mcp_servers = std::mem::take(&mut self.mcp_servers);
+        let mut mcp_servers = std::mem::take(&mut self.mcp_servers);
         let Session::Own(request, sandbox) = &self.session else {
             return;
         };
@@ -616,6 +617,20 @@ impl CodexAdapter {
             config.extend(sandbox.config.clone());
             params["approvalPolicy"] = json!(sandbox.approval_policy);
             params["approvalsReviewer"] = json!("user");
+        }
+        if let Some(server) = &request.server {
+            // In a launch's flags it would be lost: these take the place of those.
+            let about = json!({
+                "enabled": true,
+                // Else the first request goes to the model without its tools, if it isn't up yet.
+                "required": true,
+                "command": server.program,
+                "args": server.args,
+                "env_vars": server.variables,
+                "default_tools_approval_mode": "approve",
+                "tool_timeout_sec": CALL_LIMIT_SECS,
+            });
+            mcp_servers.insert(server.name.clone(), about);
         }
         if !mcp_servers.is_empty() {
             config.insert("mcp_servers".into(), json!(mcp_servers));

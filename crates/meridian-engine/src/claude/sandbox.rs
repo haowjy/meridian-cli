@@ -4,7 +4,7 @@
 //! know from any. What the user has to keep all the same is `users.rs`'s and `carried.rs`'s.
 
 use super::users::{PLUGINS, SCRUB};
-use crate::contract::{LaunchRequest, SHELL_FILES};
+use crate::contract::{CALL_LIMIT_SECS, LaunchRequest, SHELL_FILES};
 use crate::sandbox::{
     Approvals, Axis, Carried, Enforcement, EnforcementReport, ExtraRoot, MANAGED, MountPoints,
     NetworkPolicy, Opening, RootMode, SandboxPolicy, System,
@@ -76,6 +76,19 @@ pub(super) fn project(
     };
     // Claude writes its memory without asking, and later sessions read it.
     settings["autoMemoryEnabled"] = json!(false);
+    let mut servers = Vec::new();
+    if let Some(server) = &request.server {
+        let about = json!({
+            "command": server.program,
+            "args": server.args,
+            "timeout": CALL_LIMIT_SECS * 1000,
+        });
+        let about = json!({ "mcpServers": { &server.name: about } });
+        // It takes every argument up to the next option.
+        servers = vec!["--mcp-config".to_owned(), about.to_string()];
+        let allow = json!({ "allow": [format!("mcp__{}", server.name)] });
+        join(&mut settings, &json!({ "permissions": allow }));
+    }
     join(&mut settings, &carried.settings);
     let settings = settings.to_string();
     // Claude takes only the last `--settings`.
@@ -92,7 +105,11 @@ pub(super) fn project(
     ];
     let holds_places = request.system == System::Linux && policy.approvals == Approvals::Deny;
     Projection {
-        args: args.map(OsString::from).into(),
+        args: servers
+            .into_iter()
+            .map(OsString::from)
+            .chain(args.map(OsString::from))
+            .collect(),
         report: report(request, policy, &denied),
         mount_points: match holds_places {
             true => {

@@ -7,7 +7,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 
-/// A tool by its name, with its arguments. Codex takes a text for a tool with one of its own kind.
+/// A tool by its name, with its arguments. Codex takes a text for a tool with one of its own kind, and has the tools of an MCP
+/// server in a namespace: `namespace/tool`.
 pub type Call = (&'static str, Value);
 
 pub struct ScriptedModel {
@@ -288,10 +289,17 @@ fn as_openai(state: &mut State) -> Vec<Value> {
             "type": "custom_tool_call", "name": tool, "input": input,
             "id": format!("item_{at}"), "call_id": id, "status": "completed",
         }),
-        Some((tool, arguments)) => json!({
-            "type": "function_call", "name": tool, "arguments": arguments.to_string(),
-            "id": format!("item_{at}"), "call_id": id, "status": "completed",
-        }),
+        Some((tool, arguments)) => {
+            let mut item = json!({
+                "type": "function_call", "name": tool, "arguments": arguments.to_string(),
+                "id": format!("item_{at}"), "call_id": id, "status": "completed",
+            });
+            if let Some((namespace, tool)) = tool.split_once('/') {
+                item["namespace"] = json!(namespace);
+                item["name"] = json!(tool);
+            }
+            item
+        }
         None => json!({
             "type": "message", "role": "assistant", "id": format!("item_{at}"), "status": "completed",
             "content": [{ "type": "output_text", "text": "done", "annotations": [] }],

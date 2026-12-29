@@ -1,9 +1,9 @@
 //! A policy as Antigravity's settings: rules, which its own sandbox reads too.
 
-use crate::contract::LaunchRequest;
+use crate::contract::{LaunchRequest, UserFiles};
 use crate::sandbox::{
-    Approvals, Axis, Enforcement, EnforcementReport, NetworkPolicy, RootMode, SandboxPolicy,
-    System, USE_ANOTHER,
+    Approvals, Axis, Carried, Enforcement, EnforcementReport, NetworkPolicy, RootMode,
+    SandboxPolicy, System, USE_ANOTHER, UserSetup,
 };
 use serde_json::{Value, json};
 use std::path::Path;
@@ -19,6 +19,10 @@ pub(super) fn settings(request: &LaunchRequest, policy: &SandboxPolicy) -> Value
         allow.push(rule("read_file", &root.real_path));
     }
     allow.extend(policy.roots(RootMode::Rw).map(|it| rule("write_file", it)));
+    if let Some(server) = &request.server {
+        let name = &server.name;
+        allow.push(format!("mcp({name}_{name}/*)"));
+    }
     let mut deny: Vec<_> = policy
         .read_only_inside()
         .map(|it| rule("write_file", it))
@@ -82,4 +86,26 @@ pub(super) fn report(request: &LaunchRequest, policy: &SandboxPolicy) -> Enforce
         );
     }
     report
+}
+
+/// Without a policy: the settings that let a command into the directory that the agent works in, where the user has turned on the
+/// sandbox that hides it. The list that a launch gives takes the place of theirs, so theirs is in it.
+pub(super) fn read_setup(request: &LaunchRequest, files: &UserFiles) -> Result<UserSetup, String> {
+    let mut setup = UserSetup::default();
+    let Some(directory) = &request.task_dir else {
+        return Ok(setup);
+    };
+    let path = files.home.join(".gemini/antigravity-cli/settings.json");
+    // One that isn't JSON agy ignores too.
+    let settings: Value = serde_json::from_str(&files.read(&path)?).unwrap_or_default();
+    if settings["enableTerminalSandbox"] == true {
+        let allowed = settings["permissions"]["allow"].as_array();
+        let mut allowed = allowed.cloned().unwrap_or_default();
+        allowed.push(json!(format!("write_file({})", directory.display())));
+        setup.carried = Some(Carried {
+            settings: json!({ "permissions": { "allow": allowed } }),
+            ..Carried::default()
+        });
+    }
+    Ok(setup)
 }

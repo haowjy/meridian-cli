@@ -182,6 +182,14 @@ fn args(request: &LaunchRequest, policy: &SandboxPolicy) -> Vec<String> {
             ]);
         }
     }
+    if let Some(directory) = &request.temp_dir {
+        // For commands alone. Codex and the servers that it starts have no sandbox, and shouldn't use what an agent writes in.
+        let directory = json!(directory);
+        args.extend([
+            "-c".into(),
+            format!("shell_environment_policy.set.TMPDIR={directory}"),
+        ]);
+    }
     if policy.approvals == Approvals::Confirm {
         // A hook of the user's can approve what Codex asks, and the host would never hear of it.
         args.extend(["--disable", "hooks"].map(String::from));

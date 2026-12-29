@@ -2,7 +2,8 @@
 
 pub use crate::contract::{
     AcpProgram, Connection, HarnessCapabilities, HarnessKind, HttpServer, LaunchError, LaunchPlan,
-    LaunchRequest, NewInstructions, Readiness, SessionMode, StreamState, is_version_from,
+    LaunchRequest, McpServer, NewInstructions, Readiness, SessionMode, StreamState, TEMP_DIR_BYTES,
+    is_version_from,
 };
 pub use crate::fake::FakeLine;
 pub use crate::own_files::OwnFiles;
@@ -135,7 +136,15 @@ pub(crate) fn for_cli(request: &LaunchRequest) -> LaunchRequest {
     let ledger = plain_path(&request.ledger);
     let sandbox = request.sandbox.as_ref().filter(|_| !is_given_up(request));
     let mut sandbox = sandbox.cloned();
+    let temp_dir = request.temp_dir.as_deref().map(plain_path);
+    let temp_dir = temp_dir.filter(|_| sandbox.is_some());
     if let Some(policy) = &mut sandbox {
+        policy
+            .extra_roots
+            .extend(temp_dir.iter().map(|it| ExtraRoot {
+                real_path: it.clone(),
+                mode: RootMode::Rw,
+            }));
         // Even a lock that an agent holds there would stop every launch.
         policy.deny_read.push(ledger.clone());
         policy.deny_write.push(ledger.clone());
@@ -149,8 +158,14 @@ pub(crate) fn for_cli(request: &LaunchRequest) -> LaunchRequest {
             *path = plain_path(path);
         }
     }
+    let cwd = plain_path(&request.cwd);
+    let task_dir = request.task_dir.as_deref().map(plain_path);
+    let has_policy = sandbox.is_some();
     LaunchRequest {
-        cwd: plain_path(&request.cwd),
+        task_dir: task_dir.filter(|it| !has_policy && !it.starts_with(&cwd)),
+        temp_dir,
+        server: request.server.clone().filter(|_| has_policy),
+        cwd,
         account_dir: request.account_dir.as_deref().map(plain_path),
         own_dir: request.own_dir.as_deref().map(plain_path),
         sandbox,

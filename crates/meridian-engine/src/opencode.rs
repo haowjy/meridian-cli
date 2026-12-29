@@ -115,6 +115,7 @@ impl Harness for OpenCode {
             reports_background: true,
             takes_skills: false,
             takes_extensions: false,
+            takes_server: false,
             needs_program: false,
             needs_whole_session_id: false,
             late_results_follow_the_screen: false,

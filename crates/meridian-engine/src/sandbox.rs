@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -487,11 +487,12 @@ pub struct UserSetup {
     /// Where the CLI keeps the user's settings, for one that has to be kept out of there.
     pub account_dir: Option<PathBuf>,
     pub opened: Vec<Opening>,
-    /// None where the launch has no policy, or the CLI loads the user's settings all the same.
+    /// None where nothing of them has to be given.
     pub carried: Option<Carried>,
 }
 
-/// What a CLI that loads none of the user's settings under a policy gets of them from us, in the form that its module gives it.
+/// What a CLI gets of the user's settings from us, in the form that its module gives it, where a launch leaves theirs out or
+/// takes the place of some.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Carried {
     /// To join with ours. It only forbids, or signs the user in.

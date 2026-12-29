@@ -1,5 +1,7 @@
 use crate::replay::*;
-use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode, System, plan_launch};
+use meridian_engine::adapter::{
+    Approvals, HarnessKind, LaunchRequest, SandboxPolicy, SessionMode, System, plan_launch,
+};
 use meridian_engine::core::{Engine, Input};
 use meridian_engine::events::HarnessEvent as Event;
 use serde_json::{Value, json};
@@ -220,7 +222,7 @@ fn agy_gets_the_system_prompt_from_a_directory_and_not_in_a_message() {
     let [whole, first, last] = &files[..] else {
         panic!("{} files", files.len());
     };
-    assert_eq!(whole.1, long + "Works in /tree");
+    assert_eq!(whole.1, long.clone() + "Works in /tree");
     assert!(first.1.len() <= 24_000 && first.1.contains("\nline 1 of é\n"));
     assert!(last.1.len() <= 5_000 && last.1.ends_with("\nline 2000 of é\nWorks in /tree"));
     let kept = first.1.lines().last().unwrap();
@@ -233,6 +235,31 @@ fn agy_gets_the_system_prompt_from_a_directory_and_not_in_a_message() {
         last.1
             .contains(Path::new("/own").join("whole.md").to_str().unwrap())
     );
+
+    // Under a policy it lies where the agent can read it, and else both are told that it is nowhere.
+    let (mut request, ..) = planned(SessionMode::Fresh, Some(long));
+    request.system = System::Linux;
+    request.sandbox = Some(SandboxPolicy {
+        approvals: Approvals::Deny,
+        ..SandboxPolicy::read_and_ask()
+    });
+    request.ledger = std::env::temp_dir().join("ledger");
+    let place = match cfg!(windows) {
+        true => "C:\\t",
+        false => "/t",
+    };
+    for (temp_dir, is_there) in [(Some(place.into()), true), (None, false)] {
+        request.temp_dir = temp_dir;
+        let plan = plan_launch(&request).unwrap();
+        let files = plan.own_files.unwrap().files;
+        let whole = Path::new(place).join("whole.md");
+        assert_eq!(files.iter().any(|(path, _)| *path == whole), is_there);
+        assert_eq!(files.len(), 2 + usize::from(is_there));
+        let last = &files.last().unwrap().1;
+        assert_eq!(last.contains("are left out"), !is_there, "{last}");
+        let notes = plan.enforcement.unwrap().notes;
+        assert_eq!(notes.is_empty(), is_there, "{notes:?}");
+    }
 
     let mut request = LaunchRequest::new(HarnessKind::Agy, SessionMode::Fresh, "/work".into());
     request.system_prompt = Some("Be brief.".into());

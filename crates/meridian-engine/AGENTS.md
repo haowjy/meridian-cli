@@ -43,7 +43,9 @@ itself**, for all CLIs (`Engine::denies_requests`), so a host can make one for a
 the request. **An axis is `Native` only where `tests/live_sandbox.rs` shows it**,
 on that system and from that version on; for anything else say why not, to a person. What holds, what the words mean (ledger,
 stand-in, litter, reopened) and why the settings are as they are:
-[What a sandbox policy holds](.context/clis.md#what-a-sandbox-policy-holds). What Claude no longer gets, and how it gets the rest:
+[What a sandbox policy holds](.context/clis.md#what-a-sandbox-policy-holds). **A launch with a policy also needs two things of the host**: `server`, an MCP server by which the agent reaches it
+([How](.context/clis.md#how-an-agent-under-a-policy-reaches-its-host)), and `temp_dir`, a directory of this launch alone with a
+[short path](.context/clis.md#temporary-files). What Claude no longer gets, and how it gets the rest:
 [What Claude leaves out](.context/clis.md#what-claude-leaves-out-and-gets-from-us). A person's TUI takes no policy yet.
 
 **Before you change a CLI's module, read its section in [.context/clis.md](.context/clis.md).** What was found of a CLI
@@ -58,6 +60,9 @@ where it keeps the user's settings and sign-in, with the variable that moves it.
 `Tui` for it in a module of `tui/`, name it in `tui_of`, and put what Meridian runs inside it into `clients/`, where `chat.ts` has all
 that isn't the CLI's own. Its tests are a module of `tests/adapters/`, its sign-in and sessions go into
 `tests/support/live_cli.rs`, and what you found of it into `.context/clis.md`.
+
+**Name an agent's `task_dir` where it isn't `cwd`**, and call `read_user_setup` then too, also without a policy: a CLI may have to be told that
+it may edit there ([what each does](.context/clis.md#an-agent-that-works-elsewhere-than-its-cli-starts)).
 
 **A new CLI's report says `Unsupported` until it takes a policy.** For that, its module turns the policy into settings and starts the
 report with `LaunchRequest::report_from`, which takes the version that the live test ran (`SHOWN`). `read_setup` says what the

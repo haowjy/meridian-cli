@@ -2,8 +2,8 @@
 
 use meridian_engine::adapter::{
     AcpProgram, Approvals, Axis, Carried, Enforcement, ExtraRoot, HarnessKind, LaunchPlan,
-    LaunchRequest, NetworkPolicy, Opening, RootMode, SandboxPolicy, SessionMode, SymlinkPattern,
-    System, UserSetup, plan_launch,
+    LaunchRequest, McpServer, NetworkPolicy, Opening, RootMode, SandboxPolicy, SessionMode,
+    SymlinkPattern, System, TEMP_DIR_BYTES, UserSetup, capabilities, plan_launch,
 };
 use meridian_engine::core::{Engine, Input};
 use meridian_engine::setup::read_user_setup;
@@ -356,6 +356,56 @@ fn a_shells_own_file_reaches_no_cli_with_a_policy() {
         asked.sandbox = None;
         assert!(has(&asked, "BASH_ENV"), "{kind:?}");
     }
+}
+
+/// Without a policy the shell reaches the host itself, and a CLI whose shell does so always takes none.
+#[test]
+fn only_an_agent_under_a_policy_gets_the_hosts_server() {
+    for kind in HarnessKind::ALL {
+        let mut asked = request(kind, System::Linux, worktree());
+        asked.own_dir = Some(at("/own"));
+        asked.server = Some(McpServer {
+            name: "host".into(),
+            program: "the-program".into(),
+            args: Vec::new(),
+            variables: vec!["TOKEN".into()],
+        });
+        let takes = capabilities(kind).takes_server;
+        let has = |asked: &LaunchRequest| {
+            let plan = format!("{:?}", plan_launch(asked).unwrap());
+            plan.contains("the-program")
+                || kind == HarnessKind::Codex && {
+                    let server = &codex_thread(asked)["config"]["mcp_servers"]["host"];
+                    server["command"] == "the-program" && server["env_vars"] == json!(["TOKEN"])
+                }
+        };
+        if takes {
+            assert!(has(&asked), "{kind:?}");
+        } else {
+            let refusal = plan_launch(&asked).unwrap_err().to_string();
+            assert!(refusal.contains("MCP server"), "{kind:?}: {refusal}");
+        }
+        asked.sandbox = None;
+        if kind != HarnessKind::Codex {
+            assert!(!has(&asked), "{kind:?}");
+        }
+    }
+}
+
+/// Claude would take another without a word.
+#[test]
+fn a_place_for_temporary_files_with_a_long_path_is_refused() {
+    let mut asked = request(HarnessKind::Claude, System::Linux, worktree());
+    asked.temp_dir = Some(at(&format!("/{}", "t".repeat(TEMP_DIR_BYTES))));
+    assert!(
+        plan_launch(&asked)
+            .unwrap_err()
+            .to_string()
+            .contains("30 bytes")
+    );
+    // Without a policy it isn't used.
+    asked.sandbox = None;
+    plan_launch(&asked).unwrap();
 }
 
 #[test]

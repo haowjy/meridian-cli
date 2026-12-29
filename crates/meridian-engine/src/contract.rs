@@ -127,6 +127,8 @@ pub struct HarnessCapabilities {
     pub reports_background: bool,
     pub takes_skills: bool,
     pub takes_extensions: bool,
+    /// [`LaunchRequest::server`].
+    pub takes_server: bool,
     /// Whether it is a protocol that many programs speak, so that a launch has to name one and may describe
     /// it with [`AcpProgram`].
     pub needs_program: bool,
@@ -207,6 +209,26 @@ pub struct AcpProgram {
     pub account_variable: Option<String>,
 }
 
+/// An MCP server of the host's, which the CLI starts outside of its sandbox. It is approved without asking: the host decides in
+/// it what a call may do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpServer {
+    /// Of letters, digits and `-`, since it goes into rules.
+    pub name: String,
+    pub program: String,
+    pub args: Vec<String>,
+    /// The names of all that it needs of the CLI's environment: not every CLI hands that on.
+    pub variables: Vec<String>,
+}
+
+/// How long a call of the host's server may take, where the CLI has to be told. Such a call may wait for other agents, and a CLI's
+/// own limit is a few minutes.
+pub(crate) const CALL_LIMIT_SECS: u64 = 24 * 60 * 60;
+
+/// For a longer one Claude silently goes back to the directory that all its sessions share: it takes 44 with its own
+/// `/claude-<uid>`, so that there is a place for the path of a socket.
+pub const TEMP_DIR_BYTES: usize = 30;
+
 #[derive(Debug, Clone)]
 pub struct LaunchRequest {
     pub kind: HarnessKind,
@@ -214,6 +236,9 @@ pub struct LaunchRequest {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub cwd: PathBuf,
+    /// Where the agent works, if not in `cwd`. Without a policy the CLI then edits there as unasked as in `cwd`. A policy says by its
+    /// roots what may be done there.
+    pub task_dir: Option<PathBuf>,
     /// Added to the CLI's own. With a resume or a fork, a CLI may take no notice of this one
     /// ([`HarnessCapabilities::new_instructions`]).
     pub system_prompt: Option<String>,
@@ -232,6 +257,11 @@ pub struct LaunchRequest {
     /// Absent, the CLI does what the user's own settings let it. How much of it holds is in
     /// [`LaunchPlan::enforcement`].
     pub sandbox: Option<SandboxPolicy>,
+    /// For temporary files under a policy, which closes the usual place or shares it with every other agent. By its canonical path,
+    /// empty, and of this launch alone: the host makes it and deletes it afterwards. At most [`TEMP_DIR_BYTES`] long.
+    pub temp_dir: Option<PathBuf>,
+    /// How an agent under a policy reaches the host, since its shell can't. Without a policy it isn't given.
+    pub server: Option<McpServer>,
     /// A directory of the host's, by its canonical path and outside of every repository, where the engine writes down what it
     /// lays among the agents' work. A launch with a policy needs it, and it has to be there. All launches of a host have the
     /// same. No CLI with a policy may read or write it, which is the engine's to see to.
@@ -260,12 +290,15 @@ impl LaunchRequest {
             model: None,
             effort: None,
             cwd,
+            task_dir: None,
             system_prompt: None,
             system_prompt_file: None,
             instructions_name: String::new(),
             instructions_changed: false,
             own_dir: None,
             sandbox: None,
+            temp_dir: None,
+            server: None,
             ledger: PathBuf::new(),
             user: None,
             system: System::CURRENT,
@@ -465,7 +498,18 @@ impl LaunchPlan {
                 "extensions",
                 !request.extensions.is_empty() && !can.takes_extensions,
             ),
+            (
+                "an MCP server",
+                request.server.is_some() && !can.takes_server,
+            ),
             ("ACP settings", request.acp.is_some() && !can.needs_program),
+            (
+                "a directory for temporary files with a path of more than 30 bytes",
+                request
+                    .temp_dir
+                    .as_ref()
+                    .is_some_and(|it| it.as_os_str().len() > TEMP_DIR_BYTES),
+            ),
             (
                 "an account directory",
                 request.account_dir.is_some() && account_variable.is_none(),
