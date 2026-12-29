@@ -5,8 +5,8 @@
 #[path = "support/scripted_model.rs"]
 mod scripted_model;
 
-use meridian_engine::adapter::Fate;
-use meridian_engine::adapter::codex_tui::{FromTui, Gift, Instead, News, Talk, Telling, TuiLink};
+use meridian_engine::adapter::codex_tui::{FromTui, Gift, Instead, News, Talk, TuiLink};
+use meridian_engine::adapter::{Fate, Telling};
 use scripted_model::ScriptedModel;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};

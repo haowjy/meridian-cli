@@ -207,10 +207,16 @@ impl Daemon {
             }
             (LaunchMode::Contained, Some(id)) => return Err(not_held(&id)),
             (LaunchMode::NativeTui, None) => {
-                return Err(refused(
-                    "nothing says which conversation this call comes from: Meridian's hook did not \
-                     run. Look whether hooks are turned off or fail in this session",
-                ));
+                return Err(refused(match process.has_server() {
+                    true => {
+                        "nothing says which conversation this call comes from: only a command of its agent \
+                         does, not one that a person runs in this chat. Run it in a terminal outside of it"
+                    }
+                    false => {
+                        "nothing says which conversation this call comes from: Meridian's hook did not \
+                         run. Look whether hooks are turned off or fail in this session"
+                    }
+                }));
             }
             (LaunchMode::NativeTui, Some(id)) => {
                 let held = process.held.iter().find(|it| it.native_id == id);
@@ -224,8 +230,8 @@ impl Daemon {
     /// was told and where its children go both follow from this**, and neither is asked anywhere else.
     ///
     /// Claude and Pi are told once, as their TUI starts, so there it is the process for all of its conversations, though Claude
-    /// may show the agent of one that began elsewhere its first text. Codex is told with the
-    /// request that opens a conversation, and keeps to what that one's history says until it summarizes. So there it is the
+    /// may show the agent of one that began elsewhere its first text. Codex and OpenCode are
+    /// told for each conversation, and keep to what that one's history says, Codex until it summarizes. So there it is the
     /// conversation's own thread, whichever TUI shows it.
     fn told_by(
         &self,

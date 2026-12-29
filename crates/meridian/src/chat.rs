@@ -119,8 +119,9 @@ fn spec(launch: ChatLaunch, env: Vec<(String, String)>, home: &Home) -> io::Resu
     let env = with_configured(env, configured);
     let mut env = child_environment(env, &home.root, &home.launchers(), launch.token)?;
     env.retain(|(name, _)| !launch.env_remove.contains(name));
-    let secret = launch.proxy_secret.into_iter();
-    env.extend(secret.map(|secret| (PROXY_SECRET_VARIABLE.to_owned(), secret)));
+    let variable = launch.proxy_secret_variable;
+    let variable = variable.unwrap_or_else(|| PROXY_SECRET_VARIABLE.to_owned());
+    env.extend(launch.proxy_secret.map(|secret| (variable, secret)));
     let env = env.into_iter();
     Ok(AttemptSpec {
         attempt_id: launch.attempt_id,
