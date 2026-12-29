@@ -207,10 +207,16 @@ impl Daemon {
             }
             (LaunchMode::Contained, Some(id)) => return Err(not_held(&id)),
             (LaunchMode::NativeTui, None) => {
-                return Err(refused(
-                    "nothing says which conversation this call comes from: Meridian's hook did not \
-                     run. Look whether hooks are turned off or fail in this session",
-                ));
+                return Err(refused(match process.has_server() {
+                    true => {
+                        "nothing says which conversation this call comes from: only a command of its agent \
+                         does, not one that a person runs in this chat. Run it in a terminal outside of it"
+                    }
+                    false => {
+                        "nothing says which conversation this call comes from: Meridian's hook did not \
+                         run. Look whether hooks are turned off or fail in this session"
+                    }
+                }));
             }
             (LaunchMode::NativeTui, Some(id)) => {
                 let held = process.held.iter().find(|it| it.native_id == id);
