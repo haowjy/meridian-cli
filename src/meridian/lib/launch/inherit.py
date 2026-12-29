@@ -262,6 +262,7 @@ def resolve_fork_launch(
         continue_source_tracked=resolved.tracked,
         continue_source_ref=source_ref,
         held_append_instructions=snapshot.held_append_instructions if snapshot else "",
+        held_instructions_digest=snapshot.held_instructions_digest if snapshot else None,
     )
     return ResolvedForkLaunch(
         resolved=resolved,

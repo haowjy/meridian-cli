@@ -6,7 +6,6 @@ from typing import Literal, Protocol, cast
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from meridian.docs_location import doc_ref
 from meridian.lib.config.catalog import build_option_catalog
 from meridian.lib.config.dynamic_sections import (
     DYNAMIC_SECTION_DESCRIPTORS,
@@ -38,7 +37,6 @@ from meridian.lib.config.schema import parse_env_scalar, parse_toml_scalar
 from meridian.lib.config.user_only import USER_ONLY_SECTIONS, is_user_config_file, user_config_path
 from meridian.lib.utils.json_shapes import is_json_object
 
-_LEGACY_AGENTS_SECTION = "agents"
 _FLATTENED_MODEL_SECTIONS = frozenset({"defaults", "spawn", "timeouts"})
 
 
@@ -152,16 +150,6 @@ def _without_scalar_harness_keys(raw: dict[str, object], *, path: Path) -> dict[
     return kept
 
 
-def _legacy_agents_section_error(*, path: Path) -> ValueError:
-    message = (
-        f"Legacy section '[{_LEGACY_AGENTS_SECTION}]' is not supported in '{path}'. "
-        "[agents] in meridian.toml is no longer supported. Agent overlays moved to mars.toml: "
-        "define [agents.<name>] under mars.toml or mars.local.toml. See "
-        f"{doc_ref('agents.md', "Change an agent's models")} for the new schema."
-    )
-    return ValueError(message)
-
-
 def _normalize_toml_payload(
     *,
     payload: dict[str, object],
@@ -196,8 +184,6 @@ def _normalize_toml_payload_values(
         if key == "project":
             # Identity is read by the precedence-exempt minimal loader.
             continue
-        if key == _LEGACY_AGENTS_SECTION:
-            raise _legacy_agents_section_error(path=path)
         if key == "git":
             # `[git."<url>"]` is read by plugin_api.config, from the user config only.
             if path != resolve_user_config_path(None):

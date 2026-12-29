@@ -114,7 +114,7 @@ class CodexRuntimeResolution:
     """Per-launch stdio MCP environment, and the message a continued thread must be sent."""
 
     mcp_env_vars: tuple[str, ...]
-    resume_append_instructions: str | None = None
+    replacement_instructions: str | None = None
 
 
 class ResolvedLaunchSpec(BaseModel):

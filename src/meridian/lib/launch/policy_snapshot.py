@@ -187,6 +187,7 @@ def build_launch_policy_snapshot(
         skill_delivery=skill_delivery,
         append_instructions=append_instructions,
         held_append_instructions=request.session.held_append_instructions,
+        held_instructions_digest=request.session.held_instructions_digest,
     )
 
 

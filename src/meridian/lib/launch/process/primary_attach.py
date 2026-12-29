@@ -363,8 +363,8 @@ class PrimaryAttachLauncher:
             )
             connection_started = True
             session_id = self._connection.session_id
-            if self._connection.append_instructions_refused:
-                self._facts.warnings.append(self._connection.append_instructions_refused)
+            if self._connection.instructions_refused:
+                self._facts.warnings.append(self._connection.instructions_refused)
 
             with self._metadata_lock:
                 self._metadata.backend_pid = self._connection.subprocess_pid

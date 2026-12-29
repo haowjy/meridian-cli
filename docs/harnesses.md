@@ -246,7 +246,30 @@ status_line = ["model-with-reasoning", "current-dir", "thread-name", "context-re
 ```
 
 A session you fork keeps the first line of the one it came from. Run `!echo $MERIDIAN_CHAT_ID` in
-the fork for its own ID.
+the fork for its own ID, or ask the agent: it is told the new one.
+
+### Changing the agent or model of a Codex session
+
+To hand a Codex conversation to another agent, fork it:
+
+```bash
+meridian spawn --fork-fresh p12 -a reviewer -p "Review what you just built."
+```
+
+The fork runs with `reviewer`'s profile, skills and guidance. Codex keeps the skills and guidance a
+session started with, so Meridian adds one message with the new ones that tells the model the
+earlier ones no longer apply. The conversation itself stays. The same happens whenever those
+instructions change, for example on `--continue -m MODEL` when the model has its own
+[instructions](reference/agent-profile.md#your-own-instructions-append_instructions), or on the
+first continue after an upgrade that changed them. A continue that changes none of them adds
+nothing. Add `--dry-run` to see whether a launch would send the message, and its text.
+
+The old skills stay in the conversation, marked as replaced, until Codex compacts it. If they would
+get in the way, start clean with `--from p12` instead of a fork.
+
+If Codex refuses the message, the run goes on with the skills and guidance it had before, and its
+report says so: `meridian spawn wait` and `spawn show` print the warning, and an interactive session
+prints it when it closes. The next `--continue` sends the message again.
 
 **A managed attach that fails stops the launch.** `meridian codex` does not open plain
 Codex instead, because the hidden instructions and session tracking are the point of the

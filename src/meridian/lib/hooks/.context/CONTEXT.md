@@ -17,9 +17,7 @@ There is no script-path or external-plugin hook kind; review this trust boundary
 before adding an executable kind.
 
 Runtime dispatch drops and reports invalid rows while preserving valid rows and
-default overrides. Inspection reports all row errors. A removed event name or
-`failure_policy` stays in `schema.py`'s `_REMOVED_*` tables after its deprecation window,
-so the row fails naming what to do instead. Config a user may still have from the removed
+default overrides. Inspection reports all row errors. Config a user may still have from the removed
 `git-autosync` hook is not an error: its row is skipped (`_SKIPPED_BUILTINS`) and `remote`
 and `exclude` are dropped (`HookSpec.config_ignored_keys`), each with a config warning
 that says to delete it, so inspection still exits 0 and the other rows run. Notification

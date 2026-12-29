@@ -69,7 +69,15 @@ class LaunchPolicySnapshot(BaseModel):
     append_instructions: tuple[AppendInstructionPiece, ...] | None = None
     # The per-model block the harness session holds, written only once the harness accepted it.
     # None is unknown: a launch set out to change the block and has not recorded that it did.
+    # ``held_instructions_digest`` decides; this is kept true only for an older build that
+    # continues the session and knows no other.
     held_append_instructions: str | None = ""
+    # For a harness whose sessions keep the instructions they started with (Codex): which
+    # ones this launch composed, and which ones the session holds. The second is written only
+    # once the harness accepted them. None is unknown: an older build wrote the session, or a
+    # launch set out to change them and has not recorded that it did.
+    instructions_digest: str | None = None
+    held_instructions_digest: str | None = None
 
     @model_validator(mode="before")
     @classmethod

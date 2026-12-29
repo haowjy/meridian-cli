@@ -105,8 +105,9 @@ class SessionRequest(BaseModel):
     continue_source_ref: str | None = None
     primary_session_mode: str | None = None
     conversation_intent: ConversationModelSelection | None = None
-    # A fork's native session starts with the per-model block its source's session holds.
+    # A fork's native session starts with the instructions its source's session holds.
     held_append_instructions: str | None = ""
+    held_instructions_digest: str | None = None
 
     @property
     def source_ref(self) -> str:
