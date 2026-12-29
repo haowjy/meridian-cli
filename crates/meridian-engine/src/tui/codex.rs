@@ -282,7 +282,7 @@ impl TuiLink {
             .as_ref()
             .is_some_and(|it| OPENS.contains(&it.as_str()))
         {
-            return talk.from_tui(&id, method.as_deref(), message);
+            return talk.on_tui(&id, method.as_deref(), message);
         }
         let request = serde_json::from_str::<Value>(message).unwrap_or_default();
         // One for a title or a side question can't be opened again.

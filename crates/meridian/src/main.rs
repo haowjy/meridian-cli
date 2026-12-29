@@ -9,18 +9,17 @@ mod hook;
 mod hub_commands;
 mod listing;
 mod mcp;
-mod plain;
 
 use client::{Client, Preferences, code_of, program, usage_here};
 use command::{
     Args, Command, JSON_USAGE, absolute, asks_for_help, asks_for_json, environment, error_json,
     parse_harness, parse_program,
 };
+use meridian::plain::{aside, plain};
 use meridian::transport::{FAILED, Home};
 use meridian::wire::ChatStartRequest;
 use meridian::{daemon, service, shim};
 use meridian_engine::adapter::HarnessKind;
-use plain::{aside, plain};
 use serde_json::json;
 use std::io::{self, Write};
 use std::process::ExitCode;

@@ -7,7 +7,7 @@
 //! about it. Whoever runs it calls [`Chat::tick`] at the time that [`Chat::next`] says.
 
 use crate::daemon::receipts::Fate;
-use crate::wire::{ChatAnswer, ChatWord, HeldUp};
+use crate::wire::{AsksPerson, ChatAnswer, ChatWord, HeldUp};
 use std::collections::BTreeMap;
 
 /// With this a prompt is held up for less than 500 ms in all.
@@ -28,6 +28,11 @@ pub enum Act {
     Find {
         native_id: String,
         offer: String,
+    },
+    /// The person is asked to permit these, and as many more after them.
+    Show {
+        open: Vec<AsksPerson>,
+        others: usize,
     },
     /// The daemon wants nothing more of this client.
     End,
@@ -291,6 +296,9 @@ impl Chat {
                 {
                     *it = Offer::Settled(fate);
                 }
+            }
+            ChatAnswer::Permissions { open, others } => {
+                self.acts.push(Act::Show { open, others });
             }
             ChatAnswer::Refused { .. } => {
                 self.disconnected();

@@ -46,6 +46,10 @@ What `clients/claude/register.ts` rests on, 2.1.358:
 - **`$` can't be passed on or kept in an object**: a module in which it is anything but the beginning of a call isn't loaded.
 - **Claude writes its types into the directory of a mod** (`.claude-plugin/types`, `tsconfig.json`), which doesn't make it
   load the mod again.
+- **The band above the prompt (`AbovePrompt`) is in no conversation and no request**, and stays while a turn runs or a draft is in the
+  box. Without a button it takes no key. It is redrawn only after `$.ui.invalidate("ui.render")`. A menu and the transcript view hide it
+  meanwhile, and once the person has folded it (`ctrl+x ctrl+a`) Claude says only that something is hidden there. A toast goes
+  away by itself, and a status is one line.
 - **A prompt sent during a turn joins it at the next step** as a `queued_command` row, and what a hook added to it is stored
   beside it.
 
@@ -135,6 +139,9 @@ What `clients/pi/meridian-next.ts` rests on, 1.12.0:
   this directory or begins it**, with a warning. So a new chat names no session, and Pi's own name for it is reported by the
   hook. Pi saves a session once it has a message, and one that a `sessionDir` in its settings puts elsewhere isn't found by
   `is_session_saved`: `--session-id` then opens it all the same.
+- **A widget (`ctx.ui.setWidget`) is in no conversation and no request**, and stays above the editor in a turn, with a draft and behind
+  the settings, for 10 lines at most. `/new`, `/resume` and `/reload` take it away. A notice (`notify`) goes into what scrolls
+  away.
 - **`isIdle()` is false from the call of `sendMessage` on**, before its first `await`. So nothing fits between a look at the
   empty box and a submit in the same block. While handlers of `agent_settled` run Pi puts a submit off, and then runs it even in a
   session that was left.

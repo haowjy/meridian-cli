@@ -105,6 +105,7 @@ pub struct Talk {
 
 #[derive(Debug, Default)]
 struct Thread {
+    is_open: bool,
     path: Option<PathBuf>,
     /// How long a part of an offer may be there.
     longest_part: Option<usize>,
@@ -150,6 +151,7 @@ impl Talk {
     /// This thread is open, and the answer that says so on its way to the TUI.
     pub(super) fn show(&mut self, native_id: &str, opened: &Value, longest_part: Option<usize>) {
         let thread = self.threads.entry(native_id.to_owned()).or_default();
+        thread.is_open = true;
         thread.path = text(opened, "/path").map(PathBuf::from);
         thread.longest_part = longest_part;
         // Turns may have ended and begun while the TUI wasn't connected.
@@ -186,7 +188,7 @@ impl Talk {
     }
 
     /// A request of the TUI's, or an answer of its to one of the server's.
-    pub(super) fn from_tui(&mut self, id: &Value, method: Option<&str>, message: &str) -> FromTui {
+    pub(super) fn on_tui(&mut self, id: &Value, method: Option<&str>, message: &str) -> FromTui {
         let parse = || serde_json::from_str::<Value>(message).unwrap_or_default();
         match method {
             Some("turn/start" | "turn/steer") => {
@@ -301,6 +303,18 @@ impl Talk {
             watch: Some(watch),
         };
         self.sent.insert(given.offer.to_owned(), sent);
+    }
+
+    /// A message to the TUI that has it show this above the prompt, in the conversation that is there. It is in no thread's
+    /// file, the model never reads it, and it takes no key.
+    pub fn notice(&self, text: &str) -> Option<String> {
+        let params = json!({ "threadId": self.shown.as_ref()?, "message": text });
+        Some(json!({ "method": "warning", "params": params }).to_string())
+    }
+
+    /// Whether the TUI has opened it here.
+    pub fn is_open(&self, native_id: &str) -> bool {
+        self.threads.get(native_id).is_some_and(|it| it.is_open)
     }
 
     /// Looks for an offer that another process was given to a conversation that is open here.
@@ -576,3 +590,6 @@ impl Talk {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

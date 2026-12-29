@@ -7,10 +7,13 @@
 use super::chat::{Act, Chat, Given};
 use crate::daemon::receipts::Fate;
 use crate::transport::Home;
-use crate::wire::{ChatAnswer, ChatWord, ClientResponse, HeldUp, Opening, ShimOf, now_ms, utc};
+use crate::wire::{
+    AsksPerson, ChatAnswer, ChatWord, ClientResponse, HeldUp, Opening, ShimOf, duration, now_ms,
+    utc,
+};
 use meridian_engine::adapter::{Gift, News, Prompt, Talk, Watch};
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::rc::Rc;
 use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
@@ -41,11 +44,22 @@ struct State {
     talk: Talk,
     /// The TUI's connections so far.
     links: u64,
-    /// To the server, on the TUI's connection.
-    server: Option<UnboundedSender<String>>,
+    link: Option<Ends>,
     daemon: Option<UnboundedSender<ChatWord>>,
     held: VecDeque<(Prompt, oneshot::Sender<String>)>,
+    /// Conversations and offers to look for there. The daemon may ask before the TUI has opened the one that it goes on with.
+    finds: Vec<(String, String)>,
+    /// What the person is asked to permit, and how many more that is.
+    asks: (Vec<AsksPerson>, usize),
+    /// Those of them that the TUI was told to show. It can't take them back.
+    were_shown: BTreeSet<String>,
     is_over: bool,
+}
+
+/// The ways to both ends of a connection of the TUI's.
+pub struct Ends {
+    pub server: UnboundedSender<String>,
+    pub tui: UnboundedSender<String>,
 }
 
 impl Client {
@@ -54,9 +68,12 @@ impl Client {
             chat: Chat::new(format!("{}.{}", std::process::id(), now_ms())),
             talk: Talk::default(),
             links: 0,
-            server: None,
+            link: None,
             daemon: None,
             held: VecDeque::new(),
+            finds: Vec::new(),
+            asks: Default::default(),
+            were_shown: BTreeSet::new(),
             is_over: false,
         };
         let client = Rc::new(Self {
@@ -72,11 +89,11 @@ impl Client {
         client
     }
 
-    /// A connection of the TUI's, with a way to its server. Returns its number.
-    pub fn link(self: &Rc<Self>, server: UnboundedSender<String>) -> u64 {
+    /// Returns its number.
+    pub fn link(self: &Rc<Self>, ends: Ends) -> u64 {
         let state = &mut *self.state.borrow_mut();
         state.links += 1;
-        state.server = Some(server);
+        state.link = Some(ends);
         state.links
     }
 
@@ -85,7 +102,7 @@ impl Client {
             return;
         }
         self.run(|state| {
-            state.server = None;
+            state.link = None;
             state.talk.disconnected();
             // No turn of ours can start, and nobody hears how one ends.
             state.chat.waits();
@@ -149,10 +166,14 @@ impl Client {
         done
     }
 
-    fn tell(&self, state: &mut State, news: News) {
+    fn tell(self: &Rc<Self>, state: &mut State, news: News) {
         let chat = &mut state.chat;
         match news {
-            News::Shown { native_id } => chat.switched(native_id),
+            News::Shown { native_id } => {
+                chat.switched(native_id);
+                state.show_asks();
+                self.find(state);
+            }
             News::Began => chat.turn_began(),
             News::Wrote => chat.wrote(),
             News::Ended {
@@ -183,7 +204,8 @@ impl Client {
                 }
             }
             Act::Start(given) => {
-                let server = state.server.as_ref().filter(|it| !it.is_closed());
+                let server = state.link.as_ref().map(|it| &it.server);
+                let server = server.filter(|it| !it.is_closed());
                 let now = utc(now_ms());
                 let request = server.and_then(|_| state.talk.start(gift(&given), &now));
                 match (server, request) {
@@ -211,25 +233,37 @@ impl Client {
                 }
             }
             Act::Find { native_id, offer } => {
-                let watch = state.talk.watch_for(&offer, &native_id);
-                let client = self.clone();
-                spawn_local(async move {
-                    let is_there = match watch {
-                        Some(watch) => read(watch).await.is_whole(),
-                        None => false,
-                    };
-                    // The model may have read what isn't saved, and whoever knew is gone.
-                    let fate = match is_there {
-                        true => Fate::Arrived,
-                        false => Fate::Unknown,
-                    };
-                    client.run(|state| state.chat.settle(offer, fate));
-                });
+                state.finds.push((native_id, offer));
+                self.find(state);
+            }
+            Act::Show { open, others } => {
+                state.asks = (open, others);
+                state.show_asks();
             }
             Act::End => {
                 state.is_over = true;
                 state.daemon = None;
             }
+        }
+    }
+
+    fn find(self: &Rc<Self>, state: &mut State) {
+        let is_open = |it: &mut (String, String)| state.talk.is_open(&it.0);
+        for (native_id, offer) in state.finds.extract_if(.., is_open) {
+            let watch = state.talk.watch_for(&offer, &native_id);
+            let client = self.clone();
+            spawn_local(async move {
+                let is_there = match watch {
+                    Some(watch) => read(watch).await.is_whole(),
+                    None => false,
+                };
+                // The model may have read what isn't saved, and whoever knew is gone.
+                let fate = match is_there {
+                    true => Fate::Arrived,
+                    false => Fate::Unknown,
+                };
+                client.run(|state| state.chat.settle(offer, fate));
+            });
         }
     }
 
@@ -307,6 +341,39 @@ impl Client {
 }
 
 impl State {
+    /// What the person hasn't been shown yet.
+    fn show_asks(&mut self) {
+        let (open, others) = &self.asks;
+        let key = |it: &AsksPerson| format!("{} {}", it.answer, it.until_ms);
+        self.were_shown
+            .retain(|shown| open.iter().any(|it| key(it) == *shown));
+        for it in open {
+            let AsksPerson {
+                spawn,
+                tool,
+                detail,
+                answer,
+                until_ms,
+            } = it;
+            let left = duration(until_ms.saturating_sub(now_ms()) / 1000);
+            let more = match others {
+                0 => String::new(),
+                _ => format!(" ({others} more wait for you after these.)"),
+            };
+            let text = format!(
+                "[Meridian] {spawn} asks you to let it use {tool} {detail}\nWithin {left}, in another terminal: {answer}{more}"
+            );
+            let is_new = !self.were_shown.contains(&key(it));
+            if is_new
+                && let Some(link) = &self.link
+                && let Some(notice) = self.talk.notice(&text)
+                && link.tui.send(notice).is_ok()
+            {
+                self.were_shown.insert(key(it));
+            }
+        }
+    }
+
     fn next(&self) -> Option<u64> {
         self.chat.next().into_iter().chain(self.talk.next()).min()
     }

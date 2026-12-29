@@ -72,6 +72,11 @@ pub trait Harness: Sync {
     fn may_hold_back(&self, _args: &[String]) -> bool {
         true
     }
+    /// The fields of a permission's detail that say what is to be done. The model fills others too, and must not be able to
+    /// push these out of sight.
+    fn asked_fields(&self) -> &'static [&'static str] {
+        &[]
+    }
     /// How many seconds its provider keeps the prompt cache, where what it is started with says so.
     fn cache_lifetime(&self, _env: &[(OsString, OsString)]) -> Option<u64> {
         None

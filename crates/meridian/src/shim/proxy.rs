@@ -13,7 +13,7 @@
 //!
 //! It passes on none of the TUI's headers: one of them turns on compression, and then it could read nothing.
 
-use super::client::Client;
+use super::client::{Client, Ends};
 use super::server::Record;
 use crate::limits::{Claim, Origin};
 use crate::transport::{Home, error, hash};
@@ -173,10 +173,13 @@ impl Link {
         let (mut to_server, mut from_server) = server.split();
         let link = RefCell::new(TuiLink::default());
         let (release, mut released) = mpsc::unbounded_channel();
-        let (refuse, mut refused) = mpsc::unbounded_channel();
+        let (to_person, mut told) = mpsc::unbounded_channel();
         let present = Present {
             client: &self.client,
-            number: self.client.link(release.clone()),
+            number: self.client.link(Ends {
+                server: release.clone(),
+                tui: to_person.clone(),
+            }),
         };
         let mut asked = FuturesUnordered::new();
         let is_own = |message: &Message| matches!(message, Message::Ping(_) | Message::Pong(_));
@@ -201,7 +204,7 @@ impl Link {
                             // Without that its agent could be told one directory, and its children be given another.
                             Err(error) => {
                                 let why = format!("Meridian doesn't open this conversation: {error}");
-                                let _ = refuse.send(TuiLink::refuse(&opening, &why));
+                                let _ = to_person.send(TuiLink::refuse(&opening, &why));
                             }
                         }
                         continue;
@@ -244,7 +247,7 @@ impl Link {
                         Some(message) => message?,
                         None => break,
                     },
-                    Some(answer) = refused.recv() => {
+                    Some(answer) = told.recv() => {
                         to_tui.send(Message::text::<String>(answer)).await?;
                         continue;
                     }

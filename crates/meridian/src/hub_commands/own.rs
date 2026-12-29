@@ -11,10 +11,10 @@ use super::trust::{Trust, grouped, why_unknown};
 use crate::client::{Client, Preferences, unexpected};
 use crate::command::{Args, Reply, absolute};
 use crate::listing::describe_presence;
-use crate::plain::aside;
 use meridian::ShimLock;
 use meridian::hub::keys::{Hash, Kind};
 use meridian::image::Image;
+use meridian::plain::aside;
 use meridian::service::{self, Description};
 use meridian::transport::{Home, error};
 use meridian::wire::{

@@ -10,6 +10,7 @@
 //! as `ok`. It may say so after the process has ended (`chat_exited`). The wait has a thread of its own: chats last
 //! for days, and would use up the runtime's few blocking ones.
 
+use super::courier::until;
 use super::state::{
     Fact, Message, ProcessEnd, ProcessState, Recipe, RequestRecord, Server, first_message_id,
     server_ended,
@@ -38,7 +39,7 @@ use std::rc::Rc;
 use std::time::Duration;
 use tokio::sync::{Notify, oneshot};
 use tokio::task::{spawn_blocking, spawn_local};
-use tokio::time::{Instant, sleep, sleep_until, timeout, timeout_at};
+use tokio::time::{Instant, sleep, timeout, timeout_at};
 
 /// How long a shim has to show itself.
 const CONNECT_LIMIT: Duration = Duration::from_secs(30);
@@ -680,13 +681,6 @@ async fn exited(record: AttemptRecord) -> io::Result<()> {
     let wait = move || sender.send(wait_for_exit(&record));
     std::thread::Builder::new().stack_size(STACK).spawn(wait)?;
     receiver.await.map_err(io::Error::other)?
-}
-
-async fn until(moment: Option<Instant>) {
-    match moment {
-        Some(moment) => sleep_until(moment).await,
-        None => std::future::pending().await,
-    }
 }
 
 fn decline_unanswered(thread: &Shared) -> io::Result<()> {

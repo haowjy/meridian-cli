@@ -55,6 +55,7 @@ async function playNow(steps: Step[]): Promise<any[][]> {
 			return true;
 		},
 		shown: () => shown,
+		show: () => {},
 		find: (offer) => (offer === "there" ? "arrived" : "unknown") as Fate,
 	};
 	const chat = new Chat(cli);

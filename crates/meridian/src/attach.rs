@@ -2,7 +2,7 @@
 
 use crate::client::{Client, unexpected};
 use crate::command::describe;
-use crate::plain::{aside, plain};
+use meridian::plain::{aside, plain};
 use meridian::wire::{
     ClientRequest, ClientResponse, Cursor, LogEvent, LogLine, Permission, Status, ThreadState,
     refusal,

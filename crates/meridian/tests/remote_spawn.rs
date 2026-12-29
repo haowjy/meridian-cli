@@ -5,6 +5,8 @@
 mod by_hand;
 #[path = "remote_spawn/by_the_start.rs"]
 mod by_the_start;
+#[path = "support/chats.rs"]
+mod chats;
 #[path = "support/home.rs"]
 mod home;
 #[path = "support/machines.rs"]

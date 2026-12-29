@@ -621,21 +621,24 @@ impl Daemon {
         others
     }
 
+    fn parent_of(&self, handle: &str) -> io::Result<Option<String>> {
+        let known = self.threads.borrow().get(handle).cloned();
+        match known {
+            Some(thread) => Ok(thread.borrow().state.parent.clone()),
+            None => self.index.parent(handle),
+        }
+    }
+
     /// Whether `handle` is a spawn of `above`, at any depth.
     fn is_below(&self, handle: &str, above: &str) -> io::Result<bool> {
-        let mut at = handle.to_owned();
-        loop {
-            let known = self.threads.borrow().get(&at).cloned();
-            let parent = match known {
-                Some(thread) => thread.borrow().state.parent.clone(),
-                None => self.index.parent(&at)?,
-            };
-            match parent {
-                None => return Ok(false),
-                Some(parent) if parent == above => return Ok(true),
-                Some(parent) => at = parent,
+        let mut at = self.parent_of(handle)?;
+        while let Some(parent) = at {
+            if parent == above {
+                return Ok(true);
             }
+            at = self.parent_of(&parent)?;
         }
+        Ok(false)
     }
 }
 

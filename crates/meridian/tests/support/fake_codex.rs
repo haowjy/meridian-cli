@@ -3,11 +3,15 @@
 //! `shell` and `tool` in a thread as an agent there would: Meridian, with Codex's own environment and
 //! `_meta`. `turn` only says that an execution started or ended. What a thread's agent was told is kept in Meridian's home, as
 //! Codex keeps it: what is added to its history or `summarize` replaces it, the latter by what the thread was last opened
-//! with, and `told` returns it.
+//! with, and `told` returns it. The turns that a person or Meridian begins are in `fake_turns.rs`.
 //!
 //! As `codex app-server --stdio` it runs one spawn, and answers a message with what that thread's agent was told. While
 //! there is a file `gone` in Meridian's home, it is killed as soon as something is added to the history.
 
+#[path = "fake_turns.rs"]
+mod fake_turns;
+
+use fake_turns::Turns;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -58,8 +62,9 @@ pub fn tui(url: &str, secret_variable: &str, resume: Option<&str>) {
     let (sender, sends) = channel();
     std::thread::spawn(move || {
         talk(socket, &sends, |message| {
-            let is_answer = serde_json::from_str::<Value>(message).unwrap()["method"].is_null();
-            if is_answer {
+            let message: Value = serde_json::from_str(message).unwrap();
+            let is_event = message["id"].is_null() && message["method"] != "warning";
+            if !is_event {
                 let _ = writeln!(stdout(), "{message}");
             }
         });
@@ -67,7 +72,11 @@ pub fn tui(url: &str, secret_variable: &str, resume: Option<&str>) {
     });
     let _ = writeln!(stdout(), "READY {}", std::process::id());
     let open = match resume {
-        Some(id) => json!({ "id": 1, "method": "thread/resume", "params": { "threadId": id } }),
+        Some(id) => {
+            // Codex takes longer still, and all of Meridian is there before it.
+            std::thread::sleep(Duration::from_millis(500));
+            json!({ "id": 1, "method": "thread/resume", "params": { "threadId": id } })
+        }
         None => json!({ "id": 1, "method": "thread/start", "params": {} }),
     };
     sender.send(open.to_string()).unwrap();
@@ -86,6 +95,7 @@ struct Server {
     threads: AtomicU32,
     /// Of each thread: what goes to its own MCP server, and whoever waits for an answer of that.
     tools: Mutex<HashMap<String, Tool>>,
+    turns: Turns,
 }
 
 type Waiting = Arc<Mutex<HashMap<u64, Sender<Value>>>>;
@@ -109,6 +119,7 @@ pub fn server(url: &str, secret_sha256: &str, config: &str) {
         variables: serde_json::from_str(&part("env_vars=", ",tools=")).unwrap(),
         threads: AtomicU32::new(0),
         tools: Mutex::default(),
+        turns: Turns::default(),
     });
     let listener = TcpListener::bind(address(url)).unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -169,6 +180,7 @@ fn open_thread(method: &str, params: &Value, number: u32) -> Value {
     keep_history(&id, &all);
     json!({ "thread": {
         "id": id,
+        "path": history_file(&id).with_extension("jsonl"),
         "ephemeral": params["ephemeral"] == true,
         "parentThreadId": params["parent"],
         "forkedFromId": from,
@@ -236,6 +248,9 @@ impl Server {
     fn answer(&self, message: Value, sender: &Sender<String>) {
         let params = &message["params"];
         let thread = params["threadId"].as_str().unwrap_or_default();
+        if self.turns.answer(&message, sender) {
+            return;
+        }
         let result = match message["method"].as_str().unwrap() {
             method @ ("thread/start" | "thread/resume" | "thread/fork") => {
                 let number = self.threads.fetch_add(1, Ordering::Relaxed);

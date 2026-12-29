@@ -17,7 +17,7 @@ use meridian::wire::{
 };
 use meridian_engine::adapter::HarnessKind;
 use serde_json::{Value, json};
-use spawning::{AGENT, wait_for};
+use spawning::{AGENT, nested, wait_for};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -168,6 +168,22 @@ impl Lead {
         assert_eq!(told["answer"], "nothing", "{told}");
     }
 
+    /// The spawns whose requests its person is shown, once there are this many, and how many more there are.
+    fn asks_person(&mut self, count: usize) -> (Vec<String>, u64) {
+        loop {
+            let told = self.chat.told();
+            assert_eq!(told["answer"], "permissions", "{told}");
+            let open = told["open"].as_array().unwrap();
+            let open = open
+                .iter()
+                .map(|it| it["spawn"].as_str().unwrap().to_owned());
+            let (open, others): (Vec<_>, _) = (open.collect(), told["others"].as_u64().unwrap());
+            if open.len() as u64 + others == count as u64 {
+                return (open, others);
+            }
+        }
+    }
+
     /// What it was journaled to be offered.
     fn offered(&self, home: &Home) -> usize {
         home.count(&self.handle, "reports.given")
@@ -268,6 +284,85 @@ fn permission_requests_go_first_and_with_a_prompt_all_goes_at_once() {
     lead.settle("arrived", &id);
     lead.ready();
     lead.has_nothing_for_a_prompt();
+    lead.chat.exit();
+}
+
+/// Its agent may ask itself, so it allows no spawn anything.
+const ASKS_ITSELF: [&str; 2] = ["--arg", "--permission"];
+
+#[test]
+fn a_person_is_shown_what_waits_for_them_and_their_agent_is_never_told() {
+    let home = Home::new();
+    let mut lead = Lead::with(&home, &ASKS_ITSELF);
+    let below = nested("asks", &["--permission"]);
+    let asks = ["--permission", "--run-meridian", &below];
+    let spawn = lead.spawn(&home, "asks and starts another", &asks);
+    let (shown, _) = lead.asks_person(2);
+    assert_eq!(shown[0], spawn);
+    let below = shown[1].clone();
+    lead.ready();
+    lead.has_nothing_for_a_prompt();
+    let answer = |handle: &str| {
+        let id = home.show(handle).permissions[0].id.clone();
+        home.run(&["spawn", "answer", handle, &id, "--allow"]);
+    };
+    answer(&spawn);
+    let left = (vec![below.clone()], 0);
+    assert_eq!(lead.asks_person(1), left);
+    // It belongs to the conversation, and is shown for as long as the connection holds.
+    lead.chat.turn_to("another");
+    assert_eq!(lead.asks_person(0), (vec![], 0));
+    let session = lead.session.clone();
+    lead.chat.turn_to(&session);
+    assert_eq!(lead.asks_person(1), left);
+    home.kill_daemon();
+    assert_eq!(lead.chat.told(), "gone");
+    home.show(&lead.handle);
+    lead.chat.follow(&session);
+    assert_eq!(lead.asks_person(1), left);
+    answer(&below);
+    assert_eq!(lead.asks_person(0), (vec![], 0));
+    assert_eq!(home.count(&lead.handle, "permissions.told"), 0);
+    lead.chat.exit();
+}
+
+#[test]
+fn what_an_agent_may_allow_itself_its_person_is_not_shown() {
+    let home = Home::new();
+    let mut lead = Lead::new(&home);
+    let asks = lead.spawn(&home, "asks", &["--permission"]);
+    home.wait_until(&asks, |it| !it.permissions.is_empty());
+    lead.is_heard();
+    lead.chat.exit();
+}
+
+#[test]
+fn a_person_is_shown_few_requests_at_once_and_nothing_that_moves_their_terminal() {
+    let home = Home::new();
+    let mut lead = Lead::with(&home, &ASKS_ITSELF);
+    let path = format!("\u{1b}[2J\u{9b}31m\n{}", "ä".repeat(5_000));
+    let hostile = [
+        "--permission",
+        "--ask-for",
+        "Wr\u{1b}]0;x\u{7}i\nte",
+        "--ask-path",
+        &path,
+    ];
+    let first = lead.spawn(&home, "asks", &hostile);
+    let told = lead.chat.told();
+    let ask = &told["open"][0];
+    assert_eq!(ask["spawn"], json!(first), "{told}");
+    for part in ask.as_object().unwrap().values().filter_map(Value::as_str) {
+        assert!(!part.contains(char::is_control), "{part:?}");
+        assert!(part.len() < 300, "{part}");
+    }
+    let mut all = vec![first];
+    for count in 2..=5 {
+        all.push(lead.spawn(&home, "asks", &["--permission"]));
+        let (shown, others) = lead.asks_person(count);
+        assert_eq!(shown, all[..count.min(3)]);
+        assert_eq!(others, count.saturating_sub(3) as u64);
+    }
     lead.chat.exit();
 }
 
