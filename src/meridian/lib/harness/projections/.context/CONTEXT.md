@@ -66,6 +66,12 @@ reserved for a whole policy allowlist because it refuses every other tool. Ask r
 even in bypass mode; plain deny and ask also hold under `auto` on Claude Haiku 5.5. An
 unscoped `'*': ask` under `approval: auto` runs as `acceptEdits`, so edits do not ask.
 
+Claude before 2.1.352 ignores an MCP parameter rule (`mcp__github__create_issue(repo:acme*)`) in
+`--settings` without a word, so the report depends on the version, which `bind_claude_spec` reads
+only when the policy has such a rule: too old is `unsupported`, unknown is `partial`. The rule is
+sent either way and the launch goes on. It is not widened to the whole tool on an old Claude: that
+would take away calls the author allowed.
+
 Passthrough permission modes can override the profile and are reported. Claude merges
 user, project and local settings; their allows are reported when a gate or allowlist is
 present. `autoAllowBashIfSandboxed` must be explicitly false for gates, allowlists and

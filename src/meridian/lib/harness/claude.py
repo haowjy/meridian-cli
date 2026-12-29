@@ -88,6 +88,7 @@ from meridian.lib.harness.projections.network_claude import (
 from meridian.lib.harness.projections.permissions_claude import (
     CLAUDE_USER_ALLOWS,
     compile_claude_permissions,
+    has_mcp_parameter_rule,
 )
 from meridian.lib.harness.projections.project_claude import (
     project_claude_settings_json,
@@ -224,7 +225,7 @@ def bind_claude_spec(
     env: Mapping[str, str],
     child_cwd: Path,
 ) -> ResolvedLaunchSpec:
-    """Resolve settings-file allows once from the launch environment and cwd."""
+    """Resolve the facts the permission report reads from the launch environment and cwd."""
 
     settings_allows = read_claude_settings_permissions(child_cwd, env)
     hooks_blocked = claude_settings_block_plugin_hooks(child_cwd, env)
@@ -233,6 +234,7 @@ def bind_claude_spec(
             "claude_runtime": replace(
                 spec.claude_runtime,
                 settings_allows=settings_allows,
+                version=claude_version(env) if has_mcp_parameter_rule(spec) else None,
                 first_turn_by_mod=_delivers_first_turn_by_mod(
                     spec, env, hooks_blocked=hooks_blocked
                 ),

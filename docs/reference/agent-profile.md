@@ -59,7 +59,7 @@ You summarize documents. Be concise. Return only the summary.
 | `user-invocable` | bool | `true` | Accepted, with no effect on an agent: no harness's agent file carries it, and Meridian doesn't read it |
 | `subagents` | list[str] | `[]` | The agents to offer in `meridian spawn subagents`. A non-empty list grants spawn capability unless explicitly denied. A spawner with no list is offered the built-in `session-miner`. The list is advisory; a spawner can launch any installed agent by name. `[agents.NAME] subagents` in Mars config [changes it](../agents.md#let-an-agent-start-other-agents) |
 | `skills` | list[str] or `{load, available}` | `[]` | Skills loaded into the system prompt; the mapping form also lists skills the agent may load itself. See [Skills](#skills) |
-| `tools` | map | none | Per-tool rules: `bash: allow`, `edit: deny`, `web: ask`. A map containing `'*': deny` is an allowlist. A scoped key such as `bash(rg *)` limits a rule to matching calls. MCP rules use `mcp(server)` or `mcp(server/tool)`. See [Permissions by harness](#permissions-by-harness) |
+| `tools` | map | none | Per-tool rules: `bash: allow`, `edit: deny`, `web: ask`. A map containing `'*': deny` is an allowlist. A scoped key such as `bash(rg *)` limits a rule to matching calls. MCP rules use `mcp(server)`, `mcp(server/tool)` or, for some calls of a tool, [`mcp(server/tool(parameter:value))`](#deny-an-mcp-call-by-its-parameter). See [Permissions by harness](#permissions-by-harness) |
 | `sandbox` | str | none | `default`, `read-only`, `workspace-write` or `danger-full-access` |
 | `network` | str | sandbox-derived | `allow`, `deny` or `allowlist`: whether shell commands may open connections. Unset denies under `read-only` and `workspace-write`, allows under `danger-full-access`, and leaves an unset or `default` sandbox harness-native. Built-in web tools stay under `tools: web` |
 | `network-allow` | list[str] | `[]` | Hosts permitted by `network: allowlist`. Plain lists add across policy layers |
@@ -488,7 +488,7 @@ model policy; `tools` comes from the profile plus any `[agents.<name>.tools]` ov
 
 | Field | Status | How |
 |---|---|---|
-| `tools` | **Native**, with caveats | Plain and scoped `allow`/`deny`/`ask` use native permissions; a whole-policy allowlist also limits `--tools`. Claude checks file paths only through `Edit(path)` and `Read(path)`, so scoped `write`/`edit`/`notebook` rules become `Edit(path)` and scoped `read`/`glob`/`grep` rules become `Read(path)`: a scoped deny also refuses Claude's other file edits (or reads) at that path, and `--tools` still lists the tool itself (`Write`, `Grep`). A spawn's plain `bash: deny` under `approval: default` or `confirm` is **Partial**: Meridian carries it in Claude's `manual` mode so the platform grants can run, and that mode still auto-approves Read/Grep/Glob and Bash calls it classifies as read-only. Only a whole-policy `*: deny` allowlist uses `dontAsk`. |
+| `tools` | **Native**, with caveats | Plain and scoped `allow`/`deny`/`ask` use native permissions; a whole-policy allowlist also limits `--tools`. Claude checks file paths only through `Edit(path)` and `Read(path)`, so scoped `write`/`edit`/`notebook` rules become `Edit(path)` and scoped `read`/`glob`/`grep` rules become `Read(path)`: a scoped deny also refuses Claude's other file edits (or reads) at that path, and `--tools` still lists the tool itself (`Write`, `Grep`). An [MCP parameter rule](#deny-an-mcp-call-by-its-parameter) is **Not enforced** before Claude Code 2.1.352, and **Partial** when its version can't be read. A spawn's plain `bash: deny` under `approval: default` or `confirm` is **Partial**: Meridian carries it in Claude's `manual` mode so the platform grants can run, and that mode still auto-approves Read/Grep/Glob and Bash calls it classifies as read-only. Only a whole-policy `*: deny` allowlist uses `dontAsk`. |
 | `sandbox` | **Partial** for `read-only` and `workspace-write`; **Native** for `danger-full-access` | The native sandbox confines Bash subprocesses, not Edit/Write. `danger-full-access` disables it. Meridian launches register the `meridian` MCP server outside the Bash sandbox. It accepts a fixed set of Meridian commands, not arbitrary shell calls. |
 | `network` | **Native** in an enabled sandbox; **Partial** in the cases below; **Not enforced** under `danger-full-access` | External host filtering uses `strictAllowlist`, `allowedDomains` and `deniedDomains`; denies win, and `**.x` becomes Claude's pair `x` plus `*.x`. A finite allowlist disables local binding and Unix sockets from ordinary user settings unless it contains `localhost` or `127.0.0.1`; either entry enables Claude's coarse switches for all local binding and all Unix sockets, which is **Partial**. On Linux, host localhost is **Partial**: it is reachable only through Claude's proxy, and clients honoring `NO_PROXY` bypass it (`curl --noproxy '' ...` uses it). Strict deny is **Partial** on Linux because processes inside the same sandbox can still connect over its private TCP loopback. In the user settings root selected by `CLAUDE_CONFIG_DIR`, a non-empty `sandbox.network.allowedDomains` or either proxy-port key produces a warning naming the file, because it can widen access beyond Meridian's projection; the permission report and child guardrail compare only Meridian's projected policy. `deniedDomains` there is narrowing and is not modelled; project `.claude/settings*.json` does not widen the launch-local strict allowlist. The Meridian MCP server runs outside the Bash sandbox and has host network access. |
 | `approval` | **Native** without an allowlist or `ask`; **Partial** with one | `auto` uses Claude's `--permission-mode auto`, where a classifier approves or refuses unmatched calls; `confirm` uses `manual`; `never` bypasses prompts. `deny` and `ask` rules hold under `auto`. Claude falls back to `manual` when the model or account does not offer `auto`, and a spawn's report then carries a warning. With an allowlist or `ask`, which stay authoritative instead of being bypassed, a profile that gates a tool through the mode (a plain `deny` or `ask` of Bash, or an unscoped `*: ask`) runs `auto` as `acceptEdits` or `manual`, and `dontAsk` for an allowlist, because the classifier would approve the gated calls. Under `auto`, a confined `sandbox` does not cover Edit/Write outside the working directories and `network: deny` does not cover WebFetch/WebSearch; the classifier decides those. |
@@ -576,7 +576,7 @@ harness's own tool names when it compiles the profile.
 | `plan_mode` | entering or leaving plan mode |
 | `workflow`, `cron`, `notifications`, `worktree`, `lsp`, `monitor`, `send_user_file`, `schedule_wakeup`, `remote_trigger`, `tool_search` | Claude-specific tools of the same names (`tool_search` also exists on Codex, `lsp` on OpenCode) |
 | `*` | every tool no other rule names; `'*': deny` makes the profile an allowlist |
-| `mcp(server)`, `mcp(server/tool)` | MCP tools |
+| `mcp(server)`, `mcp(server/tool)`, `mcp(server/tool(parameter:value))` | MCP tools; the last, `deny` and `ask` only, is [some calls of one](#deny-an-mcp-call-by-its-parameter) |
 
 The harness name each capability becomes, and which harnesses lack a tool for it, is in the tool
 name projection table of Mars's `config/agent-compilation.md`. A capability a harness lacks shows
@@ -614,10 +614,47 @@ there is reported `unsupported`.
 - Mars normalizes a Bash prefix ending in `:*` to a space before the wildcard: `bash(git push:*)`
   becomes `bash(git push *)`. Write the space form. Colons in non-Bash patterns stay literal.
 - MCP rules use `mcp(server)`, `mcp(server/tool)`, `mcp(server/*)`, `mcp(*/tool)` or `mcp(*/*)`.
-  `*` is the only wildcard, names are case-sensitive, and bare `mcp` is invalid. Mars supplies
-  each harness's native spelling; do not write `mcp__...` or `Mcp(...)` wire names.
+  `*` is the only wildcard, names are case-sensitive, and bare `mcp` is invalid. It works inside a
+  name too: `mcp(github): allow` with `mcp(github/delete_*): deny` gives the server without its
+  `delete_` tools, including any it adds later. Name the server in full in an `allow`.
+- In an MCP name, every character except letters, digits, `_` and `-` is the same as `_`: the server
+  `claude.ai Gmail` is `mcp(claude_ai_Gmail)`. Mars supplies each harness's native spelling; do not
+  write `mcp__...` or `Mcp(...)` wire names.
+- To refuse only some calls of an MCP tool, see [Deny an MCP call by its
+  parameter](#deny-an-mcp-call-by-its-parameter).
 - MCP rules grant or deny tools; they do not register servers. Package `mcp/<name>/mcp.toml`
   definitions are installed into harness config by `meridian mars sync`.
+
+### Deny an MCP call by its parameter
+
+To let an agent use an MCP tool but not on certain values, allow the server and `deny` (or `ask`
+about) the calls that have them:
+
+```yaml
+tools:
+  mcp(github): allow
+  "mcp(github/create_pull_request(repo:acme-private*))": deny
+  "mcp(github/merge_pull_request(repo:acme*))": ask
+```
+
+The agent can open a pull request anywhere except in repositories whose name starts with
+`acme-private`. Merging into an `acme` repository asks first, and a spawn, which has no one to ask,
+refuses it. Name one server and one tool in full, and quote the key.
+
+- **Only Claude Code 2.1.352 or later applies it.** An older Claude Code, Codex, OpenCode and
+  Antigravity let the calls through (Pi has no MCP tools). The launch still starts, so check the
+  `Permissions:` section of `meridian spawn -a NAME --dry-run`: the rule is `unsupported` where
+  nothing applies it, and `partial` when Meridian can't read Claude Code's version. For an agent
+  that also runs on an older Claude Code or on OpenCode, deny the whole tool instead:
+  `mcp(github/create_pull_request): deny`. Codex applies no MCP rule.
+- **A call that leaves the parameter out isn't matched.** If the tool then falls back to a default
+  repository, the deny doesn't stop it. For a hard limit, deny the whole tool.
+- **Check the parameter's name against the tool's inputs** (`/mcp` in Claude Code lists them). A
+  misspelled one never matches, and nothing reports it.
+
+A package with such a rule sets `requires-mars = ">=0.56.13"`. How values are compared (case, lists,
+numbers) is in Mars's [Deny an MCP call by its
+parameter](https://github.com/haowjy/mars-agents/blob/main/docs/config/agent-profiles.md#deny-an-mcp-call-by-its-parameter).
 
 ### Project-wide tool rules
 
