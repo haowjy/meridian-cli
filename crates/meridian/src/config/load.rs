@@ -15,6 +15,7 @@ use super::schema::{
     ApplyTier, ConfigProblem, ConfigWarning, FileSource, Layer, LayerInput, Merged, MeridianConfig,
     Places, ProjectIdentity, ReadBy, key_meta, merge, with_variables,
 };
+use crate::git::Linked;
 use crate::platform::{Identity, identity};
 use crate::transport::hash;
 
@@ -53,21 +54,13 @@ pub fn place_in_project(cwd: &Path) -> Option<(PathBuf, PathBuf)> {
 /// Whose linked worktree this is. `None` for any other checkout, a submodule, and the worktree of a
 /// bare repository, which has no main checkout.
 fn main_checkout(checkout: &Path) -> Option<PathBuf> {
-    let link = fs::read_to_string(checkout.join(".git")).ok()?;
-    let git_dir = checkout.join(link.strip_prefix("gitdir:")?.trim());
-    let common = fs::read_to_string(git_dir.join("commondir")).ok()?;
-    let common = fs::canonicalize(git_dir.join(common.trim())).ok()?;
-    // The repository has to know it, too: anybody can write a `.git` file that names one. A worktree that was moved is
-    // known by where it was for a while.
-    let known = fs::canonicalize(&git_dir).ok()?;
-    let is_its_own = known.parent()? == common.join("worktrees");
-    let of = fs::read_to_string(known.join("gitdir")).unwrap_or_default();
-    let of = fs::canonicalize(known.join(of.trim()));
-    let is_anothers =
-        of.is_ok_and(|it| it.is_file() && Some(it) != fs::canonicalize(checkout.join(".git")).ok());
-    if !is_its_own || is_anothers {
+    let linked = Linked::read(checkout)?;
+    // One that was moved is known by where it was for a while, and is still that repository's. No right rests on this:
+    // `sandbox.rs` asks for more.
+    if linked.registered.is_some() && !linked.is_registered_at(checkout) {
         return None;
     }
+    let common = linked.common;
     let settings = fs::read_to_string(common.join("config")).unwrap_or_default();
     let is_bare = settings.lines().any(|line| {
         let setting = line.split_once('=');
