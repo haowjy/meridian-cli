@@ -7,7 +7,7 @@ mod talk;
 pub use offer::{Look, Seen};
 pub use talk::{Gift, News, Prompt, Talk};
 
-use super::{Instructions, Tui, TuiRequest, TuiServerRequest};
+use super::{Instructions, Telling, Tui, TuiRequest, TuiServerRequest};
 use crate::codex::{
     ADD_TO_HISTORY, Approval, Codex, INSTRUCTIONS, NO_LOGIN_SHELL, add_instructions, config_params,
     new_instructions,
@@ -192,19 +192,6 @@ struct Asked {
     telling: Telling,
     /// How long a part of what Meridian gives it later may be ([`offer::longest_part`]).
     longest_part: Option<usize>,
-}
-
-/// What a conversation is opened with, and what goes on record of that. It is settled before the conversation opens.
-#[derive(Debug, Clone, Default)]
-pub struct Telling {
-    /// Ours for its agent, if there are any.
-    pub instructions: Option<String>,
-    /// What the host calls them, or that there are none. Absent where nobody said.
-    pub name: Option<String>,
-    /// The thread whose instructions they are, unless it is the TUI's own.
-    pub told_by: Option<String>,
-    /// The conversation goes on, and may go by others.
-    pub is_changed: bool,
 }
 
 /// A request of the TUI's that opens a conversation. It waits for ours for that one's agent.

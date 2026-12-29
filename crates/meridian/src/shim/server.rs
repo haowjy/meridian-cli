@@ -14,14 +14,13 @@
 //! what the agent runs has to have it; Codex also writes the server's environment into its shell snapshots. With the
 //! secret, those could drive the person's TUI.
 
-use super::client::Client;
-use super::proxy::{Asker, Link, let_in};
+use super::codex::{Client, Link};
+use super::proxy::{Asker, let_in};
 use super::{Complaint, Event, Log, connect, environment, read_complaints};
 use crate::limits::TOKEN_VARIABLE;
 use crate::transport::{Home, hash};
 use crate::wire::{CommandKind, LogEvent, SERVER_COMMANDS, ShimCommand, ShimLaunch, ShimOf};
-use meridian_engine::adapter::codex_tui::Telling;
-use meridian_engine::adapter::{TuiServerRequest, plan_tui_server, tui_server_port};
+use meridian_engine::adapter::{Telling, TuiServerRequest, plan_tui_server, tui_server_port};
 use meridian_engine::{
     ATTEMPT_VARIABLE, AttemptSpec, DEFAULT_GRACE, EngineError, ExitOutcome, LaunchMode, RunningCli,
     start_cli,
@@ -252,7 +251,7 @@ impl Server {
         let client = Client::start(Home::open(&self.launch.home)?, shim);
         self.client = Some(client.clone());
         let record = self.record.clone();
-        let link = Link {
+        let link = Rc::new(Link {
             port,
             secret,
             telling: Telling {
@@ -263,8 +262,16 @@ impl Server {
             daemon,
             record,
             client,
+        });
+        let connect = move |stream| {
+            let link = link.clone();
+            spawn_local(async move {
+                if let Err(error) = link.pass_on(stream).await {
+                    eprintln!("a TUI's connection broke off: {error}");
+                }
+            });
         };
-        spawn_local(let_in(listener, Rc::new(link)));
+        spawn_local(let_in(listener, connect));
         let ready = LogEvent::ProxyReady { url };
         self.record.borrow_mut().write(vec![ready]);
         Ok(())

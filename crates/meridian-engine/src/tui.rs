@@ -313,6 +313,19 @@ pub fn headless_args(kind: HarnessKind, passed: &[String]) -> Vec<String> {
     tui.map_or_else(|| passed.to_vec(), |it| it.headless_args(passed))
 }
 
+/// What a conversation is opened with, and what goes on record of that. It is settled before the conversation opens.
+#[derive(Debug, Clone, Default)]
+pub struct Telling {
+    /// Ours for its agent, if there are any.
+    pub instructions: Option<String>,
+    /// What the host calls them, or that there are none. Absent where nobody said.
+    pub name: Option<String>,
+    /// The thread whose instructions they are, unless it is the TUI's own.
+    pub told_by: Option<String>,
+    /// The conversation goes on, and may go by others.
+    pub is_changed: bool,
+}
+
 /// What the server behind a TUI is started with.
 #[derive(Debug, Clone, Copy)]
 pub struct TuiServerRequest<'a> {

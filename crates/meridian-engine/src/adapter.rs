@@ -13,7 +13,7 @@ pub use crate::sandbox::{
 /// What goes between Codex's TUI and its server.
 pub use crate::tui::codex as codex_tui;
 pub use crate::tui::{
-    Fate, HookedInstructions, ToolCaller, TuiHook, TuiPlan, TuiRequest, TuiServer,
+    Fate, HookedInstructions, Telling, ToolCaller, TuiHook, TuiPlan, TuiRequest, TuiServer,
     TuiServerRequest, caller_of_tool, headless_args, is_session_saved, plan_tui, plan_tui_server,
     read_tui_hook, takes_new_session_id, tui_plugin, tui_server_port, tui_takes_instructions,
 };
