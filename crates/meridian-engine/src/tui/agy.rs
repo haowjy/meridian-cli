@@ -2,6 +2,8 @@
 //! into a conversation. So each launch has a directory in the place of the person's `~/.gemini`: links to all that is in
 //! that one, and beside them Meridian's plugin. A conversation is saved through the links, and opened by `agy` alone it has nothing of ours.
 
+mod talk;
+
 use super::{Instructions, Tui, TuiRequest, utf8};
 use crate::agy::rules::{Rest, rules};
 use crate::agy::{Agy, plugin_files, server_rule, within};
@@ -11,6 +13,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub use crate::agy::runner_marker;
+pub use talk::{
+    Answer, Before, Call, End, Gift, Mark, News, Saved, Seen, Talk, WAKE, Watch, put_in, read_call,
+    read_end,
+};
 
 /// Where it keeps all that is the person's, below their home.
 pub const PERSONS: &str = ".gemini";
@@ -44,7 +50,18 @@ pub const SETTINGS: &str = "antigravity-cli/settings.json";
 /// It holds the lock `<ID>.lock` in there for the conversation on its screen, from the first prompt on.
 pub const PRESENCE: &str = "antigravity-cli/presence";
 
+/// It writes each conversation to a database `<ID>.db` in there, as it goes.
+pub const CONVERSATIONS: &str = "antigravity-cli/conversations";
+/// On macOS and Windows each `agy` with a server of its own leaves a file in there that says how to reach it. On Linux it doesn't.
+pub const SERVERS: &str = "antigravity-cli/daemon";
+/// Whoever starts `agy` can choose by this what its server takes for a token. It hands the variable on to nothing that it runs.
+pub const TOKEN_FOR_SERVER: &str = "ANTIGRAVITY_SERVER_CSRF_TOKEN";
+/// What [`message`] needs of it: its server's address and token.
+pub const WAY_IN: [&str; 2] = ["ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN"];
+
 const SERVER: &str = "meridian";
+/// How long the hook may take. Its program gives up by itself long before.
+const HOOK_LIMIT_SECS: u64 = 5;
 
 impl Tui for Agy {
     /// Without what only the person's files say ([`with_settings`]).
@@ -115,7 +132,7 @@ fn option(arg: &str) -> Option<(&str, Option<&str>)> {
 }
 
 /// What Meridian puts into the launch's directory, with whole paths. An agent reads there what doesn't fit into the rules.
-/// `registered` is the person's [`REGISTERED`], if they have one. No other plugin may have this `name`, wherever it is from: of two
+/// `registered` is the person's [`REGISTERED`], if they have one. `hook`: what `meridian` is given before each call of the model. No other plugin may have this `name`, wherever it is from: of two
 /// `agy` drops one, without a word.
 pub fn files(
     launch: &Path,
@@ -123,6 +140,7 @@ pub fn files(
     meridian: &str,
     prompt: Option<&str>,
     registered: Option<&Path>,
+    hook: &[&str],
 ) -> Vec<(PathBuf, String)> {
     let plugins = launch.join(OURS);
     let path = |it: &Path| json!([{ "path": it }]);
@@ -131,8 +149,44 @@ pub fn files(
         names["inherits"] = path(theirs);
     }
     let mut files = plugin(&plugins.join(PLUGIN), name, meridian, prompt);
+    let command = std::iter::once(meridian).chain(hook.iter().copied());
+    let command = command.map(quoted).collect::<Vec<_>>().join(" ");
+    let hook = json!([{ "type": "command", "command": command, "timeout": HOOK_LIMIT_SECS }]);
+    let hooks = json!({ PLUGIN: { "PreInvocation": hook } });
+    files.push((plugins.join(PLUGIN).join("hooks.json"), hooks.to_string()));
     files.push((launch.join(REGISTERED), names.to_string()));
     files
+}
+
+/// For the shell that runs a hook: `sh`, and `cmd` on Windows, where no path has a quote in it.
+fn quoted(word: &str) -> String {
+    match cfg!(windows) {
+        true => format!("\"{word}\""),
+        false => format!("'{}'", word.replace('\'', r"'\''")),
+    }
+}
+
+/// The arguments with which `agy` gives a running one, whose [`WAY_IN`] it has, a message for this conversation. It begins a turn with that
+/// unless one runs there.
+pub fn message<'a>(native_id: &'a str, text: &'a str) -> [&'a str; 4] {
+    ["agentapi", "send-message", native_id, text]
+}
+
+/// The [`WAY_IN`] to this process, if that is whose file it is.
+pub fn way_in(file: &str, process: u32) -> Option<[String; 2]> {
+    let file: Value = serde_json::from_str(file).ok()?;
+    let token = file["csrfToken"].as_str()?.to_owned();
+    let is_its = file["pid"].as_u64() == Some(process.into());
+    is_its.then_some([address(file["httpPort"].as_u64()?), token])
+}
+
+/// Whether a variable is about the server of an `agy` that runs already, or is to become its secret.
+pub fn is_of_a_running_one(variable: &str) -> bool {
+    variable == TOKEN_FOR_SERVER || WAY_IN.contains(&variable)
+}
+
+pub fn address(port: u64) -> String {
+    format!("localhost:{port}")
 }
 
 /// Whether this [`CONFIG`] turns Meridian's plugin off. `agy` ignores one that isn't JSON too.
