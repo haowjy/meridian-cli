@@ -35,6 +35,9 @@ pub struct UserFiles<'a> {
     pub variable: &'a dyn Fn(&str) -> Option<PathBuf>,
     /// Empty where there is no such file.
     pub text: &'a dyn Fn(&Path) -> Result<String, String>,
+    /// Of a file that anybody may have laid there, by where it really is: a link that takes its place meanwhile isn't followed.
+    /// None where there is no text that can be read.
+    pub open: &'a dyn Fn(&Path) -> Option<String>,
     /// What a directory has, in the order of the names. Nothing where there is none.
     pub names: &'a dyn Fn(&Path) -> Result<Vec<PathBuf>, String>,
     /// Where a path leads, through every link.

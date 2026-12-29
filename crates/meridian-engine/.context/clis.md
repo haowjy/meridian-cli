@@ -198,8 +198,8 @@ control.
 
 The words that the code and this page use:
 
-- **Reopened** is an axis that holds, less what a list in the user's own settings opens again, such as a directory that they let
-  Claude write in. They know of it, so it is to be told and no reason to refuse. What an administrator's settings open is
+- **Reopened** is an axis that holds, less what the user's own settings open again, such as a directory that they let
+  Codex write in, or a command that signs them in to Claude. They know of it, so it is to be told and no reason to refuse. What an administrator's settings open is
   `Partial`, and an axis whose protection is switched off is `Unsupported`. The report keeps every cause, and the worst counts.
 - **A stand-in** is an empty file or directory that the engine lays where a protected one is missing, so that nobody can create it.
 - **Litter** is what a CLI lays for the same purpose, and leaves behind if it is killed.
@@ -208,7 +208,7 @@ The words that the code and this page use:
 
 | | Linux, macOS | Windows |
 |---|---|---|
-| Claude 2.1.358, `Deny` | all native, but `ExtraRoots` where the task is a linked worktree of the start directory. **The user's own settings can open more than the report says:** "What else a setting opens" | nothing |
+| Claude 2.1.358, `Deny` | all native, but `ExtraRoots` where the task is a linked worktree of the start directory, and all `Reopened` where a command signs the user in | nothing |
 | Codex 0.180.0, `Deny` | all native, but the sockets where the network is open | nothing |
 | Claude, `Confirm` | it asks (`Approvals`), without a sandbox | the same, not tried |
 | Codex, `Confirm` | as with `Deny`, and it asks for the rest | it asks, not tried |
@@ -229,8 +229,9 @@ the longer path counts, but on Linux one for reading stays closed. Where a root 
 and the CLI starts from that. So a host gives its canonical path.
 
 What no policy promises, whatever the report says: a protected name deeper down (`sub/.claude/`), a script in a writable
-directory that a committed hook runs, a hard link into a denied directory from before the launch, and the hooks and MCP
-servers of the user or of a project that they trust, which run outside of the sandbox.
+directory that a committed hook runs, a hard link into a denied directory from before the launch, the MCP
+servers that the host gives a CLI, and with every CLI but Claude the hooks and MCP servers of the user or of a project that they
+trust. All of these run outside of the sandbox.
 
 ### Claude's sandbox
 
@@ -241,26 +242,64 @@ servers of the user or of a project that they trust, which run outside of the sa
 - **Claude's sandbox keeps `<start>/.git/worktrees` read-only by itself**, so an agent that starts in the main checkout can't commit in a
   linked worktree. `additionalDirectories` would open that, and with it the whole main checkout.
 - **Claude joins the lists of all settings, and a single value is the strongest source's**: managed, ours, the project's, the user's.
-  So ours wins over the user's for every single value that we set, never for a list, and never over a managed one. What
-  that leaves is under "What else a setting opens".
+  So nothing that we pass takes back what a list opens, and that is why it loads none but ours and the managed ones: "What Claude
+  leaves out, and gets from us".
 - **Claude writes its memory without asking, under any mode**, in the account directory, and later sessions read it. So our settings
-  turn memory off (`autoMemoryEnabled`) and lead it into the ledger (`autoMemoryDirectory`): turned off, Claude can still write
-  in the directory that the user's own `autoMemoryDirectory` names. The file tools can't write in
-  the account directory at all: agents, skills and settings there would open this session or the next. A root inside it
-  can't be written then.
+  turn memory off (`autoMemoryEnabled`). The file tools can't write in the account directory at all: agents, skills and settings
+  there would open the next session. A root inside it can't be written then.
 - **`WebFetch` reaches hosts of Claude's own choice, such as `docs.python.org`, whatever the lists say.** So with a list of hosts `WebFetch` is
   denied: an agent gets less than the policy allows, and the shell reaches the allowed ones.
 - **`EnterWorktree` makes a worktree in a protected `.claude`**, so it is denied. A subagent with `isolation: worktree` still makes
   one, and can't write in it.
-- **A subagent's own `permissionMode` ends `dontAsk`**: one with `acceptEdits` asks to write outside of the roots. The engine says no.
-- **Without a screen Claude takes the settings of a project that nobody trusts**, and their `BASH_ENV` ran outside of the sandbox.
-  So such a project's are left out (`--setting-sources user`). It counts as trusted by its own path in `.claude.json` alone:
-  a trusted directory above it says nothing.
 - **`git add -A` fails on Linux in the directory that Claude starts in**, with or without a policy of ours: Claude lays devices over
   `.bashrc`, `.mcp.json` and others, and git adds none. Adding files by name works.
 - **On macOS a program that asks the system about certificates, such as curl, fails inside the sandbox** at hosts that are
   allowed. `enableWeakerNetworkIsolation` would mend that and open a way out, so it stays off.
 - **`/tmp/claude-<uid>` is always writable**, and it is the shell's `TMPDIR`.
+
+#### What Claude leaves out, and gets from us
+
+A Claude with a policy gets `--setting-sources ""`: no settings but ours and the managed ones, so what holds doesn't depend on
+anybody's file, also not on one that is written while it runs. Without a screen it would take the settings even of a project that nobody
+trusts. The other ways were tried with 2.1.358. `--setting-sources user` or `project` loads the hooks and allow rules of that
+source. `--bare` takes no sign-in from the account. `--plugin-dir` on the project's `.claude` finds its skills, but renames its agents, runs its hooks
+and servers, and lets a skill's `allowed-tools` write outside.
+
+With the settings goes much that nobody would look for there, all `CLAUDE.md` files among it. `users.rs` and `carried.rs` read what an agent has to keep
+and hand it over (`Carried`):
+
+- **What the user and the project forbid** goes into our settings: `deny` and `ask` rules, `denyRead`, `denyWrite`, `deniedDomains`,
+  and `credentials`, which only ever deny in ours. Under `Deny` an `ask` is a no. It is taken from a project that nobody trusts too, since it only closes. A rule's
+  `/path` begins at the place of its own file, so it is written out as a whole path. **In `sources` the user's file comes last**: a rule with
+  `!` takes back what stands before it. `sandbox.filesystem.ask` is left out, since Claude may let it write.
+- **What signs the user in** stands in their settings for some: a variable in `env` (`SIGN_IN`), or a command such as `apiKeyHelper`
+  (`HELPERS`). Without it Claude says only "Not logged in". A variable goes into the CLI's environment, where the host's own wins. A command
+  runs outside of the sandbox and reads files that an agent may have written, so the report says `Reopened` for every
+  axis, and names it. A file of AWS's or Google's can name a command, so its variable counts the same. A project's sign the user in only if they trust it.
+- **`env` in `.claude.json` is applied all the same**, and a `BASH_ENV` there ran outside of the sandbox. Ours wins, so our `env` gives each
+  of those variables the value that it would have without, but for those that sign in.
+- **The instructions** go into the system prompt through `initialize`, on standard input: an argument is too short for some, and
+  everybody on the machine can read it. `appendSystemPrompt` there replaces the flag of that name, so the host's own text goes the same way.
+  Claude records the prompt with the conversation, and a resume or a fork keeps the first word for word: the provider's cache
+  holds, and changed instructions reach only new conversations. A conversation that began without a policy
+  keeps the instructions and the skill list that it was shown then.
+- **Subagents aren't shown that prompt.** They get the same text by `--append-subagent-system-prompt`, or the list of the files where it
+  is too long for an argument.
+- **Rules for some files, and the `CLAUDE.md` of a directory further in, are only pointed to**: Claude loads them when it reads a file
+  there, and nothing outside of it can do that.
+- **No file that the policy closes is handed over, whatever link or import names it**, and none of the project's instructions from outside of it
+  unless the user let Claude include those (`hasClaudeMdExternalIncludesApproved`). The file is opened by its real path, and
+  not if a link has taken a place in that by then.
+- **The project's skills and commands are a list with their paths**, and the model reads the file. So nothing in one takes effect, neither
+  `allowed-tools` nor hooks nor a command in its text. The Skill tool doesn't know them, and `/name` arrives as text.
+- **The project's agents** go through `initialize`, with only the fields that `carried.rs` names: a `permissionMode` ends `dontAsk`, and hooks, servers
+  and memory of its own would run or write outside. Claude drops an agent with a field of the wrong type, and may drop all with it.
+
+Everything else that stands in the user's files is gone for a sandboxed agent: their skills, commands and agents, plugins, MCP servers of theirs and of
+the project, hooks, memory, model, language, output style and status line. The host passes MCP servers with `--mcp-config`, and those are found.
+
+**The adapter checks it** (`check_loaded`): `get_settings` names each source that Claude loaded, and one that is neither ours nor managed
+ends the launch with `sandbox_unsafe`.
 
 #### What else a setting opens
 
@@ -275,13 +314,7 @@ servers of the user or of a project that they trust, which run outside of the sa
   come later, and Claude takes up any changed settings while it runs. So override what can be overridden.
 - **`BASH_ENV`, `ENV` and `ZDOTDIR` don't reach a launch with a policy**, neither from the host's environment nor from `extra_env`. The
   file that they name would run outside of the sandbox.
-- **What the user's own settings, and a trusted project's, open without a word in the report**, until it is settled whether a
-  sandboxed Claude loads them at all: `filesystem.disabled`, `allowNestedUserNamespaces`, `allowAppleEvents`,
-  `allowNewRepositories`, `network.allowLocalBinding`, `network.allowMachLookup` and the proxy ports in `sandbox`; a
-  hook that approves; `BASH_ENV` in `env`; a skill's `allowed-tools`; an allow rule for `Monitor`, `Skill` or another
-  tool that isn't named in `claude/sandbox.rs`; and the `settings.local.json` of the repository's root, or of the main
-  checkout for a linked worktree.
-- **Nobody looked at** plugins, Windows' registry, `policyHelper`, or whether `SendMessage` reaches the user's other sessions.
+- **Nobody looked at** plugins that managed settings turn on, Windows' registry, `policyHelper`, or whether `SendMessage` reaches the user's other sessions.
 
 ### Codex's sandbox
 

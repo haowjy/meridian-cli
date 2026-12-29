@@ -4,6 +4,7 @@ pub(super) mod os;
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]
 mod os;
+pub use os::open_file;
 
 use super::{KILL_WAIT, Launched, at, poll, publish, sweep};
 use crate::record::AttemptRecord;

@@ -1,6 +1,8 @@
 //! Claude Code, as `claude -p` with stream-json both ways.
 
+mod carried;
 mod sandbox;
+mod users;
 
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
@@ -35,6 +37,7 @@ const INTERRUPT_LIMIT_MS: u64 = 30_000;
 /// It answers as soon as it has started, in less than a second.
 const SETTINGS_LIMIT_MS: u64 = 30_000;
 const SETTINGS: &str = "engine:settings";
+const INITIALIZE: &str = "engine:initialize";
 
 const USAGE: [&str; 4] = [
     "input_tokens",
@@ -90,14 +93,28 @@ impl Harness for Claude {
     }
 
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
-        let mut args = args(request);
         let policy = request.sandbox.as_ref();
+        if policy.is_some()
+            && request.system_prompt_file.is_some()
+            && request.system_prompt.is_none()
+        {
+            return Err(LaunchError::SettingUnsupported {
+                cli: self.name(),
+                setting: "a policy with a system prompt file that wasn't read before the launch",
+            });
+        }
+        let mut args = args(request);
         let sandbox = policy.map(|policy| sandbox::project(request, policy));
         args.extend(sandbox.iter().flat_map(|it| it.args.clone()));
         let mut plan = LaunchPlan::new(self, request, "claude", args, Some(CONFIG_VARIABLE))?;
         if let Some(sandbox) = sandbox {
             plan.enforcement = Some(sandbox.report);
             plan.mount_points = sandbox.mount_points;
+            let carried = request.user.iter().flat_map(|it| &it.carried.sign_in);
+            let carried = carried.map(|(name, value)| (OsString::from(name), value.into()));
+            let is_new = |(name, _): &(OsString, _)| !plan.env.iter().any(|(it, _)| it == name);
+            let carried: Vec<_> = carried.filter(is_new).collect();
+            plan.env.extend(carried);
         }
         let mut asked = plan.env.iter().rev();
         if asked
@@ -116,7 +133,7 @@ impl Harness for Claude {
     fn read_setup(&self, request: &LaunchRequest, files: &UserFiles) -> Result<UserSetup, String> {
         let account = request.account_dir.clone();
         let account = account.or_else(|| (files.variable)(CONFIG_VARIABLE));
-        sandbox::read_setup(request, files, account)
+        users::read_setup(request, files, account)
     }
 
     fn refuses_message(&self, text: &str) -> Option<&'static str> {
@@ -147,11 +164,37 @@ fn args(request: &LaunchRequest) -> Vec<OsString> {
         flag("--effort", effort.into());
     }
     match (&request.system_prompt_file, &request.system_prompt) {
+        // `initialize` has it, which would take the place of a flag.
+        _ if request.sandbox.is_some() => {}
         (Some(file), _) => flag("--append-system-prompt-file", file.into()),
         (None, Some(prompt)) => flag("--append-system-prompt", prompt.into()),
         (None, None) => {}
     }
     args
+}
+
+fn control(id: &str, asked: Value) -> Value {
+    json!({ "type": "control_request", "request_id": id, "request": asked })
+}
+
+/// What a Claude with a policy is told in place of what it would find by itself. By its standard input, since an argument is
+/// limited and anybody on the machine can read it. A conversation keeps the system prompt it began with, whatever this says.
+fn initialize(request: &LaunchRequest) -> Value {
+    let carried = request.user.iter().map(|it| &it.carried);
+    let instructions = carried.clone().map(|it| it.instructions.as_str());
+    let prompts = request.system_prompt.as_deref().into_iter();
+    let prompts: Vec<_> = prompts
+        .chain(instructions)
+        .filter(|it| !it.is_empty())
+        .collect();
+    let mut asked = json!({ "subtype": "initialize" });
+    if !prompts.is_empty() {
+        asked["appendSystemPrompt"] = json!(prompts.join("\n\n"));
+    }
+    if let Some(agents) = carried.map(|it| &it.agents).find(|it| it.is_object()) {
+        asked["agents"] = agents.clone();
+    }
+    asked
 }
 
 struct ClaudeAdapter {
@@ -243,6 +286,9 @@ impl ClaudeAdapter {
                 self.close_permission(id, "withdrawn", out);
             }
             "result" => self.on_result(line, out),
+            "control_response" if line["response"]["request_id"] == INITIALIZE => {
+                self.on_initialized(&line["response"], out);
+            }
             "control_response" if line["response"]["request_id"] == SETTINGS => {
                 self.on_loaded(&line["response"], out);
             }
@@ -470,6 +516,14 @@ impl ClaudeAdapter {
         out.report(&kind, line);
     }
 
+    fn on_initialized(&mut self, response: &Value, out: &mut AdapterStep) {
+        if text(response, "/subtype") != Some("success") {
+            let why = text(response, "/error").unwrap_or("it refused the instructions");
+            return self.give_up("handshake_failed", why, out);
+        }
+        out.write(control(SETTINGS, json!({ "subtype": "get_settings" })));
+    }
+
     fn on_loaded(&mut self, response: &Value, out: &mut AdapterStep) {
         let Loaded::Asked(request) = &self.loaded else {
             return;
@@ -593,10 +647,7 @@ impl CliAdapter for ClaudeAdapter {
         let mut out = AdapterStep::default();
         self.loaded = match std::mem::replace(&mut self.loaded, Loaded::Fine) {
             Loaded::Unasked(request) => {
-                let asked = json!({ "subtype": "get_settings" });
-                out.write(json!({
-                    "type": "control_request", "request_id": SETTINGS, "request": asked,
-                }));
+                out.write(control(INITIALIZE, initialize(&request)));
                 Loaded::Asked(request)
             }
             asked => asked,

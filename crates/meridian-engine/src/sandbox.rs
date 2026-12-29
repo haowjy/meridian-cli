@@ -3,6 +3,7 @@
 //! changes one sees the other.
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -10,8 +11,8 @@ use std::path::{Path, PathBuf};
 /// root is closed. A root inside something denied is meant to be open, and not every CLI can do that: the report says so of
 /// [`Axis::ExtraRoots`]. A path is what it is after every link in it was followed, or a CLI ignores it without a word.
 ///
-/// It is above what the user lets the CLI approve by itself, but for lists in their settings that a CLI joins with ours: the
-/// report says of those what they open ([`Enforcement::Reopened`]).
+/// It is above what the user lets the CLI approve by itself. A CLI that would join their settings with ours loads none of theirs, or
+/// the report says what they open ([`Enforcement::Reopened`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SandboxPolicy {
     pub approvals: Approvals,
@@ -224,7 +225,7 @@ impl Axis {
 pub enum Enforcement {
     /// All of it. Only where a live test in this crate shows it, on this system and from that version on.
     Native,
-    /// All of it, less what lists in the user's own settings open again. Their owner knows of those and may keep them, so
+    /// All of it, less what the user's own settings open again. Their owner knows of those and may keep them, so
     /// it is to be told and no reason to refuse. What anybody else opens, or what switches a protection off, is never this.
     Reopened,
     Partial,
@@ -343,6 +344,21 @@ pub struct UserSetup {
     /// Where the CLI keeps the user's settings, for one that has to be kept out of there.
     pub account_dir: Option<PathBuf>,
     pub opened: Vec<Opening>,
+    #[serde(default)]
+    pub carried: Carried,
+}
+
+/// What a CLI that loads none of the user's settings under a policy gets of them from us, in the form that its module gives it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Carried {
+    /// To join with ours. It only forbids, or signs the user in.
+    pub settings: Value,
+    /// Theirs and the project's.
+    pub instructions: String,
+    pub agents: Value,
+    /// Variables that sign the user in. Nothing writes them down, so whoever gets the setup from another process has none.
+    #[serde(skip)]
+    pub sign_in: Vec<(String, String)>,
 }
 
 /// A setting that isn't the engine's and opens again what a policy closes.

@@ -178,6 +178,15 @@ pub fn open_directory(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
+/// To read. Fails where a link is anywhere in the path, and doesn't wait for whoever writes a pipe.
+pub fn open_file(path: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    let options = options
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW_ANY);
+    options.open(path)
+}
+
 /// Async-signal-safe.
 pub fn close_from(first: i32) {
     super::close_each_from(first);

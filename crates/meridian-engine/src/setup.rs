@@ -1,16 +1,18 @@
-//! What the user's own files say of a launch: whether they trust the directory, and what their settings open.
+//! What the user's own files say of a launch: whether they trust the directory, what their settings open, and what a CLI that
+//! loads none of them has to get from us.
 
 use crate::adapter::{for_cli, harness};
 use crate::contract::{LaunchRequest, UserFiles};
+use crate::platform::open_file;
 use crate::resolve::plain_path;
 use crate::sandbox::UserSetup;
 use std::ffi::OsString;
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
-/// For [`LaunchRequest::user`], and to tell the user before a launch. The request needs its kind, its account
-/// directory and the directory that the CLI starts in, which is the root of the project: Claude and Codex keep the trust
-/// by that.
+/// For [`LaunchRequest::user`], and to tell the user before a launch. The request needs its kind, its account directory, its
+/// policy with the ledger, and the directory that the CLI starts in, which is the root of the project: Claude and Codex keep
+/// the trust by that.
 ///
 /// `environment` is all that the host will give the CLI, the home directory's variable too, less what the request adds. This
 /// process may have another, and then other files would be read than the CLI reads. So it is never looked at.
@@ -20,6 +22,8 @@ pub fn read_user_setup(
     request: &LaunchRequest,
     environment: &[(OsString, OsString)],
 ) -> io::Result<UserSetup> {
+    /// Of a text for the model.
+    const LONGEST: u64 = 1024 * 1024;
     const HOME: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     let request = for_cli(request);
     let variable = |name: &str| {
@@ -36,6 +40,15 @@ pub fn read_user_setup(
             Ok(String::new())
         }
         Err(error) => Err(format!("can't read {}: {error}", path.display())),
+    };
+    let open = |path: &Path| {
+        let file = open_file(path).ok()?;
+        let is_file = file
+            .metadata()
+            .is_ok_and(|it| it.is_file() && it.len() < LONGEST);
+        let mut text = String::new();
+        let read = is_file.then(|| file.take(LONGEST).read_to_string(&mut text));
+        read?.ok().map(|_| text)
     };
     let names = |path: &Path| {
         let read = std::fs::read_dir(path).and_then(|entries| {
@@ -59,6 +72,7 @@ pub fn read_user_setup(
         home: &home,
         variable: &variable,
         text: &text,
+        open: &open,
         names: &names,
         real: &real,
     };
