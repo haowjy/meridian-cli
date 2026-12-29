@@ -118,10 +118,15 @@ class SessionRequest(BaseModel):
     def given_context(self, refs: Sequence[ContextRef]) -> Self:
         """This request with the ``--from`` sources its session starts from recorded.
 
-        Lineage names chats in this machine's records; another machine's is no such chat.
+        Lineage names chats in this project's journal; another project's or machine's bare chat
+        ID could collide with an older per-project chat ID here.
         """
 
-        local = [ref for ref in refs if ref.machine is None and ref.chat_id is not None]
+        local = [
+            ref
+            for ref in refs
+            if ref.machine is None and ref.same_project and ref.chat_id is not None
+        ]
         chats = tuple(dict.fromkeys(ref.chat_id for ref in local))
         return self.model_copy(
             update={

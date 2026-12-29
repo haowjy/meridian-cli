@@ -23,8 +23,9 @@ kind needs a new version or a `kind` this build already accepts.
 `session_lineage` has one row per child, kind and parent, for primaries and spawns, from
 `SessionRecord.lineage`. It answers two questions: `lineage_edges` for `session browse`, which shows
 only primaries' forks and `--from`, and `HistorySnapshot.continuations` for `meridian message`, which
-follows all three kinds forward. The origin is recorded on the newer session only. A link to a chat
-in another project is stored but found only from the newer session's project.
+follows all three kinds forward. The origin is recorded on the newer session only, and only for
+sources in the same project (a bare chat ID from another project could collide with an older
+per-project chat ID here).
 
 ## Removing older namespaces
 

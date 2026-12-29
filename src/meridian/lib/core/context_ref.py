@@ -53,6 +53,7 @@ class SpawnContextRef(BaseModel):
     machine: str | None = None
     kind: str | None = None
     project_id: str | None = None
+    same_project: bool = True
     work_root: str | None = None
     work_commit: str | None = None
     work_here: bool = False
@@ -83,6 +84,7 @@ class SessionContextRef(BaseModel):
     machine: str | None = None
     kind: str | None = None
     project_id: str | None = None
+    same_project: bool = True
     work_root: str | None = None
     work_commit: str | None = None
     work_here: bool = False

@@ -247,6 +247,7 @@ def _remote_context_ref(
         update={
             **_visible_strings(found),
             "machine": machine.name,
+            "same_project": False,
             "work_here": False,
             "work_dir": None,
             "launch_settings": settings.model_copy(update=_visible_strings(settings))
@@ -352,6 +353,7 @@ def _spawn_context_ref(
     work_goal, work_dir = _resolve_source_work(source_checkout, work_id)
     return SpawnContextRef(
         project_id=_source_project_id(source_checkout),
+        same_project=same_project,
         kind=row.kind,
         spawn_id=row.id,
         status=row.status,
@@ -388,6 +390,7 @@ def _session_context_ref(
     work_goal, work_dir = _resolve_source_work(source_checkout, work_id)
     return SessionContextRef(
         project_id=_source_project_id(source_checkout),
+        same_project=same_project,
         kind=primary_row.kind,
         chat_id=record.chat_id,
         primary_spawn_id=primary_row.id,
@@ -416,6 +419,7 @@ def _session_context_ref_from_record(
     work_goal, work_dir = _resolve_source_work(source_checkout, work_id)
     return SessionContextRef(
         project_id=_source_project_id(source_checkout),
+        same_project=same_project,
         chat_id=session.chat_id,
         history_id=session.history_id,
         status="stopped" if session.stopped_at is not None else "running",
