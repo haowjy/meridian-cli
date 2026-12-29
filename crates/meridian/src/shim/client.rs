@@ -1,12 +1,13 @@
 //! The client of a person's chat whose CLI has a server: it runs [`Chat`], keeps its time and its connection to the daemon, and
 //! stays for as long as the server does, over every connection of the TUI's and every daemon.
 //!
-//! What only the CLI's side can do ([`Act`]) it hands over to that: [`super::codex::Client`] for Codex. OpenCode's
-//! has nothing to do, as its chats take nothing yet.
+//! What only the CLI's side can do ([`Act`]) it hands over to that: [`super::codex::Client`] and [`super::opencode::Client`].
 
 use super::chat::{Act, Chat};
 use crate::transport::Home;
-use crate::wire::{ChatAnswer, ChatWord, ClientResponse, Opening, ShimOf, now_ms};
+use crate::wire::{
+    AsksPerson, ChatAnswer, ChatWord, ClientResponse, Opening, ShimOf, duration, now_ms,
+};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -153,4 +154,24 @@ impl Client {
             wait = LONGEST_WAIT.min(wait * 2);
         }
     }
+}
+
+/// What the person is asked to permit, and how. `others`: how many more wait after it.
+pub fn in_words(asks: &AsksPerson, now: u64, others: usize) -> Vec<String> {
+    let AsksPerson {
+        spawn,
+        tool,
+        detail,
+        answer,
+        until_ms,
+    } = asks;
+    let left = duration(until_ms.saturating_sub(now) / 1000);
+    let mut lines = vec![
+        format!("[Meridian] {spawn} asks you to let it use {tool} {detail}"),
+        format!("Within {left}, in another terminal: {answer}"),
+    ];
+    if others > 0 {
+        lines.push(format!("More that wait for you after these: {others}"));
+    }
+    lines
 }

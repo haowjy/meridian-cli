@@ -931,6 +931,8 @@ pub struct ProcessState {
     pub shown: Option<Conversation>,
     /// Native IDs of those with an execution running in it. Known only where the TUI has a server.
     pub active: BTreeSet<String>,
+    /// Its shim has lost sight of what runs, so there may be others.
+    pub is_active_unsure: bool,
     /// Absent until it listens, and where there is none.
     pub server: Option<Server>,
     commands: BTreeMap<u64, CommandKind>,
@@ -1177,6 +1179,7 @@ impl State {
             Fact::ServerEnded { error } => {
                 self.process.server = Some(Server::Ended(error));
                 self.process.active.clear();
+                self.process.is_active_unsure = false;
             }
             Fact::CliAuthorized { .. } => self.process.authorized = true,
             Fact::Message(mut message) => {
@@ -1548,6 +1551,7 @@ impl State {
                     false => self.process.active.remove(&native_id),
                 };
             }
+            HarnessEvent::ActivityKnown { is_known } => self.process.is_active_unsure = !is_known,
             // The daemon finds their threads, and the facts name those.
             HarnessEvent::ConversationHeld { .. }
             | HarnessEvent::ConversationShown { .. }

@@ -74,12 +74,20 @@ fn state(thread: &ThreadSummary) -> String {
 fn state_as_said(thread: &ThreadSummary) -> String {
     let mut state = status(thread);
     let held_up = thread.chat_reports.as_ref().and_then(|it| it.held_up);
-    if held_up == Some(HeldUp::WaitsForPerson) {
+    let why = match held_up {
+        Some(HeldUp::WaitsForPerson) => ", waits for its person",
+        Some(HeldUp::RequestOpen) => ", something its person asked for is still running",
+        Some(HeldUp::OnlyWithPrompts) => {
+            ", gets reports only with its person's prompts until it is opened again"
+        }
+        _ => "",
+    };
+    if !why.is_empty() {
         state = match &thread.idle {
             Some(_) => state,
             // It has had no turn that anybody knows the end of.
             None => "idle".to_owned(),
-        } + ", waits for its person";
+        } + why;
     }
     match &thread.chat_reports {
         Some(it) if !it.ready.is_empty() => {

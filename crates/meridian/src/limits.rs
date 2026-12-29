@@ -785,7 +785,8 @@ pub fn child_environment(
         Some(at) => env.swap_remove(at),
         None => ("PATH".to_owned(), "/usr/local/bin:/usr/bin:/bin".to_owned()),
     };
-    let directories = std::iter::once(launchers.to_owned()).chain(std::env::split_paths(&path));
+    let launchers = meridian_engine::plain_path(launchers);
+    let directories = std::iter::once(launchers).chain(std::env::split_paths(&path));
     let path = std::env::join_paths(directories).map_err(io::Error::other)?;
     env.push((name, utf8(path)?));
     env.push((HOME_VARIABLE.to_owned(), utf8(home.into())?));

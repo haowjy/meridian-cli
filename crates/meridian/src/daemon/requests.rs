@@ -755,9 +755,15 @@ impl Daemon {
                 !(state.ended && is_elsewhere) && !is_out_of_reach && !thread.state.is_chat()
             }
             Some(HeldUp::NotWithThisCli) => false,
-            Some(HeldUp::NoClient | HeldUp::WaitsForPerson) | None => true,
+            Some(
+                HeldUp::NoClient
+                | HeldUp::WaitsForPerson
+                | HeldUp::RequestOpen
+                | HeldUp::OnlyWithPrompts,
+            )
+            | None => true,
         };
-        let waits_for_person = self.held_up(thread) == Some(HeldUp::WaitsForPerson);
+        let waits_for_person = self.held_up(thread).is_some_and(HeldUp::is_for_a_prompt);
         for it in &mut state.held {
             // It goes along with the prompt already, and nothing else brings it.
             let can_wake = can_wake && !(waits_for_person && it.goes_along);
@@ -827,7 +833,11 @@ impl Daemon {
             }
             return match self.working_in(handle) {
                 None => Ok(()),
-                Some(other) => Err(invalid(format!(
+                Some((other, false)) => Err(invalid(format!(
+                    "Meridian has lost sight of what runs in the chat that began as {other}, and {handle} may have an \
+                     execution running there. Try again in a few seconds"
+                ))),
+                Some((other, true)) => Err(invalid(format!(
                     "{handle} still has an execution running in another process, that of the chat that \
                      began as {other}. Try again once it is done"
                 ))),

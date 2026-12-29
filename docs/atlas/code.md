@@ -252,7 +252,7 @@ line, which also starts a person's chat in their terminal. A spawn whose profile
 that the daemon makes and the shim starts the CLI under. Claude runs it as a hook and as an MCP
 server there, so that each call counts for the conversation it came from. The TUIs of Codex and
 OpenCode connect to a server that a shim holds, through a proxy in that shim which sees the same. A chat is given the
-reports of its spawns by itself: by a plugin of Meridian's inside Claude and Pi, and by that shim in Codex. One in OpenCode or Antigravity isn't yet. For Antigravity
+reports of its spawns by itself: by a plugin of Meridian's inside Claude and Pi, and by that shim in Codex and OpenCode. One in Antigravity isn't yet. There
 `meridian-next` itself watches which conversation is on the screen, and gives each launch a directory of links in the place of `~/.gemini`. `meridian-next hub
 serve` is where a person's machines find each other: the daemon of each one that joined keeps a
 connection to it, which says who is there and whom this machine trusts. The hub also carries connections between

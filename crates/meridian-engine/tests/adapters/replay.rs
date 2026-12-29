@@ -67,6 +67,7 @@ pub fn brief(event: &Event) -> Option<String> {
         Event::ConversationHeld { native_id, .. } => format!("held {native_id}"),
         Event::ConversationShown { native_id, .. } => format!("shown {native_id}"),
         Event::ConversationActive { native_id, active } => format!("active {native_id} {active}"),
+        Event::ActivityKnown { is_known } => format!("activity known {is_known}"),
         Event::InstructionsHeld { native_id, .. } => format!("instructions held {native_id}"),
         Event::UnknownMessage { kind, .. } => format!("reported {kind}"),
     })
