@@ -5,7 +5,7 @@ use super::by_hand::{Here, Mine};
 use super::home::{Home, LIMIT, in_runtime, output_of, text};
 use super::machines::machine;
 use super::serving::Hub;
-use super::{AGENT, LONG, count, install_agent, kill, start, until, zero};
+use super::{AGENT, LONG, count, install_agent, start, until, zero};
 use meridian::hub::keys::{Fingerprint, Kind};
 use meridian::hub::peer::{self, Trusted};
 use meridian::limits::{Claim, Origin, Sandbox, Who};
@@ -826,20 +826,30 @@ fn an_agent_in_a_sandbox_makes_nothing_run_here_unless_the_owner_lets_it() {
     wakes_nothing(&there);
     assert_eq!(desk.spawns(), 3);
 
-    // At the last moment: accepted, and the CLI not begun. The next daemon knows from the journal who asked.
+    // At the last moment: accepted, and the CLI not begun. The daemon and its shim are quicker sometimes.
     for tries in 1.. {
         assert!(tries < 40, "it was never forbidden in time");
         desk.configure("sandbox_may_spawn = true");
         let config = std::fs::read_to_string(desk.file("config.toml")).unwrap();
         let config = config.replace("sandbox_may_spawn = true", "");
-        let daemon = desk.daemon();
+        let reload = ClientRequest::ConfigReload {
+            project_root: None,
+            force: false,
+            dry_run: false,
+        };
         let there = handle_of(start(&format!("{tries:032x}")));
         std::fs::write(desk.file("config.toml"), config).unwrap();
-        kill(daemon);
-        let state = desk.show(&there);
+        let answer = desk.ask(Claim::Owner, None, reload);
+        assert!(
+            matches!(answer, ClientResponse::ConfigReloaded(_)),
+            "{answer:?}"
+        );
+        // The next daemon would know who asked from there.
+        assert!(desk.said(&there).contains(r#""kind":"sandbox""#));
         let had_begun = desk.said(&there).contains("cli.authorized");
         if !had_begun {
-            let state = if state.ended { state } else { desk.end(&there) };
+            eprintln!("[SANDBOX] forbidden in time at try {tries}");
+            let state = desk.end(&there);
             assert_eq!(state.status, Status::Failed);
             let why = state.reason.unwrap();
             assert!(why.contains("hub.sandbox_may_spawn"), "{why}");
