@@ -13,6 +13,7 @@ use meridian::daemon::state::{
     State, first_message_id,
 };
 use meridian::limits::{Limits, Sandbox};
+use meridian::places::Places;
 use meridian::wire::{CommandKind, Status};
 use meridian_engine::LaunchMode;
 use meridian_engine::adapter::HarnessKind;
@@ -744,7 +745,15 @@ fn recipe() -> Recipe {
         sandbox: Sandbox::Default,
     };
     let mode = LaunchMode::Contained;
-    Recipe::new(HarnessKind::Fake, mode, "/work".into(), limits)
+    Recipe::new(
+        HarnessKind::Fake,
+        mode,
+        Places {
+            task_dir: "/work".into(),
+            cwd: "/work".into(),
+        },
+        limits,
+    )
 }
 
 /// As `Daemon::mark_cancelled`. It isn't in the journal by itself.

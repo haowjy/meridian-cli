@@ -297,6 +297,10 @@ pub enum ClientRequest {
     /// of the same process takes its place.
     #[serde(rename = "chat.follow")]
     ChatFollow,
+    /// What the server behind a TUI is to open a conversation with, which goes on there. Answered with
+    /// [`ClientResponse::ChatInstructions`].
+    #[serde(rename = "chat.instructions")]
+    ChatInstructions { native_id: String },
     #[serde(alias = "spawn.show")]
     Show {
         handle: String,
@@ -588,6 +592,7 @@ impl ClientRequest {
             Self::ChatExited { .. } => "chat_exited",
             Self::ReportConversation { .. } => "report_conversation",
             Self::ChatFollow => "chat.follow",
+            Self::ChatInstructions { .. } => "chat.instructions",
             Self::Show { .. } => "show",
             Self::Wait { .. } => "wait",
             Self::Owed => "spawn.owed",
@@ -686,12 +691,18 @@ pub struct NewSpawn {
     pub args: Vec<String>,
     pub model: Option<String>,
     pub system_prompt: Option<String>,
-    pub cwd: PathBuf,
+    /// The directory that whoever asks is in. It says which project a person means.
+    pub caller_dir: Option<PathBuf>,
+    /// Where it is to work, if that was said: else where the agent that asks works, or the person is. Of a start on another
+    /// machine, its place below the project's root there. An earlier build knows it by this name, and starts the CLI in it.
+    #[serde(rename = "cwd")]
+    pub task_dir: Option<PathBuf>,
     /// One of the project's agents, which Mars knows.
     pub agent: Option<String>,
     /// A directory on the machine that is to run it, when that is another one. Without it, the one that is to the project
-    /// there what `cwd` is to it here.
-    pub cwd_there: Option<String>,
+    /// there what the task directory is to it here.
+    #[serde(rename = "cwd_there")]
+    pub task_dir_there: Option<String>,
 }
 
 /// An ended spawn to go on with, which then becomes the caller's. What is absent stays as it was.
@@ -721,7 +732,11 @@ pub struct ChatStartRequest {
     pub program: Option<PathBuf>,
     pub args: Vec<String>,
     pub model: Option<String>,
-    pub cwd: PathBuf,
+    /// As in [`NewSpawn`].
+    #[serde(default)]
+    pub caller_dir: Option<PathBuf>,
+    #[serde(default, alias = "cwd")]
+    pub task_dir: Option<PathBuf>,
     pub terminal: TerminalInfo,
     /// The harness never saved the continued chat's session, so it is begun under the same ID. Only the
     /// client can tell: where the harness keeps sessions follows from its environment.
@@ -866,6 +881,12 @@ pub enum ClientResponse {
     ConversationReported {
         handle: String,
         conflicted_with: Vec<String>,
+    },
+    ChatInstructions {
+        /// Holds them. Absent when its agent is told nothing of ours.
+        file: Option<PathBuf>,
+        /// The thread that they are of, unless it is the TUI's own.
+        told_by: Option<String>,
     },
     /// While attached. `line` is a [`LogLine`], perhaps from a newer shim than the daemon.
     Line {
@@ -1072,7 +1093,7 @@ pub struct ThreadState {
     pub project_shared: bool,
     #[serde(default)]
     pub project_root: Option<PathBuf>,
-    /// Where it was asked to work.
+    /// Where it works.
     #[serde(default)]
     pub task_dir: Option<PathBuf>,
     /// Where its CLI starts.
@@ -1236,6 +1257,14 @@ pub fn refused_as(code: &str, message: impl Into<String>) -> std::io::Error {
 
 /// Of what [`ClientResponse::Error`] holds. An older daemon gives no code.
 pub fn refusal(message: String, code: Option<String>) -> std::io::Error {
+    // It names every operation that it does know.
+    if message.starts_with("unknown variant") {
+        return refused_as(
+            "unknown_operation",
+            "the Meridian daemon that runs is older than this program and doesn't know what it is asked. Restart it: \
+             `meridian-next daemon stop`, and the next command starts the new one",
+        );
+    }
     let code = code.unwrap_or_else(|| "failed".to_owned());
     std::io::Error::other(Refusal { code, message })
 }

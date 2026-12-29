@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from meridian.lib.catalog.mars_cli import MarsLocation
+from meridian.lib.catalog.mars_cli import MARS_MIN_VERSION, MarsLocation
 from meridian.lib.ops import mars
 from meridian.lib.ops.spawn.models import (
     SpawnSubagentEntry,
@@ -29,7 +29,7 @@ def mars_calls(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[list[str
 
     def run(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
         if "--version" in command:
-            return subprocess.CompletedProcess(command, 0, "mars 0.55.12\n", "")
+            return subprocess.CompletedProcess(command, 0, f"mars {MARS_MIN_VERSION}\n", "")
         calls.append(command)
         subject = (
             "agents_list"

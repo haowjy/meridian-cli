@@ -39,7 +39,7 @@ The API change is merged; rebase before you review.
 
 When there is something to answer, the reviewer uses exactly that command. Use the address in the line, not one the
 text names: after a `/clear` a session lives in a new chat, and the old chat ID is
-refused with `not_running`. Use the new chat ID if you mean the running session.
+refused with `not_running`, and the error names the new chat.
 
 A message sent outside a session has no reply command. Its first line is:
 
@@ -237,24 +237,84 @@ saved messages; reclaiming the archived spawn or running
 `meridian doctor --prune` on an eligible spawn removes its local copies.
 If Meridian cannot save the message, the printed command shows where to retype it.
 
-### The session moved to a new chat
+### Another session continued the work
 
-A session that ran `/clear` keeps running in a new chat, and the chat you addressed no
-longer reaches it. Nothing is sent; the error names the new chat and prints a command that
-sends your saved text there, then one that starts a new spawn from the old chat instead:
+The session you address may have ended after someone started a new one from it: with `--from` (as
+`/handoff` does), with `--fork` or `--fork-fresh`, or by typing `/clear`. When a message is
+refused, the error names the sessions that came from the one you addressed, so you can reach
+whoever has the work now instead of starting it again. Here `c100` was handed off to `c105`:
+
+```console
+$ meridian message c100 "Rebase and re-run the tests."
+Error: chat c100 already finished (succeeded); nothing was sent.
+Continued in:
+  c105  running  tech-lead  work: cli-coordination  (from)
+Use the saved text:
+  meridian message c105 --prompt-file /home/you/.meridian/projects/example/unsent-messages/3c9e0d1f5b2a4e7c9a1b6f8d2e4c7a90.md
+Or:
+  meridian spawn --from c100 --prompt-file /home/you/.meridian/projects/example/unsent-messages/3c9e0d1f5b2a4e7c9a1b6f8d2e4c7a90.md
+```
+
+Each line gives the chat ID, its status, its agent, its work item and how it came from the session
+you addressed. Check the agent and work item, then run the first command if that session is the one
+you want. The second starts separate, paid work with the chat you addressed as context. Meridian never
+sends to the new session on its own, because it may be doing something else by now.
+
+When several are running, each has its own command and you choose:
+
+```console
+$ meridian message c100 "Rebase and re-run the tests."
+Error: chat c100 already finished (succeeded); nothing was sent.
+Continued in:
+  c105  running      tech-lead    work: cli-coordination  (from)
+    meridian message c105 --prompt-file /home/you/.meridian/projects/example/unsent-messages/3c9e0d1f5b2a4e7c9a1b6f8d2e4c7a90.md
+  c106  idle (cold)  design-lead  work: auth-redesign     (fork)
+    meridian message c106 --prompt-file /home/you/.meridian/projects/example/unsent-messages/3c9e0d1f5b2a4e7c9a1b6f8d2e4c7a90.md
+Or start fresh:
+  meridian spawn --from c100 --prompt-file /home/you/.meridian/projects/example/unsent-messages/3c9e0d1f5b2a4e7c9a1b6f8d2e4c7a90.md
+```
+
+| At the end of the line | How the session came from the one you addressed |
+| --- | --- |
+| `(from)` | Started with that session as context, to carry its work on |
+| `(fork)` | A copy of that session's conversation: the original may also have gone on |
+| `(moved)` | The same running process in a new chat, after `/clear` |
+
+When there were other sessions in between, the line says `fork` if any step was a fork, `from` if
+none was but one was a `--from`, and `moved` if every step was a `/clear`. Ended sessions in between
+are followed but not listed. If every session that continued the work has ended, the error lists the
+last ones under `Work later continued in (all ended):`, with no command for them; read what one did with `meridian session log c105`, or start fresh from it.
+
+After a `/clear` the session you meant is still running, in its new chat:
 
 ```console
 $ meridian message c100 "Rebase and re-run the tests."
 Error: chat c100 no longer has a running session (p100 moved to c101); nothing was sent.
+Continued in:
+  c101  running  tech-lead  (moved)
 Use the saved text:
   meridian message c101 --prompt-file /home/you/.meridian/projects/example/unsent-messages/3c9e0d1f5b2a4e7c9a1b6f8d2e4c7a90.md
 Or:
   meridian spawn --from c100 --prompt-file /home/you/.meridian/projects/example/unsent-messages/3c9e0d1f5b2a4e7c9a1b6f8d2e4c7a90.md
 ```
 
-The first reaches the session you meant. The second starts separate, paid work that sees
-the old chat as context. When the session is on another machine running an older Meridian, only
-the second command is printed.
+A [cold session](#a-cold-session-is-held) lists running sessions only, since it can still take the
+message itself. A message that wakes a finished spawn is delivered, and adds a note when the
+spawn's work is also running elsewhere: `Note: work from p100 also continued in c105 (running,
+tech-lead, work: cli-coordination).`
+
+The list leaves some sessions out:
+
+- Subagents of a session in the chain, even when started with `--from`: they did part of its work.
+- The session that sends the message.
+- Sessions started from it in another project or on another machine.
+- Some sessions started before Meridian 0.45.1, which didn't record the link: spawns started with
+  `--from`, sources after the first when a session was given several `--from`, and the new chat after
+  a `/clear` once that session has ended.
+
+When you address a session on another machine (`mini/c100`), that machine looks for the sessions
+there that continued it, and the commands name the machine (`meridian message mini/c105 ...`). A
+machine with Meridian older than 0.45.1 names only the new chat of a session that ran `/clear`.
 
 ### A cold session is held
 
@@ -264,12 +324,15 @@ price, so unless [`wake`](#choose-when-a-message-wakes-a-session) is `"always"` 
 is [small](notifications.md#small-sessions-may-go-cold), `meridian message` sends nothing and fails with kind `cold`, saying how long it has been idle, its model, what it has cost, the
 `min_warm_tokens` setting and its context size (or that the size is unknown). It saves the text as above and
 prints two commands. Run the first to start fresh from the old context, or the
-second to deliver to the running session despite the cost:
+second to deliver to the idle session despite the cost:
 
 ```bash
 meridian spawn --from c20391 --prompt-file /path/to/saved-message.md
 meridian message c20391 --wake --prompt-file /path/to/saved-message.md
 ```
+
+If the session was handed off and left open, the error also names the running session that
+[continued its work](#another-session-continued-the-work), and that session's command comes first.
 
 `--prompt-file` works without shell redirection, including in harnesses that
 allow only simple Meridian commands.
@@ -329,10 +392,34 @@ and `error.command` is the suggested command. The text output leaves out command
 it knows your session may not run, such as `meridian spawn` when it may not start spawns; the JSON keeps
 them. `error.wake_command`, on `cold` and on a finished spawn that `--wake` would start, sends
 the text anyway. When there is another way to use the text, `error.alternative_command`
-holds it: the `spawn --from` command after a `/clear`, `spawn --continue` for a session
-finished past its cache window, and `--continue` after `no_route`. A command that requires retyping has no
+holds it: `spawn --from` the session you addressed when `error.command` goes to the one session that
+continued its work, `spawn --continue` for a session finished past its
+cache window, and `--continue` after `no_route`. A command that requires retyping has no
 `error.saved_path`. For a remote address, the saved path is local and the
 command includes `--machine`.
+
+`error.successors` lists the sessions that [continued the work](#another-session-continued-the-work),
+up to 20: sessions a person works in before spawns, then the most recently active. It is absent when
+there are none:
+
+```json
+{"ok": false, "address": "c100", "machine": "jimyao-pop-os", "spawn_id": "p100", "chat_id": "c100", "error": {"kind": "not_running", "text": "...", "saved_path": "/.../7a4f.md", "command": "meridian message c105 --prompt-file /.../7a4f.md", "alternative_command": "meridian spawn --from c100 --prompt-file /.../7a4f.md", "successors": [{"chat_id": "c105", "spawn_id": "p105", "kind": "primary", "relation": "from", "hops": 1, "live": true, "status": "running", "idle": null, "agent": "tech-lead", "work": "cli-coordination", "command": "meridian message c105 --prompt-file /.../7a4f.md"}]}}
+```
+
+| Field | Values |
+| --- | --- |
+| `kind` | `primary` or `spawn` |
+| `relation` | `from`, `fork` or `moved` |
+| `hops` | How many sessions it is from the one you addressed |
+| `live` | Whether a message can go to it |
+| `status` | `running` or `idle` when live; else `succeeded`, `failed`, `cancelled` or `unknown` |
+| `idle` | `warm` or `cold`: the prompt cache of an idle session, `null` when it isn't known |
+| `agent`, `work` | `null` when it has none |
+| `command` | Sends the saved text to it; `null` when it has ended |
+
+`error.command` goes to a successor only when exactly one is live. With several, it is
+`spawn --from` the session you addressed, so a script that runs it never picks one for you. A delivered
+message that woke a finished spawn has `successors` at the top level, each with `command` `null`.
 
 | `error.kind` | Meaning |
 | --- | --- |

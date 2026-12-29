@@ -5,7 +5,7 @@ mod claude;
 mod codex;
 mod pi;
 
-pub use codex::{Conversations, TuiLink};
+pub use codex::{Conversations, Telling, TuiLink};
 
 use crate::claude::Claude;
 use crate::codex::Codex;
@@ -22,8 +22,8 @@ trait Tui: Harness {
     /// The person's own arguments go after Meridian's. The error is for the person.
     fn args(&self, request: &TuiRequest) -> Result<Vec<String>, &'static str>;
 
-    /// The option that takes the file with an agent's instructions.
-    fn instructions_option(&self) -> Option<&'static str> {
+    /// How its agent is given instructions without taking a setting of the person's away, if it can be.
+    fn instructions(&self) -> Option<Instructions> {
         None
     }
 
@@ -60,6 +60,13 @@ trait Tui: Harness {
     fn server_port(&self, _line: &str) -> Option<u16> {
         None
     }
+}
+
+enum Instructions {
+    /// By this option, with the file that holds them.
+    ByOption(&'static str),
+    /// By the server behind it, as it opens a conversation ([`TuiLink::open`]).
+    ByServer,
 }
 
 /// `None` for a CLI whose TUI Meridian can't open yet.
@@ -152,6 +159,10 @@ fn any_in(directory: &Path, is_it: impl Fn(&Path) -> io::Result<bool>) -> io::Re
     Ok(false)
 }
 
+pub fn tui_takes_instructions(kind: HarnessKind) -> bool {
+    tui_of(kind).is_some_and(|it| it.instructions().is_some())
+}
+
 pub fn takes_new_session_id(kind: HarnessKind) -> bool {
     tui_of(kind).is_some_and(Tui::takes_new_session_id)
 }
@@ -226,8 +237,10 @@ pub struct TuiRequest<'a> {
     pub meridian: &'a str,
     /// The directory with the files of its plugin ([`tui_plugin`]).
     pub plugin: Option<&'a Path>,
-    /// The file with its agent's instructions.
+    /// The file with Meridian's instructions for its agent.
     pub instructions: Option<&'a Path>,
+    /// It is one of the project's agents, with a profile of its own.
+    pub has_profile: bool,
     /// Its server, once that listens.
     pub server: Option<TuiServer<'a>>,
     /// The person's own arguments.
@@ -239,12 +252,17 @@ pub fn plan_tui(request: &TuiRequest) -> Result<TuiPlan, &'static str> {
     let tui = tui_of(request.kind);
     let tui = tui.ok_or("Meridian can't open a chat in this CLI's own screen yet")?;
     let mut passed = Vec::new();
-    if let Some(file) = request.instructions {
-        let option = tui.instructions_option().ok_or(
-            "this build can't give this CLI's own screen an agent's instructions; start it as a \
-             spawn, or without --agent",
-        )?;
-        passed.extend([option.to_owned(), utf8(file)?.to_owned()]);
+    match (tui.instructions(), request.instructions) {
+        (Some(Instructions::ByOption(option)), Some(file)) => {
+            passed.extend([option.to_owned(), utf8(file)?.to_owned()]);
+        }
+        (_, Some(_)) if request.has_profile => {
+            return Err(
+                "this build can't give this CLI's own screen an agent's instructions; start it as a \
+                 spawn, or without --agent",
+            );
+        }
+        _ => {}
     }
     passed.extend_from_slice(request.passed);
     let args = tui.args(&TuiRequest {
@@ -269,23 +287,24 @@ pub fn headless_args(kind: HarnessKind, passed: &[String]) -> Vec<String> {
     tui.map_or_else(|| passed.to_vec(), |it| it.headless_args(passed))
 }
 
-/// The server behind a TUI, on a port of this machine that it picks (`tui_server_port`). It lets in whoever
-/// has the secret with this SHA-256. `variables` are the names of all in the server's environment, which
-/// Meridian's MCP server gets too: what it starts runs in that. `None` for a CLI whose TUI needs no server.
-pub fn plan_tui_server(
-    kind: HarnessKind,
-    secret_sha256: &str,
-    meridian: &str,
-    variables: &[&str],
-) -> Option<TuiPlan> {
+/// What the server behind a TUI is started with.
+#[derive(Debug, Clone, Copy)]
+pub struct TuiServerRequest<'a> {
+    pub kind: HarnessKind,
+    /// Of the secret that lets a TUI in.
+    pub secret_sha256: &'a str,
+    /// The program that its MCP server runs.
+    pub meridian: &'a str,
+    /// The names of all in the server's environment, which Meridian's MCP server gets too: what it starts runs in that.
+    pub variables: &'a [&'a str],
+}
+
+/// The server behind a TUI, on a port of this machine that it picks (`tui_server_port`). `None` for a CLI whose TUI needs
+/// no server.
+pub fn plan_tui_server(request: &TuiServerRequest) -> Option<TuiPlan> {
     let left_out = NESTED_VARIABLE;
-    let variables = variables.iter().filter(|name| **name != left_out);
-    let variables: Vec<_> = variables.copied().collect();
-    let (name, args) = match kind {
-        HarnessKind::Codex => (
-            Codex.name(),
-            codex::server_args(secret_sha256, meridian, &variables),
-        ),
+    let (name, args) = match request.kind {
+        HarnessKind::Codex => (Codex.name(), codex::server_args(request, left_out)),
         _ => return None,
     };
     Some(TuiPlan {

@@ -24,7 +24,9 @@ stateDiagram-v2
   harness_session_id)`. An empty field may be filled once. A different value is refused,
   except through a `relocate` event, so a chat never silently points at another conversation.
 - **`/clear` is not a transition of the chat.** The harness opens a new conversation, so
-  Meridian stops the old chat and starts a new one. The launch keeps the entry chat's lifetime
+  Meridian stops the old chat and starts a new one, whose `moved_from_chat_id` names the old one.
+  A native `/resume` into a session Meridian had no chat for starts one too, without that field:
+  it is older work, not a continuation. Pi's exit doesn't say which it was, so it counts as a move. The launch keeps the entry chat's lifetime
   lock (`launch/.context/CONTEXT.md`, "Environment and lifetime").
 - **After a crash** the last event is a start with no stop. Whether the chat is live comes
   from its lifetime lock and lease, not from the journal. `cleanup_stale_sessions` appends the

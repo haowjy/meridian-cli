@@ -1,6 +1,6 @@
 //! Pi's TUI. Meridian's extension tells which conversation is on its screen, by the same hook as Claude's.
 
-use super::{CHAT, Plugin, Sessions, Tui, TuiRequest, utf8};
+use super::{CHAT, Instructions, Plugin, Sessions, Tui, TuiRequest, utf8};
 use crate::pi::Pi;
 use std::path::{Path, PathBuf};
 
@@ -31,8 +31,8 @@ impl Tui for Pi {
     }
 
     /// The text of a file, if there is one with that name.
-    fn instructions_option(&self) -> Option<&'static str> {
-        Some("--append-system-prompt")
+    fn instructions(&self) -> Option<Instructions> {
+        Some(Instructions::ByOption("--append-system-prompt"))
     }
 
     fn plugin(&self) -> Option<Plugin> {

@@ -206,7 +206,7 @@ def build_create_payload(
                 resident_rearm_budget=payload.resident_rearm_budget,
             ),
             inherited_overrides=inherited_overrides,
-            session=payload.session.model_copy(
+            session=payload.session.given_context(context_refs).model_copy(
                 update={
                     "requested_harness_session_id": (
                         (payload.session.requested_harness_session_id or "").strip() or None

@@ -8,6 +8,7 @@ pub mod image;
 pub mod limits;
 pub mod machine;
 mod mars;
+pub mod places;
 pub mod registry;
 pub mod service;
 pub mod shim;

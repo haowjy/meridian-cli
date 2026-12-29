@@ -72,7 +72,7 @@ impl Lead {
             harness: Some(HarnessKind::Fake),
             program: Some(AGENT.into()),
             args: args.iter().map(|it| (*it).to_owned()).collect(),
-            cwd: home.work.path().into(),
+            task_dir: Some(home.work.path().into()),
             ..NewSpawn::default()
         };
         let task = Task {

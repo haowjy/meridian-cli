@@ -77,9 +77,10 @@ type Shared = Rc<RefCell<Thread>>;
 
 /// Of everything under `state/`, and of where the daemon's key is. A daemon refuses a home with a higher one, so raise it
 /// for whatever an earlier build would get wrong. In 1 the key was `run/key`. In 2 no journal said what a thread is owed or
-/// was given, and a build of then takes one that does for damaged. In 3 no chat was offered
-/// anything, and a build of then would never settle an offer.
-const STATE_VERSION: u32 = 4;
+/// was given, and a build of then takes one that does for damaged. In 3 a CLI started where its agent worked, and a
+/// build of then knows nothing of a task directory. In 4 no chat was offered anything, and a build of then would never
+/// settle an offer.
+const STATE_VERSION: u32 = 5;
 
 /// Of a thread outside of any project.
 const PROJECT: &str = "default";
@@ -338,6 +339,11 @@ impl Daemon {
                     connection.send(&answer).await
                 }
                 ClientRequest::ChatFollow => self.follow_chat(&hello.origin, connection).await,
+                ClientRequest::ChatInstructions { native_id } => {
+                    let told = self.chat_instructions(&hello.origin, &native_id).await;
+                    let answer = told.unwrap_or_else(|error| refusal(&error));
+                    connection.send(&answer).await
+                }
                 _ => {
                     let mut hello = *hello;
                     match self.addressee(&mut hello) {
@@ -492,12 +498,10 @@ impl Daemon {
     /// Take in a piece of what its logs gained and, once there is no more, what follows from it.
     async fn take_in(&self, thread: &Shared) -> io::Result<()> {
         let _reading = self.reading.lock().await;
-        thread
-            .borrow_mut()
-            .read_logs(&|thread, proc_num, native_id, shown| {
-                let visited = self.visit(thread, proc_num, native_id, shown);
-                visited.map(|(_, facts)| facts)
-            })?;
+        thread.borrow_mut().read_logs(&|thread, proc_num, visit| {
+            let visited = self.visit(thread, proc_num, visit);
+            visited.map(|(_, facts)| facts)
+        })?;
         if thread.borrow().behind {
             yield_now().await;
             return Ok(());

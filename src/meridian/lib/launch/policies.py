@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
@@ -38,6 +39,7 @@ from meridian.lib.core.tools import PLATFORM_ORIGIN, PROJECT_ORIGIN, ToolRule
 from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.adapter import SubprocessHarness
 from meridian.lib.harness.registry import HarnessRegistry
+from meridian.lib.ops.default_agent import DefaultAgent
 from meridian.plugin_api.types import SpawnKind
 
 from . import bundle_adapter
@@ -120,6 +122,8 @@ class SurfacePolicyInput:
     config_overrides: RuntimeOverrides
     config: MeridianConfig
     harness_registry: HarnessRegistry
+    # Called only when no flag and no source names an agent.
+    default_agent: Callable[[], DefaultAgent] | None = None
     inherited_overrides: InheritedOverrides = field(default_factory=InheritedOverrides)
     models_readonly: bool = False
     requested_skills: tuple[str, ...] = ()
@@ -174,6 +178,8 @@ class ResolvedLaunchPolicy:
     """How loaded skills reach the prompt; snapshotted so an exact continue keeps it."""
     agent_opt_out: bool = False
     """True when ``-a ""`` was requested or inherited from the source."""
+    default_agent: DefaultAgent | None = None
+    """The default that chose the agent (or none), when no typed flag or source did."""
     append_instructions: tuple[AppendInstructionPiece, ...] = ()
     """Per-model and per-agent instructions resolved by Mars."""
     model_changed: bool = False
@@ -455,16 +461,28 @@ def _resolve_bundle_execution_policy(
     return resolved, provenance_overrides
 
 
+def _ask_default_agent(
+    surface: SurfacePolicyInput,
+) -> tuple[DefaultAgent | None, ProvenanceLevel]:
+    default = surface.default_agent() if surface.default_agent is not None else None
+    if default is None or default.source == "builtin":
+        return default, ProvenanceLevel.UNSET
+    if default.source == "package":
+        return default, ProvenanceLevel.PACKAGE_DEFAULT
+    if default.source == "env var":
+        return default, ProvenanceLevel.ENV
+    return default, ProvenanceLevel.CONFIG_DEFAULT
+
+
 def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPolicy:
     project_root = surface.catalog.project_root
     explicit_user_overrides = resolve(*surface.layers)
-    cli_agent = (surface.cli_overrides.agent or "").strip() or None
-    env_agent = (surface.env_overrides.agent or "").strip() or None
-    requested_agent = cli_agent or env_agent
+    # ``-a`` alone: MERIDIAN_AGENT is a setting, so it comes from ``default_agent``.
+    requested_agent = (surface.cli_overrides.agent or "").strip() or None
     from_source = surface.inherited_overrides
     source_agent = (from_source.agent or "").strip() or None
-    configured_default_agent = (surface.config_overrides.agent or "").strip() or None
-    # Typed flags, then the source's choice, then the configured default.
+    default: DefaultAgent | None = None
+    # Typed flags, then the source's choice, then the default.
     agent: str | None = None
     agent_source = ProvenanceLevel.UNSET
     inherited_agent: str | None = None
@@ -473,16 +491,16 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
         agent_source = ProvenanceLevel.CLI
     elif requested_agent is not None:
         agent = requested_agent
-        agent_source = ProvenanceLevel.CLI if cli_agent is not None else ProvenanceLevel.ENV
+        agent_source = ProvenanceLevel.CLI
     elif from_source.agent_opt_out:
         inherited_agent_opt_out = True
         agent_source = ProvenanceLevel.INHERITED
     elif source_agent is not None:
         agent = inherited_agent = source_agent
         agent_source = ProvenanceLevel.INHERITED
-    elif configured_default_agent is not None:
-        agent = configured_default_agent
-        agent_source = ProvenanceLevel.CONFIG_DEFAULT
+    else:
+        default, agent_source = _ask_default_agent(surface)
+        agent = default.agent if default is not None else None
     effective_agent_opt_out = surface.agent_opt_out or inherited_agent_opt_out
     explicit_skills = dedupe_skill_names(surface.requested_skills)
 
@@ -555,7 +573,8 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
 
     # Mars resolves the agent by name and the profile read here is the file it chose, so the
     # two never disagree about which profile runs. A missing inherited agent fails a --fork
-    # (it replays that agent) and falls back to the configured default otherwise.
+    # (it replays that agent) and falls back to the default otherwise. A missing default starts
+    # without a profile, unless MERIDIAN_AGENT named it.
     profile_warnings: list[str] = []
     while True:
         try:
@@ -564,13 +583,17 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
         except MarsAgentNotFoundError as exc:
             if agent is None or requested_agent is not None:
                 raise
+            if agent_source is ProvenanceLevel.ENV:
+                # Child sessions inherit the variable: a typo would run each of them without
+                # the agent's instructions and limits.
+                raise FileNotFoundError(f"{exc}\nMERIDIAN_AGENT names this agent.") from exc
             source_label = from_source.source_label or "source"
             if agent != inherited_agent:
+                named = default.describe() if default is not None else agent
                 profile_warnings.append(
-                    f"Configured agent profile '{agent}' is unavailable; running without an "
-                    "agent profile."
+                    f"The default agent, {named}, is unavailable; running without an agent profile."
                 )
-                agent = None
+                agent = default = None
                 agent_source = ProvenanceLevel.UNSET
             elif from_source.path == "fork":
                 command = (
@@ -588,12 +611,9 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
                     f"--{from_source.path or 'from'} {source_label}: agent profile '{agent}' is "
                     "not available here; falling back to default agent."
                 )
-                agent, inherited_agent = configured_default_agent, None
-                agent_source = (
-                    ProvenanceLevel.CONFIG_DEFAULT
-                    if configured_default_agent is not None
-                    else ProvenanceLevel.UNSET
-                )
+                default, agent_source = _ask_default_agent(surface)
+                agent = default.agent if default is not None else None
+                inherited_agent = None
     carried_skills = _carried_skills(agent)
     profile_warning = "\n".join(profile_warnings) or None
     profile = _bundle_profile(bundle_result)
@@ -785,7 +805,12 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
             *warnings,
             CompositionWarning(code="inherited_launch_settings", message=inherited_note),
         )
-    return replace(resolved, agent_opt_out=effective_agent_opt_out, warnings=warnings)
+    return replace(
+        resolved,
+        agent_opt_out=effective_agent_opt_out,
+        default_agent=default,
+        warnings=warnings,
+    )
 
 
 def _format_inherited_note(

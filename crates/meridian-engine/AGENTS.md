@@ -122,8 +122,9 @@ leaves behind. Then the CLI goes into `CLIS` in `tests/live_sandbox.rs`.
   that the user interrupted it. Neither is true, so the fork's first message has to say that its parent still runs
   the call. Say outright that the shown result isn't real: a small model that was only told "it has not failed" went by
   what it was shown (`Copied::introduction` in `crates/meridian`; `tests/live_forks.rs` there asks each CLI).
-- **A conversation keeps the system prompt it began with.** Codex ignores `developerInstructions` in a resumed or
-  forked thread, and Claude a changed `--append-system-prompt` in a fork, both in silence.
+- **A conversation keeps the system prompt it began with.** Codex ignores changed `developerInstructions` in a resumed or
+  forked thread until it summarizes that, and Claude a changed `--append-system-prompt` in a fork, both in silence. Give
+  Codex the same ones each time all the same: from the first summary on it has only those.
 
 - **`HarnessKind::Fake` obeys the same core as the real ones.** `crates/meridian`'s `fake_agent` speaks for it,
   so its spawn tests exercise joining, interrupts and permission requests as they are.

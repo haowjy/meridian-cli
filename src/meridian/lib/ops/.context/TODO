@@ -1,3 +1,6 @@
+- `init_ops.py`: remove `InitPrimaryAgent`, `InitResult.primary_agent` and the
+  `declared_primary_agent` read in 0.46. `init --json`'s `primary_agent` is deprecated in 0.45;
+  `default_agent` replaces it.
 - `SpawnListInput.status` still accepts `queued` and `finalizing` on the extension and MCP
   surfaces, while `spawn list` rejects them as filters. Those surfaces never
   warned about the values, so deprecate them there for one release before rejecting them.

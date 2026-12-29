@@ -30,6 +30,7 @@ use crate::hub::keys::Kind;
 use crate::limits::{
     Authority, Caller, Limits, Who, child_environment, is_variable, refused, with_configured,
 };
+use crate::places::{Place, Places};
 use crate::platform::LoginShell;
 use crate::transport::error;
 use crate::wire::{
@@ -119,31 +120,32 @@ impl Daemon {
         let caller = self.starter(asked, &start)?;
         self.takes_new_work()?;
         let mut new = start.spawn.clone();
-        let project = match &start.project {
+        let named = new.task_dir.take().unwrap_or_default();
+        let (project, task_dir) = match &start.project {
             // It begins in the one that was asked for, whatever its directory seems to be in.
             Some(project) => {
                 let (project, root) = self.project_called(project)?;
-                let place = new.cwd.to_str().unwrap_or_default();
-                new.cwd = directory_at(&root, place)?;
-                project
+                let place = named.to_str().unwrap_or_default();
+                (project, directory_at(&root, place)?)
             }
             None if !caller.is_owner() => {
                 return Err(refused(
                     "only a person names a directory on another machine",
                 ));
             }
-            None if !new.cwd.is_absolute() => {
+            None if !named.is_absolute() => {
                 return Err(invalid(format!(
                     "{} isn't an absolute path on this machine",
-                    plain_path(&new.cwd).display()
+                    plain_path(&named).display()
                 )));
             }
-            None => self.project_at(&new.cwd)?,
+            // Nothing else says which project is meant.
+            None => (self.project_at(&named)?, named),
         };
         let elsewhere = start.asked_in.as_ref();
         let elsewhere = elsewhere.filter(|it| !project.shared || **it != project.id);
         let elsewhere = elsewhere.map(|asked_in| {
-            let place = plain_path(&new.cwd);
+            let place = plain_path(&task_dir);
             let place = place.display();
             let found = match (&project.root, project.shared) {
                 (Some(_), true) => format!("in the project `{}`", project.id),
@@ -154,14 +156,16 @@ impl Daemon {
             };
             format!(
                 "{place} is {found} there, and this was asked for in the project `{asked_in}`. That machine doesn't \
-                 know by this where `{asked_in}` is: name its directory there with --cwd once"
+                 know by this where `{asked_in}` is: name its directory there with --task-dir once"
             )
         });
         let shell = LoginShell::of_user()?;
         let about_path = shell.about_path();
         let prepare = async {
             let env = spawn_blocking(move || shell.environment(SHELL_LIMIT)).await??;
-            let mut prepared = self.prepare(&caller, project, new, &env).await?;
+            let mut prepared = self
+                .prepare(&caller, project, Place::Named(task_dir), new, &env)
+                .await?;
             self.must_have_program(&caller, &env, &prepared, &about_path)?;
             prepared.warnings.extend(elsewhere);
             Ok::<_, io::Error>((env, prepared))
@@ -208,9 +212,11 @@ impl Daemon {
         let Some(harness) = profile.as_ref().map(|it| it.harness).or(new.harness) else {
             return Ok(());
         };
+        let root = prepared.project.root.as_deref();
+        let Places { cwd, .. } = Places::new(root, prepared.place.look()?)?;
         let launch = LaunchRequest {
             cli_path: new.program.clone(),
-            ..LaunchRequest::new(harness, SessionMode::Fresh, new.cwd.clone())
+            ..LaunchRequest::new(harness, SessionMode::Fresh, cwd)
         };
         // What else is wrong with it its shim says.
         let Ok(plan) = plan_launch(&launch) else {

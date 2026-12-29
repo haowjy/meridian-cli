@@ -29,7 +29,16 @@ pub const PIECE: Duration = Duration::from_millis(2);
 
 /// What to journal when the process with this number has been in a conversation, by its native ID, and
 /// whether it shows that one.
-pub type Visit<'a> = dyn Fn(&Thread, u32, &str, bool) -> io::Result<Vec<Fact>> + 'a;
+pub type TakeVisit<'a> = dyn Fn(&Thread, u32, Visit) -> io::Result<Vec<Fact>> + 'a;
+
+/// A TUI is in a conversation.
+pub struct Visit {
+    pub native_id: String,
+    /// The thread whose instructions it was opened with, unless they are this TUI's own.
+    pub told_by: Option<String>,
+    /// It is on the screen.
+    pub shown: bool,
+}
 
 /// What another machine said last of a spawn that it runs for this one. It is what was said, and settles nothing: it is
 /// never journaled, and goes once the spawn is over here.
@@ -466,7 +475,7 @@ impl Thread {
     /// Take in whole lines that its running processes' logs have gained, and copy to the journal what it
     /// should keep. It stops after a while, and `behind` then says that there is more. `visit` says what
     /// follows from a TUI being in a conversation.
-    pub fn read_logs(&mut self, visit: &Visit) -> io::Result<()> {
+    pub fn read_logs(&mut self, visit: &TakeVisit) -> io::Result<()> {
         let (was_behind, was_stuck) = (self.behind, self.stuck);
         let has_log = |it: &&ProcessState| !it.is_tui() || it.has_server();
         let running = |thread: &Self| -> Vec<_> {
@@ -492,7 +501,7 @@ impl Thread {
     }
 
     /// Whether there is more.
-    fn read_piece(&mut self, proc_num: u32, visit: &Visit) -> io::Result<bool> {
+    fn read_piece(&mut self, proc_num: u32, visit: &TakeVisit) -> io::Result<bool> {
         let begun = Instant::now();
         let Some(mut read) = self.state.running_process(proc_num).map(|it| it.read) else {
             return Ok(false);
@@ -528,11 +537,21 @@ impl Thread {
             if let Ok(line) = line {
                 read.line = line.line;
                 match line.event {
-                    LogEvent::Harness(HarnessEvent::ConversationHeld { native_id }) => {
-                        kept = visit(self, proc_num, &native_id, false)?;
+                    LogEvent::Harness(HarnessEvent::ConversationHeld { native_id, told_by }) => {
+                        let visited = Visit {
+                            native_id,
+                            told_by,
+                            shown: false,
+                        };
+                        kept = visit(self, proc_num, visited)?;
                     }
-                    LogEvent::Harness(HarnessEvent::ConversationShown { native_id }) => {
-                        kept = visit(self, proc_num, &native_id, true)?;
+                    LogEvent::Harness(HarnessEvent::ConversationShown { native_id, told_by }) => {
+                        let visited = Visit {
+                            native_id,
+                            told_by,
+                            shown: true,
+                        };
+                        kept = visit(self, proc_num, visited)?;
                     }
                     LogEvent::Harness(event) if is_kept(&event) => {
                         kept = self.kept_facts(event, line.ts_ms)?;

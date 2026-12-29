@@ -10,6 +10,7 @@ use super::permissions::Told;
 use super::receipts::{Fate, Receipts};
 use crate::hub::keys::Kind;
 use crate::limits::{Audience, Limits, Who, is_handle};
+use crate::places::Places;
 use crate::wire::{
     Awaited, CommandKind, LeftoverProcess, Permission, RemoteStart, ShimCommand, Status,
     TerminalInfo, Undelivered,
@@ -71,7 +72,8 @@ pub struct Recipe {
     /// The model that was asked for, when the agent's own wasn't to be used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_override: Option<String>,
-    pub cwd: PathBuf,
+    #[serde(flatten)]
+    pub places: Places,
     pub limits: Limits,
     /// The name of a file in `inputs/`, which is the hash of what it holds. Older builds know it
     /// only by the shorter name.
@@ -113,8 +115,21 @@ impl Recipe {
         }
     }
 
+    /// For the copy of a conversation that a TUI with this recipe made. Its agent knows what `parent`'s was told, so it goes on
+    /// as that would. The CLI and its screen are those of the TUI.
+    pub fn of_copy(&self, parent: Self) -> Self {
+        Self {
+            program: self.program.clone(),
+            args: self.args.clone(),
+            mode: self.mode,
+            terminal: self.terminal.clone(),
+            fork: None,
+            ..parent
+        }
+    }
+
     /// Everything else is left to the harness.
-    pub fn new(harness: HarnessKind, mode: LaunchMode, cwd: PathBuf, limits: Limits) -> Self {
+    pub fn new(harness: HarnessKind, mode: LaunchMode, places: Places, limits: Limits) -> Self {
         Self {
             harness,
             program: None,
@@ -122,7 +137,7 @@ impl Recipe {
             model: None,
             harness_model: None,
             model_override: None,
-            cwd,
+            places,
             limits,
             system_prompt_hash: None,
             resume: None,
@@ -780,8 +795,8 @@ pub struct State {
     pub forked_from: Option<String>,
     pub project_shared: bool,
     pub project_root: Option<PathBuf>,
+    /// As last set, by a process's recipe too. So are `cwd`, `agent` and `model`.
     pub task_dir: Option<PathBuf>,
-    /// As last set, by a process's recipe too. So are `agent` and `model`.
     pub cwd: Option<PathBuf>,
     pub agent: Option<String>,
     pub model: Option<String>,
@@ -1241,7 +1256,8 @@ impl State {
     fn follow_recipe(&mut self, recipe: &Recipe) {
         self.is_saved |= recipe.resume.is_some();
         self.model = recipe.model.clone();
-        self.cwd = Some(recipe.cwd.clone());
+        self.task_dir = Some(recipe.places.task_dir.clone());
+        self.cwd = Some(recipe.places.cwd.clone());
         if recipe.agent.is_some() {
             self.agent = recipe.agent.clone();
         }

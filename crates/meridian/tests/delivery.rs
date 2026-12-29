@@ -458,7 +458,7 @@ fn no_agent_allows_more_by_having_its_conversation_shown_elsewhere() {
             harness: Some(HarnessKind::Fake),
             program: Some(AGENT.into()),
             args: vec!["--permission".to_owned()],
-            cwd: home.work.path().into(),
+            task_dir: Some(home.work.path().into()),
             ..NewSpawn::default()
         }),
         env: Vec::new(),

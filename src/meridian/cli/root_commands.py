@@ -10,6 +10,7 @@ from cyclopts import Parameter
 from meridian.cli.app_tree import (
     app,
 )
+from meridian.cli.init_link import LinkValues, split_init_link_and_path
 from meridian.cli.invocation import (
     GlobalOptions,
     emit,
@@ -477,14 +478,18 @@ def init_alias(
         Parameter(name="path", help="Optional project path to initialize."),
     ] = None,
     link: Annotated[
-        list[str] | None,
+        LinkValues | None,
         Parameter(
             name="--link",
-            consume_multiple=True,
+            converter=LinkValues.from_tokens,
+            n_tokens=-1,
+            accepts_keys=False,
+            consume_multiple=1,
             negative_iterable=(),
             help=(
-                "Link .mars/ into one or more harness directories after config bootstrap "
-                "(e.g. claude codex opencode pi grok, or dotted forms like .claude). Repeatable."
+                "Harnesses to link, separated by commas: claude,codex,opencode,pi. Also takes "
+                "agy, grok, agents, and a custom directory with its dot: .mytool. An unknown "
+                "name changes nothing. Spaces and repeating the flag work too."
             ),
         ),
     ] = None,
@@ -500,16 +505,16 @@ def init_alias(
 
     from meridian.cli import mars_passthrough
     from meridian.lib.ops.config import ConfigInitInput, config_init_sync
-    from meridian.lib.ops.init_ops import run_init_flow, split_init_link_and_path
+    from meridian.lib.ops.init_ops import run_init_flow
 
-    path, link = split_init_link_and_path(path, link)
+    path, link_targets = split_init_link_and_path(path, link)
     project_root = mars_passthrough.resolve_init_project_root(path)
 
-    if add or link is not None:
+    if add or link_targets:
         result = run_init_flow(
             project_root=project_root,
             add_sources=add or [],
-            link_targets=link,
+            link_targets=link_targets,
             output_format=get_global_options().output.format,
         )
         emit(result)

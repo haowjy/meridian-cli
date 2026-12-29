@@ -154,13 +154,18 @@ def launch_primary(
         context_work_id=launch_resolution.context_work_id,
     )
 
+    from meridian.lib.config.loader import load_config_with_sources
+    from meridian.lib.ops.default_agent import default_agent
+    from meridian.lib.ops.mars import try_mars_agent_inventory
+
+    loaded_config = load_config_with_sources(resolved_project_root)
     runtime = build_primary_launch_runtime(
         project_root=resolved_project_root,
         execution_cwd=resolved_project_root,
+        config=loaded_config.config,
         dry_run=request.dry_run,
     )
-    from meridian.lib.ops.mars import try_mars_agent_inventory
-
+    # Before anything asks for the default agent: this may run the sync that records it.
     mars_agents = try_mars_agent_inventory(resolved_project_root, sync_if_stale=not request.dry_run)
     if request.include_bootstrap_documents and mars_agents is not None:
         from meridian.lib.catalog.bootstrap import BootstrapRegistry
@@ -203,6 +208,7 @@ def launch_primary(
         project_root=resolved_project_root,
         harness_registry=harness_registry,
         catalog=CatalogSession(resolved_project_root),
+        default_agent=lambda: default_agent(loaded_config, resolved_project_root),
         mars_agents=mars_agents,
         dry_run=request.dry_run,
     )
@@ -251,6 +257,7 @@ def launch_primary(
             plugin_ports,
         )
 
+    chosen_default = prepared_policy.resolved_policy.default_agent
     if request.dry_run:
         launch_plan = project_managed_primary_preview(
             preview_context.harness.id,
@@ -266,6 +273,7 @@ def launch_primary(
             command=() if launch_plan is not None else preview_context.binding.argv,
             permission_report=preview_context.enforcement_report(),
             exit_code=0,
+            default_agent=chosen_default,
             continue_ref=None,
             continue_chat_id=None,
             warning=warning,
@@ -309,6 +317,9 @@ def launch_primary(
                     print(f"warning: {line}", file=sys.stderr)
             warning = None
 
+    if chosen_default is not None and chosen_default.source != "builtin":
+        print(f"Agent: {chosen_default.describe()}", file=sys.stderr)
+
     outcome = run_harness_process(
         preview_context,
         harness_registry,
@@ -322,6 +333,7 @@ def launch_primary(
         plugin_hosted_harness=(preview_context.harness.id if plugin_ports is not None else None),
         command=outcome.command,
         exit_code=outcome.exit_code,
+        default_agent=chosen_default,
         continue_ref=continue_ref,
         continue_chat_id=outcome.chat_id,
         primary_spawn_id=outcome.primary_spawn_id,

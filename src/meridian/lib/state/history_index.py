@@ -57,6 +57,7 @@ from meridian.lib.state.history_codec import canonical_time
 from meridian.lib.state.jsonl import iter_jsonl_file
 from meridian.lib.state.native_identity import NativeKey, NativeKeyFields
 from meridian.lib.state.session_fold import (
+    LineageKind,
     SessionRecord,
     SessionStartEvent,
     SessionUpdateEvent,
@@ -178,8 +179,7 @@ LINEAGE = Table(
     INDEX_SCHEMA,
     Column("child", Text, primary_key=True),
     Column("kind", Text, primary_key=True),
-    Column("parent", Text, nullable=False),
-    Column("history_id", Text),
+    Column("parent", Text, primary_key=True),
 )
 Index("lineage_parent", LINEAGE.c.parent)
 # A spawn's background launches that a continue moved past while the parent had not yet
@@ -264,6 +264,12 @@ class SpawnLink(NamedTuple):
     kind: str
     work_id: str | None
     started: str
+
+
+class Continuation(NamedTuple):
+    parent: str
+    child: str
+    kind: LineageKind
 
 
 class BrowsePage(NamedTuple):
@@ -725,21 +731,9 @@ class HistoryIndex:
                 else:
                     db.exec_driver_sql("DELETE FROM aliases WHERE source_id = ?", (source_id,))
             for chat in dirty_chats:
-                record = records[chat]
                 db.execute(delete(LINEAGE).where(LINEAGE.c.child == chat))
-                if record.kind == "primary":
-                    for kind in ("forked", "context"):
-                        parent = getattr(record, f"{kind}_from_chat_id")
-                        history = getattr(record, f"{kind}_from_history_id")
-                        if parent:
-                            db.execute(
-                                insert(LINEAGE).values(
-                                    child=chat,
-                                    kind=kind,
-                                    parent=parent,
-                                    history_id=str(history) if history else None,
-                                )
-                            )
+                for kind, parent in records[chat].lineage:
+                    db.execute(insert(LINEAGE).values(child=chat, kind=kind, parent=parent))
             if dirty_chats:
                 db.exec_driver_sql(
                     "INSERT OR REPLACE INTO session_chats "
@@ -1611,19 +1605,21 @@ class HistoryIndex:
                     loose.discard(local_id)
             return loose
 
-    def lineage_edges(self, chat_id: str) -> list[tuple[str, str, str]]:
+    def lineage_edges(self, chat_id: str) -> list[Continuation]:
+        """The fork and ``--from`` tree of primaries that *chat_id* is in."""
         # Traverse both directions in SQLite, including multiple context parents.
         with self.query() as db:
             return [
-                tuple(row)
+                Continuation(*row)
                 for row in db.exec_driver_sql(
                     "WITH RECURSIVE edges AS (SELECT * FROM session_lineage AS edge "
-                    "WHERE NOT EXISTS (SELECT 1 FROM session_chats "
-                    "WHERE chat = edge.parent AND json_extract(record_json, '$.kind') = 'spawn')), "
+                    "WHERE kind IN ('fork', 'from') AND NOT EXISTS (SELECT 1 FROM session_chats "
+                    "WHERE chat IN (edge.parent, edge.child) "
+                    "AND json_extract(record_json, '$.kind') = 'spawn')), "
                     "tree(chat) AS (SELECT ? UNION "
                     "SELECT parent FROM edges JOIN tree ON child = chat UNION "
                     "SELECT child FROM edges JOIN tree ON parent = chat) "
-                    "SELECT child, kind, parent FROM edges "
+                    "SELECT parent, child, kind FROM edges "
                     "WHERE child IN tree ORDER BY child, kind",
                     (chat_id,),
                 )
@@ -1782,6 +1778,15 @@ class HistorySnapshot:
         chat_ids: set[str] | None = None,
     ) -> list[SessionRecord]:
         return _sessions_on(self.db, limit=limit, chat_ids=chat_ids)
+
+    def continuations(self, chat_ids: Collection[str]) -> tuple[Continuation, ...]:
+        """The chats that came directly from any of *chat_ids*."""
+        stmt = (
+            select(LINEAGE.c.parent, LINEAGE.c.child, LINEAGE.c.kind)
+            .where(LINEAGE.c.parent.in_(sorted(chat_ids)))
+            .order_by(LINEAGE.c.child, LINEAGE.c.kind, LINEAGE.c.parent)
+        )
+        return tuple(Continuation(*row) for row in self.db.execute(stmt))
 
     def owed_launches(self, parent_ids: set[str]) -> tuple[tuple[str, int], ...]:
         stmt = (

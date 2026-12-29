@@ -134,7 +134,7 @@ fn what_a_fork_cannot_have_is_refused_with_the_way_out() {
         "--model",
         "--program",
         "--arg",
-        "--cwd",
+        "--task-dir",
         "--machine",
     ] {
         let refused = refusal(&[fixed, "fake"]);
@@ -173,23 +173,39 @@ fn what_a_fork_cannot_have_is_refused_with_the_way_out() {
 
 #[cfg(unix)]
 #[test]
-fn a_fork_never_gets_a_workspace_that_its_parent_had_not() {
+fn a_thread_goes_on_only_in_the_directory_that_it_was_told_of() {
     let home = Home::new();
     let [own, outside] = ["own", "outside"].map(|name| home.work.path().join(name));
     for project in [&own, &outside] {
         std::fs::create_dir_all(project.join(".git")).unwrap();
     }
-    let there = ["--cwd", own.to_str().unwrap()];
+    let task = own.join("task");
+    std::fs::create_dir(&task).unwrap();
+    let there = ["--task-dir", task.to_str().unwrap()];
     let parent = home.run(&[&spawn("fake", "one", &[])[..], &there].concat());
     home.end(&parent);
-    std::fs::rename(&own, home.work.path().join("moved")).unwrap();
-    std::os::unix::fs::symlink(&outside, &own).unwrap();
+    let refused_as = |why: &str| {
+        for how in ["--continue", "--fork"] {
+            let refused = home.refusal(&["spawn", how, &parent, "--prompt", "two"]);
+            let says = |it: &str| refused.contains(it);
+            assert!(says(why) && says("own/task"), "{how}: {refused}");
+            assert!(says("Put it back"), "{how}: {refused}");
+        }
+    };
+    std::fs::remove_dir(&task).unwrap();
+    refused_as("can't be found");
+    std::fs::write(&task, "").unwrap();
+    refused_as("isn't a directory");
+    std::fs::remove_file(&task).unwrap();
+    // One of them is in its workspace.
+    for target in [&outside, &own] {
+        std::os::unix::fs::symlink(target, &task).unwrap();
+        refused_as("leads somewhere else");
+        std::fs::remove_file(&task).unwrap();
+    }
+    std::fs::create_dir(&task).unwrap();
     for how in ["--continue", "--fork"] {
-        let refused = home.refusal(&["spawn", how, &parent, "--prompt", "two"]);
-        assert!(
-            refused.contains("outside its workspace"),
-            "{how}: {refused}"
-        );
+        home.run(&["spawn", how, &parent, "--prompt", "two"]);
     }
 }
 

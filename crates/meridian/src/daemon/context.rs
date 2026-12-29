@@ -311,14 +311,10 @@ impl Daemon {
         if let Some(work) = &work {
             check_work(work)?;
         }
-        let caller = self.calling_thread(asked);
+        let caller = self.calling_thread(asked)?;
         let is_thread = caller.is_some();
-        // An agent's orders are its project's, wherever it works.
-        let project = match (&caller, directory) {
-            (Some(thread), _) => self.project_of(thread)?,
-            (None, Some(directory)) => self.project_at(&directory)?,
-            (None, None) => return Err(invalid("no directory says which project")),
-        };
+        let directory = directory.ok_or_else(|| invalid("no directory says which project"))?;
+        let project = self.project_for(asked, &directory)?;
         let own = |thread: Shared| {
             let thread = thread.borrow();
             let state = &thread.state;

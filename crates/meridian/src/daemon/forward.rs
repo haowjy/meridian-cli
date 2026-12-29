@@ -170,9 +170,9 @@ impl Daemon {
             ..
         }) = &mut hello.request
             // `--machine` with the name of this one.
-            && let Some(directory) = new.cwd_there.take()
+            && let Some(directory) = new.task_dir_there.take()
         {
-            new.cwd = directory.into();
+            new.task_dir = Some(directory.into());
         }
         if !goes_to_runner(&hello.request) {
             return Ok(Route::Here);

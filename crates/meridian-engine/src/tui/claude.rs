@@ -1,6 +1,6 @@
 //! Claude's TUI, and the hooks that tell Meridian where it is.
 
-use super::{CHAT, Plugin, Sessions, Tui, TuiRequest, utf8};
+use super::{CHAT, Instructions, Plugin, Sessions, Tui, TuiRequest, utf8};
 use crate::claude::{CONFIG_VARIABLE, Claude};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -26,8 +26,8 @@ impl Tui for Claude {
         args(request)
     }
 
-    fn instructions_option(&self) -> Option<&'static str> {
-        Some("--append-system-prompt-file")
+    fn instructions(&self) -> Option<Instructions> {
+        Some(Instructions::ByOption("--append-system-prompt-file"))
     }
 
     fn plugin(&self) -> Option<Plugin> {

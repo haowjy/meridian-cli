@@ -9,7 +9,8 @@ if TYPE_CHECKING:
 
 _OUTPUT_VERBOSITY_PRESETS = frozenset({"quiet", "normal", "verbose", "debug"})
 
-ValueKind = Literal["bool", "int", "float", "str", "str_list", "verbosity"]
+# ``str_or_empty``: an empty string is a value of its own, not a mistake.
+ValueKind = Literal["bool", "int", "float", "str", "str_or_empty", "str_list", "verbosity"]
 DynamicMergeKind = Literal["nested_dict", "replace", "external"]
 
 
@@ -136,7 +137,7 @@ def parse_toml_scalar(*, value_kind: ValueKind, raw_value: object, source: str) 
         )
 
     normalized = raw_value.strip()
-    if not normalized:
+    if not normalized and value_kind != "str_or_empty":
         raise ValueError(f"Invalid value for '{source}': expected non-empty string.")
 
     if value_kind == "verbosity":
@@ -199,7 +200,7 @@ def parse_cli_scalar(*, canonical_key: str, value_kind: ValueKind, raw_value: st
             raise ValueError(f"Invalid value for '{canonical_key}': expected non-empty items.")
         return tuple(filtered)
 
-    if not normalized:
+    if not normalized and value_kind != "str_or_empty":
         raise ValueError(f"Invalid value for '{canonical_key}': expected non-empty string.")
 
     if value_kind == "verbosity":
@@ -237,7 +238,7 @@ def parse_env_scalar(*, value_kind: ValueKind, raw_value: str, env_name: str) ->
             ) from error
 
     normalized = raw_value.strip()
-    if not normalized:
+    if not normalized and value_kind != "str_or_empty":
         raise ValueError(f"Invalid environment override '{env_name}': expected non-empty string.")
     return normalized
 

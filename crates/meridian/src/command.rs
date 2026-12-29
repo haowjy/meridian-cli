@@ -35,7 +35,10 @@ pub const USAGE: &str = "\
       --model <name>               which of the harness's models
       --program <path>             run this instead of the harness's own program
       --arg <argument>             pass this to it; repeatable
-      --cwd <path>                 where it works; by default here
+      --task-dir <path>            the directory it works in; by default yours if you are an agent, else the one you
+                                   are in. It is told so: every CLI starts in the root of its project, which is
+                                   yours if you are an agent, else that of the directory you are in, whatever
+                                   --task-dir says. The root of a linked worktree is the main checkout
       --work <name>                the work item it is part of; by default yours
       --desc <text>                what it is for, in one line, for the lists
       --bg                         return at once. A spawn gets the report by itself once its turn has ended,
@@ -47,8 +50,8 @@ pub const USAGE: &str = "\
                                    this project, which needs the same `project.id` there, and with the environment
                                    of that user's login shell. It is one of your spawns here, by its handle here.
                                    Its files stay there. When it asks for a permission, this and `spawn wait` return
-                                   with that, and `spawn answer` answers it. --cwd with an absolute path names a directory
-                                   there; that and --program are for a person only. An ended one goes on only there
+                                   with that, and `spawn answer` answers it. --task-dir with an absolute path names a
+                                   directory there; that and --program are for a person only. An ended one goes on only there
   meridian-next spawn list [--view <recent|active|all>] [--limit <n>] [--global] [--work <name>]
                            [--status <status>]
       The latest spawns of this project, by default 20. --global lists every project's active ones.
@@ -139,7 +142,6 @@ const WITH_VALUE: &[&str] = &[
     "--assignment",
     "--ca-cert",
     "--continue",
-    "--cwd",
     "--data-dir",
     "--desc",
     "--fingerprint",
@@ -157,6 +159,7 @@ const WITH_VALUE: &[&str] = &[
     "--retire-at",
     "--status",
     "--system-prompt-file",
+    "--task-dir",
     "--timeout",
     "--tls-cert",
     "--tls-key",
@@ -653,7 +656,7 @@ const FIXED_IN_A_FORK: &[&str] = &[
     "--model",
     "--program",
     "--arg",
-    "--cwd",
+    "--task-dir",
     "--system-prompt-file",
 ];
 
@@ -694,11 +697,11 @@ fn parse_spawn(mut args: Args, may_read_stdin: bool, is_elsewhere: bool) -> Resu
     let resume = args.value("--continue")?;
     let harness = parse_harness(&mut args)?;
     let agent = args.value("--agent")?;
-    let cwd = args.value("--cwd")?;
+    let task_dir = args.value("--task-dir")?;
     let system_prompt = args.value("--system-prompt-file")?.map(read).transpose()?;
     let description = args.value("--desc")?;
     let work = args.value("--work")?;
-    let keeps = [&agent, &cwd, &system_prompt, &description];
+    let keeps = [&agent, &task_dir, &system_prompt, &description];
     if resume.is_some() && (harness.is_some() || keeps.iter().any(|it| it.is_some())) {
         let problem = "a continued spawn keeps its agent, harness, directory, instructions and \
                        description";
@@ -712,9 +715,9 @@ fn parse_spawn(mut args: Args, may_read_stdin: bool, is_elsewhere: bool) -> Resu
         false => parse_program(&mut args)?,
     };
     // One that is relative means this project's directory here, and that place in the project there.
-    let (cwd, cwd_there) = match cwd {
-        Some(cwd) if is_elsewhere && is_absolute_anywhere(&cwd) => (None, Some(cwd)),
-        cwd => (cwd, None),
+    let (task_dir, task_dir_there) = match task_dir {
+        Some(it) if is_elsewhere && is_absolute_anywhere(&it) => (None, Some(it)),
+        it => (it, None),
     };
     let model = args.value("--model")?;
     let prompt = match (args.value("--prompt")?, args.value("--prompt-file")?) {
@@ -741,9 +744,10 @@ fn parse_spawn(mut args: Args, may_read_stdin: bool, is_elsewhere: bool) -> Resu
             args: passed,
             model,
             system_prompt,
-            cwd: absolute(cwd.unwrap_or_else(|| ".".to_owned()))?,
+            caller_dir: Some(absolute(".")?),
+            task_dir: task_dir.map(absolute).transpose()?,
             agent,
-            cwd_there,
+            task_dir_there,
         }),
     };
     let request = SpawnRequest {
@@ -1363,8 +1367,8 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
         let path = |it: &Option<PathBuf>| it.as_deref().map(listing::shown_path);
         let project = path(&state.project_root).map(|it| format!("{it} (ID {})", state.project));
         // Said only where it is another than what is said already.
-        let task_dir = path(&state.task_dir).filter(|_| state.task_dir != state.cwd);
-        let cwd = path(&state.cwd).filter(|_| state.cwd != state.project_root);
+        let task_dir = path(&state.task_dir).filter(|_| state.task_dir != state.project_root);
+        let cwd = path(&state.cwd).filter(|_| state.cwd != state.task_dir);
         let last_message = state.last_message.as_ref();
         let last_message =
             last_message.map(|LastMessage { from, at }| format!("from {from} at {at}"));
@@ -1375,8 +1379,8 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
             ("Work item", state.work.clone()),
             ("Forked from", state.forked_from.clone()),
             ("Project", project),
-            ("Works in", cwd),
-            ("Asked to work in", task_dir),
+            ("Works in", task_dir),
+            ("Its CLI starts in", cwd),
             ("Last message", last_message),
         ];
         let about = about.into_iter().filter_map(|(what, it)| Some((what, it?)));

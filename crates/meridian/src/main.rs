@@ -33,7 +33,9 @@ usage:
       --model <name>               which of the harness's models
       --program <path>             run this instead of the harness's own program
       --arg <argument>             pass this to it; repeatable
-      --cwd <path>                 where it works; by default here
+      --task-dir <path>            the directory it works in; by default the one you are in. The CLI itself starts in
+                                   the root of the project that you are in, for a linked worktree the main checkout,
+                                   and its agent is told where to work
       --continue <handle>          go on with an ended chat, in its directory
   meridian-next attach <handle>
       Watch a spawn. Each line typed is a message; /interrupt ends its reply, /allow <id> and /deny <id>
@@ -205,8 +207,8 @@ fn parse_chat(mut args: Args) -> Result<ChatStartRequest, String> {
     let resume = args.value("--continue")?;
     let harness = parse_harness(&mut args)?;
     let agent = args.value("--agent")?;
-    let cwd = args.value("--cwd")?;
-    if resume.is_some() && (harness.is_some() || agent.is_some() || cwd.is_some()) {
+    let task_dir = args.value("--task-dir")?;
+    if resume.is_some() && (harness.is_some() || agent.is_some() || task_dir.is_some()) {
         return Err("a continued chat keeps its agent, harness and directory".to_owned());
     }
     let program = parse_program(&mut args)?;
@@ -224,7 +226,8 @@ fn parse_chat(mut args: Args) -> Result<ChatStartRequest, String> {
         program,
         args: passed,
         model,
-        cwd: absolute(cwd.unwrap_or_else(|| ".".to_owned()))?,
+        caller_dir: Some(absolute(".")?),
+        task_dir: task_dir.map(absolute).transpose()?,
         terminal: chat::terminal(),
         begin_again: false,
         env: Vec::new(),
