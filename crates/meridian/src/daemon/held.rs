@@ -9,7 +9,7 @@
 
 use super::deliver::MOST_IN_CHAT;
 use super::offers::Offers;
-use super::openings::{Opening, OpeningKind};
+use super::openings::{Opening, OpeningKind, Taker};
 use super::receipts::Fate;
 use super::settings::cache_ttl_ms;
 use super::{Daemon, Shared};
@@ -38,12 +38,20 @@ pub struct HeldMessage {
     #[serde(skip)]
     pub at_ms: u64,
     #[serde(skip)]
-    carried_by: Option<String>,
-    #[serde(skip)]
-    pub may_have_arrived: bool,
-    /// Why the CLI wouldn't take it.
-    #[serde(skip)]
-    pub refusal: Option<String>,
+    status: Status,
+}
+
+/// What became of it so far. One that has arrived is held no more.
+#[derive(Debug, Clone, Default)]
+enum Status {
+    #[default]
+    Kept,
+    /// The CLI wouldn't take it, for this reason.
+    Refused(String),
+    /// In the message or the offer with this ID.
+    OnItsWay(String),
+    /// Nobody could tell what became of the message or the offer with this ID.
+    Unknown(String),
 }
 
 /// When one that was sent then goes no longer by itself.
@@ -68,15 +76,21 @@ impl HeldMessage {
             at_once: false,
             instead_of: None,
             at_ms: 0,
-            carried_by: None,
-            may_have_arrived: false,
-            refusal: None,
+            status: Status::Kept,
         }
     }
 
     /// It would go by itself, however old it is.
     fn is_waiting(&self) -> bool {
-        self.goes_along && self.carried_by.is_none() && self.refusal.is_none()
+        self.goes_along && matches!(self.status, Status::Kept)
+    }
+
+    /// What it is or was in.
+    fn carrier(&self) -> Option<&str> {
+        match &self.status {
+            Status::Kept | Status::Refused(_) => None,
+            Status::OnItsWay(carrier) | Status::Unknown(carrier) => Some(carrier),
+        }
     }
 
     fn is_expired(&self) -> bool {
@@ -92,9 +106,12 @@ impl HeldMessage {
             text: self.text.clone(),
             goes_along: self.goes_along && !expired,
             expired,
-            on_its_way: self.carried_by.is_some() && !self.may_have_arrived,
-            may_have_arrived: self.may_have_arrived,
-            refusal: self.refusal.clone(),
+            on_its_way: matches!(self.status, Status::OnItsWay(_)),
+            may_have_arrived: matches!(self.status, Status::Unknown(_)),
+            refusal: match &self.status {
+                Status::Refused(why) => Some(why.clone()),
+                _ => None,
+            },
             may_wake: false,
         }
     }
@@ -128,41 +145,37 @@ impl HeldMessages {
 
     pub fn carry(&mut self, ids: &[String], message: &str) {
         for it in self.all.iter_mut().filter(|it| ids.contains(&it.id)) {
-            it.carried_by = Some(message.to_owned());
-            it.refusal = None;
+            it.status = Status::OnItsWay(message.to_owned());
         }
     }
 
     /// The message that carries them has met this fate, and perhaps the CLI won't ever take it. The same may be said
     /// again.
     pub fn settle(&mut self, message: &str, fate: Fate, refusal: Option<&str>) {
-        let is_in = |it: &HeldMessage| it.carried_by.as_deref() == Some(message);
+        let is_in = |it: &HeldMessage| it.carrier() == Some(message);
         if fate == Fate::Arrived {
             return self.all.retain(|it| !is_in(it));
         }
         for it in self.all.iter_mut().filter(|it| is_in(it)) {
-            match fate {
-                Fate::Unknown => it.may_have_arrived = true,
-                _ => {
-                    it.carried_by = None;
-                    it.may_have_arrived = false;
-                    it.refusal = refusal.map(str::to_owned);
-                }
-            }
+            it.status = match (fate, refusal) {
+                (Fate::Unknown, _) => Status::Unknown(message.to_owned()),
+                (_, Some(why)) => Status::Refused(why.to_owned()),
+                (_, None) => Status::Kept,
+            };
         }
     }
 
     /// Those that are on their way to a chat.
     pub fn in_offers(&self, offers: &Offers) -> impl Iterator<Item = &HeldMessage> {
-        let is_in = |id: &String| offers.open().any(|it| it.0 == id);
+        let is_in = |id: &str| offers.open().any(|it| it.0 == id);
         let all = self.all.iter();
-        all.filter(move |it| it.carried_by.as_ref().is_some_and(is_in))
+        all.filter(move |it| it.carrier().is_some_and(is_in))
     }
 
     /// Those that aren't on their way, the oldest first.
     pub fn listed(&self) -> impl Iterator<Item = &HeldMessage> {
         let all = self.all.iter();
-        all.filter(|it| it.carried_by.is_none() || it.may_have_arrived)
+        all.filter(|it| !matches!(it.status, Status::OnItsWay(_)))
     }
 
     /// Those that go by themselves.
@@ -173,7 +186,7 @@ impl HeldMessages {
 
     /// One that can still be sent.
     pub fn named(&self, id: &str) -> Option<&HeldMessage> {
-        let is_it = |it: &&HeldMessage| it.id == id && it.carried_by.is_none();
+        let is_it = |it: &&HeldMessage| it.id == id && it.carrier().is_none();
         self.all.iter().find(is_it)
     }
 
@@ -229,7 +242,7 @@ impl Daemon {
         thread: &Shared,
         opening: &Opening,
     ) -> io::Result<(Vec<String>, Vec<String>)> {
-        if opening.word.is_none() {
+        if opening.taker == Taker::Spawn {
             return Ok(Default::default());
         }
         let (next, at_once) = {

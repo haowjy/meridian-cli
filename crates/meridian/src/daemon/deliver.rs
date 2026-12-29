@@ -9,8 +9,9 @@
 //! there. A spawn is sent a message for each kind, and a chat gets an offer (`offers.rs`), which has to fit into
 //! [`LONGEST`] whole.
 
+use super::chats::Process;
 use super::offers::ChatOffer;
-use super::openings::{Opening, OpeningKind};
+use super::openings::{Opening, OpeningKind, Taker};
 use super::permissions::{self, asks_of};
 use super::receipts::Receipts;
 use super::state::{Debt, Fact, Message, Outcome, State};
@@ -369,9 +370,12 @@ impl Daemon {
         }
         for (thread, step) in self.next_steps(&note) {
             if let Step::Give(opening, given) = step {
-                let done = match opening.word {
-                    Some(_) => self.offer(&thread, &opening, given).map(drop),
-                    None => {
+                let done = match &opening.taker {
+                    Taker::Chat { word } => {
+                        let given = self.offer(&thread, &opening.process, word, given);
+                        given.map(drop)
+                    }
+                    Taker::Spawn => {
                         let message = self.message_of(&thread.borrow(), given);
                         thread.borrow_mut().record(vec![Fact::Message(message)])
                     }
@@ -466,7 +470,14 @@ impl Daemon {
 
     /// Gives a person's prompt what it takes along, of every kind at once: there is no second one. False when that is
     /// nothing.
-    pub fn offer_along(&self, thread: &Shared, opening: &Opening) -> io::Result<bool> {
+    pub fn offer_along(&self, thread: &Shared, process: &Process, word: &str) -> io::Result<bool> {
+        let opening = &Opening {
+            kind: OpeningKind::Prompt,
+            process: process.clone(),
+            taker: Taker::Chat {
+                word: word.to_owned(),
+            },
+        };
         let given = {
             let it = thread.borrow();
             if it.behind || it.state.open_assignment().is_some() || self.is_shared(&it.handle) {
@@ -483,22 +494,28 @@ impl Daemon {
                 open,
             }
         };
-        self.offer(thread, opening, given)
+        self.offer(thread, process, word, given)
     }
 
-    /// As much of this as fits goes to the client that has this opening. It is journaled first, so that whoever is
+    /// As much of this as fits goes to the client in this process, in answer to its word. It is journaled first, so that whoever is
     /// asked later knows what was in it.
-    fn offer(&self, thread: &Shared, opening: &Opening, given: Given) -> io::Result<bool> {
+    fn offer(
+        &self,
+        thread: &Shared,
+        process: &Process,
+        word: &str,
+        given: Given,
+    ) -> io::Result<bool> {
         let id = format!("{}.{}", thread.borrow().handle, &random_id()?[..12]);
         let mark = format!("[meridian:{id}]");
         // The reports' own states are made from any thread's, this one's too.
         let (given, text) = self.fitted(&thread.borrow(), given, LONGEST - mark.len());
-        let (Some(word), false) = (&opening.word, given.is_empty()) else {
+        if given.is_empty() {
             return Ok(false);
-        };
+        }
         let offer = ChatOffer {
-            thread: opening.process.0.clone(),
-            proc_num: opening.process.1,
+            thread: process.0.clone(),
+            proc_num: process.1,
             native_id: thread.borrow().state.native_id.clone().unwrap_or_default(),
             held: given.held.0,
             asks: asks_of(&given.asks),
@@ -508,8 +525,8 @@ impl Daemon {
             debts: given.reports,
             offer: Some(offer),
         }])?;
-        let (to, text) = (word.clone(), text + &mark);
-        self.chats.send_offer(&opening.process, to, id, text);
+        let (to, text) = (word.to_owned(), text + &mark);
+        self.chats.send_offer(process, to, id, text);
         Ok(true)
     }
 

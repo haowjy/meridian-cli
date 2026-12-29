@@ -1419,7 +1419,7 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
             (false, true) => format!("Held for its next turn ({id}, from {from} at {at}): {text}"),
             (false, false) => format!("Kept, not sent ({id}, from {from} at {at}): {text}"),
         });
-        if it.may_wake && !it.may_have_arrived {
+        if it.may_wake {
             lines.push(format!(
                 "  To wake it with that: {program} message {handle} --wake --held {id}"
             ));

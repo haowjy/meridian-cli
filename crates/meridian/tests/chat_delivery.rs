@@ -12,7 +12,8 @@ use home::Home;
 use meridian::limits::{Claim, Origin};
 use meridian::transport;
 use meridian::wire::{
-    Awaited, ClientRequest, ClientResponse, NewSpawn, Opening, SpawnFrom, SpawnRequest, Task, utc,
+    Awaited, ClientRequest, ClientResponse, Held, NewSpawn, Opening, SpawnFrom, SpawnRequest, Task,
+    utc,
 };
 use meridian_engine::adapter::HarnessKind;
 use serde_json::{Value, json};
@@ -251,7 +252,10 @@ fn an_offer_outlives_the_daemon_and_its_client_is_asked_about_it() {
     home.show(&lead.handle);
     let session = lead.session.clone();
     lead.chat.follow(&session);
-    assert_eq!(lead.chat.told(), json!({"answer": "ask", "offers": [id]}));
+    assert_eq!(
+        lead.chat.told(),
+        json!({"answer": "ask", "offers": [id]})
+    );
     // Nothing says so, and no clock does.
     lead.has_nothing_for_a_prompt();
     lead.settle("arrived", &id);
@@ -278,7 +282,10 @@ fn the_end_of_the_cli_leaves_its_offer_unknown_until_another_finds_it() {
         };
         lead.chat.turn_to(&session);
         lead.session = session;
-        assert_eq!(lead.chat.told(), json!({"answer": "ask", "offers": [id]}));
+        assert_eq!(
+            lead.chat.told(),
+            json!({"answer": "ask", "offers": [id]})
+        );
         lead.settle(fate, &id);
         if fate == "arrived" {
             lead.has_nothing_for_a_prompt();
@@ -410,6 +417,15 @@ fn only_the_newest_client_of_a_chat_counts_and_an_unknown_word_ends_it() {
     lead.chat.exit();
 }
 
+/// The next client isn't told then that it takes the place of this one.
+fn leave(home: &Home, lead: &mut Lead) {
+    lead.chat.enter("leave");
+    wait_for(|| {
+        home.run(&["spawn", "show", &lead.handle])
+            .contains("plugin isn't there")
+    });
+}
+
 /// Returns the process of the bridge.
 fn bridge(lead: &mut Lead) -> u32 {
     lead.chat.enter("bridge");
@@ -432,7 +448,7 @@ fn ends(pid: u32) {
 fn a_bridge_finds_the_next_daemon_and_ends_once_it_is_refused() {
     let home = Home::new();
     let mut lead = Lead::new(&home);
-    lead.chat.enter("leave");
+    leave(&home, &mut lead);
     let first = bridge(&mut lead);
     lead.spawn(&home, "the work", &[]);
     let ready = lead.ready();
@@ -442,7 +458,10 @@ fn a_bridge_finds_the_next_daemon_and_ends_once_it_is_refused() {
     home.kill_daemon();
     // It starts the next one itself.
     assert_eq!(lead.chat.told(), json!({"bridge": "connected"}));
-    assert_eq!(lead.chat.told(), json!({"answer": "ask", "offers": [id]}));
+    assert_eq!(
+        lead.chat.told(),
+        json!({"answer": "ask", "offers": [id]})
+    );
     lead.settle("arrived", &id);
     lead.chat.enter("bridge");
     let started = lead.chat.line();
@@ -462,7 +481,7 @@ fn a_bridge_finds_the_next_daemon_and_ends_once_it_is_refused() {
 fn a_bridge_ends_with_its_input() {
     let home = Home::new();
     let mut lead = Lead::new(&home);
-    lead.chat.enter("leave");
+    leave(&home, &mut lead);
     let pid = bridge(&mut lead);
     lead.spawn(&home, "the work", &[]);
     lead.ready();
@@ -575,7 +594,8 @@ fn a_message_goes_to_a_chat_once_it_has_nothing_to_do_or_with_the_next_prompt() 
     // Nobody can tell, so the report goes again and what somebody said doesn't.
     lead.settle("unknown", &id);
     let held = home.show(&handle).held;
-    assert!(held.len() == 3 && held.iter().all(|it| it.may_have_arrived && !it.on_its_way));
+    let is_unknown = |it: &Held| it.may_have_arrived && !it.on_its_way && !it.may_wake;
+    assert!(held.len() == 3 && held.iter().all(is_unknown));
     let (id, text) = offer(&lead.prompt());
     assert!(text.contains("echo: the work") && !text.contains("words"));
     lead.settle("arrived", &id);
@@ -862,11 +882,7 @@ fn what_waits_for_a_chat_is_listed_and_whether_it_comes_by_itself() {
             .contains("echo: the work")
     );
     lead.settle("not_arrived", &id);
-    lead.chat.enter("leave");
-    wait_for(|| {
-        home.run(&["spawn", "show", &handle])
-            .contains("plugin isn't there")
-    });
+    leave(&home, &mut lead);
     assert!(
         home.run(&["live"])
             .contains("ready, but none comes by itself: 1")

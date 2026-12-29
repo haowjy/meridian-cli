@@ -9,7 +9,7 @@
 //! **A request goes by its process and its line in that process's log** ([`Permission::id`]). A harness may give its
 //! own ID again.
 
-use super::openings::Opening;
+use super::openings::{Opening, Taker};
 use super::process::ANSWER_LIMIT_MS;
 use super::requests::{Asked, invalid};
 use super::state::{Ask, Fact, ProcessState, Recipe};
@@ -183,7 +183,7 @@ impl Daemon {
         opening: &Opening,
         asking: &[Shared],
     ) -> io::Result<Vec<(String, Permission)>> {
-        if opening.word.is_none() && !thread.connections.contains_key(&opening.process.1) {
+        if opening.taker == Taker::Spawn && !thread.connections.contains_key(&opening.process.1) {
             return Ok(Vec::new());
         }
         let mut asks = Vec::new();

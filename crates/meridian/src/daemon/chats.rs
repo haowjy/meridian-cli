@@ -6,7 +6,7 @@
 //! **Which conversation a chat shows, only `chat.report_conversation` says**, never a word of the client. A word for
 //! another one gets nothing.
 
-use super::openings::{Opening, OpeningKind};
+use super::openings::{Opening, OpeningKind, Taker};
 use super::receipts::Fate;
 use super::state::{Conversation, Debt, Fact, Idle};
 use super::thread::Thread;
@@ -61,7 +61,9 @@ impl Chats {
                     since_ms: ready.since_ms,
                 },
                 process: process.clone(),
-                word: Some(ready.id.clone()),
+                taker: Taker::Chat {
+                    word: ready.id.clone(),
+                },
             })
         })
     }
@@ -251,14 +253,9 @@ impl Daemon {
                 if let Some(client) = self.chats.clients.borrow_mut().get_mut(process) {
                     client.ready = None;
                 }
-                let opening = Opening {
-                    kind: OpeningKind::Prompt,
-                    process: process.clone(),
-                    word: Some(id.clone()),
-                };
                 let thread = self.on_screen(process, &native_id);
                 let is_given = thread.is_some_and(|thread| {
-                    let given = self.offer_along(&thread, &opening);
+                    let given = self.offer_along(&thread, process, &id);
                     given.unwrap_or_else(|error| {
                         let handle = &thread.borrow().handle;
                         super::daemon_log!("nothing goes along with a prompt to {handle}: {error}");

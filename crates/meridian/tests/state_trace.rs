@@ -817,7 +817,7 @@ fn view(state: &State, sent: u64) -> String {
     let held = held.map(|it| {
         (
             &it.id,
-            it.may_have_arrived,
+            it.state().may_have_arrived,
             state.held.named(&it.id).is_some(),
         )
     });

@@ -709,7 +709,8 @@ impl Daemon {
         let is_closed_chat = thread.state.is_chat() && state.ended;
         let can_wake = !(state.ended && is_elsewhere) && !is_closed_chat;
         for it in &mut state.held {
-            it.may_wake = can_wake && !it.on_its_way && (caller.is_owner() || it.from == key);
+            let is_senders = caller.is_owner() || it.from == key;
+            it.may_wake = can_wake && is_senders && thread.state.held.named(&it.id).is_some();
         }
         Ok(())
     }

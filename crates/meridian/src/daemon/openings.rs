@@ -9,8 +9,15 @@ pub struct Opening {
     pub kind: OpeningKind,
     /// The process that takes it, by its thread and number.
     pub process: (String, u32),
-    /// What a chat's client said there, by its ID, which an offer answers. A spawn is sent a message.
-    pub word: Option<String>,
+    pub taker: Taker,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Taker {
+    /// It is sent a message.
+    Spawn,
+    /// Its client is made an offer, which answers this word of it.
+    Chat { word: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,7 +42,7 @@ impl Opening {
                 None => OpeningKind::Busy,
             },
             process: (state.handle.clone(), process.proc_num),
-            word: None,
+            taker: Taker::Spawn,
         })
     }
 }
