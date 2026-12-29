@@ -641,8 +641,10 @@ The agent can open a pull request anywhere except in repositories whose name sta
 `acme-private`. Merging into an `acme` repository asks first, and a spawn, which has no one to ask,
 refuses it. Name one server and one tool in full, and quote the key.
 
-- **Only Claude Code 2.1.352 or later applies it.** An older Claude Code, Codex, OpenCode and
-  Antigravity let the calls through (Pi has no MCP tools). The launch still starts, so check the
+- **Only Claude Code 2.1.352 or later, started by Meridian, applies it.** An older Claude Code, Codex,
+  OpenCode and Antigravity let the calls through (Pi has no MCP tools). So does Claude Code when you
+  start it yourself, since the agent file in `.claude/agents/` can't hold the rule. A Meridian launch
+  still starts where the rule isn't applied, so check the
   `Permissions:` section of `meridian spawn -a NAME --dry-run`: the rule is `unsupported` where
   nothing applies it, and `partial` when Meridian can't read Claude Code's version. For an agent
   that also runs on an older Claude Code or on OpenCode, deny the whole tool instead:
@@ -651,6 +653,8 @@ refuses it. Name one server and one tool in full, and quote the key.
   repository, the deny doesn't stop it. For a hard limit, deny the whole tool.
 - **Check the parameter's name against the tool's inputs** (`/mcp` in Claude Code lists them). A
   misspelled one never matches, and nothing reports it.
+- **It guards against mistakes, not against an agent set on getting around it.** Another tool, or
+  `bash` with `gh`, can reach the same repository.
 
 A package with such a rule sets `requires-mars = ">=0.56.13"`. How values are compared (case, lists,
 numbers) is in Mars's [Deny an MCP call by its
