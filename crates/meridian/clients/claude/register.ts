@@ -10,6 +10,11 @@ import type { Register } from "claude-code";
 import { Chat, NOTHING, lineOf, offerIn, proofOf } from "./chat.ts";
 import { MERIDIAN } from "./program.ts";
 
+/** Where the person's own prompts come from. */
+const PERSONS = ["composer", "bridge"];
+/** Claude's last row of a turn that the person stopped, by Esc or by a "no". */
+const STOPPED = "[Request interrupted by user";
+
 export const register: Register = (on) => {
 	let chat: Chat | undefined;
 	/** By which way the turn's last row came. After a refused permission that is a note. */
@@ -61,6 +66,15 @@ export const register: Register = (on) => {
 			});
 			chat.start();
 		}
+		if (chat !== undefined && e.isInteractive) {
+			const opened = chat;
+			const readEnd = async () => {
+				const [id, rows] = await Promise.all([$.session.id(), $.session.messages({ last: 5 })]);
+				// Claude puts a reply of its own behind it when it opens the conversation.
+				if (rows.findLast((it) => it.role === "user")?.text.startsWith(STOPPED)) opened.turnEnded(id, false);
+			};
+			void readEnd().catch(() => {});
+		}
 		return started;
 	});
 
@@ -82,8 +96,8 @@ export const register: Register = (on) => {
 	});
 
 	on("prompt.submit", async ($, e, next) => {
-		const isPersons = e.origin.kind === "composer" || e.origin.kind === "bridge";
-		if (chat === undefined || !isPersons) return next(e);
+		if (chat === undefined || !PERSONS.includes(e.origin.kind)) return next(e);
+		chat.wrote();
 		const offer = await chat.prompt(await $.session.id());
 		return next(offer === undefined ? e : { ...e, context: [...(e.context ?? []), lineOf(offer)] });
 	});
@@ -92,6 +106,8 @@ export const register: Register = (on) => {
 		if (chat === undefined || e.agentId !== undefined) return next(e);
 		if (e.door === "response") for (const offer of chat.inserted()) chat.settle(offer, "arrived");
 		if (["response", "tool-result", "note"].includes(e.door)) door = e.door;
+		// It may have waited behind a turn that was stopped after it was sent.
+		if (e.door === "prompt" && PERSONS.includes(e.origin.kind)) chat.wrote();
 		// Never in what the person wrote, whatever that says.
 		const isSubmitted = e.door === "prompt" && e.origin.kind === "plugin";
 		if (!isSubmitted && e.door !== "hook-context") return next(e);

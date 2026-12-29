@@ -49,6 +49,7 @@ export default function (pi: ExtensionAPI): void {
 			find: (offer) => (isSaved(ctx, offer) ? "arrived" : "not_arrived"),
 		});
 		chat = copy;
+		if (["aborted", "error"].includes(lastStop(ctx) ?? "")) copy.turnEnded(ctx.sessionManager.getSessionId(), false);
 		stopListening = ctx.ui.onTerminalInput(() => {
 			copy.touched();
 			return undefined;
@@ -68,8 +69,10 @@ export default function (pi: ExtensionAPI): void {
 		bridge?.stdin?.end();
 	});
 
-	pi.on("input", (event) => {
+	pi.on("input", (event, ctx) => {
 		source = event.source;
+		// It joins the run. One that begins a run is seen below, unless another extension takes it before.
+		if (source === "interactive" && !ctx.isIdle()) chat?.wrote();
 		chat?.turnBegan();
 	});
 
@@ -83,6 +86,7 @@ export default function (pi: ExtensionAPI): void {
 		if (event.messageType === "custom") {
 			offer = event.message.customType === TYPE ? detail(event.message.details, "offer") : undefined;
 		} else if (source === "interactive") {
+			chat.wrote();
 			offer = await chat.prompt(id);
 		}
 		const text = offer === undefined ? undefined : chat.insert(offer, id);
@@ -105,7 +109,7 @@ export default function (pi: ExtensionAPI): void {
 	pi.on("agent_settled", (event, ctx) => {
 		learn(ctx);
 		if (!isEmpty) {
-			const isByItself = !event.aborted && !hasFailed(ctx);
+			const isByItself = !event.aborted && !["aborted", "error", undefined].includes(lastStop(ctx));
 			const tokens = ctx.getContextUsage()?.tokens ?? undefined;
 			chat?.turnEnded(ctx.sessionManager.getSessionId(), isByItself, tokens);
 		}
@@ -170,12 +174,12 @@ function isSaved(ctx: ExtensionContext, offer: string): boolean {
 	return entries.some((it) => it.type === "custom_message" && it.customType === TYPE && detail(it.details, "given") === offer);
 }
 
-function hasFailed(ctx: ExtensionContext): boolean {
+/** Why the last reply ended. */
+function lastStop(ctx: ExtensionContext): string | undefined {
 	for (const entry of ctx.sessionManager.getBranch().reverse()) {
-		if (entry.type !== "message" || entry.message.role !== "assistant") continue;
-		return entry.message.stopReason === "error" || entry.message.stopReason === "aborted";
+		if (entry.type === "message" && entry.message.role === "assistant") return entry.message.stopReason;
 	}
-	return true;
+	return undefined;
 }
 
 function detail(details: unknown, name: string): string | undefined {

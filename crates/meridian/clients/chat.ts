@@ -87,8 +87,10 @@ export class Chat {
 	private isOver = false;
 	private restart = FIRST_RESTART;
 
-	/** The last turn, if it ended by itself and the person has sent nothing since. */
+	/** The last turn, if it ended by itself, the person has come back since one was stopped, and has sent nothing since. */
 	private rest: { native_id: string; since_ms: number; context_tokens?: number } | undefined;
+	/** A turn was stopped, failed or was refused something, and none has had a prompt of the person's since. */
+	private isStopped = false;
 	private touched_ms = 0;
 	private ready: string | undefined;
 	private isLooking = false;
@@ -132,10 +134,20 @@ export class Chat {
 		this.ready = undefined;
 	}
 
-	/** Not for a turn of ours that was ended before it did anything. */
+	/** A turn has a prompt of the person's: it begins with it, or takes it in while it runs. */
+	wrote(): void {
+		this.isStopped = false;
+	}
+
+	/**
+	 * Not for a turn of ours that was ended before it did anything. For a conversation that is opened, it says so of its
+	 * last turn if that was stopped.
+	 */
 	turnEnded(native_id: string, isByItself: boolean, context_tokens?: number): void {
 		this.ready = undefined;
-		this.rest = isByItself ? { native_id, since_ms: Date.now(), context_tokens } : undefined;
+		// Something else may begin a turn after the person has stopped one. That it ends well doesn't bring them back.
+		if (!isByItself) this.isStopped = true;
+		this.rest = !this.isStopped ? { native_id, since_ms: Date.now(), context_tokens } : undefined;
 		this.lookSoon(AFTER_TURN);
 	}
 
@@ -292,18 +304,23 @@ export class Chat {
 	}
 
 	private async begin(id: string): Promise<void> {
+		const { rest } = this;
 		const isWanted = () => this.offers.get(id)?.text !== undefined;
+		let isAsked = false;
 		let isTaken = false;
 		try {
 			// Whoever asks synchronously gets both in one go, with nothing in between.
 			const free = this.isRested() && this.cli.isFree();
-			if (typeof free === "boolean" ? free : (await free) && this.isRested()) {
-				const taken = isWanted() && this.cli.submit(lineOf(id), id);
+			if ((typeof free === "boolean" ? free : (await free) && this.isRested()) && isWanted()) {
+				isAsked = true;
+				const taken = this.cli.submit(lineOf(id), id);
 				isTaken = typeof taken === "boolean" ? taken : await taken;
 			}
 		} catch {
 			// Then nothing of it has reached the conversation.
 		}
+		// It would refuse the next one as well. The person's prompt takes it along, or the next turn's end is another chance.
+		if (isAsked && !isTaken && this.rest === rest) this.rest = undefined;
 		if (!isTaken && isWanted()) this.settle(id, "not_arrived");
 	}
 

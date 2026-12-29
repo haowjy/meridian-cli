@@ -129,6 +129,7 @@ withClock("nothing is ready before a turn has ended by itself, and after a promp
 	stand.chat.turnEnded("A", false);
 	await pass(60_000);
 	assert.deepEqual(stand.said, []);
+	stand.chat.wrote();
 	stand.chat.turnEnded("A", true, 77);
 	await pass(1_500);
 	assert.deepEqual(stand.said, []);
@@ -138,6 +139,26 @@ withClock("nothing is ready before a turn has ended by itself, and after a promp
 	void stand.chat.prompt("A");
 	await pass(60_000);
 	assert.equal(stand.said.length, 2);
+});
+
+withClock("after a turn was stopped, one that something else began doesn't make it ready", async () => {
+	const stand = await ready();
+	const before = stand.last("ready")!.id;
+	const turn = async (isPersons: boolean, isByItself: boolean) => {
+		stand.chat.turnBegan();
+		if (isPersons) stand.chat.wrote();
+		stand.chat.turnEnded("A", isByItself, 1000);
+		await pass(20_000);
+	};
+	await turn(true, false);
+	await turn(false, true);
+	await turn(false, true);
+	assert.equal(stand.last("ready")!.id, before);
+	await turn(true, true);
+	const after = stand.last("ready")!.id;
+	assert.notEqual(after, before);
+	await turn(false, true);
+	assert.notEqual(stand.last("ready")!.id, after);
 });
 
 withClock("a draft keeps it from being ready, and takes back an offer", async () => {
@@ -202,6 +223,19 @@ withClock("a prompt goes out at once when its bridge ends", async () => {
 	assert.equal(await stand.chat.prompt("A"), undefined);
 	await pass(1_000);
 	assert.equal(stand.bridges, 2);
+});
+
+withClock("what the CLI refuses isn't offered again before another turn", async () => {
+	const stand = await ready();
+	stand.canSubmit = false;
+	const first = stand.last("ready")!.id;
+	stand.offer(first, "c1.a");
+	await pass(60_000);
+	assert.equal(stand.last("not_arrived")!.offer, "c1.a");
+	assert.equal(stand.last("ready")!.id, first);
+	stand.chat.turnEnded("A", true, 1000);
+	await pass(20_000);
+	assert.notEqual(stand.last("ready")!.id, first);
 });
 
 withClock("a fate is said again until it is settled", async () => {
