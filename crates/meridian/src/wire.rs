@@ -458,18 +458,25 @@ pub enum ClientRequest {
     HubReconnect,
     /// What would be trusted, for a person to compare.
     #[serde(rename = "hub.candidate")]
-    HubCandidate { machine: String },
+    HubCandidate {
+        machine: String,
+        /// As in `hub.trust`. What that would refuse, this does too.
+        #[serde(default)]
+        replace: bool,
+    },
     #[serde(rename = "hub.trust")]
     HubTrust {
         machine: String,
+        /// What it was called when a person said yes to it. Refused when the hub calls it something else by now, as
+        /// it would be trusted under that.
+        #[serde(default)]
+        name: Option<String>,
         /// What the person has compared, or was told by the machine's own owner.
         fingerprint: String,
         /// In place of the key that was trusted before.
         #[serde(default)]
         replace: bool,
     },
-    #[serde(rename = "hub.trust_all")]
-    HubTrustAll,
     #[serde(rename = "hub.distrust")]
     HubDistrust { machine: String },
     #[serde(rename = "hub.drain")]
@@ -584,7 +591,6 @@ impl ClientRequest {
             Self::HubReconnect => "hub.reconnect",
             Self::HubCandidate { .. } => "hub.candidate",
             Self::HubTrust { .. } => "hub.trust",
-            Self::HubTrustAll => "hub.trust_all",
             Self::HubDistrust { .. } => "hub.distrust",
             Self::HubDrain { .. } => "hub.drain",
             Self::HubCancelDrain => "hub.cancel_drain",
