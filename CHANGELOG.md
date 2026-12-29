@@ -6,6 +6,12 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.45.4] - 2026-12-29
+
+### Fixed
+- An OpenCode session that Meridian cancelled, timed out or closed no longer starts working again on its own. OpenCode's background service could resume a subagent of it later, without the permission rules Meridian had set. A session that is killed (`kill -9`, a crash, a power cut) can still be resumed; see [OpenCode](https://github.com/haowjy/meridian-cli/blob/main/docs/harnesses.md#opencode).
+- `meridian spawn cancel` on an OpenCode spawn returns sooner: about 1 second instead of 3.
+
 ## [0.45.3] - 2026-12-29
 
 ### Changed

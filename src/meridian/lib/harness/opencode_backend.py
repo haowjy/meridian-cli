@@ -100,12 +100,16 @@ def v1_session_running(payload: object, session_id: str) -> bool:
     raise ValueError(f"unknown session status type: {status_type}")
 
 
-def v2_session_running(payload: object, session_id: str) -> bool:
+def v2_active_sessions(payload: object) -> dict[str, object]:
     response = json_object(payload)
     active = json_object(response.get("data")) if response is not None else None
     if active is None:
         raise ValueError("active sessions listing has no data object")
-    return session_id in active
+    return active
+
+
+def v2_session_running(payload: object, session_id: str) -> bool:
+    return session_id in v2_active_sessions(payload)
 
 
 def bound_opencode_version(version: OpenCodeVersion | None) -> OpenCodeVersion:
@@ -127,5 +131,6 @@ __all__ = [
     "parse_opencode_version",
     "resolve_opencode_version",
     "v1_session_running",
+    "v2_active_sessions",
     "v2_session_running",
 ]
