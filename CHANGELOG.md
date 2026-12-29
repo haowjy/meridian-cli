@@ -6,6 +6,13 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.44.20] - 2026-12-29
+
+### Fixed
+- Pi: a finished spawn's report no longer starts a turn after you press Esc or a turn fails. It arrives once a turn you prompt for, or type into, ends normally.
+- Pi: a report is no longer lost when Pi dies just before saving it, or when Esc drops it from Pi's queue.
+- Pi: a prompt you just sent is no longer refused because a report or a `meridian message` arrived right after it. The message joins your turn.
+
 ## [0.44.19] - 2026-12-29
 
 ### Fixed
