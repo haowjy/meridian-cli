@@ -485,7 +485,7 @@ prints the result as `Agent: muse (default of package writing)`.
   is part of the default, so it never changes the agent of a session you continue or `--fork`.
 - Spawns don't use this default: a spawn without `-a` has no agent, unless `MERIDIAN_AGENT` names one.
 - If the default names an agent that isn't installed, Meridian warns and starts with no profile. A
-  name you type with `-a` stops the launch instead.
+  name typed with `-a` or set in `MERIDIAN_AGENT` stops the launch instead.
 - Up to 0.44, `meridian init --add` wrote the package's agent into `meridian.toml`. That line still
   counts as your choice. Run `meridian config reset primary.agent` to follow the package instead.
 

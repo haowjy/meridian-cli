@@ -19,8 +19,8 @@ One section per Meridian release, newest first. Each topic under a release says 
     that names its agent in the new way asks for it with `requires-mars = ">=0.56.2"`, and Meridian
     0.44 then stops every sync in the project with an error.
   - A script that reads `meridian init --json` should move to the new `default_agent` object: `agent`
-    is the one plain `meridian` starts, with its `source`, `package` and `file`, and `overridden` is
-    the package's agent when a setting of yours beats it. `primary_agent` still has 0.44's fields and
+    is the default your settings or packages name, installed or not, with its `source`, `package` and
+    `file`, and `overridden` is the package's agent when a setting of yours beats it. `primary_agent` still has 0.44's fields and
     goes away in 0.46. Nothing is copied any more, so its `action` is `set` when `meridian` starts the
     added package's agent because the package says so. Both are there only with `--add` or `--link`.
 - **Nothing to do** if you set `primary.agent` yourself, or none of your packages names an agent.
@@ -33,8 +33,8 @@ See [make an agent the default](agents.md#make-an-agent-the-default-for-meridian
 - **What changed.** `MERIDIAN_AGENT` is now a setting everywhere, like `primary.agent`. `--fork` keeps
   the source session's agent, or none, whatever the variable says; before, the variable replaced it.
   `--from` and `--fork-fresh` use the variable's value today, not the one the source started with,
-  unless the source was started with `-a`. If the variable names an agent that isn't installed,
-  Meridian warns and starts with no agent instead of stopping.
+  unless the source was started with `-a`. A variable that names an agent that isn't installed
+  still stops the launch.
 - **What to do.** To fork a session into another agent, name it: `meridian --fork-fresh c12 -a NAME`.
 - **Nothing to do** if you don't set `MERIDIAN_AGENT`.
 

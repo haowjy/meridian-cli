@@ -571,7 +571,8 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
 
     # Mars resolves the agent by name and the profile read here is the file it chose, so the
     # two never disagree about which profile runs. A missing inherited agent fails a --fork
-    # (it replays that agent) and falls back to the default otherwise.
+    # (it replays that agent) and falls back to the default otherwise. A missing default starts
+    # without a profile, unless MERIDIAN_AGENT named it.
     profile_warnings: list[str] = []
     while True:
         try:
@@ -580,6 +581,10 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
         except MarsAgentNotFoundError as exc:
             if agent is None or requested_agent is not None:
                 raise
+            if agent_source is ProvenanceLevel.ENV:
+                # Child sessions inherit the variable: a typo would run each of them without
+                # the agent's instructions and limits.
+                raise FileNotFoundError(f"{exc}\nMERIDIAN_AGENT names this agent.") from exc
             source_label = from_source.source_label or "source"
             if agent != inherited_agent:
                 named = default.describe() if default is not None else agent
