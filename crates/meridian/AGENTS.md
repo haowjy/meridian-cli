@@ -83,6 +83,9 @@ is said at its head: read that before you change it.
 - **A chat has no assignment, and is given something only while its client says that it can be** (`chats.rs`: `Ready`, or
   the person's `Prompt`). Which conversation is meant follows from what the TUI last reported to show, never from the
   client's word. An offer is journaled before it is sent, and has to fit into `deliver::LONGEST` with its mark.
+- **Whether a message is for a chat is asked of the screens** (`Daemon::shown_in`), never of the thread's kind: a person
+  can open a spawn's conversation in a chat. It is then journaled as held, whatever the chat does at that moment, and
+  `follow_up` alone gives it.
 - **`follow_up` runs after every change**, so it may cost only what is still open: `Index::owed_to` keeps the reports that
   aren't over in memory, and reads the others once.
 - **A message has arrived once it is saved** (`Message::is_saved`), and not when an execution begins with it.

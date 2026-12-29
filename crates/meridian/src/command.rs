@@ -8,9 +8,9 @@ use meridian::limits::Audience;
 use meridian::registry::describe as describe_operations;
 use meridian::transport::{ClientStream, Connection, random_id};
 use meridian::wire::{
-    Accepted, Awaited, ClientRequest, ClientResponse, Continued, ForkOf, HeldBack, HeldBecause,
-    LastMessage, NewSpawn, Printed, RunsOn, SpawnFrom, SpawnRequest, SpawnView, Status, Task,
-    ThreadState, WaitEnd, duration, refusal,
+    Accepted, Awaited, ChatReports, ClientRequest, ClientResponse, Continued, ForkOf, HeldBack,
+    HeldBecause, LastMessage, NewSpawn, Printed, RunsOn, SpawnFrom, SpawnRequest, SpawnView,
+    Status, Task, ThreadState, WaitEnd, duration, refusal,
 };
 use meridian_engine::adapter::HarnessKind;
 use serde_json::{Value, json};
@@ -90,6 +90,8 @@ pub const USAGE: &str = "\
       spawn waits for its own, and only its text is kept. --wake sends it all the same, and wakes a cancelled
       spawn too. --held sends one that was kept, by the ID that the answer and `spawn show` give. `idle.wake` says
       when a message wakes a spawn by itself.
+      A chat that is open gets a message as soon as it has nothing to do, or with its person's next prompt. While
+      it is cold only the prompt brings it. --wake doesn't wait for that. One that isn't open takes none.
   meridian-next spawn cancel <handle> [--give-up]
       End it and every spawn below it, and wait until they are gone. One on a machine that is away is cancelled
       once that is back. --give-up ends it here now. It may run on there: `spawn show` says until when.
@@ -1116,11 +1118,26 @@ fn held_text(held: &HeldBack, json: bool) -> String {
     let HeldBack {
         handle,
         held: id,
+        refused,
         because,
         context_tokens,
-        ..
     } = held;
+    let in_chat = |when: &str| {
+        format!(
+            "Held for {handle} ({id}), which is a person's chat. {when} No report comes for it."
+        )
+    };
     let why = match (because, context_tokens) {
+        (HeldBecause::InChat, _) => {
+            return in_chat(
+                "It gets the message as soon as it has nothing to do, or with the person's next prompt.",
+            );
+        }
+        (HeldBecause::NoClient, _) => {
+            return in_chat(
+                "Nothing in that chat takes messages now: Meridian's plugin isn't there. It gets this once it is.",
+            );
+        }
         (HeldBecause::NeverWoken, _) => {
             "`idle.wake` says that no message wakes it by itself".to_owned()
         }
@@ -1133,8 +1150,14 @@ fn held_text(held: &HeldBack, json: bool) -> String {
             )
         }
     };
+    let what = match refused {
+        true => format!("Not sent: {handle} has nothing to do now, and {why}. The text is kept."),
+        false => in_chat(&format!(
+            "It goes along with the person's next prompt: {why}."
+        )),
+    };
     format!(
-        "Not sent: {handle} has nothing to do now, and {why}. The text is kept.\nTo wake it with the message now: {} message {handle} --wake --held {id}",
+        "{what}\nTo wake it with the message now: {} message {handle} --wake --held {id}",
         program()
     )
 }
@@ -1377,6 +1400,7 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
     for it in &state.held {
         let (id, from, at, text) = (&it.id, &it.from, &it.at, &it.text);
         lines.push(match (it.may_have_arrived, it.goes_along) {
+            _ if it.on_its_way => format!("On its way to it ({id}, from {from} at {at}): {text}"),
             (true, _) => format!("It may or may not have read, from {from} at {at}: {text}"),
             (false, _) if let Some(why) = &it.refusal => {
                 format!("Its CLI refused this, so it is only kept ({id}, from {from} at {at}: {why}): {text}")
@@ -1395,6 +1419,22 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
         lines.push(format!(
             "The report of {handle} may not have reached it: {program} spawn show {handle} --assignment {assignment}"
         ));
+    }
+    if let Some(ChatReports {
+        come_by_themselves,
+        ready,
+        on_their_way,
+    }) = &state.chat_reports
+    {
+        for (reports, how) in [(ready, "is ready"), (on_their_way, "is on its way to it")] {
+            lines.extend(reports.iter().map(|it| {
+                let Awaited { handle, assignment } = it;
+                format!("The report of {handle} {how}: {program} spawn show {handle} --assignment {assignment}")
+            }));
+        }
+        if !state.ended && !come_by_themselves {
+            lines.push("It gets no reports or messages by itself: Meridian's plugin isn't there in this chat".to_owned());
+        }
     }
     if let Some(other) = &state.moved_to {
         lines.push(format!("Its program runs on and shows {other} now"));

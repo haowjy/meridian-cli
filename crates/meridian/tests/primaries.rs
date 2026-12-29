@@ -42,7 +42,6 @@ fn a_chat_outlives_what_runs_beside_it_and_can_be_continued() {
     assert!(begun.assignment.is_empty() && begun.native_id.is_some() && !begun.ended);
     for args in [
         &["--continue", "c1"][..],
-        &["message", "c1", "hello"],
         &["spawn", "cancel", "c1"],
         &["spawn", "wait", "c1"],
     ] {

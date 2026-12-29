@@ -949,6 +949,10 @@ pub enum HeldBecause {
     Cold,
     /// `idle.wake` is `never` for it.
     NeverWoken,
+    /// It is on a chat's screen, and gets the message as soon as that has nothing to do, or with the person's prompt.
+    InChat,
+    /// The same, but nothing in that chat says now when that is.
+    NoClient,
 }
 
 /// One assignment of a spawn, whose report somebody waits for.
@@ -1019,6 +1023,9 @@ pub struct ThreadState {
     /// Reports that it was sent twice, and nobody can tell whether it has them. They aren't sent again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uncertain_reports: Vec<Awaited>,
+    /// Of a chat's conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_reports: Option<ChatReports>,
     /// Commands that outlived the CLI and may still change files.
     pub leftovers: Vec<LeftoverProcess>,
     pub leftovers_may_be_incomplete: bool,
@@ -1066,7 +1073,9 @@ impl ThreadState {
         let one = [&mut self.parent, &mut self.moved_to, &mut self.forked_from];
         let last = self.last_message.as_mut().map(|it| &mut it.from);
         let there = self.runs_on.as_mut().and_then(|it| it.handle.as_mut());
-        let uncertain = self.uncertain_reports.iter_mut();
+        let of_chat = self.chat_reports.iter_mut();
+        let of_chat = of_chat.flat_map(|it| it.ready.iter_mut().chain(&mut it.on_their_way));
+        let uncertain = self.uncertain_reports.iter_mut().chain(of_chat);
         let held = self.held.iter_mut().map(|it| &mut it.from);
         let undelivered = self.undelivered.iter_mut().map(|it| &mut it.from);
         std::iter::once(&mut self.handle)
@@ -1136,6 +1145,9 @@ pub struct Held {
     pub text: String,
     /// With the next turn that something else begins. Otherwise only when it is asked for by its ID.
     pub goes_along: bool,
+    /// A chat was given it, and hasn't said yet what became of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_its_way: bool,
     /// Nobody can tell whether it was read. It isn't sent again by itself.
     pub may_have_arrived: bool,
     /// Why the CLI wouldn't take it. It isn't sent again by itself.
@@ -1144,6 +1156,15 @@ pub struct Held {
     /// Whoever this is said to may have it sent now, by its ID.
     #[serde(default)]
     pub may_wake: bool,
+}
+
+/// The reports of its spawns that a chat's agent hasn't had.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ChatReports {
+    /// Something in the chat gives it these by itself. Otherwise its agent has to ask.
+    pub come_by_themselves: bool,
+    pub ready: Vec<Awaited>,
+    pub on_their_way: Vec<Awaited>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

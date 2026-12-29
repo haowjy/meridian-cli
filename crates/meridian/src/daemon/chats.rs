@@ -8,12 +8,15 @@
 
 use super::openings::{Opening, OpeningKind};
 use super::receipts::Fate;
-use super::state::{Conversation, Fact, Idle};
+use super::state::{Conversation, Debt, Fact, Idle};
+use super::thread::Thread;
 use super::{Daemon, Shared};
 use crate::limits::Origin;
 use crate::platform::{ServerStream, client_pid};
 use crate::transport::Connection;
-use crate::wire::{ChatAnswer, ChatWord, ClientResponse, now_ms};
+use crate::wire::{
+    Awaited, ChatAnswer, ChatReports, ChatWord, ClientResponse, ThreadList, ThreadSummary, now_ms,
+};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -21,7 +24,7 @@ use std::rc::Rc;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 /// A thread and the number of its process: the one whose TUI the client is in.
-type Process = (String, u32);
+pub type Process = (String, u32);
 
 struct Ready {
     id: String,
@@ -61,6 +64,10 @@ impl Chats {
                 word: Some(ready.id.clone()),
             })
         })
+    }
+
+    pub fn has_client(&self, process: &Process) -> bool {
+        self.clients.borrow().contains_key(process)
     }
 
     /// It is given something, so it isn't ready any more.
@@ -134,6 +141,35 @@ impl Daemon {
                 },
             }
         }
+    }
+
+    /// What the agent of a chat's conversation is still owed. Absent for any other thread.
+    pub fn chat_reports(&self, thread: &Thread) -> io::Result<Option<ChatReports>> {
+        let shown_in = self.shown_in(&thread.handle);
+        if shown_in.is_none() && !thread.state.is_chat() {
+            return Ok(None);
+        }
+        let receipts = &thread.state.receipts;
+        let owed = self.all_owed_to(&thread.state)?;
+        let those = |is_it: &dyn Fn(&Debt) -> bool| {
+            let ready = owed.iter().filter(|it| it.ready_ms.is_some());
+            let those = ready.map(|it| &it.debt).filter(|it| is_it(it));
+            those.map(Awaited::from).collect()
+        };
+        Ok(Some(ChatReports {
+            come_by_themselves: shown_in.is_some_and(|it| self.chats.has_client(&it)),
+            ready: those(&|it| receipts.is_free(it) && receipts.keeps_open(it)),
+            on_their_way: those(&|it| receipts.is_on_its_way(it)),
+        }))
+    }
+
+    /// To a list, for the chats of this machine.
+    pub fn add_chat_reports(&self, list: &mut ThreadList) -> io::Result<()> {
+        let is_own_chat = |it: &&mut ThreadSummary| it.kind == "chat" && it.machine.is_none();
+        for row in list.threads.iter_mut().filter(is_own_chat) {
+            row.chat_reports = self.chat_reports(&self.thread(&row.handle)?.borrow())?;
+        }
+        Ok(())
     }
 
     fn welcome(self: &Rc<Self>, process: Process) -> (Present, UnboundedReceiver<ChatAnswer>) {

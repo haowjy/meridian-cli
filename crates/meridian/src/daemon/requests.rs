@@ -557,6 +557,7 @@ impl Daemon {
                 let who = asked.caller.who.clone();
                 let mut threads = self.live(who, scope, look).await?;
                 self.mark_unsure(asked, &mut threads);
+                self.add_chat_reports(&mut threads)?;
                 Ok(ClientResponse::Threads(threads))
             }
             ClientRequest::Owed => self.owed(asked),
@@ -704,9 +705,11 @@ impl Daemon {
         state.held.retain(|it| may_read(&it.from));
         // Once it is over, only a command on its own machine goes on with it.
         let is_elsewhere = caller.machine.is_some() || thread.state.process.remote().is_some();
-        let can_wake = !(state.ended && is_elsewhere);
+        // Only its person continues a chat.
+        let is_closed_chat = thread.state.is_chat() && state.ended;
+        let can_wake = !(state.ended && is_elsewhere) && !is_closed_chat;
         for it in &mut state.held {
-            it.may_wake = can_wake && (caller.is_owner() || it.from == key);
+            it.may_wake = can_wake && !it.on_its_way && (caller.is_owner() || it.from == key);
         }
         Ok(())
     }
@@ -729,6 +732,7 @@ impl Daemon {
         for it in &mut state.held {
             it.goes_along &= is_in_chat;
         }
+        state.chat_reports = self.chat_reports(thread)?;
         if let Some(covers) = &thread.state.cancel {
             // Its own may be gone, while it still waits for one below it, perhaps one on a machine that is away.
             let left = covers.iter().filter(|it| it.0 != *handle);

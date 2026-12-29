@@ -123,6 +123,12 @@ impl Lead {
         assert_eq!(told, json!({"answer": "settled", "offer": offer}));
     }
 
+    /// Until the daemon has taken in all that it said.
+    fn is_heard(&mut self) {
+        let of_none = format!("{}.none", self.handle);
+        self.settle("arrived", &of_none);
+    }
+
     fn has_nothing_for_a_prompt(&mut self) {
         let told = self.prompt();
         assert_eq!(told["answer"], "nothing", "{told}");
@@ -436,5 +442,252 @@ fn since_when_a_chat_is_idle_is_written_once_for_each_turn() {
         lead.has_nothing_for_a_prompt();
     }
     assert_eq!(home.count(&lead.handle, "idle.marked"), 2);
+    lead.chat.exit();
+}
+
+/// `message` of a person at a shell: what it says, as JSON.
+fn message(home: &Home, args: &[&str]) -> Value {
+    let output = home.output(&[&["message"], args, &["--json"]].concat());
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+/// With reports, a message is an offer of its own, and a person's prompt takes both.
+#[test]
+fn a_message_goes_to_a_chat_once_it_has_nothing_to_do_or_with_the_next_prompt() {
+    let home = Home::new();
+    let mut lead = Lead::new(&home);
+    let handle = lead.handle.clone();
+    let told = message(&home, &[&handle, "some words"]);
+    assert_eq!(
+        (&told["because"], &told["refused"]),
+        (&json!("in_chat"), &json!(false))
+    );
+    let note = json!(["message", handle, "a note"]).to_string();
+    let spawn = lead.spawn(&home, "the work", &["--run-meridian", &note]);
+    home.end(&spawn);
+    lead.ready();
+    let (id, text) = offer(&lead.chat.told());
+    let of_spawn =
+        format!("[Meridian] Message from {spawn}. That is another agent, not your user.");
+    assert!(
+        text.contains(&of_spawn) && text.contains("a note"),
+        "{text}"
+    );
+    assert!(
+        text.starts_with("[Meridian] Message from your user.\nSent at "),
+        "{text}"
+    );
+    assert!(text.contains("some words") && !text.contains("echo: the work"));
+    let held = &home.show(&handle).held;
+    assert!(held.len() == 2 && held.iter().all(|it| it.on_its_way && !it.may_wake));
+    lead.settle("not_arrived", &id);
+    message(&home, &[&handle, "more words"]);
+    let (id, text) = offer(&lead.prompt());
+    let order = ["some words", "more words", "echo: the work"].map(|it| text.find(it).unwrap());
+    assert!(order.is_sorted(), "{text}");
+    // Nobody can tell, so the report goes again and what somebody said doesn't.
+    lead.settle("unknown", &id);
+    let held = home.show(&handle).held;
+    assert!(held.len() == 3 && held.iter().all(|it| it.may_have_arrived && !it.on_its_way));
+    let (id, text) = offer(&lead.prompt());
+    assert!(text.contains("echo: the work") && !text.contains("words"));
+    lead.settle("arrived", &id);
+    lead.chat.exit();
+    let refusal = home.refusal(&["message", &handle, "hello"]);
+    assert!(refusal.contains("isn't open now"), "{refusal}");
+}
+
+/// Waking it would read all of its conversation again, which its person hasn't asked for.
+#[test]
+fn a_message_to_a_cold_chat_waits_for_its_person_unless_it_is_to_wake_it() {
+    let home = Home::new();
+    let config = "[idle]\nttl_seconds = 1\nmin_warm_tokens = 10\n";
+    std::fs::write(home.work.path().join("meridian.toml"), config).unwrap();
+    let mut lead = Lead::new(&home);
+    let handle = lead.handle.clone();
+    let long_ago = now_ms() - 60_000;
+    lead.ready_since(long_ago);
+    lead.has_nothing_for_a_prompt();
+    lead.ready_since(long_ago);
+    lead.is_heard();
+    assert_eq!(home.count(&handle, "idle.marked"), 1);
+    for words in ["first", "second"] {
+        assert_eq!(message(&home, &[&handle, words])["because"], "cold");
+    }
+    assert_eq!(lead.offered(&home), 0);
+    // It takes the place of the one that was held, and as that wakes it, the other goes too.
+    let told = message(&home, &[&handle, "--wake", "--held", "h1"]);
+    assert_eq!(
+        (&told["held"], &told["because"]),
+        (&json!("h3"), &json!("in_chat"))
+    );
+    let (id, text) = offer(&lead.chat.told());
+    assert!(
+        text.contains("second") && text.matches("first").count() == 1,
+        "{text}"
+    );
+    lead.settle("arrived", &id);
+    assert!(home.show(&handle).held.is_empty());
+    // Not before it is ready.
+    message(&home, &[&handle, "at once", "--wake"]);
+    assert_eq!(lead.offered(&home), 1);
+    lead.ready_since(long_ago);
+    let (id, _) = offer(&lead.chat.told());
+    lead.settle("arrived", &id);
+    // The person pays for this turn anyway.
+    message(&home, &[&handle, "later"]);
+    let (id, text) = offer(&lead.prompt());
+    assert!(text.contains("later"));
+    lead.settle("arrived", &id);
+    lead.chat.exit();
+}
+
+#[test]
+fn a_message_that_no_offer_has_room_for_is_refused() {
+    let home = Home::new();
+    let mut lead = Lead::new(&home);
+    let handle = lead.handle.clone();
+    let refusal = home.refusal(&["message", &handle, &"€".repeat(22_000)]);
+    assert!(
+        refusal.contains("too long for a chat (65 of 64 KiB)"),
+        "{refusal}"
+    );
+    // What doesn't fit beside the others waits, in its order.
+    for words in [
+        "€".repeat(21_000),
+        "€".repeat(500),
+        "€".repeat(20_000),
+        "last".to_owned(),
+    ] {
+        message(&home, &[&handle, &words]);
+    }
+    for (long, is_last) in [(21_500, false), (20_000, true)] {
+        let (id, text) = offer(&lead.prompt());
+        assert_eq!(
+            (text.matches('€').count(), text.contains("last")),
+            (long, is_last)
+        );
+        lead.settle("arrived", &id);
+    }
+    lead.chat.exit();
+}
+
+/// A spawn's conversation that a person opens is a chat's as any other. What the spawn refused stays unsent.
+#[test]
+fn a_spawn_that_is_opened_in_a_chat_is_told_there() {
+    let home = Home::new();
+    let config = "[idle]\nttl_seconds = 1\n";
+    std::fs::write(home.work.path().join("meridian.toml"), config).unwrap();
+    let spawn = home.start("one", &[]);
+    let session = home.end(&spawn).native_id.unwrap();
+    std::thread::sleep(Duration::from_millis(1100));
+    let refused = home.output(&["message", &spawn, "refused words"]);
+    assert_eq!(refused.status.code(), Some(1));
+    let mut lead = Lead::new(&home);
+    lead.chat.turn_to(&session);
+    lead.session = session;
+    let below = lead.spawn(&home, "the work", &[]);
+    assert_eq!(home.end(&below).parent, Some(spawn.clone()));
+    assert_eq!(
+        message(&home, &[&spawn, "some words"])["because"],
+        "in_chat"
+    );
+    let (id, text) = offer(&lead.prompt());
+    assert!(id.starts_with(&format!("{spawn}.")));
+    assert!(
+        text.contains("some words")
+            && text.contains("echo: the work")
+            && !text.contains("refused words")
+    );
+    lead.settle("arrived", &id);
+    let kept: Vec<_> = home
+        .show(&spawn)
+        .held
+        .into_iter()
+        .map(|it| (it.text, it.goes_along))
+        .collect();
+    assert_eq!(kept, [("refused words".to_owned(), false)]);
+    // Two programs in it.
+    let mut other = Lead::new(&home);
+    let session = lead.session.clone();
+    other.chat.turn_to(&session);
+    assert!(
+        home.refusal(&["message", &spawn, "hello"])
+            .contains("open in two programs at once")
+    );
+    other.chat.exit();
+    lead.chat.exit();
+}
+
+/// Also when another chat has the conversation on its screen: that one's own agent isn't in it.
+#[test]
+fn no_other_agent_reads_what_waits_for_a_chat() {
+    let home = Home::new();
+    let mut lead = Lead::new(&home);
+    let (handle, session) = (lead.handle.clone(), lead.session.clone());
+    let mut other = Lead::new(&home);
+    let (own, own_session) = (other.handle.clone(), other.session.clone());
+    lead.chat.turn_to("elsewhere");
+    other.chat.turn_to(&session);
+    message(&home, &[&handle, "for its eyes"]);
+    let show = ClientRequest::Show {
+        handle: handle.clone(),
+        assignment: None,
+    };
+    let mut seen_by = |session: &str| match other.chat.ask(session, &show) {
+        ClientResponse::Thread(state) => {
+            state.held.into_iter().map(|it| it.text).collect::<Vec<_>>()
+        }
+        it => panic!("{it:?}"),
+    };
+    assert_eq!(seen_by(&session), ["for its eyes"]);
+    assert_eq!(seen_by(&own_session), [""; 0], "{own}");
+    let looks = [
+        json!(["spawn", "show", handle]).to_string(),
+        json!(["live", "--json"]).to_string(),
+    ];
+    let looks = looks.iter().flat_map(|it| ["--run-meridian", it.as_str()]);
+    let seen = home.report("look", &looks.collect::<Vec<_>>());
+    assert!(!seen.contains("for its eyes"), "{seen}");
+    other.chat.exit();
+    lead.chat.exit();
+}
+
+#[test]
+fn what_waits_for_a_chat_is_listed_and_whether_it_comes_by_itself() {
+    let home = Home::new();
+    let mut lead = Lead::new(&home);
+    let handle = lead.handle.clone();
+    let spawn = lead.spawn(&home, "the work", &[]);
+    home.end(&spawn);
+    let ready = home.run(&["spawn", "show", &handle]);
+    assert!(
+        ready.contains(&format!("The report of {spawn} is ready: "))
+            && !ready.contains("plugin isn't there")
+    );
+    assert!(home.run(&["live"]).contains("reports ready: 1"));
+    let (id, _) = offer(&lead.prompt());
+    let on_its_way = home.run(&["spawn", "show", &handle]);
+    assert!(
+        on_its_way.contains(&format!("The report of {spawn} is on its way to it: ")),
+        "{on_its_way}"
+    );
+    // Whoever names it gets it all the same.
+    assert!(
+        home.run(&["spawn", "show", &spawn])
+            .contains("echo: the work")
+    );
+    lead.settle("not_arrived", &id);
+    lead.chat.enter("leave");
+    wait_for(|| {
+        home.run(&["spawn", "show", &handle])
+            .contains("plugin isn't there")
+    });
+    assert!(
+        home.run(&["live"])
+            .contains("ready, but none comes by itself: 1")
+    );
+    assert_eq!(message(&home, &[&handle, "hello"])["because"], "no_client");
     lead.chat.exit();
 }

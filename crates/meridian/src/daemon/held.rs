@@ -8,6 +8,7 @@
 //! handed over is held again. One that may have arrived isn't sent again, nor is one that the CLI refused; both are listed.
 
 use super::deliver::MOST_IN_CHAT;
+use super::offers::Offers;
 use super::openings::{Opening, OpeningKind};
 use super::receipts::Fate;
 use super::settings::cache_ttl_ms;
@@ -27,6 +28,12 @@ pub struct HeldMessage {
     pub text: String,
     /// A chat gets it as soon as it can. One that was refused goes only when its sender asks for it by its ID.
     pub goes_along: bool,
+    /// It doesn't wait for a warm cache.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub at_once: bool,
+    /// The one with the same text that this takes the place of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instead_of: Option<String>,
     /// When it was journaled.
     #[serde(skip)]
     pub at_ms: u64,
@@ -53,6 +60,8 @@ impl HeldMessage {
             introduction,
             text,
             goes_along,
+            at_once: false,
+            instead_of: None,
             at_ms: 0,
             carried_by: None,
             may_have_arrived: false,
@@ -67,6 +76,7 @@ impl HeldMessage {
             at: utc(self.at_ms),
             text: self.text.clone(),
             goes_along: self.goes_along,
+            on_its_way: self.carried_by.is_some() && !self.may_have_arrived,
             may_have_arrived: self.may_have_arrived,
             refusal: self.refusal.clone(),
             may_wake: false,
@@ -93,6 +103,9 @@ impl HeldMessages {
     }
 
     pub fn hold(&mut self, message: HeldMessage) {
+        if let Some(id) = &message.instead_of {
+            self.all.retain(|it| it.id != *id);
+        }
         self.count += 1;
         self.all.push(message);
     }
@@ -123,6 +136,13 @@ impl HeldMessages {
         }
     }
 
+    /// Those that are on their way to a chat.
+    pub fn in_offers(&self, offers: &Offers) -> impl Iterator<Item = &HeldMessage> {
+        let is_in = |id: &String| offers.open().any(|it| it.0 == id);
+        let all = self.all.iter();
+        all.filter(move |it| it.carried_by.as_ref().is_some_and(is_in))
+    }
+
     /// Those that aren't on their way, the oldest first.
     pub fn listed(&self) -> impl Iterator<Item = &HeldMessage> {
         let all = self.all.iter();
@@ -146,6 +166,10 @@ impl HeldMessages {
     pub fn for_chat(&self) -> (Vec<String>, Vec<String>) {
         let texts = self.waiting().map(|it| (it.id.clone(), it.shown()));
         texts.filter(|(_, it)| it.len() <= MOST_IN_CHAT).unzip()
+    }
+
+    fn any_at_once(&self) -> bool {
+        self.waiting().any(|it| it.at_once)
     }
 }
 
@@ -193,8 +217,12 @@ impl Daemon {
         if opening.word.is_none() {
             return Ok(Default::default());
         }
-        let next = thread.borrow().state.held.for_chat();
-        if next.0.is_empty() || self.holds_back(thread, Some(opening))?.is_some() {
+        let (next, at_once) = {
+            let held = &thread.borrow().state.held;
+            (held.for_chat(), held.any_at_once())
+        };
+        // With one that wakes it anyway the others go too.
+        if next.0.is_empty() || (!at_once && self.holds_back(thread, Some(opening))?.is_some()) {
             return Ok(Default::default());
         }
         Ok(next)

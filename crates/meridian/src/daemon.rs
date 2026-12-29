@@ -528,7 +528,7 @@ impl Daemon {
     }
 
     /// The chat that has this conversation on its screen, by its thread and process.
-    fn shown_in(&self, handle: &str) -> Option<(String, u32)> {
+    fn shown_in(&self, handle: &str) -> Option<chats::Process> {
         let threads = self.threads.borrow();
         threads.values().find_map(|thread| {
             let thread = thread.borrow();

@@ -72,6 +72,20 @@ fn state(thread: &ThreadSummary) -> String {
 }
 
 fn state_as_said(thread: &ThreadSummary) -> String {
+    let state = status(thread);
+    match &thread.chat_reports {
+        Some(it) if !it.ready.is_empty() => {
+            let how = match it.come_by_themselves {
+                true => "ready",
+                false => "ready, but none comes by itself",
+            };
+            format!("{state}, reports {how}: {}", it.ready.len())
+        }
+        _ => state,
+    }
+}
+
+fn status(thread: &ThreadSummary) -> String {
     if thread.waiting_permission {
         return "waiting on you".to_owned();
     }
