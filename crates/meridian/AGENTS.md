@@ -311,7 +311,7 @@ What it doesn't hold, and a person has to be told:
 ## Chats
 
 - **A chat's client may never cost the person anything**: their prompt waits less than 500 ms for it, their draft is left alone,
-  no turn begins after an interrupt, an error or a "no", and when it breaks the CLI goes on without it. In Claude and Pi the client is
+  no turn begins after an error, nor after an interrupt or a "no" but in `agy`, and when it breaks the CLI goes on without it. In Claude and Pi the client is
   Meridian's plugin; for a CLI with a server behind it, which is Codex or OpenCode, it is the server's shim (`shim/client.rs`). For `agy`,
   which has neither, it is `meridian-next chat` itself (`chat/agy/client.rs`), with the same client. **Which of the three a CLI has is said once**,
   in `HarnessCapabilities::chat_client`, and the daemon hears nobody else for that chat, whatever they can prove (`Daemon::chat_of_shim`,
