@@ -11,7 +11,6 @@ use std::time::{Duration, Instant};
 /// A person's window, in a tmux server that ends with it.
 pub struct Window(PathBuf);
 
-#[allow(dead_code, reason = "not every test needs all of it")]
 impl Window {
     pub fn open(socket: PathBuf, command: &Command) -> Self {
         let window = Self(socket);
@@ -30,7 +29,7 @@ impl Window {
         window
     }
 
-    pub fn tmux(&self, args: &[&str]) -> Command {
+    fn tmux(&self, args: &[&str]) -> Command {
         let mut command = Command::new("tmux");
         command
             .env_remove("TMUX")
@@ -71,6 +70,7 @@ impl Window {
         self.press("Enter");
     }
 
+    #[allow(dead_code, reason = "not every test needs it")]
     pub fn close(&self) {
         self.tmux(&["kill-server"]).status().unwrap();
     }

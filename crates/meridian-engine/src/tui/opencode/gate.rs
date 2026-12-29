@@ -13,9 +13,9 @@ pub(super) const OURS: &str = "msg_chat_";
 
 /// Of one conversation.
 ///
-/// **What the person sends passes in the order in which it came**, and only what was kept here keeps others here. A request goes on
-/// at once, whatever has no answer yet, unless something was still here as it came. That goes first, and if it begins a turn it is
-/// answered first, or this one has waited for long enough. **Any later one ends the hold of a prompt**, so an Esc finds the turn that it is to stop.
+/// **What the person sends passes in the order in which it came.** Each request waits until those before it are on their way, and
+/// answered if they begin a turn, or until it has waited for long enough. No other answer is waited for: a shell command has it only
+/// at its end. **Any later one ends the hold of a prompt**, so an Esc finds the turn that it is to stop.
 #[derive(Debug, Clone, Default)]
 pub struct Gate {
     /// Those without an answer, whatever they do, as they came.
@@ -30,8 +30,6 @@ struct Theirs {
     number: u64,
     stage: Stage,
     begins_a_turn: bool,
-    /// Those that were still here as it came.
-    after: Vec<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,7 +39,7 @@ enum Stage {
     /// A prompt that waits here for something to go along with it.
     Held,
     Sent,
-    /// Sent long ago, as a shell command is answered only at its end. The chat says so.
+    /// Sent so long ago that nobody waits for its answer. The chat says so.
     Open,
 }
 
@@ -64,30 +62,24 @@ impl Gate {
         if let Ours::Asking { .. } = self.ours {
             self.ours = Ours::None;
         }
-        let here = self.theirs.iter().filter(|it| it.stage == Stage::Here);
-        let after = here.map(|it| it.number).collect();
         self.last += 1;
         self.theirs.push(Theirs {
             number: self.last,
             stage: Stage::Here,
             begins_a_turn,
-            after,
         });
         self.last
     }
 
-    /// Whether it is this one's turn. `is_late`: it waits for no answer any more, only for what goes first to be on its way.
+    /// Whether it is this one's turn. `is_late`: it waits for no answer any more, only for those before it to be on their way.
     pub fn may_pass(&self, number: u64, is_late: bool) -> bool {
-        let mut after = self.find(number).into_iter().flat_map(|it| &it.after);
+        let mut earlier = self.theirs.iter().take_while(|it| it.number != number);
         let is_past = |it: &Theirs| match it.stage {
-            Stage::Sent | Stage::Open => is_late || !it.begins_a_turn,
             Stage::Here | Stage::Held => false,
+            Stage::Sent => is_late || !it.begins_a_turn,
+            Stage::Open => true,
         };
-        !self.is_shut() && after.all(|it| self.find(*it).is_none_or(is_past))
-    }
-
-    fn find(&self, number: u64) -> Option<&Theirs> {
-        self.theirs.iter().find(|it| it.number == number)
+        !self.is_shut() && earlier.all(is_past)
     }
 
     /// Whether the person's requests have to wait for one of ours, as that may begin a turn.
@@ -103,7 +95,8 @@ impl Gate {
     }
 
     pub fn is_held(&self, number: u64) -> bool {
-        self.find(number).is_some_and(|it| it.stage == Stage::Held)
+        let mut theirs = self.theirs.iter();
+        theirs.any(|it| it.number == number && it.stage == Stage::Held)
     }
 
     /// It goes on, with what was sent to go along or without.

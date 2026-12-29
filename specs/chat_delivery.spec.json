@@ -234,8 +234,8 @@
       "crates/meridian-engine/src/tui/codex/offer.rs#Last": "c9593db9d5e1e64b911c02b2a8fcc218f7d0744ceded17d8447a08c42b19d412",
       "crates/meridian-engine/src/tui/codex/offer.rs#Look": "ce591103b2af6a408efda3cc6e509806d5abe9e448f96f802b4a600358b3e7a8",
       "crates/meridian-engine/src/tui/codex/offer.rs#Seen": "1ca154daba57fdf07a3816bff0e1a8a567534c45321964f9fa42da40cbcaff15",
-      "crates/meridian-engine/src/tui/opencode/gate.rs#Gate::came": "7591d205f4cce55cda9722c0ab16e9d2b38ac49becd067735768d688e2df94df",
-      "crates/meridian-engine/src/tui/opencode/gate.rs#Gate::may_pass": "a5318568569a16fb29762b6344f3dc92dd2912042a93200b9a96bac70eab807d",
+      "crates/meridian-engine/src/tui/opencode/gate.rs#Gate::came": "ec9f861c56fd1af04896f2fab1439059774e68cb0c0a1e24dec7e5b2fb38289a",
+      "crates/meridian-engine/src/tui/opencode/gate.rs#Gate::may_pass": "6e2a7f67464e9e04d2b41f48714f6ba015fa1b2fcbc095397aba0759bcdb3c59",
       "crates/meridian-engine/src/tui/opencode/gate.rs#Gate::is_shut": "52222da99b1141cee13d7efae0a6a4fc117d44664f69d814085f6f4e8eb3d526",
       "crates/meridian-engine/src/tui/opencode/gate.rs#Gate::hold": "3fd448d668d0a53db54e0c7244fae5d98a6e0aeff596b2607d64469cf7ed9592",
       "crates/meridian-engine/src/tui/opencode/gate.rs#Gate::let_go": "6d161475417dd1a2f5d7e63aa1145b984c8df222676c35cbe265ca588de0a8b7",
@@ -278,7 +278,7 @@
       "crates/meridian/src/chat/agy/saved.rs#look": "527f1a92f4b7e47b14ce6631b1fce2182442700faf676bce28197429bbf03b16",
       "crates/meridian/src/chat/agy/saved.rs#of_offer": "0ac610653c15fa9f9e54e373f81e2e2054135ede9b28ba949a3e13d9c701abd3"
     },
-    "fingerprint": "791435d2702787c3e7e9bcf94202b96f938d65d5ed128b941468fb859c0a22cc",
+    "fingerprint": "14e317d2ffb166a98dfeff6cabdb9245989fa7e4ea595ceda335ba8491574785",
     "specFingerprint": "e0a1a5b1d1bbd4cc8fe2d9cdc173bc6c2658381bbf17731e14f6f11bcaf88412"
   }
 }

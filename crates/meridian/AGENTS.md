@@ -322,8 +322,8 @@ What it doesn't hold, and a person has to be told:
 - **What the person sends to an OpenCode conversation passes in the order in which it came, and waits for half a second in all** (`Client::let_in`).
   It comes to the gate once its whole body is here: an Esc once waited for good behind a prompt that was still being sent. From then on one deadline counts
   for all that it waits for, so never give a step in there a limit of its own. A prompt is held up while something is to go along with it, and whatever comes
-  behind it ends that: an Esc once overtook the prompt, which then began a turn after it. Only the answer to a prompt or a `/command` that was still here is
-  waited for, as an Esc needs its turn. Never wait for any other: a `!command` is answered only at its end.
+  behind it ends that: an Esc once overtook the prompt, which then began a turn after it. Only the answer to a prompt or a `/command` is
+  waited for, as an Esc needs its turn, also if that was sent before the Esc came. Never wait for any other: a `!command` is answered only at its end.
 - **A prompt on its way to OpenCode has an owner** (`Theirs` in `shim/opencode/client.rs`), which tells the chat if OpenCode doesn't take it, however that
   comes. Without that the chat counted as running for good.
 - **After a post without an answer that may begin a turn, an OpenCode chat starts nothing by itself until it has a new server** (`Talk::lost_one`):
@@ -332,8 +332,8 @@ What it doesn't hold, and a person has to be told:
 - **What runs in an OpenCode server the shim reads from a stream of events of its own** (`Link::listen`), from before the first TUI until the server ends. A
   TUI's stream only passes: one that read slowly and then closed once hid that a turn ran, and the conversation was opened a second time beside
   it. While the shim's own is broken off, `activity.known` says so in its log, and `must_be_free` refuses whatever may be at work there.
-- **`agy`'s chats are given nothing yet**, and say so by `Chat::lacks` for each conversation that comes on the screen: the
-  daemon then offers nothing, and whoever asks reads why (`HeldUp::NotWithThisCli`).
+- **`agy`'s chats are given nothing yet**, and say so by `Chat::lacks` for each conversation that comes on the screen: the daemon then offers
+  nothing, and whoever asks reads why (`HeldUp::NotWithThisCli`).
 - **The client's rules are written twice, and one list of cases holds both to them**: `chat.ts` in the engine's `clients/`, as a plugin
   runs in the CLI, and `shim/chat.rs`. Change both, and add the case to `clients/cases.json`. `cargo xtask check-clients` also plays
   2000 made-up orders of events in both.
