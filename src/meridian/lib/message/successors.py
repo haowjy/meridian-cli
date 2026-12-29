@@ -285,7 +285,7 @@ def find_successors(
             sessions = [entry for entry in sessions if not (entry.run and entry.run.id == caller)]
         live = [entry for entry in sessions if entry.live]
         return _ranked(target, live if live or live_only else sessions)
-    except (OSError, ValueError, sqlite3.Error):
+    except (OSError, ValueError, RuntimeError, sqlite3.Error):
         logger.debug("Successors unknown", exc_info=True)
         return ()
 

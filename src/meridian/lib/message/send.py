@@ -10,6 +10,7 @@ import asyncio
 import dataclasses
 import errno
 import json
+import logging
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -89,6 +90,8 @@ from meridian.lib.streaming.control_socket import (
     control_socket_path,
 )
 from meridian.lib.utils.json_shapes import json_object
+
+logger = logging.getLogger(__name__)
 
 # Above the server's send bound, so its failure text reaches the sender.
 _RESPONSE_TIMEOUT_SECONDS = SEND_TIMEOUT_SECONDS + 2.0
@@ -277,31 +280,36 @@ async def _send_to_session(
         live_only = True
     else:
         return result
-    # A caller on another machine is in no project here.
-    found = (
-        find_caller_row(sender_spawn_id, sender_root)
-        if sender_spawn_id is not None and not is_machine_call()
-        else None
-    )
-    caller = found[1].id if found and same_runtime_root(found[0], target.runtime_root) else None
-    successors = find_successors(target, caller=caller, live_only=live_only)
-    if not successors:
-        return result
-    if isinstance(result, Failed):
-        assert result.retry is not None
-        return dataclasses.replace(
-            result, retry=dataclasses.replace(result.retry, successors=successors)
+    # Best-effort enrichment only: a failure here must never alter a delivered wake or refusal.
+    try:
+        # A caller on another machine is in no project here.
+        found = (
+            find_caller_row(sender_spawn_id, sender_root)
+            if sender_spawn_id is not None and not is_machine_call()
+            else None
         )
-    also = also_continued(
-        target.chat_id or target.spawn_id,
-        successors,
-        machine=machine_label() if is_machine_call() else None,
-    )
-    return dataclasses.replace(
-        result,
-        note="\n".join(filter(None, (result.note, also))),
-        successors=successors,
-    )
+        caller = found[1].id if found and same_runtime_root(found[0], target.runtime_root) else None
+        successors = find_successors(target, caller=caller, live_only=live_only)
+        if not successors:
+            return result
+        if isinstance(result, Failed):
+            assert result.retry is not None
+            return dataclasses.replace(
+                result, retry=dataclasses.replace(result.retry, successors=successors)
+            )
+        also = also_continued(
+            target.chat_id or target.spawn_id,
+            successors,
+            machine=machine_label() if is_machine_call() else None,
+        )
+        return dataclasses.replace(
+            result,
+            note="\n".join(filter(None, (result.note, also))),
+            successors=successors,
+        )
+    except Exception:
+        logger.debug("Successor enrichment failed", exc_info=True)
+        return result
 
 
 async def _deliver(
