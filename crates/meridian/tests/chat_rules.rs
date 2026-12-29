@@ -2,8 +2,7 @@
 //! that file, and with those that `cargo xtask check-clients` makes up.
 
 use meridian::shim::chat::{Act, Chat};
-use meridian::wire::Fate;
-use meridian::wire::{ChatAnswer, ChatWord};
+use meridian::wire::{AsksPerson, ChatAnswer, ChatWord, Fate, HeldUp};
 use serde_json::{Value, json};
 
 const CASES: &str = include_str!("../../meridian-engine/clients/cases.json");
@@ -61,6 +60,17 @@ impl Played {
                     _ => Fate::Unknown,
                 },
             ),
+            "permissions" => chat.hear(ChatAnswer::Permissions {
+                native_id: Some(text(1)),
+                open: vec![AsksPerson {
+                    spawn: text(2),
+                    tool: String::new(),
+                    detail: String::new(),
+                    answer: String::new(),
+                    until_ms: 0,
+                }],
+                others: 0,
+            }),
             "refused" => chat.hear(ChatAnswer::Refused {
                 message: String::new(),
             }),
@@ -104,7 +114,7 @@ impl Played {
                 };
                 return self.chat.settle(offer, fate);
             }
-            Act::Show { .. } => return,
+            Act::Show { open, .. } => vec![json!("shows"), json!(open[0].spawn)],
             Act::End => return,
             Act::Say(word) => self.said(&word),
         };
@@ -149,6 +159,33 @@ fn play_all(cases: &str) {
         let is = case["is"].as_array().unwrap().clone();
         assert_eq!(in_order(played.seen), in_order(is), "{name}: {steps}");
     }
+}
+
+/// Only a CLI with a server says this of itself while it runs.
+#[test]
+fn once_the_cli_takes_nothing_no_prompt_waits_for_an_offer() {
+    let mut chat = Chat::new("copy".to_owned());
+    chat.switched("A".to_owned());
+    chat.connected();
+    chat.prompt("A".to_owned());
+    chat.acts();
+    chat.lacks(HeldUp::NotWithThisCli);
+    assert!(matches!(chat.acts()[..], [Act::LetGo(None)]));
+    chat.prompt("A".to_owned());
+    let acts = chat.acts();
+    let [Act::LetGo(None), Act::Say(ChatWord::Prompt { id, .. })] = &acts[..] else {
+        panic!("{acts:?}");
+    };
+    chat.hear(ChatAnswer::Offer {
+        to: id.clone(),
+        offer: "one".to_owned(),
+        text: "a report".to_owned(),
+        shown: None,
+    });
+    let acts = chat.acts();
+    let is_refused =
+        matches!(&acts[..], [Act::Say(ChatWord::NotArrived { offer })] if offer == "one");
+    assert!(is_refused, "{acts:?}");
 }
 
 #[test]

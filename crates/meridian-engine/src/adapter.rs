@@ -10,11 +10,12 @@ pub use crate::sandbox::{
     Approvals, Axis, Carried, Enforcement, EnforcementReport, ExtraRoot, Held, MountPoints,
     NetworkPolicy, Opening, RootMode, SandboxPolicy, StandIn, SymlinkPattern, System, UserSetup,
 };
+/// What goes between Codex's TUI and its server.
+pub use crate::tui::codex as codex_tui;
 pub use crate::tui::{
-    Conversations, FromTui, Gift, HookedInstructions, Instead, News, Prompt, Talk, Telling,
-    ToolCaller, TuiHook, TuiLink, TuiPlan, TuiRequest, TuiServer, TuiServerRequest, Watch,
-    caller_of_tool, headless_args, is_session_saved, plan_tui, plan_tui_server, read_tui_hook,
-    takes_new_session_id, tui_plugin, tui_server_port, tui_takes_instructions,
+    Fate, HookedInstructions, ToolCaller, TuiHook, TuiPlan, TuiRequest, TuiServer,
+    TuiServerRequest, caller_of_tool, headless_args, is_session_saved, plan_tui, plan_tui_server,
+    read_tui_hook, takes_new_session_id, tui_plugin, tui_server_port, tui_takes_instructions,
 };
 
 use crate::contract::{CliAdapter, Harness, ProjectFile};

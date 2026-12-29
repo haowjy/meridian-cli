@@ -5,9 +5,8 @@
 #[path = "support/scripted_model.rs"]
 mod scripted_model;
 
-use meridian_engine::adapter::{
-    Conversations, FromTui, Gift, Instead, News, Talk, Telling, TuiLink,
-};
+use meridian_engine::adapter::Fate;
+use meridian_engine::adapter::codex_tui::{FromTui, Gift, Instead, News, Talk, Telling, TuiLink};
 use scripted_model::ScriptedModel;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -23,7 +22,6 @@ struct Server {
     stdin: ChildStdin,
     lines: Receiver<String>,
     link: TuiLink,
-    all: Conversations,
     talk: Talk,
     news: Vec<News>,
     /// What the TUI hears.
@@ -70,7 +68,6 @@ impl Server {
             child,
             lines,
             link: TuiLink::default(),
-            all: Conversations::default(),
             talk: Talk::default(),
             news: Vec::new(),
             heard: Vec::new(),
@@ -96,16 +93,16 @@ impl Server {
         while !is_so(self) {
             assert!(Instant::now() < limit, "{what}: {:#?}", self.heard);
             if let Ok(line) = self.lines.recv_timeout(Duration::from_millis(50)) {
-                let (all, talk) = (&mut self.all, &mut self.talk);
-                match self.link.from_server(&line, all, talk, 0).instead {
+                match self.link.from_server(&line, &mut self.talk, 0).instead {
                     None => self.heard.push(serde_json::from_str(&line).unwrap()),
                     Some(Instead::ToServer(request)) => self.send(&request),
                     Some(Instead::Nothing | Instead::Instruct { .. } | Instead::ToTui(_)) => {}
                 }
             }
-            for mut watch in self.talk.to_look() {
-                watch.look().unwrap();
-                self.talk.looked(watch, false);
+            for look in self.talk.to_look(None) {
+                let seen = look.read();
+                assert!(seen.problem().is_none());
+                self.talk.looked(seen);
             }
             self.news.extend(self.talk.news());
         }
@@ -167,7 +164,9 @@ fn live_codex_takes_what_the_shim_gives() {
         begins(&refused, "Invalid request: ");
 
         server.news.clear();
-        server.ask("turn/start", turn(prompt));
+        let mut persons = turn(prompt);
+        persons["clientUserMessageId"] = json!("mine");
+        server.ask("turn/start", persons);
         let refused = server.refusal("turn/start", turn(json!([])));
         begins(&refused, "failed to submit turn input: EmptyInput");
         server.rests();
@@ -184,7 +183,7 @@ fn live_codex_takes_what_the_shim_gives() {
         server.send(&request);
         let arrived = News::Settled {
             offer: "c1.0".to_owned(),
-            arrived: Some(true),
+            fate: Fate::Arrived,
         };
         server.until("it arrives", |it| it.news.contains(&arrived));
         let is_shown = |it: &Value| it["params"]["item"]["kind"] == "automation";

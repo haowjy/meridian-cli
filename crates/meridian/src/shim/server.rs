@@ -20,9 +20,8 @@ use super::{Complaint, Event, Log, connect, environment, read_complaints};
 use crate::limits::TOKEN_VARIABLE;
 use crate::transport::{Home, hash};
 use crate::wire::{CommandKind, LogEvent, SERVER_COMMANDS, ShimCommand, ShimLaunch, ShimOf};
-use meridian_engine::adapter::{
-    Conversations, Telling, TuiServerRequest, plan_tui_server, tui_server_port,
-};
+use meridian_engine::adapter::codex_tui::Telling;
+use meridian_engine::adapter::{TuiServerRequest, plan_tui_server, tui_server_port};
 use meridian_engine::{
     ATTEMPT_VARIABLE, AttemptSpec, DEFAULT_GRACE, EngineError, ExitOutcome, LaunchMode, RunningCli,
     start_cli,
@@ -48,11 +47,7 @@ const LISTEN_LIMIT: Duration = Duration::from_secs(20);
 /// Until the daemon says that the TUI has ended, or the server ends by itself. Without a daemon it goes on.
 pub async fn serve(launch: ShimLaunch, log: Log) -> io::Result<()> {
     let (sender, events, logged) = connect(&launch, SERVER_COMMANDS)?;
-    let record = Record {
-        log,
-        logged,
-        conversations: Conversations::default(),
-    };
+    let record = Record { log, logged };
     let server = Server {
         launch,
         record: Rc::new(RefCell::new(record)),
@@ -74,7 +69,6 @@ pub async fn serve(launch: ShimLaunch, log: Log) -> io::Result<()> {
 pub(super) struct Record {
     log: Log,
     logged: Arc<Notify>,
-    pub conversations: Conversations,
 }
 
 impl Record {
@@ -113,6 +107,8 @@ impl Server {
         let mut tick = interval(Duration::from_secs(1));
         let (mut begun, mut told_to_close) = (false, false);
         let mut taken = Vec::new();
+        // Known once the server has ended for certain. Whoever couldn't end it leaves that to the daemon.
+        let mut exit = None;
         let error = loop {
             let event = tokio::select! {
                 Some(event) = events.recv() => event,
@@ -168,8 +164,11 @@ impl Server {
                 }
                 // It ends with the server, or just before.
                 Event::ComplaintsEnded => self.end(),
-                Event::Ended(Ok(_)) if told_to_close => break None,
                 Event::Ended(outcome) => {
+                    exit = outcome.as_ref().ok().cloned();
+                    if told_to_close && exit.is_some() {
+                        break None;
+                    }
                     break Some(self.why_it_ended(outcome, &mut events).await);
                 }
                 _ => {}
@@ -177,7 +176,7 @@ impl Server {
         };
         // First, as the daemon gives up what is open once the server has ended.
         if let Some(client) = &self.client {
-            client.server_has_ended().await;
+            client.leave(exit.as_ref()).await;
         }
         let exited = LogEvent::ServerExited { error };
         self.record.borrow_mut().write(vec![exited]);
@@ -347,7 +346,6 @@ mod tests {
         let record = Record {
             log: Log::create(&launch.log_path).unwrap(),
             logged: Arc::default(),
-            conversations: Conversations::default(),
         };
         let (sender, events) = mpsc::channel(4);
         let server = Server {

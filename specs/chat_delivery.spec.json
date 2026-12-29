@@ -89,12 +89,22 @@
     {
       "file": "crates/meridian-engine/src/tui/codex/talk.rs",
       "symbols": [
+        "Talk::draw_boundary",
+        "Talk::show",
         "Talk::let_go",
         "Talk::start",
         "Talk::looked",
         "Talk::on_answer",
         "Talk::answered",
+        "Talk::on_end",
         "Talk::on_item"
+      ]
+    },
+    {
+      "file": "crates/meridian-engine/src/tui/codex/offer.rs",
+      "symbols": [
+        "Look",
+        "Seen"
       ]
     }
   ],
@@ -113,12 +123,12 @@
       "crates/meridian/src/daemon/receipts.rs#Receipts::may_have_arrived": "899029377191781ec08b2e57cb4edc6300c82796be5d7cf97897af12f452559f",
       "crates/meridian/src/daemon/deliver.rs#due": "e2ee4261ef723c33409e5a9ee1786303ef0d7c954687c36591dbf51685f05d03",
       "crates/meridian/src/daemon/deliver.rs#Daemon::next_reports": "20058de4b357299602899dba38a517b8b5a99ad3b2c6f71296e814de8974c902",
-      "crates/meridian/src/daemon/deliver.rs#Daemon::offer": "30dfc8a5f49a3961fd572d7d03b57c0317fdd50889ddbaa50f08215ce508fec2",
+      "crates/meridian/src/daemon/deliver.rs#Daemon::offer": "930d1f6c81a3048bcf2e86c2a9a08dc99a046d2aac173b43e09396d1162a31d0",
       "crates/meridian/src/daemon/deliver.rs#Daemon::offer_along": "6eb4825a1feb4943cdb603f58d518c06a7c274a87ec58f2cbafa471815427ef5",
       "crates/meridian/src/daemon/deliver.rs#Daemon::lost": "86431f5fab48bafa9811b5ff72cdbeda443ad7ee4bb651aa044c4f6bb183a0de",
       "crates/meridian/src/daemon/chats.rs#Chats::opening": "cb36ff5827e7af28e7858a5c8824dfd9a2641a581d79b91a2f17f2a064e5b1da",
       "crates/meridian/src/daemon/chats.rs#Chats::asked_of": "67ba8924677d28b9ff2d85b996acb670dadc2fdd5834862c1a25fe29ec15dc46",
-      "crates/meridian/src/daemon/chats.rs#Chats::send_offer": "8d72c3c24df56a87dc5eaad3f844db11f073d8baecdb4065ad18b2322ae1f424",
+      "crates/meridian/src/daemon/chats.rs#Chats::send_offer": "c29bec8710bf3caaecd2ab2858967289a3615d6aaca239b4fb2e029e9bb75d2c",
       "crates/meridian/src/daemon/chats.rs#Daemon::in_question": "a65f9bf16e665ac278afc3ea05c229a2b56bb433389f4ae2e4a0f6e06d2a465c",
       "crates/meridian/src/daemon/chats.rs#Daemon::look_at_chats": "970b4f3910fe56f94faad8a15d661c26fc2e81f901d9b5a86910956a883a517f",
       "crates/meridian/src/daemon/chats.rs#Daemon::take_word": "b279679a70009054a912ebe5b37151710da198ebf54375e3b646ed898f8cb6eb",
@@ -129,21 +139,26 @@
       "crates/meridian/src/shim/chat.rs#Chat::wrote": "cfe16cd98c9aff0db339af150be7ded33fb38a74f3941280bf91a16a3bd28830",
       "crates/meridian/src/shim/chat.rs#Chat::turn_ended": "335f2c2598de38079e6377adb0abf9f3002d153f59166a393595d8d8bee50d1e",
       "crates/meridian/src/shim/chat.rs#Chat::waits": "1dbaad8ee4f6b4693a1eea587bbfd960543891e64ea1261f1f86ecdacf83f9b7",
-      "crates/meridian/src/shim/chat.rs#Chat::switched": "7b8226d6af8879dfbd343ff5b23b9390672353e3ba3ef9c6ae3bc69dc8e327d3",
-      "crates/meridian/src/shim/chat.rs#Chat::prompt": "3593b0ca56be304b27f3c30adf08d24e37a6643f3f791454a9e3a44ffc273507",
-      "crates/meridian/src/shim/chat.rs#Chat::hear": "7a4eb143fee3bfb257dc6a85617cb656add09be61ff91156ae01567105b236ab",
+      "crates/meridian/src/shim/chat.rs#Chat::switched": "23a6dee98a6a7654b72138b588fc611e763f5a86769bced7c1af5065314c679f",
+      "crates/meridian/src/shim/chat.rs#Chat::prompt": "374144063f030801e004d986263c65d68b475e80872d8054d1632dad1c086b21",
+      "crates/meridian/src/shim/chat.rs#Chat::hear": "34c6de4bcaf6cdb706baddd9d26e52bebb411546d65b9e38552d3f6f6ce50331",
       "crates/meridian/src/shim/chat.rs#Chat::settle": "d53ab5a2d764c16a8e8a7655feef93a0ac39fae8e0262b1a191b52e0bf5ce5de",
       "crates/meridian/src/shim/chat.rs#Chat::take": "92a10bfdfd7b1379a88377eeff152f2335d04925fba207f040d4c9708ad53770",
       "crates/meridian/src/shim/chat.rs#Chat::look": "9f4baf1353af634f469ef9dcd495ec095ae21b2329514e14c49fe948486fb069",
       "crates/meridian/src/shim/chat.rs#Chat::say_how": "7d61da409f21da3449f101031790df113ce5b29143ce6ee03f62a766c7360e3f",
-      "crates/meridian-engine/src/tui/codex/talk.rs#Talk::let_go": "fcd2be07931ddecfe8ec2f9235d19f02ad338a7a7603ea4e3b8e0058fe431ccc",
-      "crates/meridian-engine/src/tui/codex/talk.rs#Talk::start": "6afe1ccbb1a4ed8469a79161f58e6f3b42080f7c8cdb26fea4412e10e84dfa19",
-      "crates/meridian-engine/src/tui/codex/talk.rs#Talk::looked": "5d7fa659a8adaa5d6eeb590d2b7c9590cb75b2c1638bb797403624db0d153c86",
-      "crates/meridian-engine/src/tui/codex/talk.rs#Talk::on_answer": "10387452be3db5761887456a5ed3f35a3dfad6c29c4ca6b29d23a96a394b5423",
-      "crates/meridian-engine/src/tui/codex/talk.rs#Talk::answered": "c0e04746e6a1932866ed3a316f85845fe6081ec3632dd0a382858ea8235f5ce5",
-      "crates/meridian-engine/src/tui/codex/talk.rs#Talk::on_item": "fd8dd5afd4847d8c23b71d3da0088556af862a3b973ad35687d38b125c047c8d"
+      "crates/meridian-engine/src/tui/codex/talk.rs#Talk::draw_boundary": "fd78d8e1d819ec8462513ba93a50915bd1e165f4500b84ca789e1226253d1e21",
+      "crates/meridian-engine/src/tui/codex/talk.rs#Talk::show": "3b1b9120dfe334481f41579934c3434fc22a9f57142dccab4b76b73cefbf8222",
+      "crates/meridian-engine/src/tui/codex/talk.rs#Talk::let_go": "fb41c3ac70931099801562bde65eff5b1b8340711674eab164abcd230c26ad3c",
+      "crates/meridian-engine/src/tui/codex/talk.rs#Talk::start": "647fcaeb93b3f0504889d175e06998468696912a6680a3dcb0b20123a9ce50ec",
+      "crates/meridian-engine/src/tui/codex/talk.rs#Talk::looked": "bfe0bb6c94e815d35f2ef533191b597f3999f18d4d4bd513890c2e918a88351e",
+      "crates/meridian-engine/src/tui/codex/talk.rs#Talk::on_answer": "65c1220d5976fb3200c473d7cfa0143161dc03355b1891ed677631ff93fae8ee",
+      "crates/meridian-engine/src/tui/codex/talk.rs#Talk::answered": "375a7feea957360892ccdcd6e326a40eeea0e34075d003a37560dfcd97166144",
+      "crates/meridian-engine/src/tui/codex/talk.rs#Talk::on_end": "36132717a57fc5d27d3053f42517a64a83d3e338b22881d5fc783ae734573cd1",
+      "crates/meridian-engine/src/tui/codex/talk.rs#Talk::on_item": "0e14a5b0c3e8eafd5776e519ade467cfe0ea9df94edd1a1787a0fd407ffa4b6a",
+      "crates/meridian-engine/src/tui/codex/offer.rs#Look": "c3c989722b22dbcfa74bd29d366a1c77de12199c1e5610a214029bf001b5451b",
+      "crates/meridian-engine/src/tui/codex/offer.rs#Seen": "e31ca3cc2d04ef90cc3ca31a6def30d5e9b37e94010cf7a07e1893487e9ee578"
     },
-    "fingerprint": "cdacf935a1fe479693be790030f980ffdb3890aa575a48f5dd6c2fddbbfcf020",
-    "specFingerprint": "22e6d5c9dbe3fcd1abb4103068db495e78f2f31b694808f5ff848f22279c2096"
+    "fingerprint": "aaad0ab7665e34e0b72b6f29aa9c9480fd38e2fe612d76260c4ca1b0380bd075",
+    "specFingerprint": "bc217474831564dbd573260c6a989c78c2fad26e8a25cd1685ecf3e43b0fb53e"
   }
 }

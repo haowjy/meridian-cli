@@ -9,7 +9,7 @@
 //! there. A spawn is sent a message for each kind, and a chat gets an offer (`offers.rs`), which has to fit into
 //! [`LONGEST`] whole.
 
-use super::chats::Process;
+use super::chats::{self, Process};
 use super::offers::ChatOffer;
 use super::openings::{Opening, OpeningKind, Taker};
 use super::permissions::{self, asks_of};
@@ -21,7 +21,7 @@ use super::waits::is_of_wait;
 use super::{Daemon, Shared};
 use crate::limits::Caller;
 use crate::transport::random_id;
-use crate::wire::{Awaited, ChatAnswer, Permission, Status, ThreadState};
+use crate::wire::{Awaited, Permission, Status, ThreadState};
 use serde_json::json;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -546,13 +546,12 @@ impl Daemon {
             debts: given.reports,
             offer: Some(offer),
         }])?;
-        let offer = ChatAnswer::Offer {
-            to: word.to_owned(),
+        let given = chats::Given {
             offer: id,
             text: text + &mark,
-            shown: Some(shown),
+            shown,
         };
-        self.chats.send_offer(process, offer);
+        self.chats.send_offer(process, word, given);
         Ok(true)
     }
 

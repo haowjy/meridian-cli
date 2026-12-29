@@ -4,6 +4,7 @@
 //! **Codex cuts a long entry in the middle, in silence**, by a limit that depends on the model and the person's
 //! configuration. So an offer goes in as short parts, each with a mark of its own at its end.
 
+use crate::ExitOutcome;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::{Map, Value, json};
@@ -84,9 +85,16 @@ pub(super) fn escaped(text: &str) -> String {
     text.chars().map(escape).collect()
 }
 
-/// In the item that Codex makes of it.
+/// Whose automation it is, in the item that Codex makes of it.
+const OURS: &str = "<automation_id>meridian:";
+
 pub(super) fn automation(offer: &str) -> String {
-    format!("<automation_id>meridian:{offer}</automation_id>")
+    format!("{OURS}{offer}</automation_id>")
+}
+
+/// Whether such an item began a turn of ours.
+pub(super) fn is_ours(output: &str) -> bool {
+    output.contains(OURS)
 }
 
 /// Whether Codex gives this error to such a request before it takes anything in. Any other proves nothing: it can also fail after
@@ -118,9 +126,10 @@ fn begins_with(error: &Value, beginnings: &[&str]) -> bool {
     beginnings.iter().any(|it| message.starts_with(it))
 }
 
-/// Looks for an offer in a thread's file, and for the ends of turns, from where it stopped the last time.
+/// What a thread's file has shown so far of an offer, and of the ends of turns. Codex writes the file in the order in which it
+/// took things in, so the end of a turn says of all that came before it whether it is there.
 #[derive(Debug)]
-pub struct Watch {
+pub(super) struct Watch {
     offer: String,
     path: PathBuf,
     /// The end of the last whole line that it has read.
@@ -143,9 +152,63 @@ struct Payload {
     turn_id: Option<String>,
 }
 
+/// One look into the file, from where the last one stopped.
+#[derive(Debug)]
+pub struct Look {
+    watch: Watch,
+    /// It began after the end of the server, and nobody else writes there.
+    is_last: bool,
+}
+
+/// What a look has shown. **Without the end of the offer's turn, only the last look can tell that it isn't there**, and only
+/// if it read the file to its end.
+#[derive(Debug)]
+pub struct Seen {
+    pub(super) watch: Watch,
+    pub(super) is_last: bool,
+    /// Whether nothing was left, half a line included.
+    end: io::Result<bool>,
+}
+
+impl Look {
+    /// The last one needs the server's end, as whoever has waited for it knows it.
+    pub(super) fn new(watch: Watch, ended: Option<&ExitOutcome>) -> Self {
+        Self {
+            watch,
+            is_last: ended.is_some(),
+        }
+    }
+
+    pub fn read(self) -> Seen {
+        let Self { mut watch, is_last } = self;
+        let end = watch.look();
+        Seen {
+            watch,
+            is_last,
+            end,
+        }
+    }
+}
+
+impl Seen {
+    /// Every part is there.
+    pub fn is_whole(&self) -> bool {
+        self.watch.is_whole()
+    }
+
+    pub fn problem(&self) -> Option<&io::Error> {
+        self.end.as_ref().err()
+    }
+
+    /// Nothing of it is in the file, nor will be.
+    pub(super) fn has_none_for_good(&self) -> bool {
+        self.is_last && matches!(self.end, Ok(true)) && self.watch.has_none()
+    }
+}
+
 impl Watch {
     /// Nothing before `at` is of interest.
-    pub fn new(offer: String, path: PathBuf, at: u64) -> Self {
+    pub(super) fn new(offer: String, path: PathBuf, at: u64) -> Self {
         Self {
             offer,
             path,
@@ -156,12 +219,11 @@ impl Watch {
         }
     }
 
-    pub fn offer(&self) -> &str {
+    pub(super) fn offer(&self) -> &str {
         &self.offer
     }
 
-    /// Every part is there.
-    pub fn is_whole(&self) -> bool {
+    fn is_whole(&self) -> bool {
         self.parts == Some(self.found.len())
     }
 
@@ -177,10 +239,12 @@ impl Watch {
         (&self.path, self.at)
     }
 
-    /// Reads what is new. A thread has no file before its first turn.
-    pub fn look(&mut self) -> io::Result<()> {
+    /// Reads what is new, and says whether that was all. A thread has no file before its first turn.
+    fn look(&mut self) -> io::Result<bool> {
         let file = match File::open(&self.path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound && self.at == 0 => {
+                return Ok(true);
+            }
             file => file?,
         };
         if file.metadata()?.len() < self.at {
@@ -195,7 +259,7 @@ impl Watch {
             self.read(&String::from_utf8_lossy(&line));
             line.clear();
         }
-        Ok(())
+        Ok(line.is_empty())
     }
 
     fn read(&mut self, line: &str) {
@@ -243,15 +307,15 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("rollout.jsonl");
         let mut watch = Watch::new("c1.abc".to_owned(), path.clone(), 0);
-        watch.look().unwrap();
+        assert!(watch.look().unwrap());
         assert!(watch.has_none() && !watch.is_whole());
         let mut file = File::create(&path).unwrap();
         let (last, others) = values.split_last().unwrap();
         writeln!(file, "{}", json!({ "payload": { "texts": others } })).unwrap();
         let last = json!({ "payload": { "text": last } }).to_string();
         write!(file, "{last}").unwrap();
-        watch.look().unwrap();
-        assert!(!watch.has_none() && !watch.is_whole(), "half a line counts");
+        assert!(!watch.look().unwrap(), "half a line is left");
+        assert!(!watch.has_none() && !watch.is_whole());
         let end = json!({ "payload": { "type": "turn_aborted", "turn_id": "t" } });
         writeln!(file, "\n{end}").unwrap();
         watch.look().unwrap();

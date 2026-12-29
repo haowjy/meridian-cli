@@ -131,9 +131,9 @@ impl Turns {
             .flatten()
         {
             match key.as_str() {
-                "automation_run" => {
-                    taken_in(json!({ "type": "functionCallOutput", "output": entry["value"] }))
-                }
+                "automation_run" => taken_in(json!({
+                    "type": "functionCallOutput", "kind": "automation", "output": entry["value"],
+                })),
                 _ => texts.push(&entry["value"]),
             }
         }

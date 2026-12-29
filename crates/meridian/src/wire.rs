@@ -901,14 +901,7 @@ pub struct AsksPerson {
     pub until_ms: u64,
 }
 
-/// What became of something that was given to an agent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Fate {
-    Arrived,
-    /// It is proved that it didn't.
-    NotArrived,
-    Unknown,
-}
+pub use meridian_engine::adapter::Fate;
 
 /// What the daemon writes to such a client. A line that either side can't read ends the connection.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -940,6 +933,9 @@ pub enum ChatAnswer {
     /// and holds as long as the connection does. **For the person's eyes alone**: the agent may not answer it, and is
     /// never told of it. Nobody says that it arrived.
     Permissions {
+        /// The conversation on whose screen this belongs, by the CLI's ID. An older daemon doesn't say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        native_id: Option<String>,
         open: Vec<AsksPerson>,
         /// How many more there are. They come up as these are over.
         others: usize,

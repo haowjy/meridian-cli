@@ -83,6 +83,8 @@ What `clients/claude/register.ts` rests on, 2.1.358:
   of a scheduled task (`tui/codex/offer.rs`).
 - **Codex cuts a long entry in the middle and doesn't say so**, by the model's limit or `tool_output_token_limit`. So an offer goes in
   as parts of 4,000 bytes or less, each with a mark of its own.
+- **The TUI sends a prompt again under the same `clientUserMessageId`** when the turn that it should have joined is over, also after an
+  Esc or an error. So the prompt's item doesn't say that the person is back.
 - **Neither an `ok` nor the item proves that Codex has a text.** It answers a prompt with `ok` that it drops at an Esc, and it shows an item
   that it couldn't save. Only the thread's file proves it, and the end of the turn in that file proves the opposite: Codex writes in the
   order in which it took things in, and after a failed write makes up for all of it later.
@@ -90,7 +92,8 @@ What `clients/claude/register.ts` rests on, 2.1.358:
   that, and it knows them by their texts. Run `tests/live_codex_chat.rs`
   on each new version of Codex: it tells when one is worded differently.
 - **After a TUI's connection broke off, the server asks it again** what it was asked before, under the same ID, once it has opened the
-  conversation anew.
+  conversation anew. Items that came meanwhile aren't repeated, and a resume may leave the turns out: `thread/turns/list` with
+  `itemsView: "full"` has the running one with all of its items, also the prompts' `clientId`.
 - **The TUI shows an item of a turn that it doesn't know**, if it has every field that Codex requires, such as `completedAtMs`. A `warning`
   is only counted below the prompt and read with F2. In Markdown a backslash before a bracket begins a formula, so `escaped` writes entities.
 - **`codex app-server` picks its own port and says so on stderr** (`tui_server_port`). One that Meridian

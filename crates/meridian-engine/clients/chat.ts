@@ -153,6 +153,8 @@ export class Chat {
 	private changes = 0;
 	private waiting: Waiting | undefined;
 	private readonly offers = new Map<string, Offer>();
+	/** What the daemon last said that the person is asked to permit, and in which conversation. An older one doesn't say. */
+	private asks: { native_id?: string; lines: Line[] } | undefined;
 	private isShowing = false;
 
 	constructor(cli: Cli) {
@@ -217,6 +219,13 @@ export class Chat {
 		this.takeAllBack();
 		this.turn = { is: "waits" };
 		this.waiting?.give();
+		this.show([]);
+		if (this.asks !== undefined) {
+			const asks = { ...this.asks };
+			this.asks = asks;
+			// The one that is left may still be on the screen.
+			this.cli.after(LOOK_AGAIN, () => void this.showAsks(asks));
+		}
 		this.lookSoon(LOOK_AGAIN);
 	}
 
@@ -291,13 +300,24 @@ export class Chat {
 		if (this.turn.is !== "busy") this.turn = { ...this.turn, word: undefined };
 	}
 
-	/** The daemon says again what still counts, as soon as it is there. */
+	/** Only on the screen of the conversation that it is for. The daemon may hear of a switch before or after the CLI makes it. */
+	private async showAsks(asks: NonNullable<Chat["asks"]>): Promise<void> {
+		if (this.asks !== asks) return;
+		const { native_id, lines } = asks;
+		const fits = native_id === undefined || lines.length === 0 || (await this.isShown(native_id));
+		if (this.asks !== asks) return;
+		this.show(fits ? lines : []);
+		if (!fits) this.cli.after(LOOK_AGAIN, () => void this.showAsks(asks));
+	}
+
 	private show(lines: Line[]): void {
 		if (this.isShowing || lines.length > 0) this.cli.show(lines);
 		this.isShowing = lines.length > 0;
 	}
 
 	private disconnected(): void {
+		// The daemon says again what still counts, as soon as it is there.
+		this.asks = undefined;
 		this.show([]);
 		this.changes += 1;
 		this.isAnswering = false;
@@ -346,7 +366,9 @@ export class Chat {
 				return;
 			}
 			case "permissions":
-				return this.show(linesOf(heard.open, Number(heard.others)));
+				this.asks = { native_id: heard.native_id, lines: linesOf(heard.open, Number(heard.others)) };
+				void this.showAsks(this.asks);
+				return;
 			case "refused":
 				this.stop();
 		}

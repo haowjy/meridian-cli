@@ -28,7 +28,7 @@ pub enum Act {
         native_id: String,
         offer: String,
     },
-    /// The person is asked to permit these, and as many more after them.
+    /// The person is asked to permit these, and as many more after them, in the conversation on the screen.
     Show {
         open: Vec<AsksPerson>,
         others: usize,
@@ -86,6 +86,15 @@ struct Waiting {
     until_ms: u64,
 }
 
+/// What the daemon last said that the person is asked to permit.
+#[derive(Debug)]
+struct Asks {
+    /// Where it belongs. An older daemon doesn't say.
+    native_id: Option<String>,
+    open: Vec<AsksPerson>,
+    others: usize,
+}
+
 #[derive(Debug)]
 pub struct Chat {
     /// Of this copy, for the words' IDs.
@@ -104,6 +113,7 @@ pub struct Chat {
     offers: BTreeMap<String, Offer>,
     /// What this CLI doesn't do for us.
     lacks: Option<HeldUp>,
+    asks: Option<Asks>,
     acts: Vec<Act>,
 }
 
@@ -125,6 +135,7 @@ impl Chat {
             waiting: None,
             offers: BTreeMap::new(),
             lacks: None,
+            asks: None,
             acts: Vec::new(),
         }
     }
@@ -170,6 +181,8 @@ impl Chat {
     }
 
     pub fn disconnected(&mut self) {
+        // Whoever knows whether it still counts is gone.
+        self.asks = None;
         (self.is_connected, self.is_answering) = (false, false);
         self.unsay();
         if self.waiting.is_some() {
@@ -235,6 +248,7 @@ impl Chat {
         if self.waiting.is_some() {
             self.let_go(None);
         }
+        self.show_asks();
         self.look_soon(LOOK_AGAIN);
     }
 
@@ -248,11 +262,15 @@ impl Chat {
             return self.acts.push(Act::LetGo(None));
         }
         let id = self.word();
-        self.waiting = Some(Waiting {
-            id: id.clone(),
-            native_id: native_id.clone(),
-            until_ms: self.now_ms + PROMPT_LIMIT,
-        });
+        if self.takes_nothing() {
+            self.let_go(None);
+        } else {
+            self.waiting = Some(Waiting {
+                id: id.clone(),
+                native_id: native_id.clone(),
+                until_ms: self.now_ms + PROMPT_LIMIT,
+            });
+        }
         self.say(ChatWord::Prompt { id, native_id });
     }
 
@@ -296,8 +314,17 @@ impl Chat {
                     *it = Offer::Settled(fate);
                 }
             }
-            ChatAnswer::Permissions { open, others } => {
-                self.acts.push(Act::Show { open, others });
+            ChatAnswer::Permissions {
+                native_id,
+                open,
+                others,
+            } => {
+                self.asks = Some(Asks {
+                    native_id,
+                    open,
+                    others,
+                });
+                self.show_asks();
             }
             ChatAnswer::Refused { .. } => {
                 self.disconnected();
@@ -334,8 +361,28 @@ impl Chat {
             return;
         }
         self.lacks = Some(what);
+        if self.takes_nothing() && self.waiting.is_some() {
+            self.let_go(None);
+        }
         self.unsay();
         self.look_soon(LOOK_AGAIN);
+    }
+
+    /// Then no prompt waits for an offer, whatever the daemon knows of that.
+    fn takes_nothing(&self) -> bool {
+        self.lacks == Some(HeldUp::NotWithThisCli)
+    }
+
+    /// The daemon may not have heard yet which conversation came on the screen.
+    fn show_asks(&mut self) {
+        if let Some(asks) = &self.asks
+            && (asks.native_id.is_none() || asks.native_id == self.shown)
+        {
+            self.acts.push(Act::Show {
+                open: asks.open.clone(),
+                others: asks.others,
+            });
+        }
     }
 
     /// Without a connection it is lost. What still counts is said on the next one.

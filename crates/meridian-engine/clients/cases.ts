@@ -55,7 +55,9 @@ async function playNow(steps: Step[]): Promise<any[][]> {
 			return true;
 		},
 		shown: () => shown,
-		show: () => {},
+		show(lines) {
+			if (lines[0]) note("shows", lines[0].text.split(" ")[1]);
+		},
 		find: (offer) => (offer === "there" ? "arrived" : "unknown") as Fate,
 	};
 	const chat = new Chat(cli);
@@ -116,6 +118,11 @@ async function playNow(steps: Step[]): Promise<any[][]> {
 			case "settle":
 				chat.settle(more[0], more[1]);
 				break;
+			case "permissions": {
+				const ask = { spawn: more[1], tool: "", detail: "", answer: "", until_ms: START };
+				tell({ answer: "permissions", native_id: more[0], open: [ask], others: 0 });
+				break;
+			}
 			case "refused":
 				tell({ answer: "refused", message: "" });
 				break;

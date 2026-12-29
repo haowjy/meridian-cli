@@ -55,6 +55,11 @@
 			"name": "one that the daemon refuses says nothing any more, and holds up no prompt",
 			"do": [["connected"], ["prompt"], ["refused"], ["prompt"], ["wrote"], ["turn_ended", true, 10], ["pass", 9000]],
 			"is": [[0, "prompt", 1, "A"], [0, "goes"], [0, "goes"]]
+		},
+		{
+			"name": "what is asked in a conversation is shown only while that one is on the screen",
+			"do": [["connected"], ["permissions", "A", "p1"], ["switched", "B"], ["permissions", "A", "p2"], ["permissions", "B", "p3"]],
+			"is": [[0, "shows", "p1"], [0, "shows", "p3"]]
 		}
 	]
 }

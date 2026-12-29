@@ -318,12 +318,15 @@ What it doesn't hold, and a person has to be told:
 - **What a plugin submits is a line without content**, and the text goes in when the CLI stores the row: look at `insert` before you
   give a text to a CLI any earlier. Codex needs none of that: it refuses a turn of ours while another runs, so the text is in the request.
 - **The shim's client stays for as long as the server does**, over every connection of the TUI's and every daemon: only the server's end
-  proves that nothing more is written. So it looks into the thread's file once more before `server.ended` goes into the log.
+  proves that nothing more is written. So it looks into the thread's file once more before `server.ended` goes into the log. A server
+  that couldn't be ended may still write, so then the client says only what it found (`Client::leave`).
 - **The daemon asks what became of an offer as soon as a client connects**, which is before Codex's TUI has opened the conversation that it
   goes on with. The client looks once that is open: "unknown" at once would give a report twice that is in the file.
 - **In a turn that Meridian began in Codex the shim declines what needs approval** (`DECLINES_IN_OUR_TURN` in the engine's
   `tui/codex/talk.rs`), as a key that was meant for the person's draft could approve it. Once Codex has taken in a prompt of theirs, they
-  are asked. The agent is told so with the offer, since Codex calls it the user's "no".
+  are asked. After a new connection Codex is asked whose turn it is, and what needs approval waits for that. The agent is told so with the offer, since Codex calls it the user's "no".
+- **What a client shows of permissions fits the conversation on the screen**: the daemon's answer names it, and may come after the
+  person has gone to another one.
 - **What a plugin shows the person** (`Cli.show`) **is in no conversation, stays until it is taken away, and takes no key.** It gets
   text without control characters and decides nothing but the look and the person's own time of day. Codex has no such place: there a
   request is shown once, as an item that only the TUI hears of (`Talk::notice`), and it scrolls away.

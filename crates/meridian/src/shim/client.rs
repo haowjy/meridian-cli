@@ -10,7 +10,8 @@ use crate::wire::{
     AsksPerson, ChatAnswer, ChatWord, ClientResponse, Fate, HeldUp, Opening, ShimOf, duration,
     now_ms, utc,
 };
-use meridian_engine::adapter::{Gift, News, Prompt, Talk, Watch};
+use meridian_engine::ExitOutcome;
+use meridian_engine::adapter::codex_tui::{Gift, Look, News, Prompt, Seen, Talk};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, VecDeque};
 use std::rc::Rc;
@@ -48,9 +49,8 @@ struct State {
     held: VecDeque<(Prompt, oneshot::Sender<String>)>,
     /// Conversations and offers to look for there. The daemon may ask before the TUI has opened the one that it goes on with.
     finds: Vec<(String, String)>,
-    /// What the person is asked to permit, and how many more that is.
-    asks: (Vec<AsksPerson>, usize),
-    /// Those of them that the TUI was told to show. It can't take them back.
+    /// What the TUI was told to show of what the person is asked to permit, since the conversation came on the screen. It can't
+    /// take that back.
     were_shown: BTreeSet<String>,
     is_over: bool,
 }
@@ -71,7 +71,6 @@ impl Client {
             daemon: None,
             held: VecDeque::new(),
             finds: Vec::new(),
-            asks: Default::default(),
             were_shown: BTreeSet::new(),
             is_over: false,
         };
@@ -124,9 +123,10 @@ impl Client {
         request
     }
 
-    /// Looks a last time at what the server has written, and tells the daemon.
-    pub async fn server_has_ended(self: &Rc<Self>) {
-        self.look_now(true).await;
+    /// Looks a last time at what the server has written, and tells the daemon. Without the server's end that proves only what is
+    /// there.
+    pub async fn leave(self: &Rc<Self>, ended: Option<&ExitOutcome>) {
+        self.look_now(ended).await;
         let is_done = || {
             let state = self.state.borrow();
             state.daemon.is_none() || state.chat.is_all_settled()
@@ -170,7 +170,7 @@ impl Client {
         match news {
             News::Shown { native_id } => {
                 chat.switched(native_id);
-                state.show_asks();
+                state.were_shown.clear();
                 self.find(state);
             }
             News::Began => chat.turn_began(),
@@ -182,16 +182,19 @@ impl Client {
             } => chat.turn_ended(native_id, is_by_itself, context_tokens),
             News::Waits => chat.waits(),
             News::Look => self.look.notify_one(),
-            News::Settled { offer, arrived } => {
-                let fate = match arrived {
-                    Some(true) => Fate::Arrived,
-                    Some(false) => Fate::NotArrived,
-                    None => Fate::Unknown,
-                };
-                chat.settle(offer, fate);
-            }
+            News::Settled { offer, fate } => chat.settle(offer, fate),
             News::StartsNoTurn => chat.lacks(HeldUp::OnlyWithPrompt),
             News::TakesNothing => chat.lacks(HeldUp::NotWithThisCli),
+            News::ToServer(message) => {
+                if let Some(link) = &state.link {
+                    let _ = link.server.send(message);
+                }
+            }
+            News::ToTui(message) => {
+                if let Some(link) = &state.link {
+                    let _ = link.tui.send(message);
+                }
+            }
         }
     }
 
@@ -235,10 +238,7 @@ impl Client {
                 state.finds.push((native_id, offer));
                 self.find(state);
             }
-            Act::Show { open, others } => {
-                state.asks = (open, others);
-                state.show_asks();
-            }
+            Act::Show { open, others } => state.show_asks(&open, others),
             Act::End => {
                 state.is_over = true;
                 state.daemon = None;
@@ -249,11 +249,11 @@ impl Client {
     fn find(self: &Rc<Self>, state: &mut State) {
         let is_open = |it: &mut (String, String)| state.talk.is_open(&it.0);
         for (native_id, offer) in state.finds.extract_if(.., is_open) {
-            let watch = state.talk.watch_for(&offer, &native_id);
+            let look = state.talk.look_for(&offer, &native_id);
             let client = self.clone();
             spawn_local(async move {
-                let is_there = match watch {
-                    Some(watch) => read(watch).await.is_whole(),
+                let is_there = match look {
+                    Some(look) => read(look).await.is_whole(),
                     None => false,
                 };
                 // The model may have read what isn't saved, and whoever knew is gone.
@@ -284,16 +284,16 @@ impl Client {
                 () = self.look.notified() => {}
                 () = sleep(LOOK_AGAIN), if is_open => {}
             }
-            self.look_now(false).await;
+            self.look_now(None).await;
         }
     }
 
-    async fn look_now(self: &Rc<Self>, has_server_ended: bool) {
+    async fn look_now(self: &Rc<Self>, ended: Option<&ExitOutcome>) {
         let _alone = self.looking.lock().await;
-        let watches = self.state.borrow_mut().talk.to_look();
-        for watch in watches {
-            let watch = read(watch).await;
-            self.with(|talk| talk.looked(watch, has_server_ended));
+        let looks = self.state.borrow_mut().talk.to_look(ended);
+        for look in looks {
+            let seen = read(look).await;
+            self.with(|talk| talk.looked(seen));
         }
     }
 
@@ -341,8 +341,7 @@ impl Client {
 
 impl State {
     /// What the person hasn't been shown yet.
-    fn show_asks(&mut self) {
-        let (open, others) = &self.asks;
+    fn show_asks(&mut self, open: &[AsksPerson], others: usize) {
         let key = |it: &AsksPerson| format!("{} {}", it.answer, it.until_ms);
         self.were_shown
             .retain(|shown| open.iter().any(|it| key(it) == *shown));
@@ -360,7 +359,7 @@ impl State {
                 format!("[Meridian] {spawn} asks you to let it use {tool} {detail}"),
                 format!("Within {left}, in another terminal: {answer}"),
             ];
-            if *others > 0 {
+            if others > 0 {
                 lines.push(format!("More that wait for you after these: {others}"));
             }
             let is_new = !self.were_shown.contains(&key(it));
@@ -388,12 +387,11 @@ fn gift(given: &Given) -> Gift<'_> {
     }
 }
 
-async fn read(mut watch: Watch) -> Watch {
-    let read = spawn_blocking(move || {
-        if let Err(error) = watch.look() {
-            eprintln!("can't look for an offer: {error}");
-        }
-        watch
-    });
-    read.await.expect("reading doesn't panic")
+async fn read(look: Look) -> Seen {
+    let seen = spawn_blocking(|| look.read()).await;
+    let seen = seen.expect("reading doesn't panic");
+    if let Some(problem) = seen.problem() {
+        eprintln!("can't look for an offer: {problem}");
+    }
+    seen
 }

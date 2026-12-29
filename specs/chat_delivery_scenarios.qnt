@@ -211,4 +211,23 @@ module chat_delivery_scenarios {
   run withoutAsksAboutAllOfItsOwnTest =
     idle(Codex, Set(AsksAboutAllOfItsOwn)).then(saysReady).then(give).then(killDaemon).then(switches).then(startDaemon)
       .then(connects).expect(not(nothingStaysReservedElsewhere))
+
+  // It was sent into a turn that then failed or was stopped, or while another conversation was shown. Codex's TUI sends it again.
+  action sentIntoATurn(without: Set[Rule]): bool =
+    begin(Codex, without).then(connects).then(prompts).then(promptBegins).then(prompts)
+  action itsTurnEnds: bool = promptBegins.then(turnEnds).then(becomesReady(1))
+  run oldPromptOpensNothingTest = sentIntoATurn(Set()).then(isStopped).then(itsTurnEnds).expect(not(isReadyNow(s)) and safety)
+  run oldPromptOpensNothingInAnotherConversationTest =
+    sentIntoATurn(Set()).then(switches).then(itsTurnEnds).expect(not(isReadyNow(s)) and safety)
+  run withoutOldPromptOpensNothingTest =
+    sentIntoATurn(Set(OldPromptOpensNothing)).then(isStopped).then(itsTurnEnds).then(saysReady).then(give).then(offered(1))
+      .expect(not(nothingStartsUnwanted))
+
+  // The last look couldn't read the file, or the server wasn't ended and saves after it.
+  run withoutAbsentOnlyForSureTest =
+    begun(Set(AbsentOnlyForSure)).then(saves).then(dies(false)).then(opens(1)).then(connects).then(prompts).then(offered(2))
+      .then(promptBegins).expect(not(repeatsAreMarked))
+  run withoutAbsentOnlyForSureOfTheEndTest =
+    begun(Set(AbsentOnlyForSure)).then(shimDies).then(saves).then(killChat).then(opens(1)).then(connects).then(prompts)
+      .then(offered(2)).then(promptBegins).expect(not(repeatsAreMarked))
 }

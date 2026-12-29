@@ -21,7 +21,7 @@ use crate::transport::{Home, error, hash};
 use crate::wire::{ClientRequest, ClientResponse, LogEvent, Opening, now_ms, refusal};
 use futures_util::stream::FuturesUnordered;
 use futures_util::{SinkExt, StreamExt};
-use meridian_engine::adapter::{FromTui, Instead, Telling, TuiLink};
+use meridian_engine::adapter::codex_tui::{FromTui, Instead, Telling, TuiLink};
 use std::cell::RefCell;
 use std::fs;
 use std::io;
@@ -267,10 +267,9 @@ impl Link {
                 };
                 if let Message::Text(text) = &message {
                     let instead = present.client.with(|talk| {
-                        let record = &mut *self.record.borrow_mut();
-                        let all = &mut record.conversations;
-                        let told = link.borrow_mut().from_server(text, all, talk, now_ms());
-                        record.write(told.events.into_iter().map(LogEvent::Harness).collect());
+                        let told = link.borrow_mut().from_server(text, talk, now_ms());
+                        let events = told.events.into_iter().map(LogEvent::Harness);
+                        self.record.borrow_mut().write(events.collect());
                         told.instead
                     });
                     match instead {

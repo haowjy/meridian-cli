@@ -1,18 +1,22 @@
-//! What goes on in the conversations of a person's Codex, by what its TUI and its server say to each other: whose turn runs,
-//! whether the person has stopped it, who answers an approval, and what became of what Meridian gave.
+//! What goes on in the conversations of a person's Codex, by what its TUI and its server say to each other: which is on the
+//! screen, whose turn runs, whether the person has stopped it, who answers an approval, and what became of what Meridian gave.
 //!
 //! **There is one for each server, and it outlives a connection of the TUI's.** Only the end of the server proves that nothing
 //! more is written.
 //!
-//! **A turn is ours from our request's answer on, until the person joins it** with a prompt that Codex has taken in. Who answers a
-//! request is settled when it comes, by whose the turn is then.
+//! **Only a prompt that was first sent after the last boundary brings the person back** to the conversation on the screen
+//! ([`Talk::draw_boundary`]). An older one still says whose turn it is in, and that what went along with it was seen.
 //!
-//! **A stop counts from when the TUI sends it**, whatever the turn then ends as, until Codex takes in a prompt that was first
-//! sent after it.
+//! **A turn is ours from our request's answer on, until the person joins it** with a prompt that Codex has taken in. Who answers a
+//! request is settled when it comes, by whose the turn is then. What a connection didn't carry any more is asked of Codex when
+//! the next one opens the conversation again, and requests wait for that answer.
 
-use super::offer::{self, Watch};
-use super::{Approval, FromTui, Instead};
+use super::offer::{self, Look, Seen, Watch};
+use super::{Approval, Asked, FromTui, Instead, Telling};
+use crate::ExitOutcome;
 use crate::contract::text;
+use crate::events::HarnessEvent;
+use crate::tui::Fate;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -31,12 +35,15 @@ const REASON_LIMIT_MS: u64 = 1_000;
 
 /// Our requests' IDs. The TUI's are numbers, or begin with its own name.
 const OURS: &str = "meridian:";
+const WHOSE: &str = "meridian-whose:";
 
 /// What came of a message, for the chat's client.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum News {
     /// This conversation came on the screen, perhaps again.
-    Shown { native_id: String },
+    Shown {
+        native_id: String,
+    },
     /// A turn runs in it.
     Began,
     /// Codex has taken in a prompt of the person's.
@@ -51,15 +58,18 @@ pub enum News {
     Waits,
     /// The files may have something new ([`Talk::to_look`]).
     Look,
-    /// Whether it is there. None: nobody can tell.
     Settled {
         offer: String,
-        arrived: Option<bool>,
+        fate: Fate,
     },
     /// This Codex starts no turn for us.
     StartsNoTurn,
     /// Nothing more may go along with a prompt.
     TakesNothing,
+    /// A message of ours for the server, on this connection.
+    ToServer(String),
+    /// One of the server's for the TUI, which had to wait.
+    ToTui(String),
 }
 
 /// A prompt of the person's in the conversation on the screen.
@@ -87,11 +97,14 @@ pub struct Talk {
     roots: BTreeMap<String, String>,
     /// The first turns of ours that no prompt of the person's has joined.
     ours: BTreeSet<String>,
-    /// The person's prompts that Codex hasn't taken in, each by when it was first sent. The TUI sends one again by itself.
+    /// The person's prompts, each by when it was first sent. The TUI sends one again by itself.
     prompts: BTreeMap<String, u64>,
     clock: u64,
-    /// When the last stop came, until a later prompt is taken in.
-    stopped: Option<u64>,
+    /// When the person last stopped something, a turn on the screen didn't end well, or a conversation came there.
+    boundary: u64,
+    /// Codex has taken in a prompt from after that.
+    is_back: bool,
+    whose: Option<Whose>,
     /// The prompts on this connection that aren't answered.
     unanswered: BTreeMap<String, Unanswered>,
     /// The requests that the TUI was asked to answer, and those that were declined for it.
@@ -102,9 +115,21 @@ pub struct Talk {
     news: Vec<News>,
 }
 
+/// Codex is asked what the last turn has, as whoever joined it may have done so while no TUI was connected.
+#[derive(Debug)]
+struct Whose {
+    id: String,
+    native_id: String,
+    /// What the server asks meanwhile.
+    held: Vec<(Value, String)>,
+}
+
 #[derive(Debug, Default)]
 struct Thread {
+    /// The TUI has opened it.
     is_open: bool,
+    /// As the journal has it.
+    is_active: bool,
     path: Option<PathBuf>,
     /// How long a part of an offer may be there.
     longest_part: Option<usize>,
@@ -117,6 +142,8 @@ struct Thread {
 
 #[derive(Debug)]
 struct Unanswered {
+    native_id: String,
+    at: u64,
     /// As the TUI sent it, if anything of ours went along.
     alone: Option<(Value, String)>,
 }
@@ -134,12 +161,25 @@ struct Sent {
     watch: Option<Watch>,
 }
 
-/// The turns to which it belongs if Codex has taken it in.
+/// The turn to which it belongs if Codex has taken it in.
 #[derive(Debug)]
 enum Within {
     /// It hasn't answered, and may act on it at any time.
     Unanswered,
-    These(BTreeSet<String>),
+    /// It answered at this time with an error that doesn't say whether it has.
+    Unnamed(u64),
+    /// Codex has since named this turn for a later request. It takes them in one after the other.
+    Before(String),
+    This(String),
+}
+
+impl Within {
+    fn last_turn(&self) -> Option<&String> {
+        match self {
+            Self::Before(turn) | Self::This(turn) => Some(turn),
+            Self::Unanswered | Self::Unnamed(_) => None,
+        }
+    }
 }
 
 impl Talk {
@@ -148,33 +188,138 @@ impl Talk {
     }
 
     /// This thread is open, and the answer that says so on its way to the TUI.
-    pub(super) fn show(&mut self, native_id: &str, opened: &Value, longest_part: Option<usize>) {
+    pub(super) fn open(
+        &mut self,
+        native_id: &str,
+        opened: &Value,
+        how: Asked,
+    ) -> Vec<HarnessEvent> {
+        let Asked {
+            is_shown,
+            telling,
+            longest_part,
+        } = how;
+        let was_shown = self.is_shown(native_id);
         let thread = self.threads.entry(native_id.to_owned()).or_default();
-        thread.is_open = true;
+        let is_new = !std::mem::replace(&mut thread.is_open, true);
         thread.path = text(opened, "/path").map(PathBuf::from);
         thread.longest_part = longest_part;
-        // Turns may have ended and begun while the TUI wasn't connected.
-        let turns = opened["turns"].as_array().into_iter().flatten();
-        let run = turns.filter(|it| it["status"] == "inProgress");
-        let run: BTreeSet<_> = run
-            .filter_map(|it| text(it, "/id"))
-            .map(str::to_owned)
-            .collect();
-        if !run.is_empty() || text(opened, "/status/type") != Some("active") {
-            thread.running = run;
+        if is_shown {
+            self.show(native_id, opened);
         }
-        if longest_part.is_none() {
+        let native_id = native_id.to_owned();
+        let Telling { name, told_by, .. } = telling;
+        let held = name.map(|name| HarnessEvent::InstructionsHeld {
+            native_id: native_id.clone(),
+            name: Some(name),
+            told_by: told_by.clone(),
+        });
+        let mut events = Vec::new();
+        if is_shown && !was_shown {
+            let native_id = native_id.clone();
+            events.push(HarnessEvent::ConversationShown { native_id, told_by });
+        } else if is_new {
+            let native_id = native_id.clone();
+            events.push(HarnessEvent::ConversationHeld { native_id, told_by });
+        }
+        events.extend(held);
+        // While the TUI wasn't connected nobody was told how its executions went.
+        if let Some(status) = text(opened, "/status/type") {
+            events.extend(self.set_active(&native_id, status == "active"));
+        }
+        events
+    }
+
+    fn show(&mut self, native_id: &str, opened: &Value) {
+        self.cant_tell();
+        self.draw_boundary();
+        self.shown = Some(native_id.to_owned());
+        let thread = self.threads.entry(native_id.to_owned()).or_default();
+        if thread.longest_part.is_none() {
             self.news.push(News::TakesNothing);
         }
-        self.shown = Some(native_id.to_owned());
-        self.stopped = None;
+        let shown = native_id.to_owned();
+        self.news.push(News::Shown { native_id: shown });
+        // Turns may have ended, begun and been joined while the TUI wasn't connected.
+        let known = std::mem::take(&mut thread.running);
+        let known = known.iter().chain(&thread.last_root);
+        let roots = known.map(|it| self.roots.get(it).unwrap_or(it));
+        let was_ours = roots.filter(|it| self.ours.remove(*it)).count() > 0;
+        if !was_ours && text(opened, "/status/type") != Some("active") {
+            return;
+        }
+        self.clock += 1;
+        let id = format!("{WHOSE}{}", self.clock);
+        let params = json!({
+            "threadId": native_id, "limit": 1, "sortDirection": "desc", "itemsView": "full",
+        });
+        let question = json!({ "id": id, "method": "thread/turns/list", "params": params });
+        self.news.push(News::ToServer(question.to_string()));
+        self.whose = Some(Whose {
+            id,
+            native_id: native_id.to_owned(),
+            held: Vec::new(),
+        });
+    }
+
+    /// What Codex says to that.
+    fn on_last_turn(&mut self, id: &str, answer: &Value) {
+        let Some(whose) = self.whose.take_if(|it| it.id == id) else {
+            return;
+        };
+        let turn = &answer["result"]["data"][0];
+        if let Some(id) = text(turn, "/id")
+            && turn["itemsView"] == "full"
+        {
+            let root = text(turn, "/rootTurnId").unwrap_or(id).to_owned();
+            let thread = self.threads.entry(whose.native_id.clone()).or_default();
+            thread.last_root = Some(root.clone());
+            if turn["status"] == "inProgress" {
+                thread.running.insert(id.to_owned());
+                self.roots.insert(id.to_owned(), root.clone());
+            }
+            for item in turn["items"].as_array().into_iter().flatten() {
+                self.on_item(item, Some(&root));
+            }
+        }
+        self.whose = Some(whose);
+        self.cant_tell();
+    }
+
+    /// Whatever isn't known by now to be ours is the person's to answer.
+    fn cant_tell(&mut self) {
+        let held = self.whose.take().map(|it| it.held);
+        for (id, message) in held.into_iter().flatten() {
+            let request = serde_json::from_str::<Value>(&message).unwrap_or_default();
+            let method = text(&request, "/method").unwrap_or_default();
+            let answer = self.on_request(&id, method, &message);
+            self.news.push(match answer {
+                Some(Instead::ToServer(answer)) => News::ToServer(answer),
+                _ => News::ToTui(message),
+            });
+        }
+    }
+
+    /// What the person sent until now no longer brings them back.
+    fn draw_boundary(&mut self) {
+        self.clock += 1;
+        self.boundary = self.clock;
+        self.is_back = false;
+    }
+
+    /// None for a subagent's or a side chat's.
+    fn set_active(&mut self, native_id: &str, active: bool) -> Option<HarnessEvent> {
+        let thread = self.threads.get_mut(native_id).filter(|it| it.is_open)?;
+        let is_new = std::mem::replace(&mut thread.is_active, active) != active;
         let native_id = native_id.to_owned();
-        self.news.push(News::Shown { native_id });
+        is_new.then_some(HarnessEvent::ConversationActive { native_id, active })
     }
 
     /// The TUI's connection is gone. What it was to be answered isn't answered any more.
     pub fn disconnected(&mut self) {
         self.unanswered.clear();
+        // The server asks again.
+        self.whose = None;
     }
 
     fn is_shown(&self, native_id: &str) -> bool {
@@ -224,8 +369,7 @@ impl Talk {
     }
 
     fn stop(&mut self) {
-        self.clock += 1;
-        self.stopped = Some(self.clock);
+        self.draw_boundary();
         if !self.runs() && self.unanswered.is_empty() {
             self.news.push(News::Waits);
         }
@@ -242,7 +386,7 @@ impl Talk {
         if let (Some(given), None) = (&given, longest) {
             self.news.push(News::Settled {
                 offer: given.offer.to_owned(),
-                arrived: Some(false),
+                fate: Fate::NotArrived,
             });
         }
         if let (Some(given), Some(longest)) = (given, longest) {
@@ -256,7 +400,14 @@ impl Talk {
             self.send(&given, Some(prompt.to_owned()));
         }
         let id = request["id"].to_string();
-        self.unanswered.insert(id, Unanswered { alone });
+        self.clock += 1;
+        let at = self.clock;
+        let asked = Unanswered {
+            native_id,
+            at,
+            alone,
+        };
+        self.unanswered.insert(id, asked);
         request.to_string()
     }
 
@@ -265,7 +416,7 @@ impl Talk {
         let longest = self.longest_part(given.native_id)?;
         let may_start = self.is_shown(given.native_id)
             && !self.runs()
-            && self.stopped.is_none()
+            && self.is_back
             && self.unanswered.is_empty();
         if !may_start {
             return None;
@@ -324,69 +475,73 @@ impl Talk {
         Some(json!({ "method": "item/completed", "params": params }).to_string())
     }
 
-    /// Whether the TUI has opened it here.
+    /// Whether the TUI has opened it.
     pub fn is_open(&self, native_id: &str) -> bool {
         self.threads.get(native_id).is_some_and(|it| it.is_open)
     }
 
-    /// Looks for an offer that another process was given to a conversation that is open here.
-    pub fn watch_for(&self, offer: &str, native_id: &str) -> Option<Watch> {
+    /// For an offer that another process was given to a conversation that is open here.
+    pub fn look_for(&self, offer: &str, native_id: &str) -> Option<Look> {
         let path = self.threads.get(native_id)?.path.clone()?;
-        Some(Watch::new(offer.to_owned(), path, 0))
+        let watch = Watch::new(offer.to_owned(), path, 0);
+        Some(Look::new(watch, None))
     }
 
-    /// What to look at now. It has to come back with [`Talk::looked`].
-    pub fn to_look(&mut self) -> Vec<Watch> {
+    /// Where to look now, a last time once the server has ended. What was seen has to come back with [`Talk::looked`].
+    pub fn to_look(&mut self, ended: Option<&ExitOutcome>) -> Vec<Look> {
         let sent = self.sent.values_mut();
-        sent.filter_map(|it| it.watch.take()).collect()
+        let watches = sent.filter_map(|it| it.watch.take());
+        watches.map(|it| Look::new(it, ended)).collect()
     }
 
     pub fn waits_for_files(&self) -> bool {
         !self.sent.is_empty()
     }
 
-    pub fn looked(&mut self, watch: Watch, has_server_ended: bool) {
-        let Some(sent) = self.sent.get(watch.offer()) else {
+    pub fn looked(&mut self, seen: Seen) {
+        let offer = seen.watch.offer().to_owned();
+        let Some(sent) = self.sent.get_mut(&offer) else {
             return;
         };
         if let Some(thread) = self.threads.get_mut(&sent.native_id) {
-            let (path, at) = watch.place();
+            let (path, at) = seen.watch.place();
             if thread.path.as_ref() == Some(path) {
                 thread.read = at;
             }
         }
-        let has_ended = match &sent.within {
-            Within::Unanswered => false,
-            Within::These(turns) => turns.iter().all(|it| watch.has_end_of(it)),
-        };
-        let offer = watch.offer().to_owned();
-        if watch.is_whole() {
-            return self.settle(offer, Some(true));
+        if seen.is_whole() {
+            return self.settle(offer, Fate::Arrived);
         }
-        if !has_ended && !has_server_ended {
-            if let Some(sent) = self.sent.get_mut(&offer) {
-                sent.watch = Some(watch);
+        let last_turn = sent.within.last_turn();
+        let has_turn_ended = last_turn.is_some_and(|it| seen.watch.has_end_of(it));
+        let is_absent = match has_turn_ended {
+            true => seen.watch.has_none(),
+            false if seen.is_last => seen.has_none_for_good(),
+            false => {
+                sent.watch = Some(seen.watch);
+                return;
             }
-            return;
-        }
-        let is_absent = watch.has_none() && !sent.was_seen;
-        if !has_server_ended {
+        };
+        let is_absent = is_absent && !sent.was_seen;
+        if has_turn_ended {
             // Codex took it in, and its text never showed up.
             match (&sent.prompt, &sent.within) {
                 (Some(_), _) if is_absent => {}
                 (Some(_), _) => self.news.push(News::TakesNothing),
-                (None, Within::These(turns)) if !turns.is_empty() => {
-                    self.news.push(News::StartsNoTurn);
-                }
+                (None, Within::This(_)) => self.news.push(News::StartsNoTurn),
                 (None, _) => {}
             }
         }
-        self.settle(offer, is_absent.then_some(false));
+        let fate = match is_absent {
+            true => Fate::NotArrived,
+            false => Fate::Unknown,
+        };
+        self.settle(offer, fate);
     }
 
-    fn settle(&mut self, offer: String, arrived: Option<bool>) {
+    fn settle(&mut self, offer: String, fate: Fate) {
         if self.sent.remove(&offer).is_some() {
-            self.news.push(News::Settled { offer, arrived });
+            self.news.push(News::Settled { offer, fate });
         }
     }
 
@@ -396,6 +551,10 @@ impl Talk {
             self.on_our_answer(offer, &parse(), now_ms);
             return Some(Instead::Nothing);
         }
+        if let Some(id) = id.as_str().filter(|it| it.starts_with(WHOSE)) {
+            self.on_last_turn(id, &parse());
+            return Some(Instead::Nothing);
+        }
         let asked = self.unanswered.remove(&id.to_string())?;
         let answer = parse();
         let error = answer.get("error").filter(|it| !it.is_null());
@@ -403,13 +562,26 @@ impl Talk {
         if let Some(offer) = &went_along {
             self.answered(offer, &answer);
         }
+        if let Some(turn) = turn_of(&answer) {
+            for sent in self.sent.values_mut() {
+                if sent.native_id == asked.native_id
+                    && matches!(sent.within, Within::Unnamed(at) if at < asked.at)
+                {
+                    sent.within = Within::Before(turn.to_owned());
+                }
+            }
+        }
         let error = error?;
-        if let Some((request, _)) = asked.alone {
+        if let Some((request, _)) = &asked.alone {
             if offer::is_about_entries(error) {
                 self.news.push(News::TakesNothing);
-                let id = request["id"].to_string();
-                self.unanswered.insert(id, Unanswered { alone: None });
-                return Some(Instead::ToServer(request.to_string()));
+                let (id, request) = (request["id"].to_string(), request.to_string());
+                let asked = Unanswered {
+                    alone: None,
+                    ..asked
+                };
+                self.unanswered.insert(id, asked);
+                return Some(Instead::ToServer(request));
             }
             if !offer::is_refusal(error) {
                 self.news.push(News::TakesNothing);
@@ -441,17 +613,12 @@ impl Talk {
         };
         let error = answer.get("error").filter(|it| !it.is_null());
         if error.is_some_and(offer::is_refusal) {
-            return self.settle(offer.to_owned(), Some(false));
+            return self.settle(offer.to_owned(), Fate::NotArrived);
         }
-        let turn = text(answer, "/result/turn/id").or(text(answer, "/result/turnId"));
-        sent.within = Within::These(match turn {
-            Some(turn) => BTreeSet::from([turn.to_owned()]),
-            // It names none. What was taken in belongs to a turn that runs now.
-            None => {
-                let thread = self.threads.get(&sent.native_id);
-                thread.map(|it| it.running.clone()).unwrap_or_default()
-            }
-        });
+        sent.within = match turn_of(answer) {
+            Some(turn) => Within::This(turn.to_owned()),
+            None => Within::Unnamed(self.clock),
+        };
         self.news.push(News::Look);
     }
 
@@ -473,41 +640,62 @@ impl Talk {
             method,
             "turn/started"
                 | "turn/completed"
+                | "thread/status/changed"
                 | "item/completed"
                 | "thread/tokenUsage/updated"
                 | "serverRequest/resolved"
         )
     }
 
-    pub(super) fn on_event(&mut self, method: &str, params: &Value) {
+    pub(super) fn on_event(&mut self, method: &str, params: &Value) -> Option<HarnessEvent> {
         let native_id = text(params, "/threadId").unwrap_or_default();
-        match method {
+        let is_active = match method {
             "turn/started" => {
-                let Some(turn) = text(params, "/turn/id") else {
-                    return;
-                };
-                let root = text(params, "/turn/rootTurnId").unwrap_or(turn).to_owned();
-                let thread = self.threads.entry(native_id.to_owned()).or_default();
-                thread.running.insert(turn.to_owned());
-                thread.last_root = Some(root.clone());
-                self.roots.insert(turn.to_owned(), root);
-                if self.is_shown(native_id) {
-                    self.unexplained = None;
-                    self.news.push(News::Began);
-                }
+                self.on_begin(native_id, &params["turn"]);
+                Some(true)
             }
-            "turn/completed" => self.on_end(native_id, &params["turn"]),
-            "item/completed" => self.on_item(params),
+            "turn/completed" => {
+                self.on_end(native_id, &params["turn"]);
+                Some(false)
+            }
+            "thread/status/changed" => Some(text(params, "/status/type") == Some("active")),
+            "item/completed" => {
+                let root = self.root_of(params);
+                self.on_item(&params["item"], root.as_ref());
+                None
+            }
             "thread/tokenUsage/updated" => {
                 let tokens = params.pointer("/tokenUsage/last/totalTokens");
                 if let Some(thread) = self.threads.get_mut(native_id) {
                     thread.context_tokens = tokens.and_then(Value::as_u64);
                 }
+                None
             }
             "serverRequest/resolved" => {
-                self.asked.remove(&params["requestId"].to_string());
+                let id = &params["requestId"];
+                self.asked.remove(&id.to_string());
+                if let Some(whose) = &mut self.whose {
+                    whose.held.retain(|(held, _)| held != id);
+                }
+                None
             }
-            _ => {}
+            _ => None,
+        };
+        self.set_active(native_id, is_active?)
+    }
+
+    fn on_begin(&mut self, native_id: &str, turn: &Value) {
+        let Some(id) = text(turn, "/id") else {
+            return;
+        };
+        let root = text(turn, "/rootTurnId").unwrap_or(id).to_owned();
+        let thread = self.threads.entry(native_id.to_owned()).or_default();
+        thread.running.insert(id.to_owned());
+        thread.last_root = Some(root.clone());
+        self.roots.insert(id.to_owned(), root);
+        if self.is_shown(native_id) {
+            self.unexplained = None;
+            self.news.push(News::Began);
         }
     }
 
@@ -523,47 +711,48 @@ impl Talk {
             return self.news.push(News::Look);
         }
         let has_failed = text(turn, "/status") != Some("completed") || !turn["error"].is_null();
+        if has_failed {
+            self.draw_boundary();
+        }
         self.news.push(News::Ended {
             native_id: native_id.to_owned(),
-            is_by_itself: !has_failed && self.stopped.is_none(),
+            is_by_itself: self.is_back,
             context_tokens,
         });
         self.news.push(News::Look);
     }
 
-    fn on_item(&mut self, params: &Value) {
-        let item = &params["item"];
-        let root = self.root_of(params);
+    fn on_item(&mut self, item: &Value, root: Option<&String>) {
         match text(item, "/type") {
             Some("userMessage") => {
+                if let Some(root) = root {
+                    self.ours.remove(root);
+                }
                 let Some(prompt) = text(item, "/clientId") else {
                     return;
                 };
-                let Some(sent_at) = self.prompts.remove(prompt) else {
-                    return;
-                };
-                if let Some(root) = root {
-                    self.ours.remove(&root);
-                }
                 let mut sent = self.sent.values_mut();
                 if let Some(sent) = sent.find(|it| it.prompt.as_deref() == Some(prompt)) {
                     sent.was_seen = true;
                     self.news.push(News::Look);
                 }
-                if self.stopped.is_none_or(|at| at < sent_at) {
-                    self.stopped = None;
+                let sent_at = self.prompts.get(prompt);
+                if sent_at.is_some_and(|at| *at > self.boundary) {
+                    self.is_back = true;
                     self.news.push(News::Wrote);
                 }
             }
-            Some("functionCallOutput") => {
+            Some("functionCallOutput") if item["kind"] == "automation" => {
                 let output = item["output"].to_string();
+                if !offer::is_ours(&output) {
+                    return;
+                }
+                // The answer to our request may have got lost.
+                self.ours.extend(root.cloned());
                 let mut sent = self.sent.iter_mut();
                 let is_it = |offer: &str| output.contains(&offer::automation(offer));
-                let shown = sent.find(|(offer, it)| it.prompt.is_none() && is_it(offer));
-                if let Some((_, sent)) = shown {
-                    let is_new = !std::mem::replace(&mut sent.was_seen, true);
-                    // The answer to our request may have got lost.
-                    self.ours.extend(root.filter(|_| is_new));
+                if let Some((_, sent)) = sent.find(|(offer, _)| is_it(offer)) {
+                    sent.was_seen = true;
                     self.news.push(News::Look);
                 }
             }
@@ -581,26 +770,38 @@ impl Talk {
         thread.last_root.clone()
     }
 
-    /// What to answer a request of the server's with, if the person isn't to be asked.
-    pub(super) fn answer_to(
+    /// What takes the place of a request of the server's, if the person isn't to be asked, or not yet.
+    pub(super) fn on_request(
         &mut self,
         id: &Value,
         method: &str,
-        params: impl Fn() -> Value,
-    ) -> Option<String> {
+        message: &str,
+    ) -> Option<Instead> {
         let approval = Approval::of(method)?;
-        let params = &params();
-        let is_ours = self
-            .root_of(params)
-            .is_some_and(|it| self.ours.contains(&it));
+        let key = id.to_string();
+        if let Some(whose) = &mut self.whose
+            && !self.asked.contains_key(&key)
+        {
+            whose.held.push((id.clone(), message.to_owned()));
+            return Some(Instead::Nothing);
+        }
+        let request = serde_json::from_str::<Value>(message).unwrap_or_default();
+        let params = &request["params"];
+        let root = self.root_of(params);
+        let is_ours = root.is_some_and(|it| self.ours.contains(&it));
         // The server asks again on a new connection.
-        let asked = self.asked.entry(id.to_string());
+        let asked = self.asked.entry(key);
         let (_, is_declined) = asked.or_insert((approval, is_ours && DECLINES_IN_OUR_TURN));
         is_declined.then(|| {
             let result = approval.answer(params, false, None);
-            json!({ "id": id, "result": result }).to_string()
+            Instead::ToServer(json!({ "id": id, "result": result }).to_string())
         })
     }
+}
+
+/// That an answer to a request for a turn names.
+fn turn_of(answer: &Value) -> Option<&str> {
+    text(answer, "/result/turn/id").or(text(answer, "/result/turnId"))
 }
 
 #[cfg(test)]
