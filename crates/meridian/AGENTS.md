@@ -126,7 +126,7 @@ is said at its head: read that before you change it.
 - **New and forked spawns begin on one path** (`Daemon::begin`). A fork differs in what it is given (`daemon/fork.rs`):
   its parent's recipe, `Recipe::fork`, and a note ahead of its task. A request holds a new spawn, a continued one or a
   fork as a variant of `SpawnFrom`, each with only the fields that it allows, so it can't give a fork another recipe.
-- **A fork is held to its parent's limits by what `spawn --continue` uses** (`Limits::still_holds`, `Limits::and`).
+- **A fork is held to its parent's limits by what `spawn --continue` uses** (`Places::must_be_there`, `Limits::and`).
   Don't work out permissions in `fork.rs` itself.
 - **A fork takes its parent's `Recipe` whole**, so a field that you add to `Recipe` is frozen with it. Whatever changes
   the beginning of the prompt loses the provider's cache, and with it what a fork is for. So all that is the fork's own
@@ -157,6 +157,12 @@ is said at its head: read that before you change it.
   needs no second look. Trust and `[hub]`, with what it lets other machines do, may have changed.
 - **A message from an agent is marked with its sender** (`Caller::introduction`). Nothing else tells an agent that it
   isn't its user speaking.
+- **Only a limited agent is held to its grants and its network** (`Caller::is_limited`: a sandbox of `workspace-write` or
+  less). In a wider one its shell does all that the user can, so a check there would only be in its way.
+- **A limited agent says what is to be done and never how it is run.** It names no program and no argument
+  (`Caller::may_say_how`), and nothing that it starts, wakes or has asked, Mars included, gets its environment: take that from
+  `Environment::of`, never from the request. Each of the three would run what it likes outside of its sandbox. A new field
+  of a request that decides how something runs goes into `ClientRequest::how`.
 - **What an agent can write decides nothing about its rights.** Its project is the one its thread was started in
   (`Daemon::base`), never what the files around its directory say. What only narrows (`[spawn]`) counts from
   the project's files for everyone, and so do `[timeouts]`; an agent's `[context]` and `[env]` come from the user's
@@ -178,13 +184,19 @@ is said at its head: read that before you change it.
   only in `token create`.
 - **No text from an agent goes on the wire uncut.** A line of the protocol that is longer than 4 MiB is
   dropped whole, so `daemon/room.rs` shortens the text in a reply and names the file that has all of it.
+- **A limited agent can't read `state/`, so no text for it names a file there** (`Rest`): what it is told by itself names the
+  command that shows it, and an answer to that command has the text in it.
+- **A file that an agent may have named or put there is read by `files.rs` alone.** It opens the file once, never waits for a pipe, and
+  asks what was opened where it is. Never look at the path first: a link can lead elsewhere by the time you open it. What the
+  `meridian` tool is told to read goes through `read_for_agent`, since that program isn't in the agent's sandbox.
 - **Text for a person's terminal goes through `plain.rs`**, as `Reply::new` and the tables in `listing.rs` do. The
   JSON has it as it came. `command.rs` returns its answer instead of printing it, because the MCP server
   (`mcp.rs`) runs the same code, and its stdout is a protocol.
 
 ## What a sandboxed agent may touch
 
-Nothing starts one yet: `Limits::enforceable` still refuses. `grants.rs`, `sandbox.rs` and `git.rs` are what will.
+Nothing starts one yet: `Limits::enforceable` still refuses. The daemon already goes by an agent's grants
+(`Limits`), and `sandbox.rs` and `git.rs` make a policy of them, which no launch asks for so far.
 
 - **Grants say where an agent may work, and the policy what its CLI's sandbox is told** (`Confinement::new`). Whoever
   starts a CLI calls `Confinement::plan` with the request that it runs, and takes the plan from there: a report from
@@ -278,7 +290,8 @@ What it doesn't hold, and a person has to be told:
 - **A request to another machine is an ordinary request on a connection of its own** (`daemon/forward.rs`), and the
   other one answers it as it does a local client's (`daemon/remote.rs`). A new operation crosses once its row has a
   `remote_scope`. Before you give it one, take out in `make_portable` what means something on one machine only, such
-  as a directory, or an environment, which is also secret.
+  as a directory, or an environment, which is also secret. An agent's grants cross as places in the project
+  (`PortableLimits`), and every part of its limits is required: a build that doesn't know one would let it do more.
 - **Whom a request is from is settled by the connection** (`Via`). What such a caller may do is said by `Policy` in
   `daemon/remote.rs` and nowhere else. **What makes an agent run here for another machine asks it in the scope `Spawn`**,
   and once more right before the CLI begins (`may_run_for`): by default a sandbox's agents start nothing here
