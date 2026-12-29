@@ -174,6 +174,10 @@ class ResolvedLaunchPolicy:
     alias_catalog: dict[str, AliasEntry] | None = None
     bundle_available_skills: tuple[AvailableSkillEntry, ...] = ()
     """Available skill entries from bundle (on-demand, not loaded at launch)."""
+    bundle_subagents: tuple[str, ...] = ()
+    """Subagents returned by Mars in the launch bundle (including skill-declared ones)."""
+    requested_skills: tuple[str, ...] = ()
+    """Unexpanded skills requested for this launch (carried + explicit ``--skills``)."""
     skill_delivery: SkillDeliveryMode = "inline"
     """How loaded skills reach the prompt; snapshotted so an exact continue keeps it."""
     agent_opt_out: bool = False
@@ -215,6 +219,7 @@ def resolve_spawn_access(
     agent: str | None,
     kind: SpawnKind,
     builtin_agents: bool = True,
+    bundle_subagents: tuple[str, ...] = (),
 ) -> SpawnAccess:
     """``agent`` is the name the session runs as, which outlives a failed profile lookup."""
 
@@ -224,7 +229,7 @@ def resolve_spawn_access(
     if agent and profile is None:
         # The agent's limits are unknown, and it may be one that must not spawn.
         return SpawnAccess(mode=mode, offer=None)
-    has_declared = profile is not None and bool(profile.subagents)
+    has_declared = (profile is not None and bool(profile.subagents)) or bool(bundle_subagents)
     capabilities = profile.meridian_capabilities if profile is not None else None
     may_spawn = capabilities.spawn if capabilities is not None else None
     if may_spawn is None:
@@ -615,6 +620,7 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
                 agent = default.agent if default is not None else None
                 inherited_agent = None
     carried_skills = _carried_skills(agent)
+    requested_skills = dedupe_skill_names((*carried_skills, *explicit_skills))
     profile_warning = "\n".join(profile_warnings) or None
     profile = _bundle_profile(bundle_result)
 
@@ -790,6 +796,7 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
         ).capabilities.terminal_surface_mode,
         skill_delivery=surface.config.experimental.skill_delivery,
         provenance_overrides=provenance_overrides or None,
+        requested_skills=requested_skills,
     )
     inherited_note = _format_inherited_note(
         source_label=from_source.source_label,
@@ -889,6 +896,8 @@ def _resolve_policy_from_snapshot(
         warnings=(),
         alias_catalog=replayed.alias_catalog,
         bundle_available_skills=replayed.available_skills,
+        bundle_subagents=replayed.bundle_subagents,
+        requested_skills=snapshot.requested_skills,
         skill_delivery=snapshot.skill_delivery,
         append_instructions=snapshot.append_instructions or (),
     )

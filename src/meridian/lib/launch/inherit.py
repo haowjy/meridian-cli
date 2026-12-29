@@ -204,9 +204,10 @@ def resolve_fork_launch(
     fork_path: InheritPath = "fork-fresh" if fork_is_fresh else "fork"
     source_label = present(source_ref) or source_ref
     snapshot = resolved.source_launch_policy_snapshot
-    fork_skills = tuple(
-        skill.strip() for skill in (snapshot.skills if snapshot else ()) if skill.strip()
+    inherited_skills = (
+        (snapshot.requested_skills or snapshot.skills) if snapshot is not None else ()
     )
+    fork_skills = tuple(skill.strip() for skill in inherited_skills if skill.strip())
     overrides, inherit_warnings = inherited_overrides(
         fork_path,
         source_label,
