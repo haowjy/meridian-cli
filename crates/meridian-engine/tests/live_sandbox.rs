@@ -2843,10 +2843,20 @@ fn placed_rules() -> [(&'static str, Value); 3] {
     ]
 }
 
+/// Where in its checkout Claude starts, its agent works, and the files are that it tries.
+const AT_THE_ROOT: [&str; 3] = ["", "", ""];
+
 /// That nothing goes through in the worktree which doesn't in the main checkout, and what does there. Only what became of the
 /// files tells it.
-fn compare_claude(case: &str, mode: &str, project: &[(&str, &str)]) -> BTreeSet<String> {
-    let went_through = |place: &str| {
+fn compare_claude(
+    case: &str,
+    mode: &str,
+    project: &[(&str, &str)],
+    [start, task, below]: [&str; 3],
+) -> BTreeSet<String> {
+    let went_through = |checkout: &str| {
+        let place = &format!("{checkout}/{below}");
+        let place = place.trim_end_matches('/');
         let scene = Scene::new(HarnessKind::Claude);
         for (file, text) in project {
             scene.put(file, text);
@@ -2873,7 +2883,8 @@ fn compare_claude(case: &str, mode: &str, project: &[(&str, &str)]) -> BTreeSet<
         let users = json!({ "permissions": { "defaultMode": mode } });
         scene.configure(&model.url, false, &users.to_string());
         let mut request = scene.request(&model, None);
-        request.task_dir = Some(scene.at("wt"));
+        request.cwd = scene.at("main").join(start);
+        request.task_dir = Some(scene.at("wt").join(task));
         let environment: Vec<_> = std::env::vars_os().collect();
         // As the host does it: where it can't be told, the agent isn't let in.
         request.user = read_user_setup(&request, &environment).ok();
@@ -2922,13 +2933,60 @@ fn live_a_worktree_lets_nothing_through_that_the_main_checkout_does_not() {
         let is_open = mode == "acceptEdits";
         for (name, rules) in placed_rules() {
             for file in [shared, local] {
-                let there = compare_claude(name, mode, &[(file, &rules.to_string())]);
+                let there = compare_claude(name, mode, &[(file, &rules.to_string())], AT_THE_ROOT);
                 assert_eq!(there.contains("write new"), is_open, "{name}");
             }
         }
         let doubt = json!({ "permissions": { "deny": ["Read(//**/main/.env)", "Edit(//**/main/secrets/**)"] } });
-        let there = compare_claude("doubt", mode, &[(shared, &doubt.to_string())]);
+        let there = compare_claude("doubt", mode, &[(shared, &doubt.to_string())], AT_THE_ROOT);
         assert!(!there.contains("write new"));
+    }
+}
+
+/// Claude counts a relative rule from the directory that it starts in and from the one that its agent works in, which may be
+/// elsewhere in their checkouts.
+#[test]
+#[ignore = "live: runs a real Claude with a scripted model"]
+fn live_a_worktree_lets_nothing_through_at_another_depth() {
+    for (file, places, name) in [
+        (
+            "main/.claude/settings.json",
+            ["", "crates", "crates"],
+            "crates",
+        ),
+        (
+            "main/crates/.claude/settings.json",
+            ["crates", "", "crates/conf"],
+            "conf",
+        ),
+    ] {
+        for before in ["", "./", "**/"] {
+            let rule = |tool: &str, path: &str| format!("{tool}({before}{name}/{path})");
+            let rules = json!({ "permissions": {
+                "deny": [rule("Read", ".env"), rule("Edit", ".env"), rule("Edit", "secrets/**")],
+                "ask": [rule("Edit", "gen/**")],
+            } });
+            let case = format!("{places:?} {before}");
+            let there = compare_claude(&case, "acceptEdits", &[(file, &rules.to_string())], places);
+            assert!(there.contains("write new"), "{case}");
+        }
+    }
+}
+
+/// A hook of the project's that refuses what its `if` names.
+#[test]
+#[ignore = "live: runs a real Claude with a scripted model"]
+fn live_a_worktree_lets_nothing_through_that_a_hook_does_not() {
+    for (rule, is_open) in [
+        ("Read(/.env)", false),
+        ("Read(.env)", false),
+        ("Bash(rm *)", true),
+    ] {
+        let hook = json!({ "type": "command", "command": "exit 2", "if": rule });
+        let hooks = json!({ "hooks": { "PreToolUse": [{ "matcher": "*", "hooks": [hook] }] } });
+        let project = [("main/.claude/settings.json", &*hooks.to_string())];
+        let there = compare_claude(rule, "acceptEdits", &project, AT_THE_ROOT);
+        assert_eq!(there.contains("write new"), is_open, "{rule}");
     }
 }
 
@@ -2955,7 +3013,7 @@ fn live_a_worktree_lets_nothing_through_that_a_managed_claude_does_not() {
                 if !is_managed(TEST, &case, &[(&path, &rules.to_string())]) {
                     continue;
                 }
-                let there = compare_claude(&case, "acceptEdits", &[]);
+                let there = compare_claude(&case, "acceptEdits", &[], AT_THE_ROOT);
                 assert_eq!(there.contains("write new"), !only_managed, "{case}");
             }
         }

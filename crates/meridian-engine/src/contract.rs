@@ -94,19 +94,25 @@ impl<'a> Checkouts<'a> {
         is_in || self.first.starts_with(real(path))
     }
 
-    /// Whether a text that isn't a path has the first one's in it, also as `~/` or `$HOME/` would begin it.
+    /// Whether a text that isn't a path has the first one's in it, also as `~/` or `$HOME/` would begin it. Not where the name
+    /// goes on, as `main.old` does.
     pub fn is_first_in(&self, text: &str) -> bool {
         let spelled = |it: &Path| it.display().to_string().replace('\\', "/");
         let text = text.replace('\\', "/");
+        let goes_on = |it: char| it.is_alphanumeric() || "-_.".contains(it);
+        let has = |name: &str| {
+            let mut rests = text
+                .match_indices(name)
+                .map(|(at, _)| &text[at + name.len()..]);
+            rests.any(|rest| !rest.starts_with(goes_on))
+        };
         let home = self.files.home;
         let real_home = (self.files.real)(home);
         [(&self.first, &*real_home), (&self.given, home)]
             .into_iter()
             .any(|(first, home)| match first.strip_prefix(home) {
-                Ok(rest) if !rest.as_os_str().is_empty() => {
-                    text.contains(&format!("/{}", spelled(rest)))
-                }
-                _ => text.contains(&spelled(first)),
+                Ok(rest) if !rest.as_os_str().is_empty() => has(&format!("/{}", spelled(rest))),
+                _ => has(&spelled(first)),
             })
     }
 }

@@ -218,6 +218,8 @@ fn check_closed(
                     let path = Path::new(path);
                     check_path(path).is_ok() && !checkouts.may_be_in_first(path)
                 }
+                // For all commands, `cat` isn't unasked, which our rule for the file tool rests on.
+                Some(("command", text)) if !text.contains(char::is_alphanumeric) => false,
                 Some((_, text)) => !checkouts.is_first_in(text),
                 None => false,
             }

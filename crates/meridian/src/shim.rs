@@ -173,7 +173,9 @@ fn request(launch: &ShimLaunch, mode: SessionMode) -> io::Result<LaunchRequest> 
     if request.task_dir.is_some() {
         let environment = environment(launch.env.clone(), |_| false);
         // A CLI may read a file that we can't. The agent then only works there as it could without this.
-        request.user = read_user_setup(&request, &environment).ok();
+        request.user = read_user_setup(&request, &environment)
+            .inspect_err(|error| eprintln!("the agent isn't let into its directory: {error}"))
+            .ok();
     }
     Ok(request)
 }

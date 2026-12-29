@@ -266,6 +266,16 @@ fn open_task_dir(
                 return Err(unsure(&name));
             }
         }
+        // Of the hooks, those that can refuse a call. Nothing of ours can make one's `if` count elsewhere.
+        for event in ["PreToolUse", "PermissionRequest"] {
+            let groups = found["hooks"][event].as_array().into_iter().flatten();
+            let hooks = groups.filter_map(|it| it["hooks"].as_array()).flatten();
+            for only_if in hooks.filter_map(|it| it["if"].as_str()) {
+                if !matches!(reach(only_if, true, files, &checkouts), Reach::Both) {
+                    return Err(unsure(&format!("a hook's `{only_if}`")));
+                }
+            }
+        }
         for (list, closes) in [
             ("/permissions/deny", "/permissions/deny"),
             ("/permissions/ask", "/permissions/ask"),
@@ -288,13 +298,20 @@ fn open_task_dir(
                 let text = text.ok_or_else(|| unsure(entry))?;
                 let is_rule = list.starts_with("/permissions");
                 let again = match reach(text, is_rule, files, &checkouts) {
-                    Reach::Both => continue,
+                    Reach::Both | Reach::EachDirectory => continue,
                     // Such as `mask`, which hides a file and doesn't close it.
                     Reach::Moves if entry.is_object() && entry["mode"] != "deny" => {
                         return Err(unsure(entry));
                     }
                     Reach::Moves if is_rule => {
-                        json!(anchored(text.into(), &same_place, request.system))
+                        // Of a relative one, as if it began at the place of the file.
+                        let rule = match text.split_once('(') {
+                            Some((tool, path)) if !path.starts_with('/') => {
+                                format!("{tool}(/{}", path.trim_start_matches("./"))
+                            }
+                            _ => text.into(),
+                        };
+                        json!(anchored(rule, &same_place, request.system))
                     }
                     Reach::Moves => json!(same_place.join(text)),
                     Reach::Unsure => return Err(unsure(entry)),
@@ -311,6 +328,9 @@ fn open_task_dir(
 enum Reach {
     /// In both checkouts alike, or in neither.
     Both,
+    /// A name, which a rule closes in the directory that the CLI starts in and in each that is opened. A hook's `if` means only the
+    /// first.
+    EachDirectory,
     /// At a place that is counted from the directory that the CLI starts in.
     Moves,
     /// It may close something in the first that it leaves open in the second.
@@ -324,6 +344,7 @@ fn reach(text: &str, is_rule: bool, files: &UserFiles, checkouts: &Checkouts) ->
             Some(path) => path,
             None => return Reach::Unsure,
         },
+        Some(("WebFetch", _)) => return Reach::Both,
         _ if checkouts.is_first_in(text) => return Reach::Unsure,
         _ => return Reach::Both,
     };
@@ -340,7 +361,13 @@ fn reach(text: &str, is_rule: bool, files: &UserFiles, checkouts: &Checkouts) ->
         _ => PathBuf::from(path),
     };
     if !whole.has_root() {
-        return if is_rule { Reach::Both } else { Reach::Moves };
+        return match is_rule {
+            // Claude counts it from the opened directory too, which may be further in or out than the one it starts in.
+            true if path.contains('/') => Reach::Moves,
+            true if cfg!(windows) && path.contains('\\') => Reach::Unsure,
+            true => Reach::EachDirectory,
+            false => Reach::Moves,
+        };
     }
     let is_plain = |it: &Component| {
         let text = it.as_os_str().to_string_lossy();

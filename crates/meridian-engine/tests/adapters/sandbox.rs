@@ -679,21 +679,24 @@ fn a_task_directory_is_opened_only_with_what_the_project_closes() {
     let shared = "main/.claude/settings.json";
     let local = "main/.claude/settings.local.json";
     let project = json!({
-        "permissions": { "allow": ["Edit(/**)"], "deny": ["Read(/.env)", "Edit(.env)", "Read(//**)", "Bash(/bin/rm *)"] },
+        "permissions": { "allow": ["Edit(/**)"], "deny": ["Read(/.env)", "Edit(.env)", "Edit(./a/b)", "Read(//**)", "Bash(/bin/rm *)", "WebFetch(domain:x.com$MAIN)"] },
         "sandbox": {
             "filesystem": { "denyRead": ["./.env"] },
             "network": { "deniedDomains": ["x.com"] },
             "credentials": { "envVars": [{ "name": "TOKEN", "mode": "mask" }], "files": [{ "path": "key", "mode": "deny" }] },
         },
     });
-    write(shared, &project.to_string());
+    let whole = root.join("main").display().to_string().replace('\\', "/");
+    write(shared, &project.to_string().replace("$MAIN", &whole));
     write(local, r#"{"permissions":{"ask":["Edit(/gen/**)"]}}"#);
     // Only what counts from the directory that Claude starts in: the rest holds in both.
     let settings = claude().unwrap();
     let rules = &settings["permissions"];
     if cfg!(unix) {
         let there = there.display();
-        assert_eq!(rules["deny"], json!([format!("Read(/{there}/.env)")]));
+        let closed = ["Read", "Edit"].into_iter().zip([".env", "a/b"]);
+        let closed = closed.map(|(tool, path)| format!("{tool}(/{there}/{path})"));
+        assert_eq!(rules["deny"], closed.collect::<Value>());
         assert_eq!(rules["ask"], json!([format!("Edit(/{there}/gen/**)")]));
     }
     assert_eq!(rules["allow"], Value::Null);
@@ -726,12 +729,16 @@ fn a_task_directory_is_opened_only_with_what_the_project_closes() {
         deny("Read(!/.env)".into()),
         deny("Read(~other/.env)".into()),
         deny(format!("Bash(cat '{}/.env')", root.join("main").display())),
+        deny(format!("Bash(ls {})", root.join("main").display())),
         json!({ "sandbox": { "filesystem": { "denyWrite": [format!("{main}/secrets")] } } })
             .to_string(),
     ] {
         write(local, &doubt);
         assert_eq!(claude(), None, "{doubt}");
     }
+    let beside = root.join("main.old").display().to_string();
+    write(local, &deny(format!("Bash(ls {beside})")));
+    assert!(claude().is_some());
     write(local, "");
     write("w[1]/.git", "gitdir: ../main/.git/worktrees/w1");
     assert_eq!(planned(HarnessKind::Claude, System::Linux, "w[1]"), None);
@@ -779,6 +786,7 @@ fn a_task_directory_is_opened_only_with_what_the_project_closes() {
     let whole = |file: &str| root.join(file).display().to_string();
     for (entry, is_given) in [
         ("command(rm)".to_owned(), true),
+        ("command(*)".into(), false),
         (format!("read_file({})", whole("keys")), true),
         (format!("read_file({})", whole("main/.env")), false),
         (format!("read_file({})", root.display()), false),
