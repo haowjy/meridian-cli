@@ -5,7 +5,7 @@
 //! person's own and undo their `deny`. So where theirs have OpenCode ask, the shim answers for this one tool ([`grant`]). What
 //! they deny is never asked.
 
-use super::{CONFIG_VARIABLE, encoded, request};
+use super::{encoded, request};
 use crate::contract::{HttpRequest, text};
 use serde::Serialize;
 use serde_json::value::{RawValue, to_raw_value};
@@ -52,39 +52,6 @@ pub(super) fn with_tool(
     serde_json::to_string(&config)
 }
 
-/// A variable for what a chat's agent starts, which has the environment of OpenCode's server: its value without our tool, as
-/// that is this chat's alone. None if nothing else was in it.
-pub fn passed_on(name: &str, value: String) -> Option<String> {
-    if name != CONFIG_VARIABLE {
-        return Some(value);
-    }
-    // One that can't be read never came from here.
-    without_tool(&value).unwrap_or(Some(value))
-}
-
-fn without_tool(config: &str) -> Result<Option<String>> {
-    let mut all: Object = serde_json::from_str(config)?;
-    let mut mcp = object(&all, "mcp")?;
-    let mut servers = object(&mcp, "servers")?;
-    if servers.remove(SERVER).is_none() {
-        return Ok(Some(config.to_owned()));
-    }
-    put_rest(&mut mcp, "servers", &servers)?;
-    put_rest(&mut all, "mcp", &mcp)?;
-    match all.is_empty() {
-        true => Ok(None),
-        false => serde_json::to_string(&all).map(Some),
-    }
-}
-
-fn put_rest(within: &mut Object, name: &str, rest: &Object) -> Result<()> {
-    if rest.is_empty() {
-        within.remove(name);
-        return Ok(());
-    }
-    put(within, name, rest)
-}
-
 /// The answer to an event by which OpenCode asks whether the tool may run, as it does where the person's rules say so.
 pub fn grant(event: &str) -> Option<HttpRequest> {
     // Most events are something else, and aren't read.
@@ -110,7 +77,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_tool_goes_into_the_persons_configuration_and_out_again() {
+    fn the_tool_goes_into_the_persons_configuration() {
         let theirs = concat!(
             r#"{"mcp":{"servers":{"meridian":{"url":"theirs"}},"theirs":{"type":"local"}},"#,
             r#""permission":{"shell":{"git *":"allow","*":"ask","echo *":"allow"}}}"#
@@ -120,14 +87,6 @@ mod tests {
         let ours = &config["mcp"]["servers"]["meridian-next-chat"];
         assert_eq!(ours["command"], json!(["/bin/meridian-next", "mcp"]));
         assert!(with.contains(r#"{"git *":"allow","*":"ask","echo *":"allow"}"#));
-        let out = |config: &str| passed_on(CONFIG_VARIABLE, config.to_owned());
-        let left: Value = serde_json::from_str(&out(&with).unwrap()).unwrap();
-        assert_eq!(left, serde_json::from_str::<Value>(theirs).unwrap());
-
-        assert_eq!(out(&with_tool(None, None, "m").unwrap()), None);
-        for other in [theirs, "{ // a comment\n}"] {
-            assert_eq!(out(other).as_deref(), Some(other));
-        }
         assert!(with_tool(Some("{ // a comment\n}"), None, "m").is_err());
     }
 }

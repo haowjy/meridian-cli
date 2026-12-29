@@ -18,7 +18,7 @@
 use super::proxy::{Asker, let_in};
 use super::{Complaint, Event, Log, codex, connect, environment, opencode};
 use super::{read_complaints, read_lines};
-use crate::limits::TOKEN_VARIABLE;
+use crate::limits::{TOKEN_VARIABLE, for_itself};
 use crate::transport::{Home, hash, random_id};
 use crate::wire::{CommandKind, LogEvent, SERVER_COMMANDS, ShimCommand, ShimLaunch, ShimOf};
 use meridian_engine::adapter::{
@@ -221,12 +221,8 @@ impl Server {
             model: self.launch.model.as_deref(),
         });
         let plan = plan.map_err(io::Error::other)?;
-        let mut env = environment(std::mem::take(&mut self.launch.env), |name| {
-            let mut out = plan.env_remove.iter();
-            out.any(|it| *name == **it) || plan.env.iter().any(|(set, _)| *name == **set)
-        });
-        let own = plan.env.into_iter();
-        env.extend(own.map(|(name, value)| (name.into(), value.into())));
+        let env = for_itself(std::mem::take(&mut self.launch.env), plan.env)?;
+        let mut env = environment(env, |name| plan.env_remove.iter().any(|it| *name == **it));
         let password = match plan.connection {
             TuiConnection::WebSocket => None,
             TuiConnection::Http { password_variable } => {

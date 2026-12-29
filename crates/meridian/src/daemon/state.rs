@@ -999,11 +999,11 @@ impl ProcessState {
         }
     }
 
-    /// A subagent that a conversation here began. None if that isn't one of ours.
-    pub fn subagent(&self, native_id: String, parent: &str) -> Option<Conversation> {
-        let parent = self.held.iter().find(|it| it.native_id == parent)?;
+    /// A subagent that works for a conversation here. The shim names none that isn't held yet.
+    pub fn subagent(&self, native_id: String, works_for: &str) -> Option<Conversation> {
+        let held = self.held.iter().find(|it| it.native_id == works_for)?;
         Some(Conversation {
-            thread: parent.thread.clone(),
+            thread: held.thread.clone(),
             native_id,
         })
     }

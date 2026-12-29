@@ -19,7 +19,7 @@ pub use gate::{
     posted,
 };
 pub use talk::{Lack, News, Talk};
-pub use tool::{grant, passed_on};
+pub use tool::grant;
 
 /// Whose password it is, for the server and for its TUI.
 pub const USER: &str = "opencode";

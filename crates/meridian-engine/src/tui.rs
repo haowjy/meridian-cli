@@ -368,7 +368,7 @@ pub struct TuiServerRequest<'a> {
     pub model: Option<&'a str>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TuiServerPlan {
     pub program: PathBuf,
     pub args: Vec<String>,

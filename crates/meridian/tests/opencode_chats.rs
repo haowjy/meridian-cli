@@ -32,8 +32,12 @@ struct OpenCode {
 
 impl OpenCode {
     fn start(home: &Home, args: &[&str]) -> Self {
+        Self::with(Chat::start(home, args))
+    }
+
+    fn with(chat: Chat) -> Self {
         Self {
-            chat: Chat::start(home, args),
+            chat,
             events: VecDeque::new(),
             prompts: 0,
         }
@@ -215,6 +219,60 @@ fn the_tool_acts_for_the_opencode_conversation_that_calls_it() {
 }
 
 #[test]
+fn whose_a_subagent_is_doesnt_go_by_which_is_known_first() {
+    let home = Home::new();
+    let mut chat = OpenCode::start(&home, &OPENCODE);
+    let a = chat.begin(json!({}));
+    let first = chat.test("subagent", &a, json!({ "waits": true }));
+    let first = first.as_str().unwrap();
+    let second = chat.test("subagent", first, json!({}));
+    let second = second.as_str().unwrap();
+    // OpenCode has said whose the second one is, and not yet whose the first one is.
+    std::thread::sleep(Duration::from_millis(500));
+    keep_as(&home, json!({ "id": first, "parentID": a, "time": {} }));
+    wait_for(|| {
+        let said = chat.tool(second, &SPAWN);
+        assert!(said == "p1" || said.contains("try again"), "{said}");
+        said == "p1"
+    });
+
+    keep(&home, "ses_automation", false);
+    let other = chat.test("subagent", "ses_automation", json!({}));
+    std::thread::sleep(Duration::from_millis(500));
+    let why = chat.tool(other.as_str().unwrap(), &SPAWN);
+    assert!(why.contains("does not hold conversation"), "{why}");
+    chat.exit();
+    assert_eq!(home.show("p1").parent.unwrap(), "c1");
+}
+
+/// Its model, and a server by the name that Meridian gives its own.
+const THEIRS: &str =
+    r#"{ "model":"mine/old",  "mcp":{"servers":{"meridian-next-chat":{"url":"mine"}}}}"#;
+
+#[test]
+fn what_an_opencode_chat_starts_has_the_persons_configuration() {
+    const NAME: &str = "OPENCODE_CONFIG_CONTENT";
+    for theirs in [Some(THEIRS), Some(""), None] {
+        let home = Home::new();
+        let mut command = home.command(&[&OPENCODE[..], &["--model", "cli/new"]].concat());
+        command.env_remove(NAME);
+        command.envs(theirs.map(|it| (NAME, it)));
+        let mut chat = OpenCode::with(Chat::start_with(command));
+        let a = chat.begin(json!({}));
+        let shows = ["--arg", "--show-variable", "--arg", NAME];
+        let spawn = [&SPAWN[..], &shows].concat();
+        assert_eq!(chat.tool(&a, &spawn), "p1");
+        assert_eq!(chat.meridian(&a, json!({ "args": spawn })), "p2");
+        chat.exit();
+        for spawn in ["p1", "p2"] {
+            let said = home.run(&["spawn", "wait", spawn]);
+            let shown = format!("{NAME}: {theirs:?}");
+            assert!(said.contains(&shown), "{said}\n{shown}");
+        }
+    }
+}
+
+#[test]
 fn opencode_waits_for_no_person_before_the_tool() {
     let home = Home::new();
     let mut chat = OpenCode::start(&home, &OPENCODE);
@@ -229,7 +287,11 @@ fn opencode_waits_for_no_person_before_the_tool() {
 
 /// One that a bare OpenCode began.
 fn keep(home: &Home, session: &str, waits: bool) {
-    let kept = json!({ "id": session, "waits": waits });
+    keep_as(home, json!({ "id": session, "waits": waits }));
+}
+
+fn keep_as(home: &Home, kept: Value) {
+    let session = kept["id"].as_str().unwrap();
     let file = home.root.path().join(format!("{session}.session"));
     // In one step, as the server reads it at any time.
     let new = file.with_extension("new");

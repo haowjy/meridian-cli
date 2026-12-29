@@ -513,7 +513,7 @@ What each CLI does with another text for a conversation that is there, by `crate
 - **`!command` and the built-in terminal get no `OPENCODE_SESSION_ID`**, though what the agent runs does.
 - **An OpenCode MCP server says of each call which session it is from** (`_meta`, `ai.opencode/sessionID`): after `/new` and in a fork too.
   A subagent's is its own, which `parentID` ties to the one that began it. So the shim asks OpenCode about each session that begins to work and that
-  no TUI has used (`Link::meet`). In 38 tries, with a model that answers at once, that was on record before the subagent's first call.
+  no TUI has used (`Link::meet`), and about the sessions above it. In 38 tries, with a model that answers at once, that was on record before the subagent's first call.
 - **An MCP server in `OPENCODE_CONFIG_CONTENT` is there for one process**, in every directory, beside those of the person's files. One of the same name
   replaces theirs. The variable may mix OpenCode's old and new forms, so ours goes under `mcp.servers` whatever else is in it. What
   the agent's shell runs gets the variable too.

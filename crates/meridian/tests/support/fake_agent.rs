@@ -16,7 +16,7 @@
 //! `--set-env NAME=VALUE` is for those. `--meridian-tool [...]` gives
 //! them to the `meridian` tool instead, and adds what that answers. `--run-shell LINE` has the system's shell run
 //! this, which the test then writes for each system, and adds what that prints. `--show-env` adds the
-//! names of Meridian's variables, and `--fill N` that many letters. `--leave-sleep-ms N` starts, once, a
+//! names of Meridian's variables, `--show-variable NAME` what is in this one, and `--fill N` that many letters. `--leave-sleep-ms N` starts, once, a
 //! command that outlives this and does nothing for that long, which is this program with `--sleep-ms N`.
 //!
 //! `--tui` makes it a program for a person's terminal instead: it answers each line, and says when it
@@ -194,6 +194,11 @@ impl Agent {
             let mut names: Vec<_> = names.filter(|name| name.contains("MERIDIAN")).collect();
             names.sort();
             let part = format!("\n{}", names.join(" "));
+            say(&part);
+            text += &part;
+        }
+        for name in self.options.values("--show-variable") {
+            let part = format!("\n{name}: {:?}", std::env::var(name).ok());
             say(&part);
             text += &part;
         }

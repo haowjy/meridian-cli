@@ -577,9 +577,12 @@ impl Thread {
             if let Ok(line) = line {
                 read.line = line.line;
                 match line.event {
-                    LogEvent::Harness(HarnessEvent::SubagentHeld { native_id, parent }) => {
+                    LogEvent::Harness(HarnessEvent::SubagentHeld {
+                        native_id,
+                        works_for,
+                    }) => {
                         let process = self.state.running_process(proc_num);
-                        let held = process.and_then(|it| it.subagent(native_id, &parent));
+                        let held = process.and_then(|it| it.subagent(native_id, &works_for));
                         kept = held.map(Fact::ProcessHeld).into_iter().collect();
                     }
                     LogEvent::Harness(event) => match visit_of(event) {
