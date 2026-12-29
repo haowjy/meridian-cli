@@ -109,6 +109,9 @@ class ClaudeRuntimeResolution:
     # Whether the starting prompt reaches Claude through the first-turn mod instead of
     # argv. Decided once in ``bind_spec`` so argv and env cannot disagree.
     first_turn_by_mod: bool = False
+    # Whether Claude must render this launch's system prompt instead of reusing the one its
+    # session recorded. Set by the ``bind_runtime`` port.
+    ignore_recorded_prompt: bool = False
 
 
 @dataclass(frozen=True)
@@ -116,7 +119,7 @@ class CodexRuntimeResolution:
     """Per-launch stdio MCP environment, and the message a continued thread must be sent."""
 
     mcp_env_vars: tuple[str, ...]
-    resume_append_instructions: str | None = None
+    replacement_instructions: str | None = None
 
 
 class ResolvedLaunchSpec(BaseModel):

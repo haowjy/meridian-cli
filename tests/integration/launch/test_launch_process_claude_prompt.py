@@ -72,11 +72,10 @@ def test_run_harness_process_black_box_primary_uses_control_root_with_distinct_t
     )
     assert captured["task_env"] == task_link.as_posix()
     assert captured["project_env"] == project_root.as_posix()
-    # The preview has no chat, so its prompt names the launch's own checkout; the
-    # run's environment names the per-chat link the session keeps using.
+    # The preview has no chat yet, so its prompt names the link with the ID left open.
     assert_task_cwd_instruction(
         launch_context.binding.run_params.appended_system_prompt or "",
-        task_cwd,
+        session_task_link_path(Path(launch_context.runtime_root), "<chat>"),
     )
     projected_roots = {path.resolve() for path in launch_context.binding.spec.projected_roots}
     assert task_cwd.resolve() not in projected_roots

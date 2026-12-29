@@ -6,6 +6,18 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.44.20] - 2026-12-29
+
+### Fixed
+- Pi: a finished spawn's report no longer starts a turn after you press Esc or a turn fails. It arrives once a turn you prompt for, or type into, ends normally.
+- Pi: a report is no longer lost when Pi dies just before saving it, or when Esc drops it from Pi's queue.
+- Pi: a prompt you just sent is no longer refused because a report or a `meridian message` arrived right after it. The message joins your turn.
+
+## [0.44.19] - 2026-12-29
+
+### Fixed
+- Forking a Codex session to another agent now gives it that agent's skills and guidance, not only its profile. A forked `meridian codex` session is also told its own chat ID, work directory and task directory instead of the original's. Codex sessions from earlier versions get their current instructions once, on the next continue or fork. See [Changing the agent or model of a Codex session](https://github.com/haowjy/meridian-cli/blob/main/docs/harnesses.md#changing-the-agent-or-model-of-a-codex-session).
+
 ## [0.44.18] - 2026-12-29
 
 ### Changed

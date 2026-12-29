@@ -182,6 +182,8 @@ class ResolvedLaunchPolicy:
     """The default that chose the agent (or none), when no typed flag or source did."""
     append_instructions: tuple[AppendInstructionPiece, ...] = ()
     """Per-model and per-agent instructions resolved by Mars."""
+    model_changed: bool = False
+    """A continue runs another model than its session's snapshot names, by resolved ID."""
 
 
 ResolvedPolicies = ResolvedLaunchPolicy
@@ -1063,6 +1065,7 @@ def _with_current_bundle_rules(
             if resolve_append_instructions
             else policy.append_instructions
         ),
+        model_changed=model_changed,
         warnings=warnings,
     )
 

@@ -138,7 +138,8 @@ lists what the harness will enforce. Run it before the first spawn of a new agen
 Codex takes its prompt over a connection, not on its command line. Its preview shows the
 `codex app-server` command, then the requests Meridian sends it: `baseInstructions` is the
 agent profile, `developerInstructions` is what Meridian adds, and `turn/start` carries your
-task. Each is in the JSON under `harness_requests`. To read the profile and skills as the
+task. A continue or fork that changes those instructions also shows `thread/inject_items`, the
+[message that replaces them](harnesses.md#changing-the-agent-or-model-of-a-codex-session). Each is in the JSON under `harness_requests`. To read the profile and skills as the
 agent will get them:
 
 ```bash
