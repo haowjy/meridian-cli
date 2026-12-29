@@ -59,7 +59,11 @@ def _spawn_offer(project_root: Path, agent: ConversationAgent) -> SpawnOffer | N
     with suppress(ValueError, OSError):
         builtin_agents = load_config(project_root).builtin_agents
     return resolve_spawn_access(
-        agent.profile, agent=agent.name, kind="primary", builtin_agents=builtin_agents
+        agent.profile,
+        agent=agent.name,
+        kind="primary",
+        builtin_agents=builtin_agents,
+        bundle_subagents=agent.policy.subagents if agent.policy is not None else (),
     ).offer
 
 

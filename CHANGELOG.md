@@ -6,6 +6,13 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.45.8] - 2026-12-29
+
+### Added
+- Launches with `--skills` (including profile-less launches) now inherit `subagents` declared by loaded skills from Mars's launch bundle, enabling `meridian spawn` and `meridian spawn subagents` (while an agent profile's explicit `capabilities.spawn: false` still denies spawning).
+- `--continue` preserves skill-declared `subagents` from the launch snapshot, and `--fork` re-expands the caller's originally requested `--skills` against the current skill graph instead of pinning previously expanded transitive skills.
+- Bumped bundled `mars-agents` to `0.56.14` (which adds skill-declared `skills` and `subagents` expansion).
+
 ## [0.45.7] - 2026-12-29
 
 ### Added

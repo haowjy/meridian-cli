@@ -26,6 +26,14 @@ class LaunchPolicySnapshot(BaseModel):
     agent_opt_out: bool = False
     agent_profile: dict[str, object] | None = None
     skills: tuple[str, ...] = ()
+    # Caller's unexpanded ``--skills`` input (including carried skills on a fork), distinct from
+    # ``skills`` which holds the expanded ``resolved_skills.skill_names``. None when not recorded
+    # (snapshots an older build wrote): ``--fork`` falls back to ``skills`` then. An empty tuple
+    # means no ``--skills`` were requested, so ``--fork`` does not pin agent-expanded skills.
+    requested_skills: tuple[str, ...] | None = None
+    # Subagents returned by Mars in the launch bundle (including skill-declared ones on profile-less
+    # ``--skills`` launches). Empty on snapshots an older build wrote.
+    subagents: tuple[str, ...] = ()
     loaded_skills: tuple[SkillContent, ...] = ()
     # On-demand skills the first launch listed under `# Available Skills`. Only names,
     # types and paths: an exact continue recomposes the same listing without

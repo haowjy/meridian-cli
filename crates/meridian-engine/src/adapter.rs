@@ -1,8 +1,8 @@
 //! Which CLIs there are, and all that a host needs to drive one or to open its TUI.
 
 pub use crate::contract::{
-    AcpProgram, Connection, HarnessCapabilities, HarnessKind, HttpRequest, HttpServer, LaunchError,
-    LaunchPlan, LaunchRequest, NewInstructions, Readiness, SessionMode, StreamState,
+    AcpProgram, ChatClient, Connection, HarnessCapabilities, HarnessKind, HttpRequest, HttpServer,
+    LaunchError, LaunchPlan, LaunchRequest, NewInstructions, Readiness, SessionMode, StreamState,
     is_version_from,
 };
 pub use crate::fake::FakeLine;
@@ -12,6 +12,8 @@ pub use crate::sandbox::{
     NetworkPolicy, Opening, RootMode, Sandbox, SandboxPolicy, StandIn, SymlinkPattern, System,
     TEMP_DIR_BYTES, UserSetup, Weakness,
 };
+/// What stands in for a person's `~/.gemini` while `agy` runs in a chat.
+pub use crate::tui::agy as agy_tui;
 /// What goes between Codex's TUI and its server.
 pub use crate::tui::codex as codex_tui;
 /// The same for OpenCode.

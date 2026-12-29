@@ -5,11 +5,14 @@
 //! `/L`. Run it as another administrator too, for which a task that runs as SYSTEM will do, and look at the owner of
 //! the home itself afterwards: Meridian checks that of the directories in it, and wouldn't tell you.
 
+#[path = "links.rs"]
+mod links;
 #[path = "no_directory.rs"]
 mod no_directory;
 #[path = "tasks.rs"]
 pub mod service;
 
+pub use links::{is_link, link, open_in};
 pub use service::run_as_service;
 
 use meridian_engine::ATTEMPT_VARIABLE;
@@ -573,6 +576,14 @@ pub fn identity(path: &Path) -> io::Result<Identity> {
     };
     let index = u64::from(found.nFileIndexHigh) << 32 | u64::from(found.nFileIndexLow);
     Ok((found.dwVolumeSerialNumber.into(), index))
+}
+
+/// Good enough here, where no agent is held to a sandbox: whoever writes a file can set its time back.
+pub type Stamp = (Identity, std::time::SystemTime);
+
+pub fn stamp(path: &Path) -> io::Result<Stamp> {
+    let found = std::fs::metadata(path)?;
+    Ok((identity(path)?, found.modified()?))
 }
 
 /// Where the file this process runs is by now: an install moves it aside.

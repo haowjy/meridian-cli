@@ -12,7 +12,7 @@ use meridian::config::load::{
 #[cfg(unix)]
 use meridian::config::schema::RemoteAccess;
 use meridian::config::schema::{
-    Access, ApplyTier, Approval, ConfigScope, HookAction, KEY_CATALOG, ValueKind,
+    Access, ApplyTier, Approval, ConfigScope, HookAction, KEY_CATALOG, MergeOp, ValueKind,
 };
 use meridian::config::snapshot::{ConfigStore, config_row, config_rows};
 use meridian::limits::Sandbox;
@@ -59,6 +59,20 @@ impl Files {
     fn valid(&self) -> CompiledConfig {
         self.load().unwrap_or_else(|error| panic!("{error}"))
     }
+}
+
+fn git(at: &Path, args: &[&str]) {
+    let run = std::process::Command::new("git")
+        .args(["-c", "user.name=x", "-c", "user.email=x@x"])
+        .args(args)
+        .current_dir(at)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
 }
 
 /// As if it had been written a while ago.
@@ -131,9 +145,9 @@ fn layers_combine_as_each_key_says() {
         .project(
             "[spawn]\nmax_depth = 4\ndeny_headless = ['codex']\n[idle]\nwarn_minutes = 8\n\
              [primary]\nsandbox = 'full-access'\napproval = 'confirm'\n\
-             [context.notes]\naccess = 'rw'\n[env]\nB = 'project'",
+             [context.notes]\naccess = 'rw'\n[env]\nA = 'project'",
         )
-        .local("[spawn]\nmax_depth = 5\ndeny_headless = ['pi', 'agy']");
+        .local("[spawn]\nmax_depth = 5\ndeny_headless = ['pi', 'agy']\n[env]\nB = 'local'");
     let config = files.valid();
     let values = &config.effective_config;
     assert_eq!(values.spawn.max_depth, 4);
@@ -142,7 +156,7 @@ fn layers_combine_as_each_key_says() {
     assert_eq!(values.primary.sandbox, Some(Sandbox::WorkspaceWrite));
     assert_eq!(values.primary.approval, Some(Approval::Confirm));
     assert_eq!(values.context["notes"].access, Access::Ro);
-    assert_eq!((&*values.env["A"], &*values.env["B"]), ("user", "project"));
+    assert_eq!((&*values.env["A"], &*values.env["B"]), ("user", "local"));
     assert_eq!(config.user_config.spawn.max_depth, 6);
     let source = |key: &str| config_row(&config, key).unwrap().source;
     assert_eq!(source("spawn.max_depth"), "user, project, local");
@@ -183,6 +197,106 @@ fn a_file_that_is_being_replaced_never_counts_as_missing() {
     assert_eq!(opened, 0);
 }
 
+/// Each key that `meridian.toml` may set, by what an agent that writes it there can change of what starts later. **A new one belongs in
+/// one of these, or it is the user's alone** (`UserOnly`, `UserAndLocal`). What a launch takes from other files is judged in
+/// `.context/launch-inputs.md`.
+const JUDGED: [(&str, &[&str]); 5] = [
+    (
+        "the owner confirms each change (`daemon/confirmed.rs`)",
+        &["project.id"],
+    ),
+    (
+        "it can only make narrower what the user has set: `Min`, `Union` or `Strictest`",
+        &[
+            "spawn.max_depth",
+            "spawn.deny_headless",
+            "primary.sandbox",
+            "primary.approval",
+            "context.<name>.access",
+        ],
+    ),
+    (
+        "it gives no right: it says when something is done, how long it may take, how it is shown, or what it costs",
+        &[
+            "spawn.auto_bg",
+            "spawn.skill_delivery",
+            "primary.effort",
+            "primary.autocompact",
+            "primary.autocompact_pct",
+            "timeouts.kill_grace_seconds",
+            "timeouts.startup_seconds",
+            "timeouts.wait_seconds",
+            "timeouts.child_idle_seconds",
+            "timeouts.remote_unreachable_seconds",
+            "idle.enabled",
+            "idle.ttl_seconds",
+            "idle.push_seconds",
+            "idle.long_turn_seconds",
+            "idle.quick_turn_push_seconds",
+            "idle.warn_minutes",
+            "idle.warn_email",
+            "idle.late_fire_tolerance_seconds",
+            "idle.wake",
+            "idle.keepwarm",
+            "idle.keepwarm_pings",
+            "idle.state_reminder",
+            "idle.compact_min_tokens",
+            "idle.min_warm_tokens",
+            "harness.<id>.idle.enabled",
+            "harness.<id>.idle.ttl_seconds",
+            "harness.<id>.idle.wake",
+            "harness.<id>.idle.warn_minutes",
+            "harness.<id>.idle.keepwarm",
+            "harness.<id>.idle.keepwarm_pings",
+            "harness.<id>.idle.state_reminder",
+            "harness.<id>.idle.compact_min_tokens",
+            "harness.<id>.idle.min_warm_tokens",
+            "output.format",
+        ],
+    ),
+    (
+        "it names texts for the owner's own agents, in the project or in a clone that the user has, and grants nothing. A limited \
+         agent's are the user's alone. Before a grant is made of one, its owner has to confirm it",
+        &[
+            "context.<name>.source",
+            "context.<name>.path",
+            "context.<name>.archive",
+            "context.<name>.remote",
+        ],
+    ),
+    (
+        "nothing reads it yet, and it could give more rights: another agent or account, a `mars sync` that installs what an agent \
+         wrote, a push, or a CLI without what Meridian puts in it. Before something reads it, its owner has to confirm it",
+        &[
+            "primary.agent",
+            "primary.account",
+            "primary.auto_update",
+            "spawn.builtin_agents",
+            "harness.agy.custom_agent",
+            "harness.pi.managed_bash",
+            "context.<name>.autosync",
+        ],
+    ),
+];
+
+#[test]
+fn whatever_a_project_sets_is_judged_by_what_an_agent_could_do_with_it() {
+    let of_a_project = KEY_CATALOG
+        .iter()
+        .filter(|it| it.scope == ConfigScope::Project);
+    let mut set: Vec<_> = of_a_project.map(|it| it.key).collect();
+    let mut judged: Vec<_> = JUDGED.iter().flat_map(|(_, keys)| *keys).copied().collect();
+    set.sort_unstable();
+    judged.sort_unstable();
+    assert_eq!(set, judged, "see `JUDGED`: each key once");
+    let narrowing = JUDGED[1].1.iter();
+    for key in narrowing {
+        let meta = KEY_CATALOG.iter().find(|it| it.key == *key).unwrap();
+        let narrows = [MergeOp::Min, MergeOp::Union, MergeOp::Strictest];
+        assert!(narrows.contains(&meta.merge), "{key}");
+    }
+}
+
 #[test]
 fn a_project_cannot_set_what_is_the_users() {
     let files = Files::new();
@@ -220,25 +334,106 @@ fn workspace_comes_from_the_user_and_the_local_file_only() {
     assert_eq!(workspace["b"].path, files.project.join("../b"));
 }
 
+/// Run by the next one, with a `PATH` that has no git.
 #[test]
-fn a_project_cannot_choose_the_code_or_the_account() {
+#[ignore = "a part of the one below"]
+fn without_git_a_local_file_counts() {
+    let project = PathBuf::from(std::env::var_os("PROJECT").unwrap());
+    let config = load(&project.join("no-home"), Some(&project), None).unwrap();
+    assert_eq!(codes(&config), []);
+    assert_eq!(config.effective_config.spawn.max_depth, 1);
+}
+
+/// A clone may bring one, and in it whatever its author likes.
+#[test]
+fn a_local_file_that_git_tracks_is_ignored_whole() {
     let files = Files::new();
-    let guarded = "PATH = 'x'\nLD_PRELOAD = 'x'\nDYLD_INSERT_LIBRARIES = 'x'\nCODEX_HOME = 'x'\n\
-                   MERIDIAN_HOME = 'x'\n";
+    let root = files.home.parent().unwrap();
     files
-        .user("[env]\nNODE_OPTIONS = 'mine'")
-        .project(&format!("[env]\n{guarded}FINE = ''\nNUMBER = 1"))
-        .local("[env]\nNODE_OPTIONS = 'x'");
+        .project("")
+        .local("[workspace.b]\npath = '../b'\n[spawn]\nmax_depth = 1");
+    let counts = |project: &Path| {
+        let config = load(&files.home, Some(project), None).unwrap();
+        let ignored = codes(&config) == [("ignored_tracked_local", "")];
+        let depth = config.effective_config.spawn.max_depth;
+        let has_it = !config.effective_config.workspace.is_empty() && depth == 1;
+        assert!(ignored != has_it, "{:?}", config.warnings);
+        has_it
+    };
+    let project = &files.project;
+    assert!(counts(project), "outside of any repository");
+    fs::create_dir(project.join(".git")).unwrap();
+    assert!(counts(project), "an empty `.git` holds the place of one");
+    git(project, &["init", "-q"]);
+    // It is asked about by a program that a repository's settings could have run another.
+    let ran = root.join("ran");
+    let monitor = format!("echo >> '{}'; false", ran.display());
+    git(project, &["config", "core.fsmonitor", &monitor]);
+    assert!(counts(project), "untracked");
+    git(project, &["add", "-f", "."]);
+    fs::remove_file(&ran).unwrap_or_default();
+    assert!(!counts(project), "tracked");
+    let without_git = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "without_git_a_local_file_counts"])
+        .env("PROJECT", project)
+        .env("PATH", root.join("nothing"))
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&without_git.stdout);
+    assert!(without_git.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "{said}");
+    git(project, &["config", "--unset", "core.fsmonitor"]);
+    assert!(!ran.exists());
+    // A checkout further out may bring it as well.
+    fs::create_dir(project.join("a")).unwrap();
+    write(&project.join("a/meridian.toml"), "");
+    let local = project.join("meridian.local.toml");
+    fs::copy(&local, project.join("a/meridian.local.toml")).unwrap();
+    assert!(counts(&project.join("a")));
+    git(project, &["add", "a"]);
+    assert!(!counts(&project.join("a")));
+
+    // A linked worktree goes by the file of the main checkout. One of a bare repository is by itself.
+    git(project, &["commit", "-qm", "x"]);
+    git(project, &["worktree", "add", "-q", "../worktree"]);
+    let found = |at: &str| resolve_project_root(&root.join(at)).unwrap();
+    assert!(!counts(&found("worktree")));
+    git(root, &["clone", "-q", "--bare", "project", "bare/.git"]);
+    let bare = root.join("bare/.git");
+    git(&bare, &["worktree", "add", "-q", "../../alone", "-b", "y"]);
+    assert!(!counts(&found("alone")));
+    git(
+        &root.join("alone"),
+        &["rm", "-q", "--cached", "meridian.local.toml"],
+    );
+    assert!(counts(&found("alone")));
+    git(project, &["rm", "-q", "--cached", "meridian.local.toml"]);
+    assert!(counts(&found("worktree")));
+
+    // What git can't tell counts as tracked.
+    write(&project.join(".git/index"), "none");
+    assert!(!counts(project));
+}
+
+#[test]
+fn a_project_sets_no_variable_and_nobody_one_of_meridians() {
+    let files = Files::new();
+    files
+        .user("[env]\nNODE_OPTIONS = 'mine'\nMERIDIAN_HOME = 'x'")
+        .project("[env]\nNODE_OPTIONS = 'x'\nHARMLESS = 'x'")
+        .local("[env]\nCODEX_HOME = 'x'\nFINE = ''\nNUMBER = 1\nmeridian_home = 'x'");
     let config = files.valid();
     let env: Vec<_> = config.effective_config.env.iter().collect();
-    let expected = [("FINE", ""), ("NODE_OPTIONS", "mine")];
+    let expected = [("CODEX_HOME", "x"), ("FINE", ""), ("NODE_OPTIONS", "mine")];
     assert!(
         env.iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .eq(expected)
     );
-    assert_eq!(config.warnings.len(), 7);
+    assert_eq!(config.warnings.len(), 5);
     assert!(config.warnings.iter().all(|w| w.code == "ignored_env"));
+    let moves = |w: &&_| -> bool { format!("{w:?}").contains("Move it to one of those") };
+    assert_eq!(config.warnings.iter().filter(moves).count(), 2);
 }
 
 #[test]
@@ -446,19 +641,6 @@ fn a_project_is_found_from_below_and_from_its_worktrees() {
     files.project("");
     assert_eq!(resolve_project_root(&below).as_ref(), Some(&files.project));
 
-    let git = |at: &Path, args: &[&str]| {
-        let run = std::process::Command::new("git")
-            .args(["-c", "user.name=x", "-c", "user.email=x@x"])
-            .args(args)
-            .current_dir(at)
-            .output()
-            .unwrap();
-        assert!(
-            run.status.success(),
-            "{}",
-            String::from_utf8_lossy(&run.stderr)
-        );
-    };
     write(&files.project.join("a/meridian.toml"), "");
     git(&files.project, &["init", "-q"]);
     git(&files.project, &["add", "."]);

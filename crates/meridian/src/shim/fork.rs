@@ -1,9 +1,9 @@
 //! A fork that its CLI makes only when it is run in another way (`HarnessCapabilities::forks_apart`). That run calls no
 //! model and is over before the CLI itself is started on what it made.
 
-use super::{Complaint, planned_environment, read_lines, request, session_mode};
+use super::{Complaint, plan, planned_environment, read_lines};
 use crate::wire::ShimLaunch;
-use meridian_engine::adapter::{Connection, LaunchPlan, Readiness, plan_launch};
+use meridian_engine::adapter::{Connection, LaunchPlan, Readiness};
 use meridian_engine::core::{Engine, EngineStep};
 use meridian_engine::events::HarnessEvent;
 use meridian_engine::{AttemptSpec, CliStdio, DEFAULT_GRACE, LaunchMode, RunningCli, start_cli};
@@ -38,8 +38,7 @@ impl Forking {
         launch: &ShimLaunch,
         tell: impl FnOnce(Result<String, String>) + Send + 'static,
     ) -> io::Result<Self> {
-        let request = request(launch, session_mode(launch))?;
-        let plan = plan_launch(&request).map_err(io::Error::other)?;
+        let (request, plan) = plan(launch)?;
         let (run, input, lines) = start(launch, plan)?;
         let stop = Arc::new(AtomicBool::new(false));
         let maker = Maker {

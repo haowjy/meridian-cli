@@ -19,8 +19,7 @@ pub(super) fn settings(request: &LaunchRequest, sandbox: &Sandbox) -> Value {
     let mut allow: Vec<_> = readable.map(|it| rule("read_file", it)).collect();
     allow.extend(sandbox.writable().map(|it| rule("write_file", it)));
     if let Some(server) = &sandbox.server {
-        let name = &server.name;
-        allow.push(format!("mcp({name}_{name}/*)"));
+        allow.push(super::server_rule(&server.name, &server.name));
     }
     let mut deny: Vec<_> = policy
         .read_only_inside()

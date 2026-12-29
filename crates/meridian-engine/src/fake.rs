@@ -1,8 +1,8 @@
 //! The fake CLI that tests drive: it takes [`FakeLine`]s and prints the engine's own events.
 
 use crate::contract::{
-    AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    NewInstructions, SessionMode,
+    AdapterStep, ChatClient, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan,
+    LaunchRequest, NewInstructions, SessionMode,
 };
 use crate::events::HarnessEvent;
 use serde::{Deserialize, Serialize};
@@ -31,7 +31,7 @@ impl Harness for Fake {
             needs_program: false,
             needs_whole_session_id: false,
             late_results_follow_the_screen: false,
-            tui_has_server: false,
+            chat_client: ChatClient::InTheTui,
             closing_check: false,
             default_cache_lifetime_secs: None,
             min_version: "0",

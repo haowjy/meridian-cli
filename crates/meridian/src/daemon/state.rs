@@ -11,13 +11,14 @@ use super::receipts::Receipts;
 use crate::hub::keys::Kind;
 use crate::limits::{Audience, Limits, Sandbox, Who, is_handle};
 use crate::places::Places;
+use crate::sandbox::Confinement;
 use crate::wire::Fate;
 use crate::wire::{
     Awaited, CommandKind, LeftoverProcess, Permission, RemoteStart, ShimCommand, Status,
     TerminalInfo, Undelivered,
 };
 use meridian_engine::LaunchMode;
-use meridian_engine::adapter::{HarnessKind, capabilities};
+use meridian_engine::adapter::{ChatClient, HarnessKind, LaunchRequest, SessionMode, capabilities};
 use meridian_engine::core::ExecutionText;
 use meridian_engine::events::HarnessEvent;
 use serde::de::Error;
@@ -108,6 +109,22 @@ pub struct Recipe {
 }
 
 impl Recipe {
+    /// For an engine to plan, less what its thread adds.
+    pub fn request(&self) -> LaunchRequest {
+        let mode = match (&self.resume, &self.fork) {
+            (Some(native_id), _) => SessionMode::Resume(native_id.clone()),
+            (None, Some(parent)) => SessionMode::Fork(parent.clone()),
+            (None, None) => SessionMode::Fresh,
+        };
+        let task_dir = Some(&self.places.task_dir).filter(|it| **it != self.places.cwd);
+        LaunchRequest {
+            model: self.model_there().map(str::to_owned),
+            task_dir: task_dir.cloned(),
+            cli_path: self.program.clone(),
+            ..LaunchRequest::new(self.harness, mode, self.places.cwd.clone())
+        }
+    }
+
     /// What to tell the harness.
     pub fn model_there(&self) -> Option<&str> {
         self.harness_model.as_deref().or(self.model.as_deref())
@@ -376,6 +393,9 @@ pub enum Fact {
         /// It gives the conversation its instructions anew.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         instructions_changed: bool,
+        /// Of a limited agent. An earlier build skips it, and `STATE_VERSION` keeps it from here.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confinement: Option<Box<Confinement>>,
     },
     /// The same, of one that another machine is to run.
     #[serde(rename = "process.asked")]
@@ -886,6 +906,8 @@ pub struct ProcessState {
     pub runs: Option<Runs>,
     /// It gives the conversation that it goes on with its instructions anew.
     pub instructions_changed: bool,
+    /// The policy of a limited agent.
+    pub confinement: Option<Box<Confinement>>,
     pub started_ms: Option<u64>,
     pub ended_ms: Option<u64>,
     /// Its CLI may run.
@@ -909,6 +931,8 @@ pub struct ProcessState {
     pub shown: Option<Conversation>,
     /// Native IDs of those with an execution running in it. Known only where the TUI has a server.
     pub active: BTreeSet<String>,
+    /// Its shim has lost sight of what runs, so there may be others.
+    pub is_active_unsure: bool,
     /// Absent until it listens, and where there is none.
     pub server: Option<Server>,
     commands: BTreeMap<u64, CommandKind>,
@@ -974,12 +998,15 @@ impl ProcessState {
             .is_some_and(|recipe| recipe.mode == LaunchMode::NativeTui)
     }
 
+    /// Who follows it, if it is a chat's TUI.
+    pub fn chat_client(&self) -> Option<ChatClient> {
+        let recipe = self.recipe().filter(|_| self.is_tui())?;
+        Some(capabilities(recipe.harness).chat_client)
+    }
+
     /// Whether the TUI is a client of a server that a shim runs, so that there is a log.
     pub fn has_server(&self) -> bool {
-        self.is_tui()
-            && self
-                .recipe()
-                .is_some_and(|it| capabilities(it.harness).tui_has_server)
+        self.chat_client() == Some(ChatClient::ServersShim)
     }
 
     /// Whether it is known how it exited, or why it never ran.
@@ -1121,6 +1148,7 @@ impl State {
                 attempt_id,
                 recipe,
                 instructions_changed,
+                confinement,
             } => {
                 self.follow_recipe(&recipe);
                 let own = recipe.instructions();
@@ -1135,6 +1163,7 @@ impl State {
                 }
                 self.start(proc_num, attempt_id, Runs::Here(recipe), ts_ms);
                 self.process.instructions_changed = instructions_changed;
+                self.process.confinement = confinement;
             }
             Fact::ProcessAsked {
                 proc_num,
@@ -1150,6 +1179,7 @@ impl State {
             Fact::ServerEnded { error } => {
                 self.process.server = Some(Server::Ended(error));
                 self.process.active.clear();
+                self.process.is_active_unsure = false;
             }
             Fact::CliAuthorized { .. } => self.process.authorized = true,
             Fact::Message(mut message) => {
@@ -1521,6 +1551,7 @@ impl State {
                     false => self.process.active.remove(&native_id),
                 };
             }
+            HarnessEvent::ActivityKnown { is_known } => self.process.is_active_unsure = !is_known,
             // The daemon finds their threads, and the facts name those.
             HarnessEvent::ConversationHeld { .. }
             | HarnessEvent::ConversationShown { .. }

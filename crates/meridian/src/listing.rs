@@ -74,12 +74,20 @@ fn state(thread: &ThreadSummary) -> String {
 fn state_as_said(thread: &ThreadSummary) -> String {
     let mut state = status(thread);
     let held_up = thread.chat_reports.as_ref().and_then(|it| it.held_up);
-    if held_up == Some(HeldUp::WaitsForPerson) {
+    let why = match held_up {
+        Some(HeldUp::WaitsForPerson) => ", waits for its person",
+        Some(HeldUp::RequestOpen) => ", something its person asked for is still running",
+        Some(HeldUp::OnlyWithPrompts) => {
+            ", gets reports only with its person's prompts until it is opened again"
+        }
+        _ => "",
+    };
+    if !why.is_empty() {
         state = match &thread.idle {
             Some(_) => state,
             // It has had no turn that anybody knows the end of.
             None => "idle".to_owned(),
-        } + ", waits for its person";
+        } + why;
     }
     match &thread.chat_reports {
         Some(it) if !it.ready.is_empty() => {
@@ -361,6 +369,18 @@ pub fn reloaded(done: &ConfigReloaded) -> String {
             _ => "to a thread's next start",
         };
         lines.push(format!("Applies {when} ({tier}): {}", keys.join(", ")));
+    }
+    if !done.confirmed.is_empty() {
+        lines.push(format!(
+            "A sandboxed agent may have written this, and you have confirmed it now: {}",
+            done.confirmed.join(", ")
+        ));
+    }
+    if !done.unconfirmed.is_empty() {
+        lines.push(format!(
+            "A sandboxed agent may have written this, and only its user can confirm it, by `meridian-next config reload`: {}",
+            done.unconfirmed.join(", ")
+        ));
     }
     if let Some(forced) = &done.forced {
         let what = match done.dry_run {

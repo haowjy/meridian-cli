@@ -375,8 +375,9 @@ fn gate_waiting_for_a_native_tui_outlasts_its_suspension() {
         std::thread::sleep(SHORT);
         freeze(pid, false);
         std::thread::sleep(SHORT);
+        let before = Instant::now();
         drop(stdin);
-        Instant::now()
+        before
     });
     let exit = run.cli.wait().expect("wait for the TUI");
     let ended = Instant::now();

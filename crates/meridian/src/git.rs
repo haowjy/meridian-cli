@@ -1,11 +1,13 @@
-//! What a directory is to git, and what git's own files say of a linked worktree, read without git. Agents write in worktrees, so nothing here follows
-//! what a file says without a second one that says the same.
+//! What a directory is to git, and what git's own files say of a linked worktree, read without git but for [`tracks`]. Agents write in
+//! worktrees, so nothing here follows what a file says without a second one that says the same.
 
 use crate::files;
 use crate::platform::can_enter;
 use std::fs;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// Meridian's own file at the root of a project.
 pub const PROJECT_FILE: &str = "meridian.toml";
@@ -146,6 +148,15 @@ impl Linked {
         })
     }
 
+    /// The main checkout, or the bare repository in its place.
+    pub fn main(&self) -> &Path {
+        let checkout = self
+            .common
+            .parent()
+            .filter(|_| self.common.ends_with(".git"));
+        checkout.unwrap_or(&self.common)
+    }
+
     /// Whether the repository has it at this place, and not at another or at one that is gone.
     pub fn is_registered_at(&self, checkout: &Path) -> bool {
         self.registered.is_some() && self.registered == fs::canonicalize(checkout.join(".git")).ok()
@@ -181,4 +192,66 @@ pub fn bytes(path: &Path) -> Option<Vec<u8>> {
     let file = files::open(path).ok()?;
     file.take(LONGEST).read_to_end(&mut bytes).ok()?;
     Some(bytes)
+}
+
+/// Whether git has this file in its index, so that a clone brings it. No outside of any repository, and where there is no git. An
+/// error is what git says when it can't tell.
+pub fn tracks(file: &Path) -> Result<bool, String> {
+    /// An agent can put a pipe in the place of what git reads.
+    const LIMIT: Duration = Duration::from_secs(5);
+    let (Some(directory), Some(name)) = (file.parent(), file.file_name()) else {
+        return Ok(false);
+    };
+    if !directory.ancestors().any(may_be_repository) {
+        return Ok(false);
+    }
+    let mut git = Command::new("git");
+    for (variable, _) in std::env::vars_os() {
+        if variable.to_string_lossy().starts_with("GIT_") {
+            git.env_remove(variable);
+        }
+    }
+    // What a repository's settings would have it run.
+    git.env("GIT_NO_LAZY_FETCH", "1")
+        .args(["--no-optional-locks", "-c", "core.fsmonitor=false", "-C"])
+        .arg(directory);
+    // Where the case of a name doesn't count, another one is the same file.
+    let name = format!(":(icase){}", name.to_string_lossy());
+    git.args(["ls-files", "--cached", "-z", "--"]).arg(name);
+    git.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut git = match git.spawn() {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        started => started.map_err(|error| error.to_string())?,
+    };
+    let until = Instant::now() + LIMIT;
+    while git.try_wait().map_err(|it| it.to_string())?.is_none() {
+        if Instant::now() > until {
+            let _ = git.kill();
+            let _ = git.wait();
+            return Err("it doesn't answer".to_owned());
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let said = git.wait_with_output().map_err(|it| it.to_string())?;
+    match said.status.success() {
+        true => Ok(!said.stdout.is_empty()),
+        false => {
+            let why = String::from_utf8_lossy(&said.stderr);
+            Err(why.lines().next().unwrap_or_default().to_owned())
+        }
+    }
+}
+
+/// Also one that is broken, of which git can't tell. A `.git` without any of the signs only holds the place of one, or is what
+/// some program has left.
+fn may_be_repository(directory: &Path) -> bool {
+    let git = directory.join(".git");
+    let signs = Signs::of(&git);
+    git.is_file()
+        || signs.has_head
+        || signs.has_objects
+        || signs.has_refs
+        || Signs::of(directory).is_repository()
 }
