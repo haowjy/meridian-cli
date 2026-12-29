@@ -10,27 +10,37 @@ module chat_delivery {
     | AnswerFirst
     // The client's.
     | WatchedItEnd | ForgetUnwanted | CheckWhenItComes | SavedIsArrived | NotFoundIsUnknown | LooksAfresh
+    // Of Codex alone: of its server, of its client, and of the daemon towards that.
+    | StartsOnlyAlone | EndIsInTheFile | NoReplyIsNoProof | TakenInOpens | AsksAboutAllOfItsOwn
+  // Claude: a row that isn't found may have been hidden by a compaction. Pi: it was never there. Codex: Meridian's client
+  // isn't in the CLI but in a program of its own, and the CLI's server answers, shows and saves in steps of their own.
+  type Cli = Claude | Pi | Codex
 
   // Of one offer, or of the answer to a `spawn wait`. `marked`: those that it says may have arrived before.
   type Text = { n: int, reports: Set[int], marked: Set[int], along: bool, proc: int }
   type Made = { text: Text, isOpen: bool } // no longer open: nobody could tell, and the next client is asked once more
   type Journal = { debts: Debts, made: Set[Made] }
-  type Turn = NoTurn | Theirs | Ours
+  type Turn = NoTurn | Theirs | Ours | ByItself // the last of Codex alone
   // `Waits`: held up until the daemon has answered, for a moment at most.
   type Prompt = NoPrompt | Waits | Queued
   type Chat = { runs: bool, proc: int, shown: int, turn: Turn, prompt: Prompt,
     queue: Set[Text], // submitted lines, which carry no text
-    fresh: Set[(Text, int)] } // put into a conversation and not saved yet
+    fresh: Set[(Text, int)], // put into a conversation and not saved yet
+    // Of Codex alone. `sent`: the server has the request and hasn't acted on it. `dropped`: with the prompt that it went
+    // along with, by an Esc or a hook. `ended`: the end of that turn is in the file.
+    sent: Set[Text], dropped: Set[Text], ended: Set[Text] }
   // The memory of one copy of the client. `held`: the texts that no conversation has yet.
-  type Client = { mayStart: bool, held: Set[Text], put: Set[Text] }
+  // Of Codex alone: `isThere` though the CLI runs, the items that it `saw`, and the requests whose reply it `missed`.
+  type Client = { mayStart: bool, held: Set[Text], put: Set[Text], isThere: bool, saw: Set[Text], missed: Set[Text] }
   // What nobody in here knows. `back`: said not to have arrived. `quiet`: nothing of ours may start a turn.
   type Seen = { rows: Set[(Text, int)], hidden: Set[int], back: Set[int], given: Set[Text], quiet: bool, wronged: bool,
-    hasty: bool } // given again while the client could still say that it had arrived
+    hasty: bool, // given again while the client could still say that it had arrived
+    shown: Set[Text], mixed: bool } // items that Codex showed; one of ours began in somebody else's turn
   type State = {
     up: bool, connected: bool, ready: bool, now: Journal, disk: Journal, isReady: Set[int],
     chat: Chat, client: Client, coming: Set[Text], waits: Set[Text], seen: Seen,
     said: Set[int], // the offers that this client was asked about, since it is connected and shows this conversation
-    isSure: bool, // whether a row that isn't found was never there: Pi's session yes, Claude's no
+    cli: Cli, other: bool, // whether another chat shows conversation 1, while this one shows the second
     without: Set[Rule], most: { texts: int, procs: int } // of the search, not of the design
   }
   var s: State
@@ -40,7 +50,7 @@ module chat_delivery {
   pure def withClient(t: State, f: Client => Client): State = { ...t, client: f(t.client) }
   pure def withChat(t: State, f: Chat => Chat): State = { ...t, chat: f(t.chat) }
   pure def note(t: State, f: Seen => Seen): State = { ...t, seen: f(t.seen) }
-  pure val newCopy: Client = { mayStart: false, held: Set(), put: Set() }
+  pure val newCopy: Client = { mayStart: false, held: Set(), put: Set(), isThere: true, saw: Set(), missed: Set() }
 
   // ---- the daemon ----
 
@@ -131,14 +141,19 @@ module chat_delivery {
     else sayNone(withClient(t, c => { ...c, held: c.held.exclude(texts) }), texts)
   pure def isReadyNow(t: State): bool = and {
     t.chat.runs, t.client.mayStart or not(keeps(t, WatchedItEnd)), t.chat.turn == NoTurn, t.chat.prompt == NoPrompt,
-    t.client.held == Set()
+    t.client.held == Set(), t.client.isThere, t.chat.sent == Set()
   }
   action saysReady = all { s.up, s.connected, not(s.ready), isReadyNow(s), s' = { ...s, ready: true } }
   // Whoever has the box in use answers the same as one that isn't ready any more.
   pure def comes(t: State, it: Text, isBusy: bool): State = {
     val isWanted = if (it.along) t.chat.prompt == Waits else isReadyNow(t) and not(isBusy)
     val here = { ...t, coming: t.coming.exclude(Set(it)) }
-    if ((isWanted and t.chat.shown == 1) or not(keeps(t, CheckWhenItComes)))
+    if (t.cli == Codex)
+      if (isWanted and t.chat.shown == 1)
+        note(withChat(withClient(here, c => { ...c, put: c.put.union(Set(it)) }), c => { ...c, sent: c.sent.union(Set(it)),
+          prompt: if (it.along) Queued else c.prompt }), x => { ...x, wronged: x.wronged or (not(it.along) and x.quiet) })
+      else say(here, it.n, NotArrived)
+    else if ((isWanted and t.chat.shown == 1) or not(keeps(t, CheckWhenItComes)))
       withChat(withClient(here, c => { ...c, held: c.held.union(Set(it)) }), c =>
         { ...c, queue: c.queue.union(Set(it)), prompt: if (it.along and isWanted) Queued else c.prompt })
     else say(here, it.n, NotArrived)
@@ -155,20 +170,25 @@ module chat_delivery {
   pure def asked(t: State): Set[Text] = {
     val known = t.client.held.union(t.client.put).union(t.coming).union(t.waits)
     val made = t.now.made.filter(m => (not(m.isOpen) or m.text.proc == t.chat.proc) and m.text.proc != 0)
-    if (keeps(t, AskWhenConnected) and (t.chat.shown == 1 or not(keeps(t, AskOnlyOfShown))))
-      made.map(m => m.text).exclude(known).filter(it => not(t.said.contains(it.n)))
+    // Whoever has to look into the conversation can't while another one is shown. Codex's client knows what it was given.
+    val isItsOwn = t.cli == Codex and keeps(t, AsksAboutAllOfItsOwn)
+    val askable = if (t.chat.shown == 1 or not(keeps(t, AskOnlyOfShown))) made
+      else made.filter(m => isItsOwn and m.isOpen and m.text.proc == t.chat.proc)
+    if (keeps(t, AskWhenConnected)) askable.map(m => m.text).exclude(known).filter(it => not(t.said.contains(it.n)))
     else Set()
   }
   // What another process saved may have come after this one had loaded the conversation.
   pure def look(t: State, it: Text): State = {
     val isInView = keeps(t, LooksAfresh) or it.proc == t.chat.proc
     val isFound = isInView and t.seen.rows.contains((it, t.chat.shown)) and not(t.seen.hidden.contains(it.n))
-    say(t, it.n, if (isFound) Arrived else if (t.isSure or not(keeps(t, NotFoundIsUnknown))) NotArrived else Lost)
+    // Of what Codex's own client was never given it knows that. Another one's may have been shown, and not saved.
+    val isSure = t.cli == Pi or (t.cli == Codex and it.proc == t.chat.proc)
+    say(t, it.n, if (isFound) Arrived else if (isSure or not(keeps(t, NotFoundIsUnknown))) NotArrived else Lost)
   }
   action isAsked(it: Text): bool = all {
     s.up, s.connected, asked(s).contains(it), s' = look({ ...s, said: s.said.union(Set(it.n)) }, it)
   }
-  action connects = all { s.up, s.chat.runs, not(s.connected), s' = { ...s, connected: true, said: Set() } }
+  action connects = all { s.up, s.chat.runs, s.client.isThere, not(s.connected), s' = { ...s, connected: true, said: Set() } }
   action losesConnection = all { s.connected, s' = { ...s, connected: false, ready: false, coming: Set() } }
 
   // ---- the person and the CLI ----
@@ -187,7 +207,7 @@ module chat_delivery {
   action prompts = all { s.chat.runs, s.chat.prompt == NoPrompt, s' = pressed(s) }
   action waitsNoLonger = all { s.chat.prompt == Waits, s' = withChat(s, c => { ...c, prompt: Queued }) }
   action pullsBack = all {
-    s.chat.prompt == Queued,
+    s.cli != Codex, s.chat.prompt == Queued,
     s' = withChat(forget(s, s.client.held.filter(it => it.along)), c =>
       { ...c, prompt: NoPrompt, queue: c.queue.filter(it => not(it.along)) })
   }
@@ -198,10 +218,77 @@ module chat_delivery {
       { ...c, queue: c.queue.exclude(lines), fresh: c.fresh.union(texts.map(it => (it, c.shown))) })
   }
   action promptBegins = all {
-    s.chat.prompt == Queued,
+    s.chat.prompt == Queued, s.chat.sent.filter(it => not(it.along)) == Set(),
     // It may have been sent before what stopped the turn before it.
     val begun = note(putIn(s, s.chat.queue.filter(it => it.along)), x => { ...x, quiet: false })
-    s' = withChat(begun, c => { ...c, prompt: NoPrompt, turn: Theirs })
+    s' = withChat(takeIn(begun, begun.chat.sent), c => { ...c, prompt: NoPrompt, turn: Theirs })
+  }
+
+  // ---- what Codex's server does with a request ----
+
+  pure def takeIn(t: State, texts: Set[Text]): State = withChat(t, c =>
+    { ...c, sent: c.sent.exclude(texts), fresh: c.fresh.union(texts.map(it => (it, 1))) })
+  // One of ours. It compares and starts in one step.
+  action takesIn(it: Text): bool = all {
+    s.chat.sent.contains(it), not(it.along),
+    val isAlone = s.chat.turn == NoTurn or s.chat.shown != 1
+    s' = if (isAlone or not(keeps(s, StartsOnlyAlone)))
+        note(withChat(takeIn(s, Set(it)), c => { ...c, turn: if (c.shown == 1) Ours else c.turn }), x =>
+          { ...x, mixed: x.mixed or not(isAlone) })
+      else {
+        val refused = withChat(s, c => { ...c, sent: c.sent.exclude(Set(it)), dropped: c.dropped.union(Set(it)) })
+        if (s.client.missed.contains(it) or not(s.client.put.contains(it))) refused
+        else say(withClient(refused, c => { ...c, put: c.put.exclude(Set(it)) }), it.n, NotArrived)
+      }
+  }
+  // An Esc right behind it, or the person's own hook. The answer was that it was taken all the same.
+  action isDropped = all {
+    s.cli == Codex, s.chat.prompt == Queued, s.chat.sent.filter(it => not(it.along)) == Set(),
+    val gone = withChat(s, c => { ...c, prompt: NoPrompt, turn: NoTurn, sent: Set(), dropped: c.dropped.union(c.sent) })
+    s' = note(withClient(gone, c => { ...c, mayStart: not(keeps(s, TakenInOpens)) }), x => { ...x, quiet: true })
+  }
+  action missesReply(it: Text): bool = all {
+    s.cli == Codex, s.client.put.contains(it), s.chat.sent.contains(it), not(s.client.missed.contains(it)),
+    s' = withClient(s, c => { ...c, missed: c.missed.union(Set(it)), mayStart: false })
+  }
+  action showsItem(it: Text): bool = all {
+    s.cli == Codex, s.chat.fresh.exists(r => r._1 == it), not(s.seen.shown.contains(it)),
+    s' = note(withClient(s, c => { ...c, saw: if (c.isThere) c.saw.union(Set(it)) else c.saw }), x =>
+      { ...x, shown: x.shown.union(Set(it)) })
+  }
+  // A turn that the server begins, such as a goal's.
+  action beginsByItself = all {
+    s.cli == Codex, s.chat.runs, s.chat.turn == NoTurn, s' = withChat(s, c => { ...c, turn: ByItself })
+  }
+  // By the end of its turn. The file has everything in the order in which it happened.
+  pure def notThere(t: State): Set[Text] = t.client.put.filter(it => or {
+    t.chat.ended.contains(it) and not(t.client.missed.contains(it)) and not(isSaved(t, it)),
+    not(keeps(t, EndIsInTheFile)) and t.chat.turn == NoTurn and not(t.chat.sent.contains(it)) and not(isSaved(t, it)),
+    not(keeps(t, NoReplyIsNoProof)) and t.client.missed.contains(it) and t.chat.turn == NoTurn and not(isSaved(t, it))
+  })
+  action saysNotThere(it: Text): bool = all {
+    s.cli == Codex, s.up, s.connected, notThere(s).contains(it),
+    s' = say(withClient(s, c => { ...c, put: c.put.exclude(Set(it)) }), it.n, NotArrived)
+  }
+  // The server is gone, and what it hadn't saved. Its shim, if there is one, looks into the file a last time.
+  pure def lastLook(t: State): State =
+    if (not(t.client.isThere)) t
+    else t.client.put.fold(t, (u, it) => say(u, it.n,
+      if (isSaved(t, it)) Arrived else if (t.client.saw.contains(it)) Lost else NotArrived))
+  // Its server goes on until the daemon has ended it, and may save meanwhile.
+  action shimDies = all {
+    s.cli == Codex, s.chat.runs, s.client.isThere,
+    s' = { ...s, client: { ...newCopy, isThere: false }, connected: false, ready: false, coming: Set(),
+      chat: { ...s.chat, prompt: NoPrompt, sent: Set(), dropped: s.chat.dropped.union(s.chat.sent) } }
+  }
+
+  // Another chat opens the conversation that this one has left. What it is given arrives.
+  action otherOpens = all { s.chat.runs, s.chat.shown == 2, not(s.other), s' = { ...s, other: true } }
+  action otherCloses = all { s.other, s' = { ...s, other: false } }
+  action otherPrompts = all {
+    s.up, s.other, s.seen.given.size() < s.most.texts, forPrompt(s) != Set(),
+    val made = offer({ ...s, chat: { ...s.chat, proc: 0 } }, forPrompt(s), true)
+    s' = settled(note({ ...made._1, chat: s.chat }, x => { ...x, rows: x.rows.union(Set((made._2, 1))) }), made._2.n, Arrived)
   }
   action lineComesUp(it: Text): bool = all {
     s.chat.queue.contains(it), not(it.along), s.chat.turn == NoTurn,
@@ -209,19 +296,21 @@ module chat_delivery {
       else note(withChat(putIn(s, Set(it)), c => { ...c, turn: Ours }), x => { ...x, wronged: x.wronged or x.quiet })
   }
   pure def save(t: State): State =
-    note(withChat(t, c => { ...c, fresh: Set() }), x => { ...x, rows: x.rows.union(t.chat.fresh) })
-  action saves = all { s.chat.fresh != Set(), s' = save(s) }
+    note(withChat(t, c => { ...c, fresh: Set(), dropped: Set(), ended: c.ended.union(c.dropped) }), x => { ...x, rows: x.rows.union(t.chat.fresh) })
+  action saves = all { s.chat.fresh != Set() or s.chat.dropped != Set(), s' = save(s) }
   // Of Pi alone: the run ends before it has begun, and the text with it.
   action runFails = all {
-    s.isSure, s.chat.fresh != Set(),
+    s.cli == Pi, s.chat.fresh != Set(),
     val texts = s.chat.fresh.map(it => it._1)
     val gone = withChat(withClient(s, c => { ...c, put: c.put.exclude(texts), mayStart: false }), c =>
       { ...c, fresh: Set(), turn: NoTurn })
     s' = sayNone(note(gone, x => { ...x, quiet: true }), texts)
   }
   action turnEnds = all {
-    s.chat.turn != NoTurn, s.chat.fresh == Set(),
-    s' = withClient(withChat(s, c => { ...c, turn: NoTurn }), c => { ...c, mayStart: true })
+    // Codex ends a turn also when its file couldn't be written.
+    s.chat.turn != NoTurn, s.cli == Codex or s.chat.fresh == Set(),
+    // One that began by itself opens nothing that waits for the person.
+    s' = withClient(withChat(s, c => { ...c, turn: NoTurn }), c => { ...c, mayStart: s.chat.turn != ByItself or c.mayStart })
   }
   // From here on nothing of ours may start a turn, until the person's next prompt.
   pure def hush(t: State): State =
@@ -229,23 +318,26 @@ module chat_delivery {
   // Esc, an error, or a "no".
   action isStopped = all { s.chat.turn != NoTurn, s' = hush(forget(s, s.client.held.filter(it => not(it.along)))) }
   action switches = all {
-    s.chat.runs, s.chat.prompt != Waits,
-    s' = withChat({ ...hush(forget(save(s), s.client.held)), said: Set() }, c => { ...c, shown: 3 - c.shown })
+    s.chat.runs, s.chat.prompt != Waits, not(s.other), s.cli == Codex implies s.chat.prompt == NoPrompt,
+    val left = if (s.cli == Codex) s else save(s)
+    s' = withChat({ ...hush(forget(left, s.client.held)), said: Set() }, c => { ...c, shown: 3 - c.shown })
   }
   // The old copy's texts are gone. Pi unloads none while a run is under way.
   action reloads = all {
-    s.chat.runs, s.isSure implies s.chat.fresh == Set(),
+    s.cli != Codex, s.chat.runs, s.cli == Pi implies s.chat.fresh == Set(),
     s' = withChat({ ...s, client: newCopy, connected: false, ready: false, coming: Set() }, c =>
       { ...c, prompt: if (c.prompt == Waits) Queued else c.prompt })
   }
   action compacts = all {
-    not(s.isSure), s.seen.rows.exists(r => not(s.seen.hidden.contains(r._1.n))),
+    s.cli == Claude, s.seen.rows.exists(r => not(s.seen.hidden.contains(r._1.n))),
     s' = note(s, x => { ...x, hidden: x.rows.map(r => r._1.n) })
   }
   action killChat = all {
     s.chat.runs,
-    s' = { ...s, client: newCopy, connected: false, ready: false, coming: Set(),
-      chat: { ...s.chat, runs: false, turn: NoTurn, prompt: NoPrompt, queue: Set(), fresh: Set() } }
+    val told = if (s.cli == Codex) lastLook(s) else s
+    s' = { ...told, client: newCopy, connected: false, ready: false, coming: Set(), other: false,
+      chat: { ...s.chat, runs: false, turn: NoTurn, prompt: NoPrompt, queue: Set(), fresh: Set(),
+        sent: Set(), dropped: Set(), ended: Set() } }
   }
   pure def opened(t: State, shown: int): State =
     note(withChat(t, c => { ...c, runs: true, proc: c.proc + 1, shown: shown }), x => { ...x, quiet: true })
@@ -253,17 +345,19 @@ module chat_delivery {
 
   // ---- the search ----
 
-  pure def nothingYet(reports: Set[int], isSure: bool, without: Set[Rule], most: { texts: int, procs: int }): State = {
+  pure def nothingYet(reports: Set[int], cli: Cli, without: Set[Rule], most: { texts: int, procs: int }): State = {
     val none = { debts: reports.mapBy(_ => { ...noDebt, owed: true }), made: Set() }
     { up: true, connected: false, ready: false, now: none, disk: none, isReady: Set(),
-      chat: { runs: true, proc: 1, shown: 1, turn: NoTurn, prompt: NoPrompt, queue: Set(), fresh: Set() },
+      chat: { runs: true, proc: 1, shown: 1, turn: NoTurn, prompt: NoPrompt, queue: Set(), fresh: Set(),
+        sent: Set(), dropped: Set(), ended: Set() },
       client: newCopy, coming: Set(), waits: Set(), said: Set(),
-      seen: { rows: Set(), hidden: Set(), back: Set(), given: Set(), quiet: true, wronged: false, hasty: false },
-      isSure: isSure, without: without, most: most }
+      seen: { rows: Set(), hidden: Set(), back: Set(), given: Set(), quiet: true, wronged: false, hasty: false,
+        shown: Set(), mixed: false },
+      cli: cli, other: false, without: without, most: most }
   }
-  action init = { nondet isSure = Set(true, false).oneOf() s' = nothingYet(Set(1, 2), isSure, Set(), { texts: 6, procs: 4 }) }
+  action init = { nondet cli = Set(Claude, Pi, Codex).oneOf() s' = nothingYet(Set(1, 2), cli, Set(), { texts: 6, procs: 4 }) }
   // For TLC, which visits every state.
-  action initSmall = { nondet isSure = Set(true, false).oneOf() s' = nothingYet(Set(1), isSure, Set(), { texts: 3, procs: 2 }) }
+  action initSmall = { nondet cli = Set(Claude, Pi, Codex).oneOf() s' = nothingYet(Set(1), cli, Set(), { texts: 3, procs: 2 }) }
 
   action goesOn = any {
     { nondet i = s.now.debts.keys().oneOf() becomesReady(i) },
@@ -273,10 +367,16 @@ module chat_delivery {
     all { arrivals(s) != Set(), nondet it = arrivals(s).oneOf() saysArrived(it) },
     all { asked(s) != Set(), nondet it = asked(s).oneOf() isAsked(it) },
     { nondet shown = Set(1, 2).oneOf() opens(shown) },
+    all { s.chat.sent != Set(), nondet it = s.chat.sent.oneOf() takesIn(it) },
+    all { s.chat.fresh != Set(), nondet it = s.chat.fresh.map(r => r._1).oneOf() showsItem(it) },
+    all { notThere(s) != Set(), nondet it = notThere(s).oneOf() saysNotThere(it) },
+    otherPrompts,
     { nondet isPrinted = Set(true, false).oneOf() nondet isKnown = Set(true, false).oneOf() waitEnds(isPrinted, isKnown) }
   }
   action goesWrong = any {
-    killDaemon, losesConnection, waitsNoLonger, pullsBack, runFails, isStopped, switches, reloads, compacts, killChat
+    killDaemon, losesConnection, waitsNoLonger, pullsBack, runFails, isStopped, switches, reloads, compacts, killChat,
+    isDropped, beginsByItself, shimDies, otherOpens, otherCloses,
+    all { s.chat.sent != Set(), nondet it = s.chat.sent.oneOf() missesReply(it) }
   }
   action step = { nondet rare = 1.to(8).oneOf() any { goesOn, all { rare == 1, goesWrong } } }
   action stepSmall = any { goesOn, goesWrong }
@@ -295,22 +395,38 @@ module chat_delivery {
   // A wait still takes one that isn't sent any more.
   val offeredTwiceAtMost = s.now.debts.keys().forall(i => s.seen.given.filter(it =>
     it.proc != 0 and it.reports.contains(i) and not(s.seen.back.contains(it.n))).size() <= 2)
+  // What Codex has shown, the model may have read, whether the file has it or not.
+  val shownIsMarked = s.seen.shown.forall(a => s.seen.given.forall(b => and {
+    a.n < b.n, a.reports.intersect(b.reports) != Set(), inTheConversation.exists(r => r._1 == b) }
+      implies a.reports.intersect(b.reports).subseteq(b.marked)))
+  val nothingJoinsAnothersTurn = not(s.seen.mixed)
   // From every state: once all of them run, and the person has the conversation shown and sends something, no report is
   // left reserved. So each has arrived, can be given, or is listed as one that may not have arrived.
   val nothingStaysReserved = {
     val up = if (s.up) s else { ...s, up: true, now: s.disk }
     val noWait = up.now.made.filter(m => m.text.proc == 0 and m.isOpen).fold(up, (u, m) => settled(u, m.text.n, Lost))
     val there = if (s.chat.runs) noWait else opened(noWait, 1)
-    val at = { ...seeEnds(save({ ...there, waits: Set() })), connected: true }
+    val at = { ...seeEnds(save(takeIn({ ...there, waits: Set() }, there.chat.sent))), connected: true }
     val shown = withChat(at, c => { ...c, shown: 1, prompt: NoPrompt })
     val met = shown.coming.fold(shown, (u, it) => comes(u, it, true))
     val arrived = arrivals(met).fold(met, (u, it) => say(u, it.n, Arrived))
-    val said = forget(withClient(arrived, c => { ...c, put: Set() }), arrived.client.held)
-    asked(said).fold(said, (u, it) => look(u, it)).now.debts.those(open) == Set()
+    val without = notThere(arrived).fold(arrived, (u, it) => say(u, it.n, NotArrived))
+    // Codex may still act on a request whose reply was lost. Only the end of its server settles that.
+    val unanswered = without.client.put.filter(it => without.client.missed.contains(it) and not(isSaved(without, it)))
+    val said = forget(withClient(without, c => { ...c, put: unanswered }), without.client.held)
+    asked(said).fold(said, (u, it) => look(u, it)).now.debts.those(open) == unanswered.map(it => it.reports).flatten()
+  }
+
+  // The same while Codex's chat goes on with another conversation: whoever has opened this one can be given its reports.
+  val nothingStaysReservedElsewhere = (s.cli == Codex and s.up and s.connected and s.chat.shown == 2 and s.waits == Set()) implies {
+    val at = seeEnds(save(takeIn(s, s.chat.sent)))
+    val met = at.coming.fold(at, (u, it) => comes(u, it, true))
+    val left = met.client.put
+    asked(met).fold(met, (u, it) => look(u, it)).now.debts.those(open).subseteq(left.map(it => it.reports).flatten())
   }
 
   val safety = and {
     consumedWasSaved, onlyWhereItWasAsked, repeatsAreMarked, nothingStartsUnwanted, nothingGoesAgainTooSoon, offeredTwiceAtMost,
-    nothingStaysReserved
+    nothingStaysReserved, shownIsMarked, nothingJoinsAnothersTurn, nothingStaysReservedElsewhere
   }
 }

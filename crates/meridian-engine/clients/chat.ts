@@ -265,7 +265,7 @@ export class Chat {
 	}
 
 	private say(word: object): void {
-		this.bridge?.send(`${JSON.stringify(word)}\n`);
+		if (!this.isOver) this.bridge?.send(`${JSON.stringify(word)}\n`);
 	}
 
 	private word(): string {

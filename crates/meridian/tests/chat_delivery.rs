@@ -286,7 +286,7 @@ fn an_offer_outlives_the_daemon_and_its_client_is_asked_about_it() {
     lead.chat.follow(&session);
     assert_eq!(
         lead.chat.told(),
-        json!({"answer": "ask", "native_id": lead.session, "offers": [id]})
+        json!({"answer": "ask", "native_id": lead.session, "offers": [id], "yours": true})
     );
     // Nothing says so, and no clock does.
     lead.has_nothing_for_a_prompt();
@@ -318,7 +318,7 @@ fn a_chat_is_asked_about_its_own_offer_also_when_it_shows_something_else() {
     // It is the other's to say, who isn't there.
     other.has_nothing_for_a_prompt();
     lead.chat.follow(&second);
-    let ask = json!({"answer": "ask", "native_id": first, "offers": [id]});
+    let ask = json!({"answer": "ask", "native_id": first, "offers": [id], "yours": true});
     assert_eq!(lead.chat.told(), ask);
     lead.settle("not_arrived", &id);
     let (_, text) = offer(&other.prompt());
@@ -593,7 +593,7 @@ fn a_bridge_finds_the_next_daemon_and_ends_once_it_is_refused() {
     assert_eq!(lead.chat.told(), json!({"bridge": "connected"}));
     assert_eq!(
         lead.chat.told(),
-        json!({"answer": "ask", "native_id": lead.session, "offers": [id]})
+        json!({"answer": "ask", "native_id": lead.session, "offers": [id], "yours": true})
     );
     lead.settle("arrived", &id);
     lead.chat.enter("bridge");
@@ -904,14 +904,11 @@ fn a_message_that_a_chat_was_not_given_for_seven_days_goes_only_when_it_is_asked
         home.show(&handle);
         let session = lead.session.clone();
         lead.chat.follow(&session);
-        let told = lead.chat.told();
-        assert_eq!(told["answer"], "ask");
-        assert!(
-            told["offers"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(on_its_way))
-        );
+        let ask = |id: &str| json!({"answer": "ask", "native_id": session, "offers": [id]});
+        assert_eq!(lead.chat.told(), ask(&id));
+        let mut own = ask(&on_its_way);
+        own["yours"] = json!(true);
+        assert_eq!(lead.chat.told(), own);
     };
     restart(&mut lead, 6 * DAY_MS);
     assert_eq!(fates(&home)[2], is("h3", false, true, false));

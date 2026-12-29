@@ -124,11 +124,14 @@ impl Chats {
     }
 
     /// It is given something, so it isn't ready any more.
-    pub fn send_offer(&self, process: &Process, to: String, offer: String, text: String) {
+    pub fn send_offer(&self, process: &Process, answer: ChatAnswer) {
+        let ChatAnswer::Offer { offer, .. } = &answer else {
+            return;
+        };
         if let Some(client) = self.clients.borrow_mut().get_mut(process) {
             client.turn = Turn::Works;
             client.knows.insert(offer.clone());
-            client.answer(ChatAnswer::Offer { to, offer, text });
+            client.answer(answer);
         }
     }
 }
@@ -340,21 +343,25 @@ impl Daemon {
                     None
                 }
             });
-            let mut asks = BTreeMap::<String, Vec<String>>::new();
+            let mut asks = BTreeMap::<(String, bool), Vec<String>>::new();
             if let Some((shown, thread)) = &client.shows {
                 let thread = thread.borrow();
                 let uncertain = thread.state.offers.uncertain().map(str::to_owned);
-                asks.insert(shown.native_id.clone(), uncertain.collect());
+                asks.insert((shown.native_id.clone(), false), uncertain.collect());
             }
             for (id, offer) in open.iter().filter(|(_, it)| it.is_with(process)) {
-                let offers = asks.entry(offer.native_id.clone()).or_default();
+                let offers = asks.entry((offer.native_id.clone(), true)).or_default();
                 offers.push(id.clone());
             }
-            for (native_id, mut offers) in asks {
+            for ((native_id, yours), mut offers) in asks {
                 offers.retain(|it| client.knows.insert(it.clone()));
                 if !offers.is_empty() {
                     client.asked.extend(offers.iter().cloned());
-                    client.answer(ChatAnswer::Ask { native_id, offers });
+                    client.answer(ChatAnswer::Ask {
+                        native_id,
+                        offers,
+                        yours,
+                    });
                 }
             }
         }

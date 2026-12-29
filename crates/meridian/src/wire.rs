@@ -887,6 +887,9 @@ pub enum ChatAnswer {
         to: String,
         offer: String,
         text: String,
+        /// Its line for the person, in Markdown: from whom it is and what became of that, and nothing that an agent wrote.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shown: Option<String>,
     },
     /// Nothing goes along with this prompt, or that conversation isn't the one that the chat shows.
     Nothing { to: String },
@@ -895,6 +898,9 @@ pub enum ChatAnswer {
     Ask {
         native_id: String,
         offers: Vec<String>,
+        /// They were made for the process of this very chat, and are open.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        yours: bool,
     },
     /// What the client said of this offer is on disk, so it can forget it.
     Settled { offer: String },

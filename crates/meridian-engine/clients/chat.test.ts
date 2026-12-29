@@ -3,6 +3,8 @@
 
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
+import cases from "./cases.json" with { type: "json" };
+import { type Case, play } from "./cases.ts";
 import { type Bridge, Chat, type Cli, type Fate, NOTHING, PROMPT_LIMIT, fill, lineOf, proofOf } from "./chat.ts";
 
 interface Row {
@@ -459,3 +461,8 @@ withClock("whatever comes around an offer, it is only where it belongs, and what
 		mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000_000 });
 	}
 });
+
+// `meridian`'s client for a CLI with a server is held to the same.
+for (const { name, do: steps, is } of cases.cases as Case[]) {
+	test(name, async () => assert.deepEqual(await play(steps), is));
+}

@@ -1,0 +1,60 @@
+{
+	"about": "What `chat.ts` and the client in `meridian`'s `shim/chat.rs` do alike. `do`: what happens, one after the other, and how many ms pass. `is`: what the client says and does, each after how many ms. A word's number is its place among those that this client gave an ID.",
+	"cases": [
+		{
+			"name": "one that has just begun waits for its person, and a turn that nobody asked for changes nothing",
+			"do": [["connected"], ["pass", 3000], ["turn_began"], ["turn_ended", true, 10], ["pass", 5000]],
+			"is": [[2000, "waits", 1, "A"], [5000, "waits", 2, "A", 3000, 10]]
+		},
+		{
+			"name": "after a turn of the person's it is ready two seconds later, and says so once",
+			"do": [["connected"], ["prompt"], ["nothing"], ["wrote"], ["turn_ended", true, 10], ["pass", 60000]],
+			"is": [[0, "prompt", 1, "A"], [0, "goes"], [0, "rests", "A", 0, 10], [2000, "ready", 2, "A", 0, 10]]
+		},
+		{
+			"name": "a stopped turn leaves it waiting, and a prompt that was only sent doesn't end that",
+			"do": [["connected"], ["prompt"], ["nothing"], ["wrote"], ["turn_ended", false, 10], ["pass", 3000], ["prompt"], ["nothing"], ["turn_ended", true, 10], ["pass", 5000]],
+			"is": [[0, "prompt", 1, "A"], [0, "goes"], [2000, "waits", 2, "A", 0, 10], [3000, "prompt", 3, "A"], [3000, "goes"], [5000, "waits", 4, "A", 3000, 10]]
+		},
+		{
+			"name": "an offer starts a turn, and the next word comes once it is settled and that turn has ended",
+			"do": [["connected"], ["wrote"], ["turn_ended", true, 10], ["pass", 2000], ["offer", "last", "one"], ["turn_began"], ["settle", "one", "arrived"], ["settled", "one"], ["turn_ended", true, 20], ["pass", 5000]],
+			"is": [[0, "rests", "A", 0, 10], [2000, "ready", 1, "A", 0, 10], [2000, "starts", "one"], [2000, "arrived", "one"], [2000, "rests", "A", 2000, 20], [4000, "ready", 2, "A", 2000, 20]]
+		},
+		{
+			"name": "an offer that comes once the person has pressed Enter didn't arrive",
+			"do": [["connected"], ["wrote"], ["turn_ended", true, 10], ["pass", 2000], ["prompt"], ["offer", "before", "one"], ["offer", "last", "two"], ["pass", 1000]],
+			"is": [[0, "rests", "A", 0, 10], [2000, "ready", 1, "A", 0, 10], [2000, "prompt", 2, "A"], [2000, "not_arrived", "one"], [2000, "goes", "two"]]
+		},
+		{
+			"name": "a prompt waits 450 ms, and the next one not at all until the daemon is heard again",
+			"do": [["connected"], ["prompt"], ["pass", 1000], ["prompt"], ["offer", "last", "one"], ["prompt"], ["offer", "last", "two"], ["pass", 100]],
+			"is": [[0, "prompt", 1, "A"], [450, "goes"], [1000, "goes"], [1000, "not_arrived", "one"], [1000, "prompt", 2, "A"], [1000, "goes", "two"]]
+		},
+		{
+			"name": "another conversation waits for its person, and the fate of an offer to the first is still said",
+			"do": [["connected"], ["wrote"], ["turn_ended", true, 10], ["pass", 2000], ["offer", "last", "one"], ["switched", "B"], ["settle", "one", "arrived"], ["pass", 5000]],
+			"is": [[0, "rests", "A", 0, 10], [2000, "ready", 1, "A", 0, 10], [2000, "starts", "one"], [2000, "arrived", "one"], [4000, "waits", 2, "B"]]
+		},
+		{
+			"name": "what became of an offer is said again on each new connection until the daemon has it, and only the first word counts",
+			"do": [["connected"], ["prompt"], ["offer", "last", "one"], ["disconnected"], ["settle", "one", "not_arrived"], ["settle", "one", "arrived"], ["connected"], ["disconnected"], ["connected"], ["settled", "one"], ["disconnected"], ["connected"], ["ask", "one"]],
+			"is": [[0, "prompt", 1, "A"], [0, "goes", "one"], [0, "not_arrived", "one"], [0, "not_arrived", "one"], [0, "not_arrived", "one"]]
+		},
+		{
+			"name": "of an offer to another process it says what it finds",
+			"do": [["connected"], ["ask", "there"], ["ask", "gone"]],
+			"is": [[0, "arrived", "there"], [0, "unknown", "gone"]]
+		},
+		{
+			"name": "a word that the daemon can't place yet is said again",
+			"do": [["connected"], ["wrote"], ["turn_ended", true, 10], ["pass", 2000], ["nothing"], ["pass", 2000]],
+			"is": [[0, "rests", "A", 0, 10], [2000, "ready", 1, "A", 0, 10], [4000, "ready", 2, "A", 0, 10]]
+		},
+		{
+			"name": "one that the daemon refuses says nothing any more, and holds up no prompt",
+			"do": [["connected"], ["prompt"], ["refused"], ["prompt"], ["wrote"], ["turn_ended", true, 10], ["pass", 9000]],
+			"is": [[0, "prompt", 1, "A"], [0, "goes"], [0, "goes"]]
+		}
+	]
+}
