@@ -12,6 +12,7 @@ import pytest
 
 from meridian.lib.core.types import HarnessId, ModelId, SpawnId
 from meridian.lib.harness.adapter import SpawnParams
+from meridian.lib.harness.bundle import bind_launch_spec
 from meridian.lib.harness.claude import ClaudeAdapter
 from meridian.lib.harness.connections.base import ConnectionConfig
 from meridian.lib.harness.connections.claude_ws import ClaudeConnection
@@ -95,10 +96,15 @@ async def test_claude_probe_and_main_process_share_sanitized_bound_environment(
             launch=launch_paths(runtime_root, spawn_id),
             child_env=child_env,
         ),
-        ResolvedLaunchSpec(
-            harness=HarnessId.CLAUDE,
-            settings_file_path=launch_paths(runtime_root, spawn_id).claude_settings.as_posix(),
-            prompt="hello",
+        bind_launch_spec(
+            HarnessId.CLAUDE,
+            ResolvedLaunchSpec(
+                harness=HarnessId.CLAUDE,
+                settings_file_path=launch_paths(runtime_root, spawn_id).claude_settings.as_posix(),
+                prompt="hello",
+            ),
+            env=child_env,
+            child_cwd=tmp_path,
         ),
     )
     try:

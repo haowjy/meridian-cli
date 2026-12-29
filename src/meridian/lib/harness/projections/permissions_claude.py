@@ -181,12 +181,6 @@ def _is_mcp_parameter_rule(rule: ToolRule) -> bool:
     )
 
 
-def has_mcp_parameter_rule(spec: ResolvedLaunchSpec) -> bool:
-    """Whether what this launch enforces depends on the Claude version."""
-
-    return any(_is_mcp_parameter_rule(rule) for rule in spec.permission_policy.rules)
-
-
 def _platform_rule(policy: PermissionPolicy, kind: PlatformRuleKind) -> PlatformRule | None:
     return next((rule for rule in policy.platform_rules if rule.kind == kind), None)
 
@@ -937,6 +931,5 @@ __all__ = [
     "ClaudeSandboxSettings",
     "ClaudeSettings",
     "compile_claude_permissions",
-    "has_mcp_parameter_rule",
     "project_claude_network",
 ]

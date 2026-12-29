@@ -88,7 +88,6 @@ from meridian.lib.harness.projections.network_claude import (
 from meridian.lib.harness.projections.permissions_claude import (
     CLAUDE_USER_ALLOWS,
     compile_claude_permissions,
-    has_mcp_parameter_rule,
 )
 from meridian.lib.harness.projections.project_claude import (
     project_claude_settings_json,
@@ -166,7 +165,11 @@ _ENV_TRUE = frozenset({"1", "true", "yes", "on"})
 
 
 def _delivers_first_turn_by_mod(
-    spec: ResolvedLaunchSpec, env: Mapping[str, str], *, hooks_blocked: bool
+    spec: ResolvedLaunchSpec,
+    env: Mapping[str, str],
+    *,
+    version: tuple[int, int, int] | None,
+    hooks_blocked: bool,
 ) -> bool:
     """Whether the starting prompt reaches Claude through the first-turn mod, not argv.
 
@@ -185,7 +188,6 @@ def _delivers_first_turn_by_mod(
         return False
     if any(env.get(name, "").strip().lower() in _ENV_TRUE for name in _NO_MOD_ENV):
         return False
-    version = claude_version(env)
     if version is None or version < _FIRST_TURN_MIN_VERSION:
         logger.warning(
             "Keeping the starting prompt on the Claude command line: claude version is "
@@ -225,8 +227,9 @@ def bind_claude_spec(
     env: Mapping[str, str],
     child_cwd: Path,
 ) -> ResolvedLaunchSpec:
-    """Resolve the facts the permission report reads from the launch environment and cwd."""
+    """Resolve the facts that depend on the launch environment and cwd."""
 
+    version = claude_version(env, child_cwd)
     settings_allows = read_claude_settings_permissions(child_cwd, env)
     hooks_blocked = claude_settings_block_plugin_hooks(child_cwd, env)
     return spec.model_copy(
@@ -234,9 +237,9 @@ def bind_claude_spec(
             "claude_runtime": replace(
                 spec.claude_runtime,
                 settings_allows=settings_allows,
-                version=claude_version(env) if has_mcp_parameter_rule(spec) else None,
+                version=version,
                 first_turn_by_mod=_delivers_first_turn_by_mod(
-                    spec, env, hooks_blocked=hooks_blocked
+                    spec, env, version=version, hooks_blocked=hooks_blocked
                 ),
             )
         }
@@ -254,7 +257,7 @@ def _bind_claude_runtime(
 
     if policy is None or not policy.ignore_recorded_prompt:
         return spec
-    version = claude_version(env)
+    version = spec.claude_runtime.version
     if version is None:
         logger.warning(
             "Claude may keep this session's earlier system prompt: its version is missing or "
