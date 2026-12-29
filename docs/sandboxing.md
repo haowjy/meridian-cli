@@ -210,6 +210,9 @@ come after:
   file.** Keep passwords in a file of their own and name that file in the settings.
 - **On Linux, don't run `git clean` in a checkout where a sandboxed agent works.** Empty files hold
   the place of settings that don't exist yet, and `git clean` would delete them.
+- **A CLI's own sandbox isn't Meridian's**, such as that of `agy --sandbox` in a chat. On Linux a command in
+  it still reaches Meridian, and can have it start an agent without a sandbox. Only `sandbox` in a profile
+  holds that.
 - **A session of the released `meridian` has its own rules.** If such a session is sandboxed and is
   the first to start `meridian-next`, the background program keeps the `PATH` of that session. Run
   `meridian-next live` once yourself first.
