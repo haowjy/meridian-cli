@@ -3,7 +3,7 @@
 - View: where it runs
 
 Mars is the package manager for agent profiles and skills, a separate Rust binary (repository
-`mars-agents`, requires >= 0.55.12). It resolves the packages a project names into one store,
+`mars-agents`, requires >= 0.56.0). It resolves the packages a project names into one store,
 `.mars/`, and copies them into each harness's own directory, so a harness finds them as if
 installed by hand. Packages stay harness-agnostic and work without Meridian. Meridian uses Mars
 at every launch to learn what an agent is and how to route it. The numbered path is a
@@ -56,7 +56,8 @@ change, then runs `meridian mars upgrade` if they agree to the newer versions it
 far this goes). Any other launch reads what the last sync left, and runs `meridian mars sync` once
 before reading Mars only when `<project>/.mars/machine.lock` is missing or its
 `[dependencies._provided-meridian]` row disagrees with the current bundle path, version, or
-exclusions.
+exclusions. A primary launch that no flag, setting or source session gives an agent then asks
+`mars list --json` for `primary`, the default agent the last sync worked out from the packages.
 
 - Kind: person
 
@@ -120,7 +121,7 @@ Code (mars-agents): `src/sync/`, `src/resolve/`, `src/lock/`, `src/target/`.
 
 `mars build launch-bundle --json`: for one agent, the routed model and harness, the effort,
 approval, sandbox and network policy, typed tool rules, the loaded and missing skills, where each
-came from, and the agents it is offered to start. Meridian requires at least Mars 0.55.12 and
+came from, and the agents it is offered to start. Meridian requires at least Mars 0.56.0 and
 bundle schema 5.
 
 - Kind: service

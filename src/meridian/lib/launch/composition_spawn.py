@@ -19,6 +19,7 @@ from meridian.lib.launch.context import (
     prepare_launch_surface,
 )
 from meridian.lib.launch.request import LaunchRuntime, SpawnRequest
+from meridian.lib.ops.default_agent import spawn_default_agent
 from meridian.lib.ops.mars import try_mars_agent_inventory
 
 
@@ -55,6 +56,7 @@ def compose_spawn_launch_surface(
         project_root=project_paths.project_root,
         harness_registry=harness_registry,
         catalog=catalog,
+        default_agent=lambda: spawn_default_agent(runtime.resolved_runtime_overrides.agent),
         mars_agents=mars_agents,
         dry_run=dry_run,
     )

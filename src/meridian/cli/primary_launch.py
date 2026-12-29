@@ -47,6 +47,7 @@ from meridian.lib.launch.request import (
 )
 from meridian.lib.launch.resolve import resolve_agent_launch_input
 from meridian.lib.machines.caller import command_for_reader
+from meridian.lib.ops.default_agent import DefaultAgent
 from meridian.lib.ops.reference import (
     ResolvedSessionReference,
     resolve_session_reference,
@@ -78,6 +79,8 @@ class PrimaryLaunchOutput(BaseModel):
     command: tuple[str, ...] = ()
     permission_report: EnforcementReport = ()
     launch_plan: ManagedPrimaryPreview | None = None
+    # What chose the agent (or none), when no typed flag or source session did.
+    default_agent: DefaultAgent | None = None
     continue_ref: str | None = None
     continue_chat_id: str | None = None
     forked_from: str | None = None
@@ -147,6 +150,9 @@ class PrimaryLaunchOutput(BaseModel):
                 lines.append(f"{self.message} (from {self.forked_from})")
             else:
                 lines.append(self.message)
+        dry_run = bool(self.launch_plan or self.command)
+        if dry_run and self.default_agent is not None:
+            lines.append(f"Agent: {self.default_agent.describe()}")
         if self.permission_report:
             lines.append("Permissions:")
             lines.extend(format_report_lines(self.permission_report))
@@ -590,6 +596,7 @@ def run_primary_launch(
         command=launch_result.command if dry_run else (),
         permission_report=launch_result.permission_report if dry_run else (),
         launch_plan=launch_result.launch_plan if dry_run else None,
+        default_agent=launch_result.default_agent,
         continue_ref=launch_result.continue_ref,
         continue_chat_id=continue_chat_id,
         forked_from=output_forked_from,

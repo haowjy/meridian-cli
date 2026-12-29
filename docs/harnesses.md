@@ -473,7 +473,8 @@ meridian pi -a reviewer        # the profile replaces Pi's prompt
 meridian pi                    # no agent: Pi's prompt, then Meridian's instructions
 ```
 
-The second line has no agent only when your config sets no default one (`primary.agent`).
+The second line has no agent only when neither `primary.agent` nor a package of the project
+[names a default one](agents.md#make-an-agent-the-default-for-meridian).
 Spawns, resumed sessions and forks follow the same rule.
 
 - **Pi still adds** your `APPEND_SYSTEM.md`, the project's `AGENTS.md`, its skill list, MCP
@@ -566,8 +567,8 @@ Meridian MCP server serves its messages and idle notices; no Meridian runner sit
 between you and `agy`. A conversation you start with `/clear`, or with plain `agy`,
 gets its own row. The launch requires a terminal on stdin and stdout (`--dry-run`
 works anywhere). `meridian mars link agy` needs a project Mars root. In a fresh
-project, `meridian init --link agy` initializes the project and links the target (pass several
-names to link more harnesses at once, e.g. `--link claude codex agy`).
+project, `meridian init --link agy` initializes the project and links the target (separate
+several with commas: `--link claude,codex,agy`).
 
 A dry run prints `agy`, the working directory and the `_MERIDIAN_AGY_*` environment the command
 sets, then a permission report distinguishing native, partial and unsupported fields.

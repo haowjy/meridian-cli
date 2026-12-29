@@ -2,6 +2,70 @@
 
 One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one.
 
+## 0.45.0
+
+### A package can choose the agent plain `meridian` starts
+
+- **What changed.** A Mars package can name the agent people should start in. When you haven't set
+  one, plain `meridian` now looks it up in your packages at every launch and starts it. Before,
+  `meridian init --add` copied the name into `meridian.toml` once, so a clone or a later package
+  release could start the wrong agent, or none.
+- **What to do.**
+  - To start with no agent, as before: `meridian config set primary.agent ""`. Upgrade everyone on
+    the project before you commit that line, because Meridian 0.44 stops with an error on it.
+  - If `meridian init --add` wrote an agent into your `meridian.toml`, that line still wins. To
+    follow the package from now on: `meridian config reset primary.agent`.
+  - If you add a package that needs Meridian 0.45, everyone on the project upgrades first. A package
+    that names its agent in the new way asks for it with `requires-mars = ">=0.56.2"`, and Meridian
+    0.44 then stops every sync in the project with an error.
+  - A script that reads `meridian init --json` should move to the new `default_agent` object: `agent`
+    is the default your settings or packages name, installed or not, with its `source`, `package` and
+    `file`, and `overridden` is the package's agent when a setting of yours beats it. `primary_agent` still has 0.44's fields and
+    goes away in 0.46. Nothing is copied any more, so its `action` is `set` when `meridian` starts the
+    added package's agent because the package says so. Both are there only with `--add` or `--link`.
+- **Nothing to do** if you set `primary.agent` yourself, or none of your packages names an agent.
+  `meridian config get primary.agent` shows which agent you get and where it comes from.
+
+See [make an agent the default](agents.md#make-an-agent-the-default-for-meridian).
+
+### `MERIDIAN_AGENT` no longer changes the agent of a fork
+
+- **What changed.** `MERIDIAN_AGENT` is now a setting everywhere, like `primary.agent`. `--fork` keeps
+  the source session's agent, or none, whatever the variable says; before, the variable replaced it.
+  `--from` and `--fork-fresh` use the variable's value today, not the one the source started with,
+  unless the source was started with `-a`. A variable that names an agent that isn't installed
+  still stops the launch.
+- **What to do.** To fork a session into another agent, name it: `meridian --fork-fresh c12 -a NAME`.
+- **Nothing to do** if you don't set `MERIDIAN_AGENT`.
+
+See [make an agent the default](agents.md#make-an-agent-the-default-for-meridian).
+
+### `--link` checks the names you give it
+
+- **What changed.** `meridian init --link claude,codex` links several harnesses at once. A name Mars
+  doesn't know is refused, and nothing is written. Before, `--link cluade` made a `.cluade/` folder,
+  and `--link claude,codex` made one folder with that whole name. `meridian mars link`
+  checks names the same way. `meridian mars unlink` doesn't refuse any: it removes the names the
+  project links and says which ones it doesn't.
+- **With `--add`,** the harnesses are linked before the package is installed. If the package can't be
+  added, they stay linked: correct the package and run the same command again.
+- **What to do.**
+  - To link a folder of your own, write its dot: `--link .mytool`. Folders a project already links
+    keep working under either spelling.
+  - To set up a folder that doesn't exist yet, put it before the flag, or write `./`:
+    `meridian init newrepo --link claude`. A name right after a `--link` is always a harness, so
+    `--link claude --link newrepo` is refused.
+  - If you ran `--link claude,codex` on an older version, `targets` in `mars.toml` holds
+    `".claude,codex"` and there is a folder with that name. Before you upgrade, run
+    `meridian mars unlink .claude,codex`. After you upgrade that command means two harnesses and
+    can't reach the folder, so delete `".claude,codex"` from `targets` by hand, then run
+    `meridian init --link claude,codex`. It links both harnesses and removes what Mars put in the old
+    folder. Files of your own keep the folder there; an empty one you can delete.
+- **Nothing to do** if you link `claude`, `codex`, `opencode`, `pi`, `agy`, `grok` or `agents`, with
+  or without the dot.
+
+See [get started](getting-started.md#for-one-project).
+
 ## 0.44.0
 
 ### Mars 0.55: one name installs one item

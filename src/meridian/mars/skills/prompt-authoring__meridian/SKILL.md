@@ -22,7 +22,7 @@ copies stay diverged from later Mars updates until a package update, `--force` o
    `.mars-src/skills/NAME/SKILL.md`, committed with the project; a package keeps them in
    `agents/` and `skills/` at its root. Keep the file or folder name equal to the
    frontmatter `name`. With no `mars.toml` yet, run `meridian mars init`. Link each
-   harness whose skill directory should receive skills with `meridian mars link .claude`.
+   harness whose skill directory should receive skills with `meridian mars link claude,codex`.
    Linked targets also limit which harnesses can launch (`resources/models.md`).
    Name an agent in the text by its name in backticks (`explorer`), not `@explorer`:
    Claude Code loads the file a bare `@path` names in a skill or `AGENTS.md`.

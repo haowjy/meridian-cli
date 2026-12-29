@@ -4,7 +4,7 @@ Install Meridian, install some agents, and run one spawn. About ten minutes.
 
 ```bash
 uv tool install meridian-cli
-meridian init --add haowjy/meridian-base --link claude codex opencode pi   # in your repo
+meridian init --add haowjy/meridian-base --link claude,codex,opencode,pi   # in your repo
 meridian spawn -a subagent -p "Review src/ for bugs" --dry-run
 ```
 
@@ -47,39 +47,43 @@ is a folder or a git repo with a `mars.toml` that has `[package]` and `schema = 
 
 Mars needs a project root before `meridian mars add` works. Bare `meridian init` creates
 `meridian.toml` only, and `meridian mars add` then stops with
-`no project Mars root here; run 'meridian init --link <harnesses...>'`. Prepare the project
+`no project Mars root here; run 'meridian init --link <harness,...>'`. Prepare the project
 and install a package in one command:
 
 ```bash
 cd your-repo
-meridian init --add haowjy/meridian-base --link claude codex opencode pi
+meridian init --add haowjy/meridian-base --link claude,codex,opencode,pi
 meridian mars list                # the installed agents and skills
 ```
 
-`--link` links several harnesses at once, using short names (`claude`, `codex`, `opencode`,
-`pi`, `agy`) or dotted directories (`.claude`, `.codex`, ...). It also decides which
-harnesses Meridian will run in this project: a harness whose directory the project doesn't
-link is refused (`disabled_target`) even when it is installed. Adding `grok` copies the
-package's skills into `.grok/skills/` (Meridian cannot launch Grok). You can link another
-target later with `meridian mars link codex`.
+Name every harness you use after `--link`, separated by commas: `claude`, `codex`, `opencode`,
+`pi`, `agy`. A name Mars doesn't know, such as `cluade`, stops the command before it creates or
+changes anything. To give the skills to a tool Mars doesn't know, write its directory with the
+dot: `--link claude,.mytool`.
 
-A package can name the agent its author wants you to start in. `meridian init --add` then makes
-it the project's default, so the next plain `meridian` starts that agent and you don't have to
-find out which one to pick:
+`--link` also decides which harnesses Meridian will run in this project: a harness whose
+directory the project doesn't link is refused (`disabled_target`) even when it is installed.
+Adding `grok` copies the package's skills into `.grok/skills/` (Meridian cannot launch Grok). You
+can link more later with `meridian mars link codex,pi`.
+
+A package can name the agent its author wants you to start in. Plain `meridian` then starts that
+agent, so you don't have to find out which one to pick:
 
 ```text
 $ meridian init --add ../writing --link claude
 ...
-  Primary:    muse (set in meridian.toml)
-$ meridian                        # starts muse
+  Primary:    muse (default of package writing)
+$ meridian
+Agent: muse (default of package writing)
 ```
 
-With several `--add` packages, the first one that names an agent wins. A default you already have
-in `meridian.toml` stays, and `init` prints the command that switches to the package's agent. To
-choose another yourself, see
-[Make an agent the default](agents.md#make-an-agent-the-default-for-meridian).
+Meridian asks at each launch and saves no copy, so a teammate who clones the project starts `muse`
+too, and if a later release of the package names another agent, you get that one when you upgrade.
+With several packages, the first one in `mars.toml` that names an agent wins. An agent you set
+yourself always beats the package's, and `init` says so. To choose your own, or to start with no
+agent, see [Make an agent the default](agents.md#make-an-agent-the-default-for-meridian).
 
-`meridian bootstrap --add PACKAGE --link claude codex` does the same setup and also launches
+`meridian bootstrap --add PACKAGE --link claude,codex` does the same setup and also launches
 a guided first session.
 `meridian mars sync` re-installs from `mars.toml`. Files you add to an installed skill in a
 linked directory, such as `.claude/skills/<skill>/notes.md`, stay untouched through syncs,
@@ -97,8 +101,10 @@ A local package works the same way, by path. It fails if its `mars.toml` has no
 name = "mypkg"
 version = "0.1.0"
 schema = 1
-primary-agent = "muse"            # optional: the agent people should start in (agents/muse.md)
-requires-mars = ">=0.55.13"       # older Mars ignores primary-agent
+requires-mars = ">=0.56.2"        # [package.primary] needs it
+
+[package.primary]                 # optional: the agent people should start in
+agent = "muse"                    # agents/muse.md
 ```
 
 ```bash

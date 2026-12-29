@@ -24,12 +24,13 @@ def register_bootstrap_command(app: App) -> None:
             list[str] | None,
             Parameter(
                 name="--link",
-                consume_multiple=True,
+                consume_multiple=1,
                 negative_iterable=(),
                 help=(
-                    "Link one or more harness directories before launching bootstrap "
-                    "(e.g. claude codex opencode pi grok, or dotted forms like .claude). "
-                    "Repeatable."
+                    "Harnesses to link before launching, separated by commas: "
+                    "claude,codex,opencode,pi. Also takes agy, grok, agents, and a custom "
+                    "directory with its dot: .mytool. An unknown name changes nothing. Spaces "
+                    "and repeating the flag work too."
                 ),
             ),
         ] = None,
@@ -125,7 +126,7 @@ def register_bootstrap_command(app: App) -> None:
 
         if yolo and approval is not None:
             raise ValueError("Cannot combine --yolo with --approval.")
-        if (add or link is not None) and dry_run:
+        if (add or link) and dry_run:
             raise ValueError("Cannot combine setup flags (--add/--link) with --dry-run.")
 
         explicit_harness = harness.strip() if harness is not None and harness.strip() else None
@@ -137,12 +138,12 @@ def register_bootstrap_command(app: App) -> None:
             )
 
         project_root = None
-        if add or link is not None:
+        if add or link:
             project_root = resolve_init_project_root(None)
             run_init_flow(
                 project_root=project_root,
                 add_sources=add or [],
-                link_targets=link,
+                link_targets=link or [],
                 output_format="text",
             )
 
