@@ -7,7 +7,7 @@
 use super::held::{HeldMessage, HeldMessages};
 use super::receipts::{Fate, Receipts};
 use crate::hub::keys::Kind;
-use crate::limits::{Audience, Limits, Who, is_handle};
+use crate::limits::{Audience, Limits, Sandbox, Who, is_handle};
 use crate::places::Places;
 use crate::wire::{
     Awaited, CommandKind, LeftoverProcess, Permission, RemoteStart, ShimCommand, Status,
@@ -17,7 +17,9 @@ use meridian_engine::LaunchMode;
 use meridian_engine::adapter::{HarnessKind, capabilities};
 use meridian_engine::core::ExecutionText;
 use meridian_engine::events::HarnessEvent;
-use serde::{Deserialize, Serialize};
+use serde::de::Error;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -202,7 +204,26 @@ pub struct There {
     /// What it was given, as this machine has it.
     pub limits: Limits,
     /// All that machine is asked for, except for the prompt, which is the first message.
+    #[serde(deserialize_with = "start_as_it_was_written")]
     pub start: RemoteStart,
+}
+
+/// An earlier build gave the agent's limits one `workspace`. Another machine is never sent that, nor believed when it sends it.
+fn start_as_it_was_written<'de, D: Deserializer<'de>>(from: D) -> Result<RemoteStart, D::Error> {
+    let mut start = Value::deserialize(from)?;
+    let limits = start.get_mut("limits").and_then(Value::as_object_mut);
+    if let Some(limits) = limits
+        && let Some(place) = limits.remove("workspace")
+    {
+        let sandbox = limits.get("sandbox").cloned().unwrap_or_default();
+        let sandbox: Sandbox = serde_json::from_value(sandbox).map_err(D::Error::custom)?;
+        limits.insert(
+            "grants".to_owned(),
+            json!([{ "place": place, "mode": "rw" }]),
+        );
+        limits.insert("network".to_owned(), json!(sandbox.network()));
+    }
+    serde_json::from_value(start).map_err(D::Error::custom)
 }
 
 /// The first line of every journal.

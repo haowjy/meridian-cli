@@ -270,7 +270,7 @@ impl Daemon {
     /// count.
     fn contexts(&self, asked: &Asked, project: Project) -> Contexts {
         let config = &project.config;
-        let (config, provenance) = match asked.caller.is_sandboxed() {
+        let (config, provenance) = match asked.caller.is_limited() {
             true => (&config.user_config, None),
             false => (&config.effective_config, Some(config.provenance.clone())),
         };

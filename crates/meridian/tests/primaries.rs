@@ -697,12 +697,9 @@ fn a_codex_conversation_keeps_its_directory_in_another_ones_tui() {
             codex.answer(&asked);
         }
     }
-    // The limits are still those of the process.
+    // That is outside of where the process began, whose limits it has. Only a limited one is held to that.
     codex.resume(&of_outside);
-    let (refused, done) = codex.meridian("tool", &of_outside, &SPAWN);
-    let shown = plain_path(&outside);
-    let why = format!("{} is outside this session's workspace", shown.display());
-    assert!(!done && refused.contains(&why), "{refused}");
+    goes_by(&mut codex, &of_outside, &outside);
     codex.chat.exit();
 
     let (mut again, resumed) = Codex::start(&home, &["--continue", "c4"]);

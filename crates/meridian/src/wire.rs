@@ -10,12 +10,12 @@ pub use hub::*;
 pub use listed::*;
 
 use crate::limits::{Origin, Sandbox};
-use meridian_engine::adapter::HarnessKind;
+use meridian_engine::adapter::{HarnessKind, NetworkPolicy, RootMode};
 use meridian_engine::events::HarnessEvent;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const BUILD: &str = env!("CARGO_PKG_VERSION");
@@ -568,13 +568,40 @@ pub struct PortableLimits {
     pub remaining_depth: u32,
     #[schemars(with = "String")]
     pub sandbox: Sandbox,
+    pub grants: Vec<PortableGrant>,
+    #[schemars(with = "serde_json::Value")]
+    pub network: NetworkPolicy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PortableGrant {
     /// Below the project's root, as [`RemoteStart`]'s directory is.
-    pub workspace: String,
+    pub place: String,
+    #[schemars(with = "String")]
+    pub mode: RootMode,
 }
 
 impl ClientRequest {
     pub fn is_forced(&self) -> bool {
         matches!(self, Self::ConfigReload { force: true, .. })
+    }
+
+    /// The program and the arguments that it wants a CLI to be started with.
+    pub fn how(&self) -> (Option<&Path>, &[String]) {
+        let (program, args) = match self {
+            Self::Spawn(SpawnRequest {
+                from: SpawnFrom::New(new),
+                ..
+            }) => (&new.program, &new.args),
+            Self::RemoteStart(start) => (&start.spawn.program, &start.spawn.args),
+            Self::Spawn(SpawnRequest {
+                from: SpawnFrom::Continued(it),
+                ..
+            }) => (&it.program, &it.args),
+            Self::ChatStart(it) => (&it.program, &it.args),
+            _ => return (None, &[]),
+        };
+        (program.as_deref(), args)
     }
 
     /// What `op` is.

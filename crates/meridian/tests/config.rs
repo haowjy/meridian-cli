@@ -470,7 +470,8 @@ fn a_project_is_found_from_below_and_from_its_worktrees() {
 
 /// What a person's spawn may write in is the project that its settings come from.
 #[test]
-fn a_workspace_is_the_root_of_the_project() {
+fn a_grant_is_the_root_of_the_project() {
+    use meridian::grants::Grants;
     use meridian::limits::Caller;
     use meridian::places::Place;
     let files = Files::new();
@@ -496,12 +497,9 @@ fn a_workspace_is_the_root_of_the_project() {
         let (_, limits) = Caller::owner()
             .child_limits(&Place::Named(at.clone()), 3)
             .unwrap();
-        assert_eq!(
-            limits.workspace,
-            resolve_project_root(&at).unwrap(),
-            "{at:?}"
-        );
-        assert_eq!(limits.workspace, project.join(root));
+        let found = resolve_project_root(&at).unwrap();
+        assert_eq!(found, project.join(root), "{at:?}");
+        assert_eq!(limits.grants, Grants::to_write_in(found).unwrap());
     }
 }
 

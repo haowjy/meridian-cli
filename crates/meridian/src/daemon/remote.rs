@@ -252,7 +252,15 @@ fn readable(asked: Value) -> io::Result<ClientHello> {
         );
         return Err(refused_as("unknown_operation", message));
     }
-    let Opening::Client(mut hello) = serde_json::from_value(asked)? else {
+    let opening = serde_json::from_value(asked).map_err(|why| {
+        let message = format!(
+            "this machine's Meridian ({}) can't read what it is asked ({why}). The one that asks has another version of \
+             Meridian: update the older one",
+            crate::wire::BUILD
+        );
+        refused_as("version_mismatch", message)
+    })?;
+    let Opening::Client(mut hello) = opening else {
         return Err(refused("another machine only asks as a client"));
     };
     // They are kept here, so they are what every Meridian makes and nothing else.
@@ -277,6 +285,7 @@ fn readable(asked: Value) -> io::Result<ClientHello> {
 mod tests {
     use super::Policy;
     use crate::config::schema::{HubConfig, HubKind, RemoteAccess};
+    use crate::grants::Grants;
     use crate::hub::keys::Kind;
     use crate::limits::{Authority, Limits, Sandbox, Who};
     use crate::registry::lookup;
@@ -422,8 +431,9 @@ mod tests {
         let limits = Limits {
             may_spawn: true,
             remaining_depth: 1,
-            workspace: "/".into(),
+            grants: Grants::to_write_in("/".into()).unwrap(),
             sandbox: Sandbox::WorkspaceWrite,
+            network: Sandbox::WorkspaceWrite.network(),
         };
         for (access, ceiling, sandbox_may_spawn, expected) in [
             (Full, None, false, [true, false]),

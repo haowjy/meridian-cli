@@ -450,6 +450,8 @@ impl Daemon {
             ));
         }
         self.permit(asked)?;
+        let (program, args) = request.how();
+        asked.caller.may_say_how(program, args)?;
         // The door has sent such a request on, unless it came from a third machine.
         if goes_to_runner(&request)
             && let Some(handle) = &asked.target

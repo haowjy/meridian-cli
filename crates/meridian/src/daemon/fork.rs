@@ -46,8 +46,7 @@ impl Copied {
                 self.parent
             )));
         }
-        parent.still_holds(&self.recipe.places.task_dir)?;
-        let limits = parent.and(&limits)?.in_sandbox(parent.sandbox)?;
+        let limits = parent.and(&limits).in_sandbox(parent.sandbox)?;
         Ok(Recipe {
             limits,
             ..self.recipe.clone()

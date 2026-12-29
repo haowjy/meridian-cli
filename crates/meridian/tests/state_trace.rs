@@ -10,6 +10,7 @@ use meridian::daemon::state::{
     Debt, Entry, Fact, Message, MessageState, Outcome, Position, ProcessEnd, Purpose, Recipe,
     State, first_message_id,
 };
+use meridian::grants::Grants;
 use meridian::limits::{Limits, Sandbox};
 use meridian::places::Places;
 use meridian::wire::{CommandKind, Status};
@@ -602,8 +603,9 @@ fn recipe() -> Recipe {
     let limits = Limits {
         may_spawn: true,
         remaining_depth: 1,
-        workspace: "/work".into(),
+        grants: Grants::to_write_in("/work".into()).unwrap(),
         sandbox: Sandbox::Default,
+        network: Sandbox::Default.network(),
     };
     let mode = LaunchMode::Contained;
     Recipe::new(

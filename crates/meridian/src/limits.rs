@@ -6,10 +6,11 @@
 //! one that sheds its environment and detaches itself is taken for the owner.
 
 use crate::git::root_around;
+use crate::grants::Grants;
 use crate::places::{Place, Places};
 use crate::platform;
 use crate::transport::{HOME_VARIABLE, error};
-use meridian_engine::adapter::{HarnessKind, ToolCaller};
+use meridian_engine::adapter::{HarnessKind, NetworkPolicy, ToolCaller};
 use meridian_engine::plain_path;
 use serde::{Deserialize, Serialize};
 use std::ffi::{OsStr, OsString};
@@ -40,15 +41,58 @@ pub enum Sandbox {
     Default,
 }
 
+impl Sandbox {
+    /// Its agent is **limited**: held to its grants and its network, and to starting nothing of its own making. In a wider
+    /// one a shell does all that the user can, so nothing else is asked of it.
+    pub fn is_limited(self) -> bool {
+        self <= Self::WorkspaceWrite
+    }
+
+    /// Where nothing says more.
+    pub fn network(self) -> NetworkPolicy {
+        match self.is_limited() {
+            true => NetworkPolicy::Off,
+            false => NetworkPolicy::Open,
+        }
+    }
+}
+
 /// What one process was given. A child's are never wider than its parent's.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Recorded")]
 pub struct Limits {
     pub may_spawn: bool,
     /// How many more levels of spawns fit below it.
     pub remaining_depth: u32,
-    /// A real path. The task directory of everything below it is inside.
-    pub workspace: PathBuf,
+    /// Where it may work, and what is below it. Only a limited agent is held to them.
+    pub grants: Grants,
     pub sandbox: Sandbox,
+    pub network: NetworkPolicy,
+}
+
+/// Also as an earlier build wrote them, with one `workspace` and nothing about the network.
+#[derive(Deserialize)]
+struct Recorded {
+    may_spawn: bool,
+    remaining_depth: u32,
+    #[serde(alias = "workspace")]
+    grants: Grants,
+    sandbox: Sandbox,
+    network: Option<NetworkPolicy>,
+}
+
+impl From<Recorded> for Limits {
+    fn from(recorded: Recorded) -> Self {
+        Self {
+            may_spawn: recorded.may_spawn,
+            remaining_depth: recorded.remaining_depth,
+            grants: recorded.grants,
+            network: recorded
+                .network
+                .unwrap_or_else(|| recorded.sandbox.network()),
+            sandbox: recorded.sandbox,
+        }
+    }
 }
 
 impl Limits {
@@ -62,49 +106,51 @@ impl Limits {
         Ok(())
     }
 
-    /// The narrower of both in each respect.
-    pub fn and(&self, other: &Self) -> io::Result<Self> {
-        let (a, b) = (&self.workspace, &other.workspace);
-        let workspace = if a.starts_with(b) {
-            a
-        } else if b.starts_with(a) {
-            b
-        } else {
-            let (a, b) = (plain_path(a), plain_path(b));
-            let (a, b) = (a.display(), b.display());
-            return Err(refused(format!(
-                "the workspace {a} is outside the caller's, {b}"
-            )));
-        };
-        Ok(Self {
-            may_spawn: self.may_spawn && other.may_spawn,
-            remaining_depth: self.remaining_depth.min(other.remaining_depth),
-            workspace: workspace.clone(),
-            sandbox: self.sandbox.min(other.sandbox),
-        })
+    /// The grants of a limited agent.
+    pub fn held_to(&self) -> Option<&Grants> {
+        self.sandbox.is_limited().then_some(&self.grants)
     }
 
-    /// A task directory may be another one than when these were given, as when a link leads elsewhere.
-    pub fn still_holds(&self, task_dir: &Path) -> io::Result<()> {
-        if task_dir.starts_with(&self.workspace) {
-            return Ok(());
+    /// The narrower of both in each respect.
+    pub fn and(&self, other: &Self) -> Self {
+        let grants = match (self.held_to(), other.held_to()) {
+            (Some(own), Some(others)) => own.and(others),
+            (None, Some(others)) => others.clone(),
+            (_, None) => self.grants.clone(),
+        };
+        Self {
+            may_spawn: self.may_spawn && other.may_spawn,
+            remaining_depth: self.remaining_depth.min(other.remaining_depth),
+            grants,
+            sandbox: self.sandbox.min(other.sandbox),
+            network: self.network.and(&other.network),
         }
-        let (task_dir, workspace) = (plain_path(task_dir), plain_path(&self.workspace));
-        let (task_dir, workspace) = (task_dir.display(), workspace.display());
-        Err(refused(format!(
-            "its task directory is now {task_dir}, outside its workspace, {workspace}"
-        )))
+    }
+
+    /// Whether an agent with these can reach all that one with the others can.
+    pub fn cover(&self, others: &Self) -> bool {
+        let covers = |own: &Grants| own.covers(&others.grants);
+        others.sandbox <= self.sandbox
+            && self.held_to().is_none_or(covers)
+            && self.network.covers(&others.network)
     }
 
     /// Also kept to what the agent's own profile gives it.
-    pub fn in_sandbox(mut self, sandbox: Sandbox) -> io::Result<Self> {
-        self.sandbox = self.sandbox.min(sandbox);
-        self.enforceable()
+    pub fn in_sandbox(self, sandbox: Sandbox) -> io::Result<Self> {
+        self.capped(sandbox).enforceable()
+    }
+
+    pub fn capped(mut self, sandbox: Sandbox) -> Self {
+        let sandbox = self.sandbox.min(sandbox);
+        if !self.sandbox.is_limited() {
+            self.network = sandbox.network();
+        }
+        Self { sandbox, ..self }
     }
 
     /// No adapter can yet be shown to hold its CLI to a sandbox.
     fn enforceable(self) -> io::Result<Self> {
-        if self.sandbox <= Sandbox::WorkspaceWrite {
+        if self.sandbox.is_limited() {
             let sandbox = serde_json::json!(self.sandbox);
             return Err(refused(format!(
                 "it would have to run in the {sandbox} sandbox, and this build can't prove that its harness enforces one"
@@ -307,7 +353,7 @@ impl PythonCaller {
             None => directory.canonicalize()?,
         };
         // A record from an older build, without `primary`, says only what its profile could do.
-        let constrained = boundary.sandbox <= Sandbox::WorkspaceWrite;
+        let constrained = boundary.sandbox.is_limited();
         let refuses = boundary.spawn == Some(false) && (boundary.primary.is_some() || constrained);
         let namespace = std::fs::read_link("/proc/self/ns/pid").ok();
         let namespaces = namespace.zip(boundary.pid_namespace);
@@ -321,8 +367,10 @@ impl PythonCaller {
             limits: Limits {
                 may_spawn: !refuses,
                 remaining_depth: deepest.min(PYTHON_MAX_DEPTH).saturating_sub(depth),
-                workspace,
+                grants: Grants::to_write_in(workspace).map_err(refused)?,
                 sandbox: boundary.sandbox,
+                // The record doesn't say what its sandbox leaves open.
+                network: boundary.sandbox.network(),
             },
             project_dir,
             task_dir,
@@ -436,7 +484,7 @@ impl Caller {
     /// Still the same caller, held to the session's limits as well.
     pub fn within(self, session: &PythonCaller) -> io::Result<Self> {
         let limits = match self.limits()? {
-            Some(own) => session.limits.and(own)?,
+            Some(own) => session.limits.and(own),
             None => session.limits.clone(),
         };
         Ok(Self {
@@ -486,11 +534,11 @@ impl Caller {
         self.limits()?.map_or(Ok(()), Limits::may_start)
     }
 
-    /// It can write to no more than its project.
-    pub fn is_sandboxed(&self) -> bool {
+    /// See [`Sandbox::is_limited`]. Of one on another machine nothing is known.
+    pub fn is_limited(&self) -> bool {
         match &self.authority {
-            Authority::Owner { .. } => false,
-            Authority::Agent(limits) => limits.sandbox <= Sandbox::WorkspaceWrite,
+            Authority::Owner { ceiling } => ceiling.is_some_and(Sandbox::is_limited),
+            Authority::Agent(limits) => limits.sandbox.is_limited(),
             Authority::Stranger { .. } => true,
         }
     }
@@ -519,6 +567,18 @@ impl Caller {
         self.who.audience().program()
     }
 
+    /// A limited one says what is to be done and never what does it: its own program, or an argument such as Claude's
+    /// `--dangerously-skip-permissions`, would do as it likes outside of any sandbox.
+    pub fn may_say_how(&self, program: Option<&Path>, args: &[String]) -> io::Result<()> {
+        if self.is_limited() && (program.is_some() || !args.is_empty()) {
+            return Err(refused(
+                "this session is held to a sandbox, so it names no program and no arguments for what it starts: leave out \
+                 --program and --arg",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn is_owner(&self) -> bool {
         matches!(self.authority, Authority::Owner { .. })
     }
@@ -541,35 +601,30 @@ impl Caller {
     }
 
     fn limits_in(&self, task_dir: &Path, max_depth: u32) -> io::Result<Limits> {
-        let within = match self.limits()? {
-            Some(limits) => {
-                limits.may_start()?;
-                if !task_dir.starts_with(&limits.workspace) {
-                    let (it, workspace) = (plain_path(task_dir), plain_path(&limits.workspace));
-                    let (it, workspace) = (it.display(), workspace.display());
-                    return Err(refused(format!(
-                        "{it} is outside this session's workspace, {workspace}"
-                    )));
-                }
-                Some(limits)
-            }
-            None => None,
-        };
+        let own = self.limits()?;
+        own.map_or(Ok(()), Limits::may_start)?;
+        let held_to = own.and_then(Limits::held_to);
+        if let Some(grants) = held_to.filter(|it| it.mode_at(task_dir).is_none()) {
+            let task_dir = plain_path(task_dir);
+            let task_dir = task_dir.display();
+            return Err(refused(format!(
+                "{task_dir} is outside of where this session may work: {grants}"
+            )));
+        }
         let project = root_around(task_dir).unwrap_or(task_dir);
-        let workspace = match within {
-            Some(limits) if !project.starts_with(&limits.workspace) => &limits.workspace,
-            _ => project,
-        };
-        let levels = within.map_or(max_depth, |it| it.remaining_depth.min(max_depth));
+        let project = Grants::to_write_in(project.to_owned()).map_err(refused)?;
+        let levels = own.map_or(max_depth, |it| it.remaining_depth.min(max_depth));
         let none = || refused("`spawn.max_depth` is 0 here, so there are no spawns");
+        let sandbox = match own {
+            Some(limits) => limits.sandbox,
+            None => self.ceiling().unwrap_or(Sandbox::Default),
+        };
         Limits {
             may_spawn: true,
             remaining_depth: levels.checked_sub(1).ok_or_else(none)?,
-            workspace: workspace.to_owned(),
-            sandbox: match within {
-                Some(limits) => limits.sandbox,
-                None => self.ceiling().unwrap_or(Sandbox::Default),
-            },
+            grants: held_to.map_or_else(|| project.clone(), |it| it.and(&project)),
+            sandbox,
+            network: own.map_or_else(|| sandbox.network(), |it| it.network.clone()),
         }
         .enforceable()
     }
@@ -584,19 +639,18 @@ impl Caller {
         max_depth: u32,
     ) -> io::Result<Limits> {
         places.must_be_there()?;
-        granted.still_holds(&places.task_dir)?;
-        let mut limits = match self.limits()? {
+        let limits = match self.limits()? {
             Some(limits) if note => {
                 limits.may_start()?;
                 granted.clone()
             }
-            Some(_) => granted.and(&self.limits_in(&places.task_dir, max_depth)?)?,
+            Some(_) => granted.and(&self.limits_in(&places.task_dir, max_depth)?),
             None => granted.clone(),
         };
-        if let Some(ceiling) = self.ceiling() {
-            limits.sandbox = limits.sandbox.min(ceiling);
+        match self.ceiling() {
+            Some(ceiling) => limits.in_sandbox(ceiling),
+            None => limits.enforceable(),
         }
-        limits.enforceable()
     }
 
     /// What this machine's owner lets another one's callers have a hand in.
@@ -618,8 +672,7 @@ impl Caller {
         let Some(own) = self.limits()? else {
             return Ok(());
         };
-        let narrower = process.workspace.starts_with(&own.workspace)
-            && process.sandbox <= own.sandbox
+        let narrower = own.cover(process)
             && (own.may_spawn || !process.may_spawn)
             && process.remaining_depth <= own.remaining_depth;
         if narrower {

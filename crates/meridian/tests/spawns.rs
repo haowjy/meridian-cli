@@ -1110,11 +1110,13 @@ fn an_agents_own_spawns_stay_within_its_limits() {
     };
     assert_eq!(env, format!("echo: one\n{names}"));
 
-    let elsewhere = home.root.path().to_str().unwrap();
-    let outside = [&spawn("x", &[])[..], &["--task-dir", elsewhere]].concat();
-    let outside = home.report("one", &["--run-meridian", &json(&outside)]);
-    let expected = "outside this session's workspace";
-    assert!(outside.contains(expected), "{outside}");
+    // Its own shell gets everywhere, and so may what it starts.
+    let elsewhere = tempfile::tempdir().unwrap();
+    let elsewhere = elsewhere.path().canonicalize().unwrap();
+    let place = ["--task-dir", elsewhere.to_str().unwrap()];
+    let child = [&spawn("x", &[])[..], &place].concat();
+    home.report("one", &["--run-meridian", &json(&child)]);
+    assert_eq!(home.end("p3").task_dir, Some(elsewhere));
     let (forged, token) = (nested("x", &[]), "MERIDIAN_NEXT_TOKEN=p1.1.00");
     let forged = home.report("one", &["--run-meridian", &forged, "--set-env", token]);
     assert!(forged.contains("token isn't one"), "{forged}");
@@ -1126,8 +1128,8 @@ fn an_agents_own_spawns_stay_within_its_limits() {
     let third = nested("three", &["--run-meridian", &nested("four", &[])]);
     let second = nested("two", &["--run-meridian", &third]);
     home.report("one", &["--run-meridian", &second]);
-    let third = home.end("p7");
-    assert_eq!(third.parent.as_deref(), Some("p6"));
+    let third = home.end("p8");
+    assert_eq!(third.parent.as_deref(), Some("p7"));
     assert!(third.report.contains("deepest level"), "{third:?}");
 }
 
@@ -1257,8 +1259,11 @@ fn python_boundary() -> serde_json::Value {
 #[test]
 fn a_session_of_python_meridian_is_held_to_its_limits() {
     let home = Home::new();
-    let run = |boundary: &str, depth: &str| {
-        let mut command = home.command(&spawn("one", &[]));
+    let start = spawn("one", &[]);
+    // One that is held to a sandbox names no program, and this is refused before the fake one is looked for.
+    let plain = ["spawn", "--bg", "--harness", "fake", "--prompt", "one"];
+    let run_as = |start: &[&str], boundary: &str, depth: &str| {
+        let mut command = home.command(start);
         command.env("_MERIDIAN_CALLER_BOUNDARY", boundary);
         command.env("_MERIDIAN_DEPTH", depth);
         command.env("MERIDIAN_SPAWN_ID", "p7");
@@ -1266,11 +1271,12 @@ fn a_session_of_python_meridian_is_held_to_its_limits() {
         let output = command.output().unwrap();
         text(&output.stdout) + &text(&output.stderr)
     };
+    let run = |boundary: &str, depth: &str| run_as(&start, boundary, depth);
     let free = python_boundary().to_string();
     let with = |name: &str, value: serde_json::Value| {
         let mut boundary = python_boundary();
         boundary[name] = value;
-        run(&boundary.to_string(), "1")
+        run_as(&plain, &boundary.to_string(), "1")
     };
     assert_eq!(run(&free, "1"), "p1");
     assert_eq!(home.show("p1").parent.as_deref(), Some("python/p7"));
@@ -1324,7 +1330,7 @@ fn a_session_of_python_meridian_starts_spawns_where_it_was_told_that_it_works() 
 #[test]
 fn a_session_of_python_meridian_inside_a_spawn_is_held_to_both_limits() {
     let home = Home::new();
-    let child = nested("two", &[]);
+    let child = json(&["spawn", "--bg", "--harness", "fake", "--prompt", "two"]);
     let inside = |sandbox: &str, may_spawn: bool| {
         let mut boundary = python_boundary();
         boundary["sandbox"] = sandbox.into();
@@ -1368,7 +1374,7 @@ fn a_spawn_cancelled_while_it_waits_to_continue_another_starts_nothing() {
 /// Windows lets only an administrator make a link.
 #[cfg(unix)]
 #[test]
-fn a_link_leads_no_spawn_out_of_its_workspace() {
+fn a_link_leads_no_spawn_out_of_where_it_may_work() {
     use std::os::unix::fs::symlink;
     let home = Home::new();
     let directory = home.work.path().join("sub");
@@ -1379,10 +1385,22 @@ fn a_link_leads_no_spawn_out_of_its_workspace() {
     std::fs::remove_dir(&directory).unwrap();
     symlink("/", &directory).unwrap();
     let again = ["spawn", "--bg", "--continue", "p1", "--prompt", "two"];
-    for (args, why) in [(&new[..], "outside"), (&again, "leads somewhere else")] {
-        let answer = home.report("two", &["--run-meridian", &json(args)]);
-        assert!(answer.contains(why), "{answer}");
-    }
+    let answer = home.report("two", &["--run-meridian", &json(&again)]);
+    assert!(answer.contains("leads somewhere else"), "{answer}");
+    let new = [
+        "spawn",
+        "--harness",
+        "fake",
+        "--prompt",
+        "x",
+        "--task-dir",
+        "sub",
+    ];
+    let answer = home.as_limited(&new, &[]);
+    assert!(
+        answer.contains("outside of where this session may work"),
+        "{answer}"
+    );
     assert_eq!(home.count("p1", "process.started"), 1);
 }
 

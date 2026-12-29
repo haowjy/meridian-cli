@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Everything can be read but `deny_read`, and nothing can be written but the roots, less `deny_write`. What is denied inside a
@@ -68,6 +68,81 @@ pub enum NetworkPolicy {
         deny_hosts: Vec<String>,
     },
     Open,
+}
+
+impl NetworkPolicy {
+    /// The narrower of both: what each of them allows, and no more.
+    pub fn and(&self, other: &Self) -> Self {
+        match (self, other) {
+            (Self::Off, _) | (_, Self::Off) => Self::Off,
+            (Self::Open, it) | (it, Self::Open) => it.in_one_form(),
+            (
+                Self::Filtered {
+                    allow_hosts: a,
+                    deny_hosts: denied,
+                },
+                Self::Filtered {
+                    allow_hosts: b,
+                    deny_hosts: also_denied,
+                },
+            ) => {
+                let in_both = |own: &[String], other: &[String]| {
+                    let own = own.iter().filter(|it| is_among(it, other));
+                    own.cloned().collect::<Vec<_>>()
+                };
+                let both = Self::Filtered {
+                    allow_hosts: [in_both(a, b), in_both(b, a)].concat(),
+                    deny_hosts: [&denied[..], also_denied].concat(),
+                };
+                both.in_one_form()
+            }
+        }
+    }
+
+    /// Whether this allows all that the other does.
+    pub fn covers(&self, other: &Self) -> bool {
+        self.and(other) == other.in_one_form()
+    }
+
+    /// Without the entries that change nothing, so that two that allow the same are equal.
+    fn in_one_form(&self) -> Self {
+        let Self::Filtered {
+            allow_hosts,
+            deny_hosts,
+        } = self
+        else {
+            return self.clone();
+        };
+        let widest = |hosts: &[String]| {
+            let hosts: BTreeSet<_> = hosts.iter().map(|it| it.to_ascii_lowercase()).collect();
+            let hosts: Vec<_> = hosts.into_iter().collect();
+            let is_widest = |it: &&String| hosts.iter().all(|at| at == *it || !is_host_in(it, at));
+            hosts.iter().filter(is_widest).cloned().collect::<Vec<_>>()
+        };
+        let mut denied = widest(deny_hosts);
+        let mut allowed = widest(allow_hosts);
+        allowed.retain(|it| !is_among(it, &denied));
+        denied.retain(|it| is_among(it, &allowed));
+        match allowed.is_empty() {
+            true => Self::Off,
+            false => Self::Filtered {
+                allow_hosts: allowed,
+                deny_hosts: denied,
+            },
+        }
+    }
+}
+
+/// Whether all that the one stands for is in the other.
+fn is_host_in(host: &str, wider: &str) -> bool {
+    let (host, wider) = (host.to_ascii_lowercase(), wider.to_ascii_lowercase());
+    let below = wider.strip_prefix('*');
+    host == wider
+        || below.is_some_and(|below| host.trim_start_matches('*').ends_with(below) && host != below)
+}
+
+fn is_among(host: &str, hosts: &[String]) -> bool {
+    hosts.iter().any(|it| is_host_in(host, it))
 }
 
 impl SandboxPolicy {
