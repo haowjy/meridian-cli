@@ -11,6 +11,7 @@
 //! sent after it.
 
 use super::offer::{self, Watch};
+use super::{FromTui, Instead};
 use crate::codex::Approval;
 use crate::contract::text;
 use serde_json::{Value, json};
@@ -52,19 +53,14 @@ pub enum News {
     /// The files may have something new ([`Talk::to_look`]).
     Look,
     /// Whether it is there. None: nobody can tell.
-    Settled { offer: String, arrived: Option<bool> },
+    Settled {
+        offer: String,
+        arrived: Option<bool>,
+    },
     /// This Codex starts no turn for us.
     StartsNoTurn,
     /// Nothing more may go along with a prompt.
     TakesNothing,
-}
-
-/// What becomes of a message of the TUI's.
-#[derive(Debug)]
-pub enum FromTui {
-    Pass,
-    /// It goes out through [`Talk::let_go`], and nothing of the TUI's overtakes it.
-    Hold(Prompt),
 }
 
 /// A prompt of the person's in the conversation on the screen.
@@ -151,15 +147,20 @@ impl Talk {
         std::mem::take(&mut self.news)
     }
 
-    /// The answer that opened it is on its way to the TUI. `config`: as `config/read` gave it for this one.
-    pub(super) fn show(&mut self, native_id: &str, reply: &Value, longest_part: Option<usize>) {
-        let opened = &reply["result"]["thread"];
+    /// This thread is open, and the answer that says so on its way to the TUI.
+    pub(super) fn show(&mut self, native_id: &str, opened: &Value, longest_part: Option<usize>) {
         let thread = self.threads.entry(native_id.to_owned()).or_default();
         thread.path = text(opened, "/path").map(PathBuf::from);
         thread.longest_part = longest_part;
-        // A turn may have ended while the TUI wasn't connected.
-        if text(opened, "/status/type") != Some("active") {
-            thread.running.clear();
+        // Turns may have ended and begun while the TUI wasn't connected.
+        let turns = opened["turns"].as_array().into_iter().flatten();
+        let run = turns.filter(|it| it["status"] == "inProgress");
+        let run: BTreeSet<_> = run
+            .filter_map(|it| text(it, "/id"))
+            .map(str::to_owned)
+            .collect();
+        if !run.is_empty() || text(opened, "/status/type") != Some("active") {
+            thread.running = run;
         }
         if longest_part.is_none() {
             self.news.push(News::TakesNothing);
@@ -185,10 +186,10 @@ impl Talk {
     }
 
     /// A request of the TUI's, or an answer of its to one of the server's.
-    pub(super) fn from_tui(&mut self, id: Option<&Value>, method: Option<&str>, message: &str) -> FromTui {
+    pub(super) fn from_tui(&mut self, id: &Value, method: Option<&str>, message: &str) -> FromTui {
         let parse = || serde_json::from_str::<Value>(message).unwrap_or_default();
-        match (method, id) {
-            (Some("turn/start" | "turn/steer"), Some(_)) => {
+        match method {
+            Some("turn/start" | "turn/steer") => {
                 let request = parse();
                 let native_id = text(&request, "/params/threadId").unwrap_or_default();
                 let has_input = |it: &Vec<Value>| !it.is_empty();
@@ -203,13 +204,13 @@ impl Talk {
                 }
                 FromTui::Hold(Prompt { request, native_id })
             }
-            (Some("turn/interrupt"), Some(_)) => {
+            Some("turn/interrupt") => {
                 if text(&parse(), "/params/threadId").is_some_and(|it| self.is_shown(it)) {
                     self.stop();
                 }
                 FromTui::Pass
             }
-            (None, Some(id)) => {
+            None => {
                 if let Some((approval, false)) = self.asked.get(&id.to_string())
                     && approval.is_no(&parse())
                 {
@@ -236,9 +237,14 @@ impl Talk {
             native_id,
         } = prompt;
         let mut alone = None;
-        if let Some(given) = given
-            && let Some(longest) = self.longest_part(&native_id)
-        {
+        let longest = self.longest_part(&native_id);
+        if let (Some(given), None) = (&given, longest) {
+            self.news.push(News::Settled {
+                offer: given.offer.to_owned(),
+                arrived: Some(false),
+            });
+        }
+        if let (Some(given), Some(longest)) = (given, longest) {
             alone = Some((request.clone(), given.offer.to_owned()));
             let entries = offer::entries(given.offer, given.text, longest);
             match request["params"]["additionalContext"].as_object_mut() {
@@ -272,7 +278,8 @@ impl Talk {
         let shown = given.shown.unwrap_or("Something for this conversation.");
         entries.extend([offer::line_for_person(given.offer, shown, now_iso)]);
         self.send(&given, None);
-        let params = json!({ "threadId": given.native_id, "input": [], "additionalContext": entries });
+        let params =
+            json!({ "threadId": given.native_id, "input": [], "additionalContext": entries });
         let id = format!("{OURS}{}", given.offer);
         Some(json!({ "id": id, "method": "turn/start", "params": params }).to_string())
     }
@@ -357,31 +364,26 @@ impl Talk {
         }
     }
 
-    /// An answer of the server's. The first is what takes its place, for the server; the second whether the TUI hears of it.
-    pub(super) fn on_answer(&mut self, id: &Value, message: &str, now_ms: u64) -> Instead {
+    pub(super) fn on_answer(&mut self, id: &Value, message: &str, now_ms: u64) -> Option<Instead> {
         let parse = || serde_json::from_str::<Value>(message).unwrap_or_default();
         if let Some(offer) = id.as_str().and_then(|it| it.strip_prefix(OURS)) {
             self.on_our_answer(offer, &parse(), now_ms);
-            return Instead::Nothing;
+            return Some(Instead::Nothing);
         }
-        let Some(asked) = self.unanswered.remove(&id.to_string()) else {
-            return Instead::Same;
-        };
+        let asked = self.unanswered.remove(&id.to_string())?;
         let answer = parse();
         let error = answer.get("error").filter(|it| !it.is_null());
         let went_along = asked.alone.as_ref().map(|(_, offer)| offer.clone());
         if let Some(offer) = &went_along {
             self.answered(offer, &answer);
         }
-        let Some(error) = error else {
-            return Instead::Same;
-        };
+        let error = error?;
         if let Some((request, _)) = asked.alone {
             if offer::is_about_entries(error) {
                 self.news.push(News::TakesNothing);
                 let id = request["id"].to_string();
                 self.unanswered.insert(id, Unanswered { alone: None });
-                return Instead::ToServer(request.to_string());
+                return Some(Instead::ToServer(request.to_string()));
             }
             if !offer::is_refusal(error) {
                 self.news.push(News::TakesNothing);
@@ -390,7 +392,7 @@ impl Talk {
         if !self.runs() && self.unanswered.is_empty() {
             self.news.push(News::Waits);
         }
-        Instead::Same
+        None
     }
 
     fn on_our_answer(&mut self, offer: &str, answer: &Value, now_ms: u64) {
@@ -554,9 +556,17 @@ impl Talk {
     }
 
     /// What to answer a request of the server's with, if the person isn't to be asked.
-    pub(super) fn answer_to(&mut self, id: &Value, method: &str, params: &Value) -> Option<String> {
+    pub(super) fn answer_to(
+        &mut self,
+        id: &Value,
+        method: &str,
+        params: impl Fn() -> Value,
+    ) -> Option<String> {
         let approval = Approval::of(method)?;
-        let is_ours = self.root_of(params).is_some_and(|it| self.ours.contains(&it));
+        let params = &params();
+        let is_ours = self
+            .root_of(params)
+            .is_some_and(|it| self.ours.contains(&it));
         // The server asks again on a new connection.
         let asked = self.asked.entry(id.to_string());
         let (_, is_declined) = asked.or_insert((approval, is_ours && DECLINES_IN_OUR_TURN));
@@ -565,14 +575,4 @@ impl Talk {
             json!({ "id": id, "result": result }).to_string()
         })
     }
-}
-
-/// What takes the place of a message.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum Instead {
-    Same,
-    /// The TUI doesn't hear of it.
-    Nothing,
-    /// Nor of this, which the server gets.
-    ToServer(String),
 }

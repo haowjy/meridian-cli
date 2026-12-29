@@ -16,7 +16,7 @@ use crate::contract::{
 };
 use crate::events::HarnessEvent;
 use crate::sandbox::{System, UserSetup};
-use approvals::Approval;
+pub(crate) use approvals::Approval;
 use attached::Shared;
 use sandbox::{Projection, READ_ONLY};
 use serde_json::{Map, Value, json};

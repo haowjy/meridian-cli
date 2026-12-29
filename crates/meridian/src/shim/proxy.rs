@@ -8,15 +8,19 @@
 //! that it is open. For a conversation that goes on, the daemon says which and whose they are, as it may have begun in another
 //! chat (`Daemon::chat_instructions`). Only that conversation waits for the answer, for `ASK_LIMIT` at most.
 //!
+//! **It shows every message to the chat's client** ([`Client`]), before that goes on. The client may hold a prompt of the
+//! person's back for a moment, and answers what nobody is there to approve.
+//!
 //! It passes on none of the TUI's headers: one of them turns on compression, and then it could read nothing.
 
+use super::client::Client;
 use super::server::Record;
 use crate::limits::{Claim, Origin};
 use crate::transport::{Home, error, hash};
-use crate::wire::{ClientRequest, ClientResponse, LogEvent, Opening, refusal};
+use crate::wire::{ClientRequest, ClientResponse, LogEvent, Opening, now_ms, refusal};
 use futures_util::stream::FuturesUnordered;
 use futures_util::{SinkExt, StreamExt};
-use meridian_engine::adapter::{Instead, Telling, TuiLink};
+use meridian_engine::adapter::{FromTui, Instead, Telling, TuiLink};
 use std::cell::RefCell;
 use std::fs;
 use std::io;
@@ -95,6 +99,19 @@ pub struct Link {
     pub instructions: Option<String>,
     pub daemon: Asker,
     pub record: Rc<RefCell<Record>>,
+    pub client: Rc<Client>,
+}
+
+/// The chat's client has this connection until it is dropped.
+struct Present<'a> {
+    client: &'a Rc<Client>,
+    number: u64,
+}
+
+impl Drop for Present<'_> {
+    fn drop(&mut self) {
+        self.client.unlink(self.number);
+    }
 }
 
 /// For as long as the server runs: a TUI may connect again.
@@ -157,6 +174,10 @@ impl Link {
         let link = RefCell::new(TuiLink::default());
         let (release, mut released) = mpsc::unbounded_channel();
         let (refuse, mut refused) = mpsc::unbounded_channel();
+        let present = Present {
+            client: &self.client,
+            number: self.client.link(release.clone()),
+        };
         let mut asked = FuturesUnordered::new();
         let is_own = |message: &Message| matches!(message, Message::Ping(_) | Message::Pong(_));
         let up = async {
@@ -186,12 +207,17 @@ impl Link {
                         continue;
                     }
                 };
-                let opening = match &message {
-                    Message::Text(text) => link.borrow().asks(text),
-                    _ => None,
+                let what = match &message {
+                    Message::Text(text) => {
+                        let look = |talk: &mut _| link.borrow().from_tui(text, talk);
+                        present.client.with(look)
+                    }
+                    _ => FromTui::Pass,
                 };
-                if let Some(opening) = opening {
-                    asked.push(async {
+                match what {
+                    FromTui::Pass if is_own(&message) => {}
+                    FromTui::Pass => to_server.send(message).await?,
+                    FromTui::Open(opening) => asked.push(async {
                         let telling = match opening.goes_on_with() {
                             Some(native_id) => self.daemon.telling(native_id).await,
                             None => Ok(Telling {
@@ -201,11 +227,12 @@ impl Link {
                             }),
                         };
                         (opening, telling)
-                    });
-                    continue;
-                }
-                if !is_own(&message) {
-                    to_server.send(message).await?;
+                    }),
+                    FromTui::Hold(prompt) => {
+                        let request = present.client.prompt(prompt).await;
+                        let request = request.expect("every prompt is let go");
+                        to_server.send(Message::text(request)).await?;
+                    }
                 }
             }
             Ok(())
@@ -223,14 +250,16 @@ impl Link {
                     }
                 };
                 if let Message::Text(text) = &message {
-                    let instead = {
+                    let instead = present.client.with(|talk| {
                         let record = &mut *self.record.borrow_mut();
-                        let told = link.borrow_mut().is_told(text, &mut record.conversations);
+                        let all = &mut record.conversations;
+                        let told = link.borrow_mut().from_server(text, all, talk, now_ms());
                         record.write(told.events.into_iter().map(LogEvent::Harness).collect());
                         told.instead
-                    };
+                    });
                     match instead {
                         None => {}
+                        Some(Instead::Nothing) => continue,
                         Some(Instead::ToServer(request)) => {
                             // Its other end is in this very task.
                             let _ = release.send(request);

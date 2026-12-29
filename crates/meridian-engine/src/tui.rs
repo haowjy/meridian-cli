@@ -5,7 +5,9 @@ mod claude;
 mod codex;
 mod pi;
 
-pub use codex::{Conversations, Instead, Telling, TuiLink};
+pub use codex::{
+    Conversations, FromTui, Gift, Instead, News, Prompt, Talk, Telling, TuiLink, Watch,
+};
 
 use crate::claude::Claude;
 use crate::codex::Codex;

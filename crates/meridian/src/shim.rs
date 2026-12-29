@@ -6,6 +6,7 @@
 //! exists once, in the engine's `events.rs`; `LogEvent` adds only what a shim alone knows.
 
 pub mod chat;
+mod client;
 mod fork;
 mod proxy;
 mod server;

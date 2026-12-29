@@ -1,0 +1,332 @@
+//! The client of a person's chat whose CLI has a server: it runs [`Chat`] and [`Talk`] beside the proxy, and stays for as long
+//! as the server does, over every connection of the TUI's and every daemon.
+//!
+//! The proxy tells it of each message before that goes on. It reads the thread's files on threads of their own, so a message
+//! waits for nothing but a prompt of the person's, and that for `chat::PROMPT_LIMIT` at most.
+
+use super::chat::{Act, Chat, Given};
+use crate::daemon::receipts::Fate;
+use crate::transport::Home;
+use crate::wire::{ChatAnswer, ChatWord, ClientResponse, HeldUp, Opening, ShimOf, now_ms, utc};
+use meridian_engine::adapter::{Gift, News, Prompt, Talk, Watch};
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+use std::time::Duration;
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tokio::sync::{Mutex, Notify, oneshot};
+use tokio::task::{spawn_blocking, spawn_local};
+use tokio::time::{sleep, timeout};
+
+/// Between two looks into the files while it is open what became of an offer.
+const LOOK_AGAIN: Duration = Duration::from_secs(2);
+/// Between two tries to reach a daemon. The shim itself starts one if there is none.
+const FIRST_WAIT: Duration = Duration::from_millis(250);
+const LONGEST_WAIT: Duration = Duration::from_secs(8);
+/// How long the daemon has to take down what became of the last offers, once the server has ended.
+const LAST_WORD_LIMIT: Duration = Duration::from_secs(1);
+
+pub struct Client {
+    state: RefCell<State>,
+    /// The time at which it has to be woken may be another one.
+    changed: Notify,
+    look: Notify,
+    /// The daemon has said something, or is gone.
+    heard: Notify,
+    looking: Mutex<()>,
+}
+
+struct State {
+    chat: Chat,
+    talk: Talk,
+    /// The TUI's connections so far.
+    links: u64,
+    /// To the server, on the TUI's connection.
+    server: Option<UnboundedSender<String>>,
+    daemon: Option<UnboundedSender<ChatWord>>,
+    held: VecDeque<(Prompt, oneshot::Sender<String>)>,
+    is_over: bool,
+}
+
+impl Client {
+    pub fn start(home: Home, shim: ShimOf) -> Rc<Self> {
+        let state = State {
+            chat: Chat::new(format!("{}.{}", std::process::id(), now_ms())),
+            talk: Talk::default(),
+            links: 0,
+            server: None,
+            daemon: None,
+            held: VecDeque::new(),
+            is_over: false,
+        };
+        let client = Rc::new(Self {
+            state: RefCell::new(state),
+            changed: Notify::new(),
+            look: Notify::new(),
+            heard: Notify::new(),
+            looking: Mutex::new(()),
+        });
+        spawn_local(client.clone().keep_time());
+        spawn_local(client.clone().keep_looking());
+        spawn_local(client.clone().follow(home, shim));
+        client
+    }
+
+    /// A connection of the TUI's, with a way to its server. Returns its number.
+    pub fn link(self: &Rc<Self>, server: UnboundedSender<String>) -> u64 {
+        let state = &mut *self.state.borrow_mut();
+        state.links += 1;
+        state.server = Some(server);
+        state.links
+    }
+
+    pub fn unlink(self: &Rc<Self>, number: u64) {
+        if self.state.borrow().links != number {
+            return;
+        }
+        self.run(|state| {
+            state.server = None;
+            state.talk.disconnected();
+            // No turn of ours can start, and nobody hears how one ends.
+            state.chat.waits();
+        });
+    }
+
+    /// What `look` learns of a message has its consequences once it returns.
+    pub fn with<T>(self: &Rc<Self>, look: impl FnOnce(&mut Talk) -> T) -> T {
+        self.run(|state| look(&mut state.talk))
+    }
+
+    /// The request that goes to the server for it, which comes in time in any case.
+    pub fn prompt(self: &Rc<Self>, prompt: Prompt) -> oneshot::Receiver<String> {
+        let (sender, request) = oneshot::channel();
+        self.run(|state| {
+            let native_id = prompt.native_id.clone();
+            state.held.push_back((prompt, sender));
+            state.chat.prompt(native_id);
+        });
+        request
+    }
+
+    /// Looks a last time at what the server has written, and tells the daemon.
+    pub async fn server_has_ended(self: &Rc<Self>) {
+        self.look_now(true).await;
+        let is_done = || {
+            let state = self.state.borrow();
+            state.daemon.is_none() || state.chat.is_all_settled()
+        };
+        let settled = async {
+            while !is_done() {
+                self.heard.notified().await;
+            }
+        };
+        let _ = timeout(LAST_WORD_LIMIT, settled).await;
+    }
+
+    fn run<T>(self: &Rc<Self>, step: impl FnOnce(&mut State) -> T) -> T {
+        let state = &mut *self.state.borrow_mut();
+        let now_ms = now_ms();
+        state.chat.tick(now_ms);
+        state.talk.tick(now_ms);
+        let before = state.next();
+        let done = step(state);
+        loop {
+            let news = state.talk.news();
+            for it in news.iter().cloned() {
+                self.tell(state, it);
+            }
+            let acts = state.chat.acts();
+            if news.is_empty() && acts.is_empty() {
+                break;
+            }
+            for act in acts {
+                self.act(state, act);
+            }
+        }
+        if state.next() != before {
+            self.changed.notify_one();
+        }
+        done
+    }
+
+    fn tell(&self, state: &mut State, news: News) {
+        let chat = &mut state.chat;
+        match news {
+            News::Shown { native_id } => chat.switched(native_id),
+            News::Began => chat.turn_began(),
+            News::Wrote => chat.wrote(),
+            News::Ended {
+                native_id,
+                is_by_itself,
+                context_tokens,
+            } => chat.turn_ended(native_id, is_by_itself, context_tokens),
+            News::Waits => chat.waits(),
+            News::Look => self.look.notify_one(),
+            News::Settled { offer, arrived } => {
+                let fate = match arrived {
+                    Some(true) => Fate::Arrived,
+                    Some(false) => Fate::NotArrived,
+                    None => Fate::Unknown,
+                };
+                chat.settle(offer, fate);
+            }
+            News::StartsNoTurn => chat.lacks(HeldUp::OnlyWithPrompt),
+            News::TakesNothing => chat.lacks(HeldUp::NotWithThisCli),
+        }
+    }
+
+    fn act(self: &Rc<Self>, state: &mut State, act: Act) {
+        match act {
+            Act::Say(word) => {
+                if let Some(daemon) = &state.daemon {
+                    let _ = daemon.send(word);
+                }
+            }
+            Act::Start(given) => {
+                let server = state.server.as_ref().filter(|it| !it.is_closed());
+                let now = utc(now_ms());
+                let request = server.and_then(|_| state.talk.start(gift(&given), &now));
+                match (server, request) {
+                    (Some(server), Some(request)) => {
+                        let _ = server.send(request);
+                        self.look.notify_one();
+                    }
+                    _ => state.chat.settle(given.offer, Fate::NotArrived),
+                }
+            }
+            Act::LetGo(given) => {
+                let held = state.held.pop_front();
+                match held.filter(|(_, sender)| !sender.is_closed()) {
+                    Some((prompt, sender)) => {
+                        let request = state.talk.let_go(prompt, given.as_ref().map(gift));
+                        let _ = sender.send(request);
+                        self.look.notify_one();
+                    }
+                    // The TUI's connection broke off, and its prompt with it.
+                    None => {
+                        if let Some(given) = given {
+                            state.chat.settle(given.offer, Fate::NotArrived);
+                        }
+                    }
+                }
+            }
+            Act::Find { native_id, offer } => {
+                let watch = state.talk.watch_for(&offer, &native_id);
+                let client = self.clone();
+                spawn_local(async move {
+                    let is_there = match watch {
+                        Some(watch) => read(watch).await.is_whole(),
+                        None => false,
+                    };
+                    // The model may have read what isn't saved, and whoever knew is gone.
+                    let fate = match is_there {
+                        true => Fate::Arrived,
+                        false => Fate::Unknown,
+                    };
+                    client.run(|state| state.chat.settle(offer, fate));
+                });
+            }
+            Act::End => {
+                state.is_over = true;
+                state.daemon = None;
+            }
+        }
+    }
+
+    async fn keep_time(self: Rc<Self>) {
+        loop {
+            let next = self.state.borrow().next();
+            let wait = next.map(|at| Duration::from_millis(at.saturating_sub(now_ms())));
+            tokio::select! {
+                () = self.changed.notified() => {}
+                () = sleep(wait.unwrap_or_default()), if wait.is_some() => self.run(|_| ()),
+            }
+        }
+    }
+
+    async fn keep_looking(self: Rc<Self>) {
+        loop {
+            let is_open = self.state.borrow().talk.waits_for_files();
+            tokio::select! {
+                () = self.look.notified() => {}
+                () = sleep(LOOK_AGAIN), if is_open => {}
+            }
+            self.look_now(false).await;
+        }
+    }
+
+    async fn look_now(self: &Rc<Self>, has_server_ended: bool) {
+        let _alone = self.looking.lock().await;
+        let watches = self.state.borrow_mut().talk.to_look();
+        for watch in watches {
+            let watch = read(watch).await;
+            self.with(|talk| talk.looked(watch, has_server_ended));
+        }
+    }
+
+    /// The daemon, for good: it connects again whenever it is gone.
+    async fn follow(self: Rc<Self>, home: Home, shim: ShimOf) {
+        let hello = Opening::Chat(shim);
+        let mut wait = FIRST_WAIT;
+        while !self.state.borrow().is_over {
+            if let Ok(mut daemon) = home.connect().await
+                && daemon.send(&hello).await.is_ok()
+                && matches!(daemon.receive().await, Ok(Some(ClientResponse::Done)))
+            {
+                wait = FIRST_WAIT;
+                let (sender, mut words) = unbounded_channel();
+                self.run(|state| {
+                    state.daemon = Some(sender);
+                    state.chat.connected();
+                });
+                loop {
+                    tokio::select! {
+                        word = words.recv() => match word {
+                            Some(word) if daemon.send(&word).await.is_ok() => {}
+                            _ => break,
+                        },
+                        answer = daemon.receive::<ChatAnswer>() => match answer {
+                            Ok(Some(answer)) => {
+                                self.run(|state| state.chat.hear(answer));
+                                self.heard.notify_one();
+                            }
+                            _ => break,
+                        },
+                    }
+                }
+                self.run(|state| {
+                    state.daemon = None;
+                    state.chat.disconnected();
+                });
+                self.heard.notify_one();
+            }
+            sleep(wait).await;
+            wait = LONGEST_WAIT.min(wait * 2);
+        }
+    }
+}
+
+impl State {
+    fn next(&self) -> Option<u64> {
+        self.chat.next().into_iter().chain(self.talk.next()).min()
+    }
+}
+
+fn gift(given: &Given) -> Gift<'_> {
+    Gift {
+        offer: &given.offer,
+        native_id: &given.native_id,
+        text: &given.text,
+        shown: given.shown.as_deref(),
+    }
+}
+
+async fn read(mut watch: Watch) -> Watch {
+    let read = spawn_blocking(move || {
+        if let Err(error) = watch.look() {
+            eprintln!("can't look for an offer: {error}");
+        }
+        watch
+    });
+    read.await.expect("reading doesn't panic")
+}

@@ -1,4 +1,11 @@
-//! Codex's TUI, the app-server behind it, and what goes between the two.
+//! Codex's TUI, the app-server behind it, and what goes between the two: [`TuiLink`] looks at each message, for both
+//! directions.
+
+mod offer;
+mod talk;
+
+pub use offer::Watch;
+pub use talk::{Gift, News, Prompt, Talk};
 
 use super::{Instructions, Tui, TuiRequest, TuiServerRequest};
 use crate::codex::{
@@ -179,8 +186,8 @@ pub struct Conversations {
 #[derive(Debug, Default)]
 pub struct TuiLink {
     asked: BTreeMap<String, Asked>,
-    /// Requests that wait for what the person's own instructions are, each with ours for it.
-    held: BTreeMap<String, (Value, String)>,
+    /// Requests that wait for the person's configuration, each with ours for its agent.
+    held: BTreeMap<String, (Value, Option<String>)>,
     /// Conversations that are open and have yet to take our new instructions, each with the answer that opened it.
     telling: BTreeMap<String, (String, Asked)>,
 }
@@ -194,6 +201,8 @@ struct Asked {
     changed: Option<String>,
     /// Its history has ours once it is open.
     is_told: bool,
+    /// How long a part of what Meridian gives it later may be ([`offer::longest_part`]).
+    longest_part: Option<usize>,
 }
 
 /// What a conversation is opened with, and what goes on record of that. It is settled before the conversation opens.
@@ -225,6 +234,17 @@ impl Opening {
     }
 }
 
+/// What becomes of a message of the TUI's.
+#[derive(Debug)]
+pub enum FromTui {
+    /// It goes on as it is.
+    Pass,
+    /// It opens a conversation, and [`TuiLink::open`] says what goes to the server in its place.
+    Open(Opening),
+    /// It goes out through [`Talk::let_go`], and nothing of the TUI's overtakes it.
+    Hold(Prompt),
+}
+
 /// What becomes of a message of the app-server's.
 #[derive(Debug, Default)]
 pub struct Told {
@@ -233,8 +253,9 @@ pub struct Told {
 }
 
 /// What takes the place of a message of the app-server's, which the TUI never hears of.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Instead {
+    Nothing,
     ToServer(String),
     ToTui(String),
 }
@@ -247,37 +268,44 @@ struct Envelope {
 }
 
 impl TuiLink {
-    /// A message of the TUI's. One that opens a conversation doesn't go to the server: [`TuiLink::open`] says what does.
-    pub fn asks(&self, message: &str) -> Option<Opening> {
+    /// A message of the TUI's.
+    pub fn from_tui(&self, message: &str, talk: &mut Talk) -> FromTui {
         const OPENS: [&str; 3] = ["thread/start", "thread/resume", "thread/fork"];
-        let envelope = serde_json::from_str::<Envelope>(message).ok()?;
-        let (id, method) = (envelope.id?, envelope.method?);
-        if !OPENS.contains(&method.as_str()) {
-            return None;
+        let Ok(Envelope {
+            id: Some(id),
+            method,
+        }) = serde_json::from_str(message)
+        else {
+            return FromTui::Pass;
+        };
+        if !method
+            .as_ref()
+            .is_some_and(|it| OPENS.contains(&it.as_str()))
+        {
+            return talk.from_tui(&id, method.as_deref(), message);
         }
-        let request = serde_json::from_str::<Value>(message).ok()?;
+        let request = serde_json::from_str::<Value>(message).unwrap_or_default();
         // One for a title or a side question can't be opened again.
-        if request["params"]["ephemeral"] == true {
-            return None;
+        match request["params"]["ephemeral"] == true {
+            true => FromTui::Pass,
+            false => FromTui::Open(Opening { id, request }),
         }
-        Some(Opening { id, request })
     }
 
-    /// What the server gets for it: with instructions of ours, first the question what the person's own are.
+    /// What the server gets for it: first the question how the person has configured Codex.
     pub fn open(&mut self, opening: Opening, telling: Telling) -> String {
         let Opening { id, request } = opening;
         // Its `create_thread` tool opens one that the person doesn't go to.
         let by_a_tool = id.as_str().is_some_and(|id| id.starts_with("tui-dynamic-"));
+        let instructions = telling.instructions;
         let asked = Asked {
             is_shown: !by_a_tool,
             told_by: telling.told_by,
-            changed: telling.instructions.clone().filter(|_| telling.is_changed),
-            is_told: telling.instructions.is_some(),
+            changed: instructions.clone().filter(|_| telling.is_changed),
+            is_told: instructions.is_some(),
+            longest_part: None,
         };
         self.asked.insert(id.to_string(), asked);
-        let Some(instructions) = telling.instructions else {
-            return request.to_string();
-        };
         // Under the same ID, so that an error answers the TUI's own request.
         let params = config_params(&request["params"]["cwd"]);
         let question = json!({ "id": id, "method": "config/read", "params": params });
@@ -292,48 +320,80 @@ impl TuiLink {
 
     /// A message of the app-server's. What comes of it goes on record before the TUI hears the message, or a
     /// conversation could act before anyone knows of it.
-    pub fn is_told(&mut self, message: &str, all: &mut Conversations) -> Told {
-        if let Some(request) = self.release(message) {
-            let instead = Some(Instead::ToServer(request));
-            return Told {
-                instead,
-                ..Told::default()
-            };
-        }
+    pub fn from_server(
+        &mut self,
+        message: &str,
+        all: &mut Conversations,
+        talk: &mut Talk,
+        now_ms: u64,
+    ) -> Told {
         let Ok(envelope) = serde_json::from_str::<Envelope>(message) else {
             return Told::default();
         };
+        let parse = || serde_json::from_str::<Value>(message).unwrap_or_default();
         match (envelope.id, envelope.method) {
-            (Some(id), None) => self.on_answer(&id, message, all),
-            (None, Some(method)) => Told {
-                events: on_status(&method, message, all).into_iter().collect(),
-                instead: None,
-            },
+            (Some(id), None) => {
+                let key = id.to_string();
+                if let Some(request) = self.release(&key, message) {
+                    let instead = Some(Instead::ToServer(request));
+                    return Told {
+                        instead,
+                        ..Told::default()
+                    };
+                }
+                if self.telling.contains_key(&key) || self.asked.contains_key(&key) {
+                    return self.on_opened(&id, message, all, talk);
+                }
+                Told {
+                    events: Vec::new(),
+                    instead: talk.on_answer(&id, message, now_ms),
+                }
+            }
+            (None, Some(method)) if Talk::is_event(&method) || is_status(&method) => {
+                let message = parse();
+                talk.on_event(&method, &message["params"]);
+                Told {
+                    events: on_status(&method, &message, all).into_iter().collect(),
+                    instead: None,
+                }
+            }
+            (Some(id), Some(method)) => {
+                let answer = talk.answer_to(&id, &method, || parse()["params"].take());
+                Told {
+                    events: Vec::new(),
+                    instead: answer.map(Instead::ToServer),
+                }
+            }
             _ => Told::default(),
         }
     }
 
-    /// To a request that opens a conversation, or that gave one our new instructions.
-    fn on_answer(&mut self, id: &Value, message: &str, all: &mut Conversations) -> Told {
+    /// The answer to a request that opens a conversation, or that gave one our new instructions.
+    fn on_opened(
+        &mut self,
+        id: &Value,
+        message: &str,
+        all: &mut Conversations,
+        talk: &mut Talk,
+    ) -> Told {
         let key = id.to_string();
-        let parsed = || serde_json::from_str::<Value>(message).unwrap_or_default();
+        let answer = serde_json::from_str::<Value>(message).unwrap_or_default();
         if let Some((opened, asked)) = self.telling.remove(&key) {
             // An error is the answer then: the TUI's own request had the same ID.
-            if parsed().get("error").is_some_and(|it| !it.is_null()) {
+            if answer.get("error").is_some_and(|it| !it.is_null()) {
                 return Told::default();
             }
             let reply = serde_json::from_str(&opened).unwrap_or_default();
             return Told {
-                events: all.open(&reply, asked),
+                events: all.open(&reply, asked, talk),
                 instead: Some(Instead::ToTui(opened)),
             };
         }
         let Some(asked) = self.asked.remove(&key) else {
             return Told::default();
         };
-        let reply = parsed();
         if let Some(ours) = &asked.changed
-            && let Some(native_id) = opened(&reply)
+            && let Some(native_id) = opened(&answer)
         {
             let params = new_instructions(native_id, ours);
             let request = json!({ "id": id, "method": ADD_TO_HISTORY, "params": params });
@@ -344,41 +404,43 @@ impl TuiLink {
             };
         }
         Told {
-            events: all.open(&reply, asked),
+            events: all.open(&answer, asked, talk),
             instead: None,
         }
     }
 
-    /// The request that waited for this answer.
-    fn release(&mut self, message: &str) -> Option<String> {
-        if self.held.is_empty() {
-            return None;
+    /// The request that waited for this answer. None also if it isn't to go out.
+    fn release(&mut self, id: &str, message: &str) -> Option<String> {
+        let (mut request, instructions) = self.held.remove(id)?;
+        let answer = serde_json::from_str::<Value>(message).unwrap_or_default();
+        let config = answer.pointer("/result/config");
+        if let Some(asked) = self.asked.get_mut(id) {
+            asked.longest_part = config.and_then(offer::longest_part);
         }
-        let envelope = serde_json::from_str::<Envelope>(message).ok()?;
-        let id = envelope.id.filter(|_| envelope.method.is_none())?;
-        let (mut request, instructions) = self.held.remove(&id.to_string())?;
-        let answer = serde_json::from_str::<Value>(message).ok()?;
-        let config = answer.pointer("/result/config")?;
-        let configured = text(config, INSTRUCTIONS);
-        add_instructions(&mut request["params"], configured, &instructions);
+        if let Some(instructions) = instructions {
+            // Without the person's own, ours would take their place in silence.
+            let configured = text(config?, INSTRUCTIONS);
+            add_instructions(&mut request["params"], configured, &instructions);
+        }
         Some(request.to_string())
     }
 }
 
-fn on_status(method: &str, message: &str, all: &mut Conversations) -> Option<HarnessEvent> {
-    if !matches!(
+fn is_status(method: &str) -> bool {
+    matches!(
         method,
         "turn/started" | "turn/completed" | "thread/status/changed"
-    ) {
-        return None;
-    }
-    let message: Value = serde_json::from_str(message).unwrap_or_default();
+    )
+}
+
+fn on_status(method: &str, message: &Value, all: &mut Conversations) -> Option<HarnessEvent> {
     let active = match method {
         "turn/started" => true,
         "turn/completed" => false,
-        _ => text(&message, "/params/status/type") == Some("active"),
+        "thread/status/changed" => text(message, "/params/status/type") == Some("active"),
+        _ => return None,
     };
-    let native_id = text(&message, "/params/threadId").unwrap_or_default();
+    let native_id = text(message, "/params/threadId").unwrap_or_default();
     all.set_active(native_id, active)
 }
 
@@ -391,11 +453,14 @@ fn opened(reply: &Value) -> Option<&str> {
 }
 
 impl Conversations {
-    fn open(&mut self, reply: &Value, asked: Asked) -> Vec<HarnessEvent> {
+    fn open(&mut self, reply: &Value, asked: Asked, talk: &mut Talk) -> Vec<HarnessEvent> {
         let thread = &reply["result"]["thread"];
         let Some(native_id) = opened(reply).map(str::to_owned) else {
             return Vec::new();
         };
+        if asked.is_shown {
+            talk.show(&native_id, thread, asked.longest_part);
+        }
         let told_by = asked.told_by;
         let held = asked.is_told.then(|| HarnessEvent::InstructionsHeld {
             native_id: native_id.clone(),

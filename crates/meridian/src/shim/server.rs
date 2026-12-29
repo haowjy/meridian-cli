@@ -14,11 +14,12 @@
 //! what the agent runs has to have it; Codex also writes the server's environment into its shell snapshots. With the
 //! secret, those could drive the person's TUI.
 
+use super::client::Client;
 use super::proxy::{Asker, Link, let_in};
 use super::{Complaint, Event, Log, connect, environment, read_complaints};
 use crate::limits::TOKEN_VARIABLE;
 use crate::transport::{Home, hash};
-use crate::wire::{CommandKind, LogEvent, SERVER_COMMANDS, ShimCommand, ShimLaunch};
+use crate::wire::{CommandKind, LogEvent, SERVER_COMMANDS, ShimCommand, ShimLaunch, ShimOf};
 use meridian_engine::adapter::{Conversations, TuiServerRequest, plan_tui_server, tui_server_port};
 use meridian_engine::{
     ATTEMPT_VARIABLE, AttemptSpec, DEFAULT_GRACE, EngineError, ExitOutcome, LaunchMode, RunningCli,
@@ -59,6 +60,7 @@ pub async fn serve(launch: ShimLaunch, log: Log) -> io::Result<()> {
         secret: None,
         instructions: None,
         daemon: None,
+        client: None,
         listen_by: None,
         ends_because: None,
     };
@@ -96,6 +98,8 @@ struct Server {
     instructions: Option<String>,
     /// Present from the start of the server until it listens.
     daemon: Option<Asker>,
+    /// The chat's, once TUIs are let in.
+    client: Option<Rc<Client>>,
     /// Until it listens.
     listen_by: Option<Instant>,
     /// Why this shim ends it, unless it was told to.
@@ -169,6 +173,10 @@ impl Server {
                 _ => {}
             }
         };
+        // First, as the daemon gives up what is open once the server has ended.
+        if let Some(client) = &self.client {
+            client.server_has_ended().await;
+        }
         let exited = LogEvent::ServerExited { error };
         self.record.borrow_mut().write(vec![exited]);
     }
@@ -235,6 +243,13 @@ impl Server {
         self.listen_by = None;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let url = format!("ws://{}", listener.local_addr()?);
+        let shim = ShimOf {
+            thread_handle: self.launch.thread_handle.clone(),
+            proc_num: self.launch.proc_num,
+            shim_key: self.launch.shim_key.clone(),
+        };
+        let client = Client::start(Home::open(&self.launch.home)?, shim);
+        self.client = Some(client.clone());
         let record = self.record.clone();
         let link = Link {
             port,
@@ -242,6 +257,7 @@ impl Server {
             instructions: self.instructions.take(),
             daemon,
             record,
+            client,
         };
         spawn_local(let_in(listener, Rc::new(link)));
         let ready = LogEvent::ProxyReady { url };
@@ -336,6 +352,7 @@ mod tests {
             secret: None,
             instructions: None,
             daemon: None,
+            client: None,
             listen_by: None,
             ends_because: None,
         };
