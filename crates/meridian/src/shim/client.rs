@@ -5,11 +5,10 @@
 //! waits for nothing but a prompt of the person's, and that for `chat::PROMPT_LIMIT` at most.
 
 use super::chat::{Act, Chat, Given};
-use crate::daemon::receipts::Fate;
 use crate::transport::Home;
 use crate::wire::{
-    AsksPerson, ChatAnswer, ChatWord, ClientResponse, HeldUp, Opening, ShimOf, duration, now_ms,
-    utc,
+    AsksPerson, ChatAnswer, ChatWord, ClientResponse, Fate, HeldUp, Opening, ShimOf, duration,
+    now_ms, utc,
 };
 use meridian_engine::adapter::{Gift, News, Prompt, Talk, Watch};
 use std::cell::RefCell;

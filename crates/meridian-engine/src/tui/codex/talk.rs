@@ -11,8 +11,7 @@
 //! sent after it.
 
 use super::offer::{self, Watch};
-use super::{FromTui, Instead};
-use crate::codex::Approval;
+use super::{Approval, FromTui, Instead};
 use crate::contract::text;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};

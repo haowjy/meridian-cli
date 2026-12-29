@@ -9,7 +9,7 @@ pub use talk::{Gift, News, Prompt, Talk};
 
 use super::{Instructions, Tui, TuiRequest, TuiServerRequest};
 use crate::codex::{
-    ADD_TO_HISTORY, Codex, INSTRUCTIONS, NO_LOGIN_SHELL, add_instructions, config_params,
+    ADD_TO_HISTORY, Approval, Codex, INSTRUCTIONS, NO_LOGIN_SHELL, add_instructions, config_params,
     new_instructions,
 };
 use crate::contract::{CliAdapter, text};

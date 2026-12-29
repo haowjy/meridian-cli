@@ -5,19 +5,11 @@
 //! became of it, and not by how it is carried: a message is one way, an answered `spawn wait` another.
 
 use super::state::Debt;
+use crate::wire::Fate;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How often a report is sent when nobody can tell whether it arrived. It is not sent a third time.
 const MOST_UNKNOWN: u8 = 2;
-
-/// What became of an intent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Fate {
-    Arrived,
-    /// It is proved that it didn't.
-    NotArrived,
-    Unknown,
-}
 
 #[derive(Debug, Default)]
 struct Receipt {
@@ -143,8 +135,9 @@ impl Receipts {
 
 #[cfg(test)]
 mod tests {
-    use super::{Fate, Receipts};
+    use super::Receipts;
     use crate::daemon::state::Debt;
+    use crate::wire::Fate;
 
     #[test]
     fn the_reports_of_one_batch_go_ways_of_their_own() {

@@ -898,6 +898,15 @@ pub struct AsksPerson {
     pub until_ms: u64,
 }
 
+/// What became of something that was given to an agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fate {
+    Arrived,
+    /// It is proved that it didn't.
+    NotArrived,
+    Unknown,
+}
+
 /// What the daemon writes to such a client. A line that either side can't read ends the connection.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "answer", rename_all = "snake_case")]
@@ -1324,14 +1333,15 @@ pub enum HeldUp {
     NotOpen,
     /// Two programs have it open, and what one of them were given the other wouldn't know. It takes no messages either.
     OpenTwice,
-    /// Meridian's plugin isn't there in the chat that shows it. A message is kept until it is.
+    /// Meridian isn't connected to the CLI of the chat that shows it. A message is kept until it is.
     NoClient,
     /// It is idle, and what is there for it goes along with the person's next prompt: they stopped its last turn or refused
     /// it something, it failed, or it has had none since it was opened.
     WaitsForPerson,
-    /// This version of its CLI starts no turn for it. What is there goes along with the person's next prompt.
+    /// This version of its CLI starts no turn for it, until the chat is closed. What is there goes along with the person's next prompt.
     OnlyWithPrompt,
-    /// This version of its CLI, or how it is set up, takes nothing of ours.
+    /// This version of its CLI, or how it is set up, takes nothing of ours, or it failed with a prompt that had something of ours.
+    /// So until the chat is closed.
     NotWithThisCli,
 }
 

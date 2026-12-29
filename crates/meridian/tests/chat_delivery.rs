@@ -650,7 +650,7 @@ fn leave(home: &Home, lead: &mut Lead) {
     lead.chat.enter("leave");
     wait_for(|| {
         home.run(&["spawn", "show", &lead.handle])
-            .contains("plugin isn't there")
+            .contains("isn't connected to")
     });
 }
 
@@ -1170,7 +1170,7 @@ fn what_waits_for_a_chat_is_listed_and_whether_it_comes_by_itself() {
     let ready = home.run(&["spawn", "show", &handle]);
     assert!(
         ready.contains(&format!("The report of {spawn} is ready: "))
-            && !ready.contains("plugin isn't there")
+            && !ready.contains("isn't connected to")
     );
     assert!(home.run(&["live"]).contains("reports ready: 1"));
     let (id, _) = offer(&lead.prompt());

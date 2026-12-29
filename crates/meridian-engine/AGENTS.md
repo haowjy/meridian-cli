@@ -52,7 +52,8 @@ it) and `pure_files` (no I/O). `project_files` names what it runs, or reads as s
 content that sets nothing: trace what it opens there, since its documentation leaves some out. `users_places` names
 where it keeps the user's settings and sign-in, with the variable that moves it. To open it for a person in their terminal, implement
 `Tui` for it in a module of `tui/`, name it in `tui_of`, and put what Meridian runs inside it into `clients/`, where `chat.ts` has all
-that isn't the CLI's own. Its tests are a module of `tests/adapters/`, its sign-in and sessions go into
+that isn't the CLI's own. A CLI with a server needs nothing inside it: what Codex's two halves say to each other is read in `tui/codex.rs`
+and `tui/codex/talk.rs`, and what a chat's client does with that is the same for any such CLI (`shim/chat.rs` in `meridian`). Its tests are a module of `tests/adapters/`, its sign-in and sessions go into
 `tests/support/live_cli.rs`, and what you found of it into `.context/clis.md`.
 
 **A new CLI's report says `Unsupported` until it takes a policy.** For that, its module turns the policy into settings and starts the
@@ -170,6 +171,9 @@ and what it takes for proof that a message arrived is in `Session` in `codex.rs`
 
 `tests/live_codex_tui.rs` runs it beside a real TUI in a private tmux server, and needs a Codex login:
 `cargo test -p meridian-engine --test live_codex_tui -- --ignored`.
+
+A person's Codex chat gets its reports through the shim of that server, by what goes between it and the TUI. That rests on much that
+Codex documents nowhere, and `tests/live_codex_chat.rs` asks it of the real server, without a login. Run it after each update of Codex.
 
 ## Starting and cleaning up
 

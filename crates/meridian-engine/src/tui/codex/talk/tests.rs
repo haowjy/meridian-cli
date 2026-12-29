@@ -1,7 +1,7 @@
 //! What a TUI and `codex app-server` 0.180 say to each other, cut to what is read of it.
 
+use super::super::{Conversations, Telling, TuiLink};
 use super::*;
-use crate::tui::codex::{Conversations, Telling, TuiLink};
 use std::fs::OpenOptions;
 use std::io::Write;
 

@@ -1,8 +1,8 @@
 //! The client of a chat whose CLI has a server does the same as `chat.ts`, which is inside the others: with the cases beside
 //! that file, and with those that `cargo xtask check-clients` makes up.
 
-use meridian::daemon::receipts::Fate;
 use meridian::shim::chat::{Act, Chat};
+use meridian::wire::Fate;
 use meridian::wire::{ChatAnswer, ChatWord};
 use serde_json::{Value, json};
 
@@ -104,7 +104,7 @@ impl Played {
                 };
                 return self.chat.settle(offer, fate);
             }
-            Act::Show { .. } => {}
+            Act::Show { .. } => return,
             Act::End => return,
             Act::Say(word) => self.said(&word),
         };

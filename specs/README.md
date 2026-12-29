@@ -83,9 +83,9 @@ The model has one process for each start. Where a shim runs a CLI once more befo
 
 `chat_delivery.qnt` is about reports that go into a conversation in which a person types. It takes what is owed from
 `shim_delivery.qnt`, as the code takes it from `receipts.rs`; `offers.rs` is what comes with it. The client is Meridian's
-plugin inside the CLI. **The daemon's rules are tied to the code. The client's aren't**: `clients/chat.ts` in the engine keeps
-them, and its own tests (`cargo xtask check-clients`) play short orders of events against it. Whoever changes one compares it with
-the other.
+plugin inside Claude and Pi, and the shim of Codex's server. **The daemon's rules and those of the shim's client are tied to the code. The
+plugin's aren't**: `clients/chat.ts` in the engine keeps them, and `cargo xtask check-clients` plays the same orders of events against it
+and against `shim/chat.rs`. Whoever changes one compares it with the other.
 
 What must hold: only a text that was saved in the conversation that asked consumes a report; no other conversation gets it;
 one that may have arrived is sent again only with a mark, offered twice at most, and never while the client that was asked
@@ -93,8 +93,11 @@ about it may still say that it arrived; nothing of ours starts a turn after Esc,
 until the person's next prompt; and from every state no report stays reserved once everything runs again. For each
 `Rule` a scenario leaves it out and shows which of these breaks.
 
-`isSure` is the difference between the CLIs. In Pi's session a row that isn't found was never there. In Claude's a
-compaction may have hidden it, so there "not found" is "nobody can tell".
+The CLIs differ in two things. **What "not found" proves:** in Pi's session a row that isn't found was never there. In Claude's a
+compaction may have hidden it, so there it is "nobody can tell". In Codex's file it proves something only to the client of the process
+that had the offer, once the turn that it belongs to has ended in the file or the server has ended. **How a text gets in:** Claude and Pi
+get a line that is filled later. Codex takes the text with the request that starts the turn, refuses that beside another turn, shows it
+and saves it, in three steps between which anything may end.
 
 The random search has two reports, six texts and four processes of the CLI, TLC one report, three texts and two. Coarser than the code:
 

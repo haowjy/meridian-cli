@@ -13,13 +13,13 @@
 use super::courier::until;
 use super::openings::{Opening, OpeningKind, Taker};
 use super::permissions::Asking;
-use super::receipts::Fate;
 use super::state::{Conversation, Debt, Fact, Idle};
 use super::thread::Thread;
 use super::{Daemon, Shared};
 use crate::limits::{Origin, refused};
 use crate::platform::ServerStream;
 use crate::transport::Connection;
+use crate::wire::Fate;
 use crate::wire::{
     Awaited, ChatAnswer, ChatReports, ChatWord, ClientResponse, HeldUp, ShimOf, ThreadList,
     ThreadSummary, now_ms,

@@ -6,8 +6,7 @@
 //! It has no clock, no file and no connection: each call says what has happened, and [`Chat::acts`] what is to be done
 //! about it. Whoever runs it calls [`Chat::tick`] at the time that [`Chat::next`] says.
 
-use crate::daemon::receipts::Fate;
-use crate::wire::{AsksPerson, ChatAnswer, ChatWord, HeldUp};
+use crate::wire::{AsksPerson, ChatAnswer, ChatWord, Fate, HeldUp};
 use std::collections::BTreeMap;
 
 /// With this a prompt is held up for less than 500 ms in all.
