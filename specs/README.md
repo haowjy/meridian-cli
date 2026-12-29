@@ -173,5 +173,7 @@ Coarser than the code, so not checked here:
   that is set back to between accepting and starting does start the CLI again: what the first run changed there is gone too,
   except outside of the copy.
 - Time is absent: being unreachable, forgetting and giving up can happen at any moment.
+- That a machine can't be reached is told and written down in one step. The code writes it once the answer to a wait is
+  out, so a daemon killed in between tells it again. While nobody waits, nobody is told.
 - From the end on, the report goes to the parent's agent as a local one does (`shim_delivery.qnt`).
 - Trust that is removed while a CLI runs doesn't end it. `hub.remote_access` and limits are left out.

@@ -11,7 +11,8 @@ use meridian::wire::{
 };
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
 /// Only what hangs takes so long. On a loaded machine every process that writes a file can stand still for many seconds.
@@ -66,10 +67,22 @@ impl Home {
         command
     }
 
+    #[track_caller]
     pub fn output(&self, args: &[&str]) -> Output {
-        self.command(args).output().unwrap()
+        // In a closure the panic would name this line.
+        match self.output_within(args) {
+            Ok(output) => output,
+            Err(hung) => panic!("{args:?} hangs: {hung:?}"),
+        }
     }
 
+    fn output_within(&self, args: &[&str]) -> Result<Output, Option<Output>> {
+        let mut command = self.command(args);
+        let command = command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        within_limit(command.spawn().unwrap())
+    }
+
+    #[track_caller]
     pub fn run(&self, args: &[&str]) -> String {
         let output = self.output(args);
         let (answer, problem) = (text(&output.stdout), text(&output.stderr));
@@ -77,6 +90,7 @@ impl Home {
         answer
     }
 
+    #[track_caller]
     pub fn refusal(&self, args: &[&str]) -> String {
         let output = self.output(args);
         let answer = text(&output.stdout);
@@ -84,6 +98,7 @@ impl Home {
         text(&output.stderr)
     }
 
+    #[track_caller]
     pub fn show(&self, handle: &str) -> ThreadState {
         serde_json::from_str(&self.run(&["spawn", "show", handle, "--json"])).unwrap()
     }
@@ -179,7 +194,8 @@ impl Home {
             };
             let opening = Opening::Client(Box::new(hello));
             daemon.send(&opening).await.unwrap();
-            daemon.receive().await.unwrap().unwrap()
+            let answer = tokio::time::timeout(LIMIT, daemon.receive()).await;
+            answer.expect("the daemon answers").unwrap().unwrap()
         })
     }
 
@@ -213,21 +229,47 @@ impl Drop for Home {
         for thread in self.every_thread() {
             let handle = handle_in(&thread);
             // One that another machine runs isn't waited for.
-            let gave_up = self.output(&["spawn", "cancel", &handle, "--give-up"]);
-            if !gave_up.status.success() {
-                let _ = self.output(&["spawn", "cancel", &handle]);
+            // A panic here, after a test that failed, would end the other tests too.
+            let gave_up = self.output_within(&["spawn", "cancel", &handle, "--give-up"]);
+            if gave_up.is_ok_and(|it| !it.status.success()) {
+                let _ = self.output_within(&["spawn", "cancel", &handle]);
             }
             // Can't be cancelled, but ends soon after its TUI, which has lost its stdin.
             for _ in 0..100 {
-                let shown = text(&self.output(&["spawn", "show", &handle, "--json"]).stdout);
+                let shown = self.output_within(&["spawn", "show", &handle, "--json"]);
+                let shown = shown.map_or(String::new(), |it| text(&it.stdout));
                 if !handle.starts_with('c') || !shown.contains(r#""ended":false"#) {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
-        let _ = self.output(&["daemon", "stop"]);
+        let _ = self.output_within(&["daemon", "stop"]);
     }
+}
+
+/// What it said, once it has ended. One that hangs fails its test, at the caller's line.
+#[allow(dead_code, reason = "not every test needs one")]
+#[track_caller]
+pub fn output_of(child: Child) -> Output {
+    match within_limit(child) {
+        Ok(output) => output,
+        Err(hung) => panic!("it hangs: {hung:?}"),
+    }
+}
+
+/// Or what it had said when it was killed for taking longer than anything may, unless something else holds its pipes.
+fn within_limit(child: Child) -> Result<Output, Option<Output>> {
+    let pid = child.id();
+    let (say, ended) = channel();
+    std::thread::spawn(move || say.send(child.wait_with_output()));
+    if let Ok(output) = ended.recv_timeout(LIMIT) {
+        return Ok(output.unwrap());
+    }
+    // It is gone when something that it started has kept its pipes open.
+    try_kill(&[pid]);
+    let said = ended.recv_timeout(Duration::from_secs(5));
+    Err(said.ok().map(Result::unwrap))
 }
 
 /// Of a thread's directory.
@@ -266,6 +308,10 @@ pub fn kill(pid: u32) {
 
 /// With one command: a shim that is left without its daemon for a moment starts another.
 pub fn kill_all(pids: &[u32]) {
+    assert!(try_kill(pids), "one of {pids:?} is gone already");
+}
+
+fn try_kill(pids: &[u32]) -> bool {
     let mut command = Command::new(if cfg!(windows) { "taskkill" } else { "kill" });
     command.arg(if cfg!(windows) { "/F" } else { "-9" });
     for pid in pids {
@@ -274,6 +320,5 @@ pub fn kill_all(pids: &[u32]) {
         }
         command.arg(pid.to_string());
     }
-    let killed = command.output().unwrap();
-    assert!(killed.status.success(), "one of {pids:?} is gone already");
+    command.output().unwrap().status.success()
 }

@@ -153,7 +153,7 @@ pub struct Remote {
     /// What that machine said on taking it.
     pub warnings: Vec<String>,
     pub harness: Option<HarnessKind>,
-    /// Whoever waited was told that the machine can't be reached.
+    /// Somebody who waited was told that the machine can't be reached.
     pub is_told: bool,
     /// The file in `answers/` with what that machine said of it at its end.
     pub report: Option<String>,

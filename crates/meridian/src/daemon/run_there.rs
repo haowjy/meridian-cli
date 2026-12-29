@@ -344,20 +344,15 @@ impl Daemon {
                 (Some(_), false) => Some(turns.again()),
                 (Some(_), true) => turn,
             };
-            let tell = self.tell_at(&thread, away.filter(|_| runs));
-            if tell.is_some_and(|it| it <= Instant::now()) {
-                let told = thread.borrow_mut().record(vec![Fact::ToldThere]);
-                if told.is_err() {
-                    away = Some(Instant::now());
-                }
-                continue;
-            }
+            let out_of_reach = self.out_of_reach_at(&thread, away.filter(|_| runs));
+            let is_out_of_reach = out_of_reach.is_some_and(|it| it <= Instant::now());
+            thread.borrow_mut().set_out_of_reach(is_out_of_reach);
             let Some(due) = due.filter(|_| turn.is_some_and(|it| it <= Instant::now())) else {
                 tokio::select! {
                     () = change => {}
                     () = news => {}
                     () = until(turn) => {}
-                    () = until(tell) => {}
+                    () = until(out_of_reach), if !is_out_of_reach => {}
                 }
                 continue;
             };
@@ -491,13 +486,10 @@ impl Daemon {
         Ok(Told::Heard)
     }
 
-    /// When whoever waits is to be told that the machine can't be reached. Once for each spawn.
-    fn tell_at(&self, thread: &Shared, away: Option<Instant>) -> Option<Instant> {
+    /// From when on whoever waits is to be told that the machine can't be reached. The wait that tells it writes that down
+    /// (`waits.rs`), as there may be none by then.
+    fn out_of_reach_at(&self, thread: &Shared, away: Option<Instant>) -> Option<Instant> {
         let away = away?;
-        let is_told = |it: &Thread| it.state.process.remote().is_none_or(|it| it.is_told);
-        if is_told(&thread.borrow()) {
-            return None;
-        }
         let project = self.project_of(thread).ok()?;
         let limit = project
             .config

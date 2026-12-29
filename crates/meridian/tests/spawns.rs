@@ -3,7 +3,7 @@
 #[path = "support/home.rs"]
 mod home;
 
-use home::{Home, LIMIT, kill, kill_all, text};
+use home::{Home, LIMIT, kill, kill_all, output_of, text};
 use meridian::ShimLock;
 use meridian::config::load::resolve_project_identity;
 use meridian::limits::Claim;
@@ -760,7 +760,7 @@ fn a_message_to_a_closing_cli_starts_the_next_even_across_a_daemon_restart() {
     let message = message.stdout(Stdio::piped()).spawn().unwrap();
     std::thread::sleep(Duration::from_millis(500));
     home.kill_daemon();
-    let output = message.wait_with_output().unwrap();
+    let output = output_of(message);
     let accepted: Accepted = serde_json::from_slice(&output.stdout).unwrap();
     assert!(!accepted.joined);
     assert_eq!(home.run(&["spawn", "wait", &handle]), "echo: two");
@@ -982,13 +982,13 @@ fn a_cancel_asked_for_as_the_daemon_is_killed_happens_once() {
         let (handle, _) = home.start_execution("one", "20000", &[]);
         let daemon = home.daemon();
         let mut cancel = home.command(&["spawn", "cancel", &handle]);
-        let mut cancel = cancel.spawn().unwrap();
+        let cancel = cancel.spawn().unwrap();
         match delay {
             Some(delay) => std::thread::sleep(Duration::from_millis(delay)),
             None => wait_for(|| home.count(&handle, "cancel.requested") == 1),
         }
         kill(daemon);
-        assert!(cancel.wait().unwrap().success(), "after {delay:?} ms");
+        assert!(output_of(cancel).status.success(), "after {delay:?} ms");
         let state = home.end(&handle);
         assert_eq!(
             state.status,
@@ -1012,7 +1012,7 @@ fn without_its_key_no_daemon_starts_while_a_thread_is_open() {
     let mut daemon = daemon.stderr(Stdio::piped()).spawn().unwrap();
     // One that does start goes on until it is told to stop.
     wait_for(|| daemon.try_wait().unwrap().is_some());
-    let refusal = daemon.wait_with_output().unwrap();
+    let refusal = output_of(daemon);
     assert_eq!(refusal.status.code(), Some(1));
     let refusal = text(&refusal.stderr);
     assert!(refusal.contains("key is missing"), "{refusal}");

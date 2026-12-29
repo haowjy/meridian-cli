@@ -227,6 +227,8 @@ is said at its head: read that before you change it.
 - **What is owed to another machine is of its own start, not of the thread.** Before this machine's owner goes on with
   that thread, `wake` writes down how the start stood (`Thread::leave_behind`), and from then on only that goes out. A new
   way to start another process in a spawn's thread has to do the same.
+- **That a machine can't be reached is written down by the wait that says so**, once its answer is out (`there.told`),
+  and not when the time is up. Nobody may be waiting then, and whoever waits next would hear nothing until its limit.
 - **Why nothing comes from a machine is worked out in one place** (`Daemon::silence`), for every command that says so.
 - **No client's request to another machine is sent twice, unless its row says `repeatable`.** When a connection is cut
   off, `Client::ask` repeats it or says that the outcome isn't known and how to look.
