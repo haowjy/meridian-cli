@@ -332,8 +332,22 @@ What it doesn't hold, and a person has to be told:
 - **What runs in an OpenCode server the shim reads from a stream of events of its own** (`Link::listen`), from before the first TUI until the server ends. A
   TUI's stream only passes: one that read slowly and then closed once hid that a turn ran, and the conversation was opened a second time beside
   it. While the shim's own is broken off, `activity.known` says so in its log, and `must_be_free` refuses whatever may be at work there.
-- **`agy`'s chats are given nothing yet**, and say so by `Chat::lacks` for each conversation that comes on the screen: the daemon then offers
-  nothing, and whoever asks reads why (`HeldUp::NotWithThisCli`).
+- **In an `agy` chat a message without content begins the turn, and its hook puts the text in** (`Client::wake`, engine `tui/agy/talk.rs`). The text
+  can't be in the message: whether the person has written or gone elsewhere meanwhile is known only once the hook asks. Until then the text is held in
+  memory, the next call of the model there takes it, whoever began that turn, and every other way out proves that it didn't arrive.
+- **What `agy` has saved says how a turn ended, whether the person's prompt was in it and what became of a report** (`chat/agy/saved.rs`), never what the
+  hook was told or that it printed something. A turn is new if it begins behind another saved end. An `agy` that went on after a kill asked the hook before
+  it saved the prompt, so the prompt is looked for once more at the end of the turn; without that the chat waited for a person who was there.
+- **What `agy` didn't take waits for the person's prompt** (`Talk::saw_offer`), as the next try would go the same way. An Esc doesn't: the next report comes by
+  itself and says that the stopped work stays stopped.
+- **The way to wake `agy` is known to `meridian-next chat` alone** (`chat/agy/way.rs`), and never on disk, in a log, an argument or the daemon. On Linux `agy`
+  tells nobody its token, so it gets one at its start, in the environment, in the place of any that the person has there. Elsewhere it writes its own into a
+  file, and would write ours too, so there it is read from that. `command.rs::environment` leaves all of these variables out of whatever it hands on.
+- **Whoever connects to the hook's socket gets what is held for the conversation on the screen, once, and proves nothing by it.** The report then waits for the
+  person's next prompt. The same user's programs can connect, a sandboxed agent's shell too, as they can to the daemon's socket, which already gives them any
+  spawn's report. A shell in `agy`'s sandbox reaches neither the token nor `agy`'s server.
+- **A chat's client whose CLI has no shim starts the daemon itself** (`shim/client.rs::start_alone`). Without that a report whose daemon was killed waited until
+  somebody's command brought the next one.
 - **The client's rules are written twice, and one list of cases holds both to them**: `chat.ts` in the engine's `clients/`, as a plugin
   runs in the CLI, and `shim/chat.rs`. Change both, and add the case to `clients/cases.json`. `cargo xtask check-clients` also plays
   2000 made-up orders of events in both.
@@ -387,13 +401,13 @@ What it doesn't hold, and a person has to be told:
   in such a directory. Limit: one of theirs in a directory of that name that `config/plugins.json` names, with a server called `meridian`, can take our tool's place. To
   find it we would have to look for plugins as `agy` does.
 - **A file of theirs that can't be linked stops the chat**, by name and with what to do (`unlinked`): without it their hooks or permissions could be missing.
-- **Nothing in `agy` says which conversation is on its screen, so `meridian-next chat` looks** which lock it holds (`Links::follow`). It
+- **Nothing in `agy` says which conversation is on its screen, so `meridian-next chat` looks** which lock it holds (`chat/agy/client.rs::look`). It
   proves with its shim key that it speaks for the chat, since it is the TUI's parent and not its child. Limits: a call of the tool in
   the first quarter of a second of a chat is refused and has to be made again, and once `meridian-next` is killed nobody tells of a
   change of the conversation.
 - **A look costs by what `agy` has open, not by how many conversations there are** (`platform::open_in`): about 1 ms on Windows and 0.1 ms on
   Linux and macOS with 5,000. On Windows it asks about `agy`'s own handles, and a question about a pipe can hang there, so it takes only
-  handles opened to read and to write, and runs on a thread that nobody waits for (`Links::look`).
+  handles opened to read and to write, and runs on a thread that nobody waits for (`look_for`).
 - **A plugin reaches the daemon through `meridian-next chat-bridge`** (`bridge.rs`), its own child and so the TUI's, by
   which the daemon knows it (`Daemon::own_tui`). The token is in its environment alone.
 - **A chat has no assignment, and its TUI no shim** (`State::is_chat`): `meridian-next` starts it and relays nothing
