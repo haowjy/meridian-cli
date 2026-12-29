@@ -1,8 +1,11 @@
 use super::RunningProcess;
+use std::ffi::CString;
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 
 /// Birth times count from boot, so a birth also names the boot.
 pub fn birth_prefix() -> io::Result<String> {
@@ -158,6 +161,23 @@ pub fn wait_for_exit(pid: u32, started: u64) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// To start in, or for what is in it, by `/proc/self/fd`. Fails where a link is anywhere in the path.
+pub fn open_directory(path: &Path) -> io::Result<File> {
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: plain numbers, of which zero means nothing.
+    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+    how.flags = (libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC) as u64;
+    how.resolve = libc::RESOLVE_NO_SYMLINKS;
+    let (here, size) = (libc::AT_FDCWD, size_of_val(&how));
+    // SAFETY: the string ends in NUL, the kernel reads `size` bytes of `how`, and a descriptor returned is new.
+    unsafe {
+        match libc::syscall(libc::SYS_openat2, here, path.as_ptr(), &raw const how, size) {
+            ..0 => Err(io::Error::last_os_error()),
+            fd => Ok(File::from_raw_fd(fd as i32)),
+        }
+    }
 }
 
 /// Async-signal-safe.

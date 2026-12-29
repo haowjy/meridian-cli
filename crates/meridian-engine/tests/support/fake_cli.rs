@@ -102,6 +102,14 @@ fn main() {
             }
         }
         "run-shim" => shim(&path(1), &path(2), &text(3), &text(4), &args[5..]),
+        // A program that ends its CLI as it should.
+        "run-to-the-end" => {
+            let image = std::env::current_exe().expect("this program");
+            let mut spec = spec(&path(1), &text(2), image, &args[3..]);
+            spec.stdin_piped = true;
+            let (mut cli, stdio) = start_cli(spec).expect("start the CLI");
+            cli.end(stdio.stdin, LIFETIME).expect("end the CLI");
+        }
         "run-cleanup" => {
             say("CLEANING");
             let timeout = Duration::from_millis(text(3).parse().expect("milliseconds"));
@@ -203,6 +211,9 @@ fn spec(record: &Path, attempt: &str, program: PathBuf, args: &[OsString]) -> At
         cwd: None,
         env: env.collect(),
         mode: LaunchMode::Contained,
+        mount_points: std::env::var("FAKE_CLI_MOUNT_POINTS")
+            .ok()
+            .map(|it| serde_json::from_str(&it).expect("mount points")),
         stdin_piped: false,
         stdout_piped: false,
         stderr_piped: false,

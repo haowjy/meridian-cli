@@ -1,5 +1,5 @@
 use crate::replay::*;
-use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode, adapter, plan_launch};
+use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode, System, plan_launch};
 use meridian_engine::core::{Engine, Input};
 use meridian_engine::events::HarnessEvent as Event;
 use serde_json::{Value, json};
@@ -41,7 +41,7 @@ fn agy_is_launched_so_that_it_alone_writes_and_reads_no_commands() {
     let mode = SessionMode::Resume("native".into());
     let mut request = LaunchRequest::new(HarnessKind::Agy, mode, "/work".into());
     request.model = Some("gemini-4-hydrogen-low".into());
-    request.lockdown = true;
+    ask_first(&mut request);
     request.cli_version = Some("1.6.4".into());
     let plan = plan_launch(&request).unwrap();
     let args: Vec<_> = plan.args.iter().map(|arg| arg.to_str().unwrap()).collect();
@@ -56,26 +56,38 @@ fn agy_is_launched_so_that_it_alone_writes_and_reads_no_commands() {
     let refusal = plan_launch(&request).unwrap_err().to_string();
     assert_eq!(refusal, "agy can't take an account directory");
 
-    // What makes a fork is given nothing that is for the one that goes on with it.
+    // What makes a fork is given nothing that is for the one that goes on with it. What holds is said of that one.
     request.account_dir = None;
-    request.mode = SessionMode::Fork("native".into());
-    let plan = plan_launch(&request).unwrap();
-    assert_eq!(plan.program, std::path::Path::new("agy"));
-    assert_eq!(plan.args, ["acp"]);
-    assert_eq!(plan.env, [("_MERIDIAN_AGY_RUNNER".into(), "1".into())]);
+    request
+        .extra_env
+        .push(("BASH_ENV".into(), "/work/env".into()));
+    for system in [System::Linux, System::MacOs, System::Windows] {
+        request.system = system;
+        request.mode = SessionMode::Resume("native".into());
+        let goes_on = plan_launch(&request).unwrap();
+        request.mode = SessionMode::Fork("native".into());
+        let plan = plan_launch(&request).unwrap();
+        assert!(plan.enforcement.is_some());
+        assert_eq!(plan.enforcement, goes_on.enforcement);
+        assert_eq!(plan.env_remove, goes_on.env_remove);
+        assert_eq!(plan.program, std::path::Path::new("agy"));
+        assert_eq!(plan.args, ["acp"]);
+        assert_eq!(plan.env, [("_MERIDIAN_AGY_RUNNER".into(), "1".into())]);
+    }
 }
 
 #[test]
 fn agy_forks_through_its_server_without_a_message() {
     let parent = "ad525944-67df-48e6-9a0e-74ac34a853d5";
     let mode = SessionMode::Fork(parent.into());
-    let request = LaunchRequest::new(HarnessKind::Agy, mode, "/work".into());
-    let mut adapter = adapter(&request);
-    let mut written = adapter.on_message_waiting("").lines_to_write;
+    let mut request = LaunchRequest::new(HarnessKind::Agy, mode, "/work".into());
+    ask_first(&mut request);
+    let mut engine = Engine::new(&request, None);
+    let mut written = engine.open_conversation().lines_to_write;
     let mut events = Vec::new();
     for line in lines("agy/fork-acp.txt") {
         if let Some(line) = line.strip_prefix("< ") {
-            let step = adapter.on_stdout_line(line);
+            let step = engine.stdout_line(line);
             written.extend(step.lines_to_write);
             events.extend(step.events);
         }
@@ -85,6 +97,23 @@ fn agy_forks_through_its_server_without_a_message() {
     let fork: Value = serde_json::from_str(&written[1]).unwrap();
     assert_eq!(fork["method"], "session/fork");
     assert_eq!(fork["params"]["sessionId"], parent);
+
+    // Nobody is there to be asked meanwhile, also under a policy that asks.
+    let options = json!([{ "optionId": "yes", "name": "Yes", "kind": "allow_once" },
+        { "optionId": "no", "name": "No", "kind": "reject_once" }]);
+    let params = json!({ "sessionId": "c9b99a22-7860-47f7-97cc-140aee00fc9a",
+        "toolCall": { "toolCallId": "1", "title": "write" }, "options": options });
+    let asked = json!({ "jsonrpc": "2.0", "id": 7, "method": "session/request_permission",
+        "params": params });
+    let step = engine.stdout_line(&asked.to_string());
+    let answer: Value = serde_json::from_str(&step.lines_to_write[0]).unwrap();
+    assert_eq!(answer["result"]["outcome"]["optionId"], "no");
+    assert!(
+        !step
+            .events
+            .iter()
+            .any(|it| matches!(it, Event::PermissionOpened { .. }))
+    );
 }
 
 #[test]
@@ -161,7 +190,7 @@ fn agy_gets_the_system_prompt_with_a_new_conversations_first_message() {
     let sent = |mode: SessionMode| {
         let mut request = LaunchRequest::new(HarnessKind::Agy, mode, "/work".into());
         request.system_prompt = Some("Be brief.".into());
-        let mut engine = Engine::new(adapter(&request), None);
+        let mut engine = Engine::new(&request, None);
         engine.input(Input::Opened);
         engine.stdout_line(&init().to_string());
         let mut contents = Vec::new();

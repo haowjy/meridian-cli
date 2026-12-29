@@ -1,11 +1,11 @@
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
-mod os;
+pub(super) mod os;
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]
 mod os;
 
-use super::{KILL_WAIT, Seat, at, poll, publish};
+use super::{KILL_WAIT, Launched, Seat, at, poll, publish, sweep};
 use crate::record::AttemptRecord;
 use crate::{
     ATTEMPT_VARIABLE, AttemptSpec, BlockReason, BlockedProcess, CleanupOutcome, EngineError,
@@ -49,7 +49,7 @@ struct Child {
     program: CString,
     argv: Vec<CString>,
     envp: Vec<CString>,
-    cwd: Option<CString>,
+    cwd: Option<File>,
     contained: bool,
 }
 
@@ -58,7 +58,7 @@ fn c_string(text: impl AsRef<OsStr>) -> io::Result<CString> {
 }
 
 impl Child {
-    fn new(spec: &AttemptSpec) -> io::Result<Self> {
+    fn new(spec: &AttemptSpec, cwd: Option<File>) -> io::Result<Self> {
         let mut argv = vec![c_string(&spec.program)?];
         for arg in &spec.args {
             argv.push(c_string(arg)?);
@@ -73,7 +73,7 @@ impl Child {
             program: c_string(&spec.program)?,
             argv,
             envp: entries.collect::<io::Result<_>>()?,
-            cwd: spec.cwd.as_ref().map(c_string).transpose()?,
+            cwd,
             contained: spec.mode == LaunchMode::Contained,
         })
     }
@@ -99,10 +99,12 @@ const STEPS: [&str; 2] = ["prepare the CLI's process", "execute the CLI"];
 /// The byte that lets the child become the CLI. Without it, it never does.
 const GO: u8 = b'G';
 
-pub fn launch(
-    spec: &AttemptSpec,
-) -> Result<(AttemptRecord, Process, [Option<File>; 3]), EngineError> {
-    let child = Child::new(spec).map_err(at(STEPS[0]))?;
+pub fn launch(spec: &AttemptSpec) -> Result<Launched, EngineError> {
+    let cwd = spec.cwd.as_deref().map(os::open_directory).transpose();
+    let cwd = cwd.map_err(at(
+        "open the directory to start in, without following a link",
+    ))?;
+    let child = Child::new(spec, cwd).map_err(at(STEPS[0]))?;
     let pointers = |strings: &[CString]| -> Vec<*const libc::c_char> {
         strings
             .iter()
@@ -159,16 +161,21 @@ pub fn launch(
             return Err(at(STEPS[0])(io::ErrorKind::BrokenPipe.into()));
         };
         let birth = format!("{}{}", os::birth_prefix()?, process.started);
-        let record = publish(spec, pid, birth)?;
+        let (record, warning) = publish(spec, pid, birth)?;
         let sent = go.write_all(&[GO]);
-        read_failure(&mut status)?;
-        sent.map_err(at(STEPS[1]))?;
+        let runs = read_failure(&mut status).and_then(|()| sent.map_err(at(STEPS[1])));
+        runs.inspect_err(|_| sweep(&record))?;
         let process = Process {
             pid,
             started: process.started,
             contained: child.contained,
         };
-        Ok((record, process, ours))
+        Ok(Launched {
+            record,
+            process,
+            streams: ours,
+            warning,
+        })
     })();
     if started.is_err() {
         // SAFETY: it is this process's own child and wasn't collected, so the number is still its.
@@ -236,6 +243,10 @@ unsafe fn try_become_cli(
         libc::sigemptyset(&mut none);
         libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
 
+        if let Some(cwd) = &child.cwd {
+            check(libc::fchdir(cwd.as_raw_fd()))?;
+        }
+
         // First out of the way of 0 to 4, where the caller's own may be.
         let mut moved = [None; 5];
         for (to, from) in moved.iter_mut().zip(descriptors) {
@@ -276,9 +287,6 @@ unsafe fn try_become_cli(
 
         if child.contained {
             check(libc::setsid())?;
-        }
-        if let Some(cwd) = &child.cwd {
-            check(libc::chdir(cwd.as_ptr()))?;
         }
 
         *step = 1;
@@ -487,6 +495,12 @@ fn started_this_boot(birth: &str) -> io::Result<Option<u64>> {
     }
 }
 
+/// Whether the process born then still runs.
+pub fn is_running(pid: u32, birth: &str) -> io::Result<bool> {
+    let started = started_this_boot(birth)?;
+    Ok(started.is_some() && os::running(pid)?.map(|it| it.started) == started)
+}
+
 /// The process and those above it, nearest first, up to one that the system doesn't show: macOS shows no
 /// other user's. An error of the kind `NotFound` when it has ended.
 pub fn lineage(pid: u32) -> io::Result<Vec<RunningProcess>> {
@@ -550,8 +564,7 @@ pub fn cleanup(record: &AttemptRecord, timeout: Duration) -> io::Result<CleanupO
     };
     let contained = record.mode == LaunchMode::Contained;
     let mut tree = Tree::new(record.pid, started);
-    let cli_runs =
-        || Ok::<_, io::Error>(os::running(record.pid)?.is_some_and(|it| it.started == started));
+    let cli_runs = || is_running(record.pid, &record.birth);
     let cli_was_alive = cli_runs()?;
     if cli_was_alive && contained {
         tree.kill()?;

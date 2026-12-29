@@ -1,17 +1,20 @@
 //! Which CLIs there are, and all that a host needs to drive one or to open its TUI.
 
 pub use crate::contract::{
-    AcpProgram, AdapterStep, CliAdapter, Connection, HarnessCapabilities, HarnessKind, HttpServer,
-    LaunchError, LaunchPlan, LaunchRequest, Readiness, SessionMode, StreamState,
+    AcpProgram, Connection, HarnessCapabilities, HarnessKind, HttpServer, LaunchError, LaunchPlan,
+    LaunchRequest, Readiness, SessionMode, StreamState,
 };
 pub use crate::fake::FakeLine;
+pub use crate::sandbox::{
+    Approvals, Axis, Enforcement, EnforcementReport, ExtraRoot, Held, MountPoints, NetworkPolicy,
+    Opening, RootMode, SandboxPolicy, StandIn, SymlinkPattern, System, UserSetup,
+};
 pub use crate::tui::{
-    ClaudeHook, Conversations, ToolCaller, TuiLink, TuiPlan, TuiRequest, TuiServer, attach_to_tui,
-    caller_of_tool, headless_args, is_session_saved, plan_tui, plan_tui_server, read_claude_hook,
-    tui_server_port,
+    ClaudeHook, Conversations, ToolCaller, TuiLink, TuiPlan, TuiRequest, TuiServer, caller_of_tool,
+    headless_args, is_session_saved, plan_tui, plan_tui_server, read_claude_hook, tui_server_port,
 };
 
-use crate::contract::Harness;
+use crate::contract::{CliAdapter, Harness};
 use crate::resolve::plain_path;
 
 /// One list for both, or a CLI could be driven and not be found by its name.
@@ -56,23 +59,78 @@ pub fn capabilities(kind: HarnessKind) -> HarnessCapabilities {
 }
 
 pub fn plan_launch(request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
-    let request = for_cli(request);
-    request.kind.harness().plan_launch(&request)
+    let asked = for_cli(request);
+    let harness = asked.kind.harness();
+    let mut plan = harness.plan_launch(&asked)?;
+    if let Some(maker) = harness.fork_launch(&asked) {
+        // The conversation runs in the CLI itself, under the policy, and so the refusals and the report are its own.
+        let enforcement = plan.enforcement;
+        plan = maker.kind.harness().plan_launch(&maker)?;
+        plan.enforcement = enforcement;
+    }
+    if is_given_up(request) {
+        plan.enforcement = Some(EnforcementReport::unsupported(
+            "Meridian confines no CLI on Windows",
+        ));
+    }
+    let stand_ins = plan
+        .mount_points
+        .iter_mut()
+        .flat_map(|it| &mut it.stand_ins);
+    for stand_in in stand_ins {
+        // Any CLI may start in the directory meanwhile, and would stumble over a directory in place of its file.
+        let mut files = HarnessKind::ALL
+            .iter()
+            .filter_map(|it| it.harness().empty_project_file());
+        if let Some((_, text)) = files.find(|(name, _)| stand_in.path.ends_with(name)) {
+            stand_in.text = Some(text.into());
+            stand_in.is_excluded = true;
+        }
+    }
+    Ok(plan)
 }
 
-pub fn adapter(request: &LaunchRequest) -> Box<dyn CliAdapter> {
-    let request = for_cli(request);
+/// For [`crate::core::Engine`].
+pub(crate) fn adapter(request: &LaunchRequest) -> Box<dyn CliAdapter> {
+    let mut request = for_cli(request);
+    if let Some(maker) = request.kind.harness().fork_launch(&request) {
+        request = maker;
+    }
     request.kind.harness().adapter(&request)
 }
 
-/// Of the way in that it takes, and with directories that every CLI takes, whatever a host made them of.
-fn for_cli(request: &LaunchRequest) -> LaunchRequest {
-    let stand_in = request.kind.harness().stand_in(request);
-    let request = stand_in.unwrap_or_else(|| request.clone());
+/// No CLI has a sandbox that holds on Windows, so a policy that asks nobody sets nothing there. One that asks the host
+/// needs none.
+fn is_given_up(request: &LaunchRequest) -> bool {
+    let policy = request.sandbox.as_ref();
+    request.system == System::Windows && policy.is_some_and(|it| it.approvals == Approvals::Deny)
+}
+
+/// With directories that every CLI takes, whatever a host made them of, and with the policy that its module has to hold.
+pub(crate) fn for_cli(request: &LaunchRequest) -> LaunchRequest {
+    let ledger = plain_path(&request.ledger);
+    let sandbox = request.sandbox.as_ref().filter(|_| !is_given_up(request));
+    let mut sandbox = sandbox.cloned();
+    if let Some(policy) = &mut sandbox {
+        // Even a lock that an agent holds there would stop every launch.
+        policy.deny_read.push(ledger.clone());
+        policy.deny_write.push(ledger.clone());
+        let roots = policy.extra_roots.iter_mut().map(|it| &mut it.real_path);
+        let links = policy.allowed_symlink_patterns.iter_mut();
+        let paths = roots.chain(links.map(|it| &mut it.base));
+        for path in paths
+            .chain(&mut policy.deny_read)
+            .chain(&mut policy.deny_write)
+        {
+            *path = plain_path(path);
+        }
+    }
     LaunchRequest {
         cwd: plain_path(&request.cwd),
         account_dir: request.account_dir.as_deref().map(plain_path),
-        ..request
+        sandbox,
+        ledger,
+        ..request.clone()
     }
 }
 
@@ -85,6 +143,10 @@ pub fn may_hold_back(kind: HarnessKind, args: &[String]) -> bool {
 pub fn cache_lifetime(kind: HarnessKind, env: &[(String, String)]) -> Option<u64> {
     let env = env.iter().map(|(name, value)| (name.into(), value.into()));
     kind.harness().cache_lifetime(&env.collect::<Vec<_>>())
+}
+
+pub(crate) fn harness(kind: HarnessKind) -> &'static dyn Harness {
+    kind.harness()
 }
 
 /// Whether a fork on this model, by the harness's name for it, is known to begin without its parent's prompt cache.

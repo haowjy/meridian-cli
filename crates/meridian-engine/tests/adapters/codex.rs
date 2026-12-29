@@ -1,5 +1,5 @@
 use crate::replay::*;
-use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode, adapter};
+use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode};
 use meridian_engine::core::{Engine, Input};
 use meridian_engine::events::HarnessEvent as Event;
 use serde_json::{Value, json};
@@ -27,12 +27,18 @@ fn codex_opens_joins_and_loses_a_message_accepted_just_before_an_interrupt() {
     ]);
     let written = run.written();
     let methods: Vec<_> = written.iter().map(|line| &line["method"]).collect();
-    let handshake = ["initialize", "initialized", "config/read", "thread/start"];
-    assert_eq!(methods[..4], handshake);
-    assert_eq!(written[4]["id"], a);
-    let thread = &written[3]["params"];
+    let handshake = [
+        "initialize",
+        "initialized",
+        "configRequirements/read",
+        "config/read",
+        "thread/start",
+    ];
+    assert_eq!(methods[..5], handshake);
+    assert_eq!(written[5]["id"], a);
+    let thread = &written[4]["params"];
     assert_eq!(thread["approvalsReviewer"], "user");
-    assert_eq!(thread["sandbox"], "read-only");
+    assert_eq!(thread["config"]["default_permissions"], "meridian");
     let servers = json!({ "theirs": { "enabled": false } });
     assert_eq!(thread["config"]["mcp_servers"], servers);
     run.answer(true);
@@ -103,7 +109,7 @@ fn codex_message_refused_at_an_executions_end_starts_the_next() {
 #[test]
 fn codex_usage_is_each_calls_own_even_after_a_resume() {
     let mut run = Run::codex("codex/join-and-interrupt.txt");
-    // Without the lockdown there is no `config/read`, and its recorded reply changes nothing.
+    // Without a policy there is no `config/read`, and its recorded reply changes nothing.
     run.input(message(CODEX_IDS[0], true));
     run.until("turn/completed");
     assert_eq!(run.usage(), [(9466, 126), (170, 40), (66, 55)]);
@@ -222,6 +228,7 @@ fn codex_message_it_needs_and_cannot_read_is_no_success() {
     let mut run = Run::new(HarnessKind::Codex, SessionMode::Fresh, true, "");
     run.input(message("a", true));
     run.feed(json!({ "id": "engine:initialize", "result": {} }));
+    run.feed(json!({ "id": "engine:requirements", "result": { "requirements": null } }));
     let servers = json!({ "config": { "mcp_servers": ["one"] } });
     run.feed(json!({ "id": "engine:config", "result": servers }));
     run.expect(&["failed a"]);
@@ -301,7 +308,7 @@ fn codex_gets_instructions_only_where_it_reads_them() {
         request.effort = Some("low".into());
         request.system_prompt = Some("Be brief.".into());
         let mut run = Run::codex("");
-        run.engine = Engine::new(adapter(&request), None);
+        run.engine = Engine::new(&request, None);
         run.input(Input::Opened);
         run.input(message("a", true));
         run.feed(json!({ "id": "engine:initialize", "result": {} }));

@@ -2,8 +2,8 @@
 //! one order, and it takes in one request at a time.
 
 use crate::host::{Checked, Host, Ledger, Op, Outcome, Ran, compare, config, ops};
-use meridian_engine::adapter::{HarnessKind, attach_to_tui};
-use meridian_engine::core::MessageState;
+use meridian_engine::adapter::HarnessKind;
+use meridian_engine::core::{Engine, MessageState};
 use proptest::prelude::*;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, VecDeque};
@@ -109,7 +109,7 @@ struct World {
 impl World {
     fn new() -> Self {
         Self {
-            host: Host::new(attach_to_tui(HarnessKind::Codex, "th").unwrap()),
+            host: Host::new(Engine::attached(HarnessKind::Codex, "th").unwrap()),
             ledger: Ledger::default(),
             clock: 0,
             turns: Vec::new(),

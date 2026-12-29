@@ -2,8 +2,8 @@
 //! takes in one request at a time, as `http.rs` gives them.
 
 use crate::host::{Checked, Host, Ledger, Op, Outcome, Ran, compare, config, ops};
-use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode, adapter};
-use meridian_engine::core::MessageState;
+use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode};
+use meridian_engine::core::{Engine, MessageState};
 use proptest::prelude::*;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, VecDeque};
@@ -163,7 +163,7 @@ impl World {
     fn new() -> Self {
         let request = LaunchRequest::new(HarnessKind::OpenCode, SessionMode::Fresh, "/work".into());
         Self {
-            host: Host::new(adapter(&request)),
+            host: Host::new(Engine::new(&request, None)),
             ledger: Ledger::default(),
             clock: 0,
             ids: 0,

@@ -1,10 +1,14 @@
 //! Claude Code, as `claude -p` with stream-json both ways.
 
+mod sandbox;
+
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    Owed, Phase, Readiness, SessionMode, Timer, Usage, cancelled, failed, text, text_if_any,
+    Owed, Phase, Readiness, SessionMode, Timer, Usage, UserFiles, cancelled, failed, text,
+    text_if_any,
 };
 use crate::events::HarnessEvent;
+use crate::sandbox::UserSetup;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -30,6 +34,9 @@ pub(crate) const CONFIG_VARIABLE: &str = "CLAUDE_CONFIG_DIR";
 /// How long after its background work Claude may start the execution that answers it. Seen: 1.7 s.
 const QUIET_MS: u64 = 5_000;
 const INTERRUPT_LIMIT_MS: u64 = 30_000;
+/// It answers as soon as it has started, in less than a second.
+const SETTINGS_LIMIT_MS: u64 = 30_000;
+const SETTINGS: &str = "engine:settings";
 
 const USAGE: [&str; 4] = [
     "input_tokens",
@@ -80,14 +87,20 @@ impl Harness for Claude {
         }
     }
 
+    fn empty_project_file(&self) -> Option<(&'static str, &'static str)> {
+        Some((".mcp.json", "{\"mcpServers\":{}}\n"))
+    }
+
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
-        let mut plan = LaunchPlan::new(
-            self,
-            request,
-            "claude",
-            args(request),
-            Some(CONFIG_VARIABLE),
-        )?;
+        let mut args = args(request);
+        let policy = request.sandbox.as_ref();
+        let sandbox = policy.map(|policy| sandbox::project(request, policy));
+        args.extend(sandbox.iter().flat_map(|it| it.args.clone()));
+        let mut plan = LaunchPlan::new(self, request, "claude", args, Some(CONFIG_VARIABLE))?;
+        if let Some(sandbox) = sandbox {
+            plan.enforcement = Some(sandbox.report);
+            plan.mount_points = sandbox.mount_points;
+        }
         plan.env.push((EAGER_VARIABLE.into(), "1".into()));
         plan.cache_lifetime_secs = self.cache_lifetime(&plan.env).or(plan.cache_lifetime_secs);
         Ok(plan)
@@ -100,6 +113,12 @@ impl Harness for Claude {
 
     fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter> {
         Box::new(ClaudeAdapter::new(request))
+    }
+
+    fn read_setup(&self, request: &LaunchRequest, files: &UserFiles) -> Result<UserSetup, String> {
+        let account = request.account_dir.clone();
+        let account = account.or_else(|| (files.variable)(CONFIG_VARIABLE));
+        sandbox::read_setup(request, files, account)
     }
 
     fn refuses_message(&self, text: &str) -> Option<&'static str> {
@@ -134,17 +153,12 @@ fn args(request: &LaunchRequest) -> Vec<OsString> {
         (None, Some(prompt)) => flag("--append-system-prompt", prompt.into()),
         (None, None) => {}
     }
-    if request.lockdown {
-        // The user's and the project's settings hold the allow rules and the hooks that approve.
-        flag("--permission-mode", "manual".into());
-        flag("--setting-sources", "".into());
-        args.push("--strict-mcp-config".into());
-    }
     args
 }
 
 struct ClaudeAdapter {
     mode: SessionMode,
+    loaded: Loaded,
     native_id: Option<String>,
     /// Written, and no execution carries it yet.
     sending: Option<String>,
@@ -161,6 +175,13 @@ struct ClaudeAdapter {
     spent: Option<Value>,
     /// Why this process can't be used any more.
     broken: Option<String>,
+}
+
+/// Whether the settings that Claude loaded keep what the report promised. Without a policy there is nothing to keep.
+enum Loaded {
+    Unasked(Box<LaunchRequest>),
+    Asked(Box<LaunchRequest>),
+    Fine,
 }
 
 #[derive(Default)]
@@ -191,6 +212,10 @@ impl ClaudeAdapter {
     fn new(request: &LaunchRequest) -> Self {
         Self {
             mode: request.mode.clone(),
+            loaded: match request.sandbox {
+                Some(_) => Loaded::Unasked(Box::new(request.clone())),
+                None => Loaded::Fine,
+            },
             native_id: None,
             sending: None,
             execution: None,
@@ -222,6 +247,9 @@ impl ClaudeAdapter {
                 self.close_permission(id, "withdrawn", out);
             }
             "result" => self.on_result(line, out),
+            "control_response" if line["response"]["request_id"] == SETTINGS => {
+                self.on_loaded(&line["response"], out);
+            }
             "rate_limit_event" => {
                 let info = &line["rate_limit_info"];
                 // A short-term limit is rejected too, without naming a window.
@@ -452,6 +480,23 @@ impl ClaudeAdapter {
         out.report(&kind, line);
     }
 
+    fn on_loaded(&mut self, response: &Value, out: &mut AdapterStep) {
+        let Loaded::Asked(request) = &self.loaded else {
+            return;
+        };
+        let Some(policy) = &request.sandbox else {
+            return;
+        };
+        let checked = match text(response, "/subtype") {
+            Some("success") => sandbox::check_loaded(request, policy, &response["response"]),
+            _ => Err("Claude didn't say which settings it loaded".into()),
+        };
+        match checked {
+            Ok(()) => self.loaded = Loaded::Fine,
+            Err(why) => self.give_up("sandbox_unsafe", &why, out),
+        }
+    }
+
     fn close_permission(&mut self, id: &str, decision: &str, out: &mut AdapterStep) {
         if self.permissions.remove(id).is_some() {
             out.events.push(HarnessEvent::PermissionClosed {
@@ -467,20 +512,20 @@ impl ClaudeAdapter {
         let Some(mut execution) = execution else {
             // It failed before any execution, as a session that can't be resumed or forked does. The session ID
             // that such a line has is of none.
-            if let (HarnessEvent::ExecutionError { reason, detail, .. }, Some(id)) =
-                (&ending, &self.sending)
-            {
-                let reason = match (&self.mode, &self.native_id) {
-                    (SessionMode::Fresh, _) | (_, Some(_)) => reason,
-                    (mode, None) => mode.failure(),
-                };
-                let reason = format!(
-                    "{reason}: {}",
-                    detail.as_deref().unwrap_or("no reason given")
-                );
-                let id = id.clone();
-                self.sending = None;
+            let HarnessEvent::ExecutionError { reason, detail, .. } = &ending else {
+                return out.report("result/no_execution", line);
+            };
+            let reason = match (&self.mode, &self.native_id) {
+                (SessionMode::Fresh, _) | (_, Some(_)) => reason,
+                (mode, None) => mode.failure(),
+            };
+            let detail = detail.as_deref().unwrap_or("no reason given");
+            if let Some(id) = self.sending.take() {
+                let reason = format!("{reason}: {detail}");
                 out.events.push(HarnessEvent::MessageFailed { id, reason });
+            } else if matches!(self.loaded, Loaded::Asked(_)) {
+                // The message still waits for the other answer, which won't come.
+                self.give_up(reason, detail, out);
             } else {
                 out.report("result/no_execution", line);
             }
@@ -531,7 +576,11 @@ impl ClaudeAdapter {
             "the end of an interrupted execution".into(),
             INTERRUPT_LIMIT_MS,
         );
-        self.owed.update(Vec::from_iter(interrupted.then_some(end)));
+        let mut owed = Vec::from_iter(interrupted.then_some(end));
+        if self.broken.is_none() && matches!(self.loaded, Loaded::Asked(_)) {
+            owed.push(("which settings it loaded".into(), SETTINGS_LIMIT_MS));
+        }
+        self.owed.update(owed);
         let asking = !self.permissions.is_empty();
         self.phase
             .update(self.execution.is_some(), asking, &mut out);
@@ -547,8 +596,24 @@ impl CliAdapter for ClaudeAdapter {
     fn readiness(&self) -> Readiness {
         match &self.broken {
             Some(reason) => Readiness::Never(reason.clone()),
-            None => Readiness::Ready,
+            None if matches!(self.loaded, Loaded::Fine) => Readiness::Ready,
+            None => Readiness::NotYet,
         }
+    }
+
+    fn on_message_waiting(&mut self, _id: &str) -> AdapterStep {
+        let mut out = AdapterStep::default();
+        self.loaded = match std::mem::replace(&mut self.loaded, Loaded::Fine) {
+            Loaded::Unasked(request) => {
+                let asked = json!({ "subtype": "get_settings" });
+                out.write(json!({
+                    "type": "control_request", "request_id": SETTINGS, "request": asked,
+                }));
+                Loaded::Asked(request)
+            }
+            asked => asked,
+        };
+        self.finish(out)
     }
 
     fn on_stdout_line(&mut self, line: &str) -> AdapterStep {
@@ -626,12 +691,8 @@ impl CliAdapter for ClaudeAdapter {
 
     fn on_tick(&mut self, now_ms: u64) -> AdapterStep {
         let mut out = AdapterStep::default();
-        if self.owed.overdue(now_ms).is_some() {
-            self.give_up(
-                "protocol_changed",
-                "an interrupt didn't end the execution",
-                &mut out,
-            );
+        if let Some(owed) = self.owed.overdue(now_ms) {
+            self.give_up("protocol_changed", &format!("{owed} never came"), &mut out);
         }
         if let Background::Settling(timer) = &mut self.background
             && timer.fired(now_ms)
