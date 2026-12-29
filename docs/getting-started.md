@@ -196,6 +196,28 @@ for example offline. If Ctrl-C stopped an upgrade that was already writing files
 start with some of the new agents and skills; the next launch recovers the interrupted write when
 you agree to upgrade or run `meridian mars sync` / `meridian mars repair`.
 
+### Share a project with your team
+
+Commit `mars.toml` and `mars.lock`, and everyone who syncs gets the same package versions. In a
+project Meridian set up from 0.46.0 on, `mars.lock` holds only those versions, so git shows a change
+only when a dependency changes. In an older project the file also records what one machine
+installed, so it changes with whoever synced last and causes merge conflicts. To switch, set the
+line below in `mars.toml`, then run `meridian mars sync` and commit both files:
+
+```toml
+[settings]
+min_mars_version = "0.57.0"
+```
+
+Do it once everyone on the project has Meridian 0.46.0: an older one refuses a switched project. The
+[upgrade notes](upgrading.md#mars-057-marslock-can-be-the-same-on-every-machine) list the steps for
+a team.
+
+The switch also makes the hook and MCP server entries in `.codex/`, `.opencode/`, `.pi/` and
+`.mcp.json` the same on every machine, except on Windows. Commit those too when people without
+Meridian should get them from a plain `git clone`; Mars's docs say
+[which folders go with them](https://github.com/haowjy/mars-agents/blob/main/docs/README.md#committing-tool-configs).
+
 ### For yourself, in every directory
 
 Packages at the Mars user level (`~/.mars/`) work in bare directories and in every project:

@@ -22,7 +22,7 @@ flowchart LR
     bundlecmd["build launch-bundle<br/><small>one agent's routing and policy</small>"]:::service
   end
   store[".mars/<br/><small>agents, skills, models-merged.json</small>"]:::store
-  lock["mars.lock<br/><small>what was installed, with checksums</small>"]:::files
+  lock["mars.lock<br/><small>which version of each package</small>"]:::files
   targets["harness dirs<br/><small>.claude/ .codex/ .opencode/ .pi/ .agy</small>"]:::files
   meridian["Meridian<br/><small>runs mars for every launch</small>"]:::service
   person -->|"1. mars sync"| sync
@@ -30,7 +30,7 @@ flowchart LR
   sync -->|"3. fetches and prepares"| sources
   sync -->|"4. writes the canonical store"| store
   sync -->|"5. copies into"| targets
-  sync -->|"6. records ownership in"| lock
+  sync -->|"6. records versions in"| lock
   meridian -->|"names it as --provided-root"| provided
   sync -->|"reads it in place"| provided
   meridian -->|"mars build launch-bundle --json"| bundlecmd
@@ -112,7 +112,7 @@ plain `mars sync` leaves it out too. `meridian skills` reads the skills from the
 One `mars sync` is one durable transaction under `.mars/sync.lock`. It loads the config and the
 lock, resolves and prepares every package, builds the target tree, plans installs, updates and
 conflicts against the lock and the disk, writes the canonical store, copies it to the targets,
-and writes `mars.lock`. Every phase before the apply is read-only. A kill mid-write leaves
+and writes `mars.lock` and `.mars/machine.lock`. Every phase before the apply is read-only. A kill mid-write leaves
 `.mars/pending-canonical.json` or `.mars/pending-targets.json`, which the next sync checks and finishes.
 
 - Kind: service
@@ -148,9 +148,12 @@ Agents, skills and models come from Mars commands.
 
 ## lock
 
-`mars.lock`, committed: each dependency's resolved version or commit, each installed item with
-its source checksum and its outputs, the target config entries, and the model-alias winners.
-Written sorted and atomically, so it reads the same on every machine.
+`mars.lock`, committed: each dependency's resolved version or commit. In a project whose
+`mars.toml` sets `min_mars_version` to 0.57.0 or newer (lock version 4), it holds nothing else, so
+it is the same on every machine. In any other project it also records what the last machine to sync
+installed: each item with its source checksum and outputs, the target config entries, and the
+model-alias winners. Each machine keeps its own complete record of that in `.mars/machine.lock`.
+Both are written sorted and atomically.
 
 - Kind: files
 
@@ -160,7 +163,7 @@ Each harness's own directory in the project. Mars writes and removes only the fi
 ships, leaving files a user adds inside an installed skill directory alone. An installed file
 someone edited by hand is kept with a `target-divergent` warning until its package changes it
 (or sync runs with `--force` or `mars repair`), when sync warns and saves the edited copy under
-`.mars/conflicts/` before replacing it; the lock records which files are Mars's.
+`.mars/conflicts/` before replacing it; `.mars/machine.lock` records which files are Mars's.
 
 - Kind: files
 
