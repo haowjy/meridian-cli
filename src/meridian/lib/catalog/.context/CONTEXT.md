@@ -98,11 +98,12 @@ only when it changes, so the next `meridian mars sync` would not repeat it.
 A launch a person makes at a terminal first runs `update_packages` (`cli/package_update.py`), using
 `primary.auto_update` from the config of the Mars root the update would change, with Mars's output
 on stderr.
-The default is `off`: rewriting installed skill or agent files under sessions already open in the
-same checkout breaks the prompt cache in Antigravity and OpenCode, so a terminal launch by a person
-only syncs or upgrades packages when opted in (`sync` or `upgrade`). The host-row check above still
-runs in every mode so fresh clones, Meridian upgrades, and `spawn.builtin_agents` changes stay
-synced.
+The default is `sync`: a terminal launch by a person runs `meridian mars sync` to apply
+`mars.toml`, `mars.lock`, and `.mars-src/` without moving packages to newer versions. A sync that
+changes skill or agent text costs already-open Antigravity sessions one uncached turn (and OpenCode
+on agent changes), so moving to newer releases (`upgrade`) is opt-in, and `off` skips package
+updates at launch altogether. The host-row check above still runs in every mode (including `off`)
+so fresh clones, Meridian upgrades, and `spawn.builtin_agents` changes stay synced.
 In `upgrade` mode one `mars upgrade --diff --json` decides: an upgrade they agree to, a sync when
 only other changes show, nothing when `has_changes` is false or the preview fails. "No" must keep the
 locked versions, so it asks only about the moves Mars marks `optional`, the ones a sync would not

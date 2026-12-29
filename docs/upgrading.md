@@ -4,23 +4,25 @@ One section per Meridian release, newest first. Each topic under a release says 
 
 ## 0.46.0
 
-### Launching a session no longer updates packages by default
+### Launching a session syncs packages instead of offering upgrades by default
 
-- **What changed.** `primary.auto_update` now defaults to `"off"` instead of `"upgrade"`. Starting
-  or continuing a session by hand no longer checks for newer Mars package releases or runs
-  `meridian mars sync` for edits to `mars.toml` or `.mars-src/`. Rewriting installed skill or agent
-  files under sessions already open in the same checkout breaks the prompt cache in Antigravity and
-  OpenCode (Pi and Claude Code keep their cache). Any launch, including spawns (except `--dry-run`),
-  still runs `meridian mars sync` once when `.mars/machine.lock` is missing or its host row was
-  written by another Meridian version or a different `spawn.builtin_agents` setting.
+- **What changed.** `primary.auto_update` now defaults to `"sync"` instead of `"upgrade"`. Starting
+  or continuing a session by hand runs `meridian mars sync` to install what `mars.toml`,
+  `mars.lock`, and `.mars-src/` say, and no longer checks for or offers newer Mars package releases.
+  A sync that changes skill or agent text costs already-open Antigravity sessions one uncached turn
+  (and OpenCode on agent changes; Pi and Claude Code keep their cache), so moving packages to newer
+  releases is now opt-in.
 - **What to do.**
-  - Run `meridian mars sync` or `meridian mars upgrade` when you want package changes applied.
+  - Run `meridian mars upgrade` when you want newer package releases.
   - To restore the previous upgrade prompts for one project, run
-    `meridian config set primary.auto_update upgrade`. To sync local edits on each launch without
-    checking for newer releases, set `sync` instead. To set either for all projects, put
-    `auto_update = "upgrade"` (or `"sync"`) under `[primary]` in `~/.meridian/config.toml`.
+    `meridian config set primary.auto_update upgrade`. To stop launches from syncing or touching
+    installed files at all, set `off` instead. To set either for all projects, put
+    `auto_update = "upgrade"` (or `"off"`) under `[primary]` in `~/.meridian/config.toml`.
+  - Even with `off`, any launch except `--dry-run` still runs `meridian mars sync` once when
+    `.mars/machine.lock` is missing or its host row was written by another Meridian version or a
+    different `spawn.builtin_agents` setting.
 - **Nothing to do** if you already set `primary.auto_update` explicitly.
-- **Going back.** Builds from 0.43.12 onward accept `"off"`, `"sync"`, and `"upgrade"` and default
+- **Going back.** Builds from 0.43.12 onward accept `"sync"`, `"upgrade"`, and `"off"` and default
   to `"upgrade"` when unset.
 
 See [Keep packages up to date](getting-started.md#keep-packages-up-to-date).

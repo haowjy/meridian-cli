@@ -274,7 +274,7 @@ pub const KEY_CATALOG: &[ConfigKeyMeta] = &[
     key("primary.effort", EFFORT, UNSET, Project, NextSpawn, Launch).env("MERIDIAN_EFFORT"),
     key("primary.sandbox", SANDBOX, UNSET, Project, Restart, Launch).merged(Strictest).env("MERIDIAN_SANDBOX"),
     key("primary.approval", APPROVAL, UNSET, Project, Restart, Launch).merged(Strictest).env("MERIDIAN_APPROVAL"),
-    key("primary.auto_update", Choice(&["sync", "upgrade", "off"]), text("off"), Project, NextSpawn, Client)
+    key("primary.auto_update", Choice(&["sync", "upgrade", "off"]), text("sync"), Project, NextSpawn, Client)
         .env("MERIDIAN_PRIMARY_AUTO_UPDATE"),
     // Mars has these now, and Meridian's count only where Mars leaves them out (`MOVED_TO_MARS`).
     key("primary.autocompact", Integer { min: 1000, max: LONGEST, }, UNSET, Project, Restart, Launch),
