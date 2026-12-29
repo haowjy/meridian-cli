@@ -166,12 +166,56 @@ fn a_project_with_another_id_is_what_its_owner_says_it_is() {
     let answer = || text(&laptop.output(&start("one", &[])).stderr);
     let nowhere = answer();
     assert!(
-        nowhere.contains("doesn't know where this project is"),
+        nowhere.contains("`meridian-next config reload` in it"),
         "{nowhere}"
     );
     desk.run(&["config", "reload"]);
     let found = laptop.output(&start("one", &[]));
     assert!(found.status.success(), "{found:?}");
+}
+
+/// So can one that works where there was none, or below that.
+#[test]
+fn an_id_that_comes_after_an_agent_has_worked_there_is_its_owners_to_confirm() {
+    let hub = Hub::start();
+    let [laptop, desk] = trusting(&hub);
+    install_agent(&desk);
+    for home in [&laptop, &desk] {
+        std::fs::write(home.work.path().join("meridian.toml"), "").unwrap();
+        zero(home);
+        home.share();
+        std::thread::sleep(Duration::from_secs(1));
+        // The owner may not have seen it.
+        zero(home);
+    }
+    let limited = || {
+        let start = ["spawn", "--harness", "fake", "--prompt", "one"];
+        laptop.as_limited(&[&start[..], &DESK].concat(), &[])
+    };
+    let refused = limited();
+    assert!(
+        refused.contains("An agent may have written that"),
+        "{refused}"
+    );
+    laptop.run(&["config", "reload"]);
+    let there = limited();
+    assert!(
+        there.contains("desk answers: ") && there.contains("config reload"),
+        "{there}"
+    );
+    desk.run(&["config", "reload"]);
+    let known = limited();
+    assert!(!known.contains("config reload"), "{known}");
+
+    let below = laptop.work.path().join("below");
+    std::fs::create_dir(&below).unwrap();
+    std::fs::write(below.join("meridian.toml"), "[project]\nid = \"aaa\"\n").unwrap();
+    desk.project_of("aaa");
+    let warned = text(&laptop.output_in(&below, &start("one", &[])).stderr);
+    assert!(
+        warned.contains("isn't one that the user has confirmed"),
+        "{warned}"
+    );
 }
 
 #[test]

@@ -186,8 +186,8 @@ impl Daemon {
         };
         let mut warnings = Vec::new();
         if project_id.is_some() {
-            if is_owner {
-                self.confirm_project(&project, false)?;
+            if !caller.is_limited() {
+                self.remember_projects(&project, &limits)?;
             }
             warnings.extend(self.check_project(&project, caller)?);
         }

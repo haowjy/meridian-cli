@@ -106,7 +106,9 @@ meridian-next message p12 --wake --held h1
 
 **On another machine** the helper gets the same place in the same project, found by `project.id` in
 `meridian.toml`. An agent can edit that file. So Meridian remembers the ID that a checkout had when
-you first started something in it, and refuses after a change until you have looked at it:
+an agent was first started in it, also that it had none. If you give it one later, or change it,
+sandboxed agents start nothing on or from that checkout across machines until you have looked at it, on
+each machine:
 
 ```bash
 git diff meridian.toml

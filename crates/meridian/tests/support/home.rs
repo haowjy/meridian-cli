@@ -125,7 +125,7 @@ impl Home {
     }
 
     #[track_caller]
-    fn output_in(&self, directory: &Path, args: &[&str]) -> Output {
+    pub fn output_in(&self, directory: &Path, args: &[&str]) -> Output {
         // In a closure the panic would name this line.
         match self.output_within(directory, args) {
             Ok(output) => output,

@@ -66,6 +66,11 @@ impl Project {
         }
     }
 
+    /// The one that it has on every machine.
+    pub fn shared_id(&self) -> Option<&str> {
+        self.shared.then_some(&self.id)
+    }
+
     /// A thread that begins in it.
     pub fn created(&self, handle: String, limits: Limits) -> Created {
         Created {
@@ -214,7 +219,7 @@ impl Daemon {
             if asked.caller.is_owner()
                 && let Some(root) = root
             {
-                self.confirm_project(&self.project_at(root)?, true)?;
+                self.confirm_project(&self.project_at(root)?)?;
             }
             (report.generation, report.diff, report.warnings)
         };

@@ -1021,8 +1021,8 @@ impl Daemon {
         let launch = cleared.launch;
         let recipe = launch.recipe();
         let work = self.work_of(asked, task.work)?;
-        if caller.is_owner() {
-            self.confirm_project(&project, false)?;
+        if !caller.is_limited() {
+            self.remember_projects(&project, &recipe.limits)?;
         }
         let copied = match source {
             Source::Copy(copied) => Some(copied),
@@ -1219,8 +1219,8 @@ impl Daemon {
             }
             false => (None, cleared.launch.into_parts().0),
         };
-        if asked.caller.is_owner() {
-            self.confirm_project(project, false)?;
+        if !asked.caller.is_limited() {
+            self.remember_projects(project, &recipe.limits)?;
         }
         let kept = asked.record(&ClientResponse::ChatLaunch(launch.clone()))?;
         let mut facts = Vec::new();

@@ -107,18 +107,33 @@ impl Daemon {
     /// The project that has this ID on every machine, with its root. Only the threads that this one has had say where that
     /// is.
     pub fn project_called(&self, project: &str) -> io::Result<(Project, PathBuf)> {
-        let find = |root: PathBuf| {
+        let mut unconfirmed = None;
+        let mut find = |root: PathBuf| {
             let found = self.project_at(&root).ok()?;
             let is_it = found.shared && found.id == project && found.root.as_ref() == Some(&root);
+            if !is_it {
+                return None;
+            }
             // An agent that works there may have given it this ID.
-            let is_it = is_it && self.may_be(&root, project).ok()?;
-            is_it.then_some((found, root))
+            if !self.may_be(&root, project).ok()? {
+                unconfirmed = Some(root);
+                return None;
+            }
+            Some((found, root))
         };
         let found: Vec<_> = self.index.roots_of(project)?;
-        let mut found: Vec<_> = found.into_iter().filter_map(find).collect();
-        match &found[..] {
-            [_] => Ok(found.remove(0)),
-            [] => Err(refused_as(
+        let mut found: Vec<_> = found.into_iter().filter_map(&mut find).collect();
+        match (&found[..], unconfirmed) {
+            ([_], _) => Ok(found.remove(0)),
+            ([], Some(root)) => Err(refused_as(
+                "project_unknown",
+                format!(
+                    "{} there says that it is this project, but it said something else when an agent was first started in it, and an \
+                     agent may have written that. If it is right, its user runs `meridian-next config reload` in it",
+                    plain_path(&root).display()
+                ),
+            )),
+            ([], None) => Err(refused_as(
                 "project_unknown",
                 "Meridian doesn't know where this project is on this machine, as nothing was started in it here yet. Only \
                  a person can say where, with --task-dir and the absolute path of its directory here: an agent asks its own. \

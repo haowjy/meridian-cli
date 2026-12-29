@@ -326,6 +326,29 @@ fn a_policy_has_the_network_and_the_places_of_the_profile_alone() {
     );
 }
 
+/// What it may write there is a project's ID too.
+#[cfg(unix)]
+#[test]
+fn the_id_of_each_project_that_it_works_in_is_kept_from_before() {
+    let its = WithCodex::new();
+    its.allow(&json!({ "sandbox": "workspace-write" }));
+    let around = its.person.around.path().canonicalize().unwrap();
+    let ids = [("named", Some("aaa")), ("unnamed", None)];
+    for (name, id) in ids {
+        let other = around.join(name);
+        std::fs::create_dir(&other).unwrap();
+        let text = id.map(|id| format!("[project]\nid = '{id}'\n"));
+        std::fs::write(other.join("meridian.toml"), text.unwrap_or_default()).unwrap();
+        its.by_owner(&[&HELPER[..], &["--task-dir", other.to_str().unwrap()]].concat());
+    }
+    let kept = its.person.home.state().join("project-ids.json");
+    let kept: Value = serde_json::from_slice(&std::fs::read(kept).unwrap()).unwrap();
+    for (name, id) in ids {
+        let known = kept.get(around.join(name).to_str().unwrap());
+        assert_eq!(known, Some(&json!(id)), "{kept}");
+    }
+}
+
 /// Nothing there is held to all of an agent's limits.
 #[cfg(windows)]
 #[test]
