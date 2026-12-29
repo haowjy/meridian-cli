@@ -9,7 +9,7 @@
 use super::deliver::{LONGEST, MOST_IN_CHAT};
 use super::environment::Environment;
 use super::held::HeldMessage;
-use super::instructions::Renewal;
+use super::instructions::{Renewal, Version};
 use super::launch::{Profile, check_headless};
 use super::openings::Opening;
 use super::process::Start;
@@ -52,8 +52,8 @@ struct Readied {
     leftovers: ProcessEnd,
     project: Project,
     profile: Option<Profile>,
-    /// [`Daemon::can_renew`].
-    can_be_given: bool,
+    /// Of the CLI that is started, once that was asked.
+    version: Version,
     env: Vec<(String, String)>,
 }
 
@@ -160,12 +160,21 @@ impl Daemon {
             }
             if !is_over {
                 change.await;
-            } else if let Some(readied) = readied.take().filter(|it| it.after == last) {
-                return self.wake(asked, thread, delivery, readied);
+            } else if let Some(mut ready) = readied.take().filter(|it| it.after == last) {
+                let (takeover, project) = (delivery.takeover.as_ref(), &ready.project);
+                let profile = ready.profile.as_ref();
+                let (recipe, note) = self.woken(asked, &thread, takeover, project, profile)?;
+                let may_lack = thread.borrow().state.may_lack(&recipe);
+                if !ready.version.is_needed(may_lack, &recipe) {
+                    return self.wake(asked, thread, delivery, ready, recipe, note);
+                }
+                let version = self.version_of(recipe, project, &asked.caller, &ready.env);
+                ready.version = version.await;
+                readied = Some(ready);
             } else {
                 // A login shell and Mars run only for what isn't refused already. A variable only ever narrows what it goes by.
                 let project = self.project_of(&thread)?;
-                self.woken(asked, &thread, delivery.takeover.is_some(), &project)?;
+                self.woken(asked, &thread, delivery.takeover.as_ref(), &project, None)?;
                 readied = Some(self.ready(asked, &thread, &delivery, project).await?);
             }
             self.identify_again(asked)?;
@@ -353,13 +362,10 @@ impl Daemon {
         let project = project.with_variables(&asked.caller, &env)?;
         let profile = self.profile_again(thread, &project, model, &env);
         let profile = profile.await?;
-        let program = delivery.takeover.as_ref();
-        let program = program.and_then(|it| it.program.as_ref());
-        let can_be_given = self.can_renew(asked, thread, &project, profile.as_ref(), program, &env);
         Ok(Readied {
             after,
             leftovers,
-            can_be_given: can_be_given.await,
+            version: Version::default(),
             profile,
             project,
             env,
@@ -371,9 +377,11 @@ impl Daemon {
         &self,
         asked: &Asked,
         thread: &Shared,
-        is_takeover: bool,
+        takeover: Option<&Takeover>,
         project: &Project,
+        profile: Option<&Profile>,
     ) -> io::Result<(Recipe, bool)> {
+        let is_takeover = takeover.is_some();
         self.takes_new_work()?;
         let caller = &asked.caller;
         let handle = &thread.borrow().handle.clone();
@@ -401,6 +409,14 @@ impl Daemon {
                 caller.waking_limits(granted, &recipe.places, note, config.spawn.max_depth)?;
             recipe.resume = Some(native_id);
             recipe.follow_model(state.model.clone());
+            if let Some(changes) = takeover {
+                recipe.program = changes.program.clone().or(recipe.program);
+                if !changes.args.is_empty() {
+                    recipe.args = changes.args.clone();
+                }
+            }
+            let model = takeover.and_then(|it| it.model.as_deref());
+            change_model(&mut recipe, model, profile, &thread)?;
             recipe
         };
         Ok((recipe, note))
@@ -416,17 +432,17 @@ impl Daemon {
             leftovers,
             project,
             profile,
-            can_be_given,
+            version,
             env,
             ..
         }: Readied,
+        recipe: Recipe,
+        note: bool,
     ) -> io::Result<ClientResponse> {
         let takeover = delivery.takeover.take();
         let caller = &asked.caller;
         let handle = &thread.borrow().handle.clone();
-        let (mut recipe, note) = self.woken(asked, &thread, takeover.is_some(), &project)?;
         let mut facts = Vec::new();
-        let mut model = None;
         if let Some(changes) = takeover {
             let parent = caller.parent_name();
             facts.push(Fact::ThreadAdopted { parent });
@@ -434,15 +450,9 @@ impl Daemon {
                 let work = self.work_of(asked, changes.work)?;
                 facts.push(Fact::WorkChanged { work });
             }
-            recipe.program = changes.program.or(recipe.program);
-            model = changes.model;
-            if !changes.args.is_empty() {
-                recipe.args = changes.args;
-            }
         }
         let mut warnings = profile.as_ref().map(Profile::warnings).unwrap_or_default();
-        change_model(&mut recipe, model, profile, &thread.borrow())?;
-        let renewal = Renewal::of_next(&thread.borrow().state, &recipe, &project, can_be_given);
+        let renewal = Renewal::of_next(&thread.borrow().state, &recipe, &project, &version);
         warnings.extend(renewal.warning);
         let attempt = self.next_attempt(&thread);
         let response = ClientResponse::Accepted(Accepted {

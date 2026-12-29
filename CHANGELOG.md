@@ -6,6 +6,17 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.45.2] - 2026-12-29
+
+### Changed
+- In Pi, a message from `meridian message` shows in its own `[meridian-message]` box, like a finished spawn's report, instead of looking like something you typed.
+
+### Fixed
+- Pi no longer drops the prompt you typed when a `meridian message` arrives just before you press Enter.
+- A message sent to Pi while `/tree` summarizes a branch is refused, so the sender knows to send it again. It used to be reported as posted and lost.
+- Pi: a finished spawn's report no longer starts a turn after you press Esc during automatic compaction.
+- Pi's idle notice quotes your latest prompt after a retried turn.
+
 ## [0.45.1] - 2026-12-29
 
 ### Upgrade notes

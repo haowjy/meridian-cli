@@ -220,7 +220,10 @@ pub struct LaunchRequest {
     /// The same text on disk, for a CLI that takes it as an argument: one argument holds at most
     /// 128 KiB on Linux, and a whole command line 32 KiB on Windows.
     pub system_prompt_file: Option<PathBuf>,
-    /// The conversation that goes on may not have this system prompt, so the CLI is to be given it anew.
+    /// What the host calls this system prompt, or its having none.
+    pub instructions_name: String,
+    /// The conversation that goes on may go by another system prompt than this, so the CLI is to be given it anew, or told that
+    /// there is none any more.
     pub instructions_changed: bool,
     /// Of this conversation alone, by its canonical path and the same at each of its launches. It needn't be there.
     /// The engine decides all that is in it, and deletes the rest. For a CLI that takes a system prompt only from a
@@ -259,6 +262,7 @@ impl LaunchRequest {
             cwd,
             system_prompt: None,
             system_prompt_file: None,
+            instructions_name: String::new(),
             instructions_changed: false,
             own_dir: None,
             sandbox: None,

@@ -100,7 +100,7 @@ impl Server {
                 match self.link.from_server(&line, all, talk, 0).instead {
                     None => self.heard.push(serde_json::from_str(&line).unwrap()),
                     Some(Instead::ToServer(request)) => self.send(&request),
-                    Some(Instead::Nothing | Instead::ToTui(_)) => {}
+                    Some(Instead::Nothing | Instead::Instruct { .. } | Instead::ToTui(_)) => {}
                 }
             }
             for mut watch in self.talk.to_look() {

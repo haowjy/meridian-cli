@@ -41,12 +41,12 @@ pub struct Visit {
 }
 
 /// The instructions of a conversation that a process is in.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub enum GoesBy {
     /// Nothing says it.
     Unsaid,
-    /// Those that it was told.
-    Told,
+    /// Those with this name, which it was told.
+    Told(String),
     /// Those of the process, and nobody else's.
     OfTheProcess,
     /// Those of the conversation before it on the screen, whose copy it is.
@@ -1051,8 +1051,13 @@ fn visit_of(event: HarnessEvent) -> Result<Visit, HarnessEvent> {
         HarnessEvent::ConversationShown { native_id, told_by } => {
             (native_id, told_by, true, GoesBy::Unsaid)
         }
-        HarnessEvent::InstructionsHeld { native_id, told_by } => {
-            (native_id, told_by, false, GoesBy::Told)
+        HarnessEvent::InstructionsHeld {
+            native_id,
+            name,
+            told_by,
+        } => {
+            let goes_by = name.map_or(GoesBy::Unsaid, GoesBy::Told);
+            (native_id, told_by, false, goes_by)
         }
         other => return Err(other),
     };

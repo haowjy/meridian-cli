@@ -136,9 +136,16 @@ is said at its head: read that before you change it.
   what Codex answers: by then the agent has its text.
 - **A Codex conversation that no thread has goes by the TUI that opens it first**, for its text and its children. Its
   history gets that text, as it may tell of another directory: a copy made by `codex fork`, or the chat of another
-  Meridian home.
+  Meridian home. If this TUI's agent is told nothing, the history gets that. Limit: where two TUIs open the same one at the
+  same moment, each tells it its own, and the journal has the one whose log was read last, which may not be the last in
+  the history.
+- **Limit: a Codex that is frozen for longer than `ASK_LIMIT` may still write the text that nobody waits for any more.** If
+  the session went on elsewhere meanwhile, that older text is then the last one in its history, and the journal doesn't know.
+- **Limit: a chat's proxy from an older build gives no changed instructions** until its window is started again. Nothing is
+  recorded as held then, so that start gives them.
 - **Limit: a Claude conversation that `/resume` opens in another chat's window has its own first text**, while its children
-  go by the window's directory. Only a window that was started with changed instructions tells it the same.
+  go by the window's directory. A window that was started with changed instructions tells it the same as its own agent,
+  and Claude's hook then tells the person how to open it with those of its own (`Daemon::goes_by_another`).
 - **`places.rs` alone looks at such a directory.** A saved one that is gone, or that now leads somewhere else, is refused:
   never follow it, as the agent was told of the old one. So a path stays a `Place`, saved or named just now, until it is
   looked at for the last time. Don't take the bare path out before that, and don't look at one that the request doesn't use.
@@ -154,11 +161,17 @@ is said at its head: read that before you change it.
   `inputs/`), and `State::may_lack` alone says from that whether the next process has to give them anew. Unknown counts
   as lacking, so a kill between giving them and the record gives them twice and never not at all. Older journals say it too: it
   follows from their recipes.
+- **To have none is known like any other text**, under an empty name (`Recipe::instructions`), and an agent is told when its
+  instructions are taken away. Never take an absent name for that: it means that nobody knows.
+- **Only the start of a thread's first conversation says what that holds.** Any other start may fail, or go on with one that
+  has another text, so it counts once the CLI said it. A CLI's log says it with the name that was sent
+  (`HarnessEvent::InstructionsHeld`): the recipe may be another by the time the log is read.
 - **How a CLI is given them is the adapter's** (`NewInstructions`). The daemon names no CLI for it, and sets
   `LaunchRequest::instructions_changed` only where they are lacking: a session that changed nothing starts as ever and keeps
   its cache. So a text that is made for a launch must be the same each time: no date, number or path that changes.
-- **A CLI is asked for its version only where the option for it may be needed** (`Daemon::can_give_new_instructions`).
-  One that is too old, or doesn't say, starts without it, and whoever asked is told that the old ones may stay.
+- **A CLI is asked for its version only where the option for it may be needed** (`Version`).
+  One that is too old, or doesn't say, starts without it, and whoever asked is told that the old ones may stay. Decide and
+  ask about the recipe that is started, never the one before it.
 
 ## Forks
 

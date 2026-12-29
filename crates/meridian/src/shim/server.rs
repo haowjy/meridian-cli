@@ -20,7 +20,9 @@ use super::{Complaint, Event, Log, connect, environment, read_complaints};
 use crate::limits::TOKEN_VARIABLE;
 use crate::transport::{Home, hash};
 use crate::wire::{CommandKind, LogEvent, SERVER_COMMANDS, ShimCommand, ShimLaunch, ShimOf};
-use meridian_engine::adapter::{Conversations, TuiServerRequest, plan_tui_server, tui_server_port};
+use meridian_engine::adapter::{
+    Conversations, Telling, TuiServerRequest, plan_tui_server, tui_server_port,
+};
 use meridian_engine::{
     ATTEMPT_VARIABLE, AttemptSpec, DEFAULT_GRACE, EngineError, ExitOutcome, LaunchMode, RunningCli,
     start_cli,
@@ -254,7 +256,11 @@ impl Server {
         let link = Link {
             port,
             secret,
-            instructions: self.instructions.take(),
+            telling: Telling {
+                instructions: self.instructions.take(),
+                name: Some(self.launch.instructions_name.clone()),
+                ..Telling::default()
+            },
             daemon,
             record,
             client,
@@ -329,6 +335,7 @@ mod tests {
             resume: None,
             fork: None,
             system_prompt_file: None,
+            instructions_name: String::new(),
             instructions_changed: false,
             env: Vec::new(),
             shim_key: String::new(),

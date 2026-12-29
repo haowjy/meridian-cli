@@ -186,11 +186,19 @@ pub(crate) fn add_instructions(params: &mut Value, configured: Option<&str>, our
 /// The request that adds ours to the history of a thread, which has others or none.
 pub(crate) const ADD_TO_HISTORY: &str = "thread/inject_items";
 
-pub(crate) fn new_instructions(thread_id: &str, ours: &str) -> Value {
-    let text = format!(
-        "[Meridian] Your instructions from Meridian are now those below. They replace all that you were given of these \
-         before, wherever they differ. Everything else in this conversation stands.\n\n{ours}"
-    );
+pub(crate) fn new_instructions(thread_id: &str, ours: Option<&str>) -> Value {
+    let text = match ours {
+        Some(ours) => format!(
+            "[Meridian] Your instructions from Meridian have changed. From now on only those below count. All that you \
+             were given of these before in this conversation no longer holds, also where those below don't mention it: \
+             don't go on with what it had you do, though earlier replies did. Everything else in this conversation \
+             stands.\n\n{ours}"
+        ),
+        None => "[Meridian] You have no instructions from Meridian now. All that you were given of these before in \
+                 this conversation no longer holds, nor does a task directory that they named: don't go on with what \
+                 they had you do, though earlier replies did. Everything else in this conversation stands."
+            .to_owned(),
+    };
     let content = json!([{ "type": "input_text", "text": text }]);
     let item = json!({ "type": "message", "role": "developer", "content": content });
     json!({ "threadId": thread_id, "items": [item] })
@@ -651,9 +659,9 @@ impl CodexAdapter {
             return self.give_up("sandbox_unsafe", why, out);
         }
         let native_id = id.to_owned();
-        let ours = request.system_prompt.as_deref();
-        let changed = ours.filter(|_| request.instructions_changed);
-        let changed = changed.map(|ours| new_instructions(id, ours));
+        let changed = request
+            .instructions_changed
+            .then(|| new_instructions(id, request.system_prompt.as_deref()));
         out.events.push(HarnessEvent::NativeBound {
             native_id: native_id.clone(),
         });
@@ -676,9 +684,11 @@ impl CodexAdapter {
             return self.give_up(request.mode.failure(), &why, out);
         }
         let native_id = id.clone();
+        let name = Some(request.instructions_name.clone());
         self.link = Link::Ready(native_id.clone());
         out.events.push(HarnessEvent::InstructionsHeld {
             native_id,
+            name,
             told_by: None,
         });
     }

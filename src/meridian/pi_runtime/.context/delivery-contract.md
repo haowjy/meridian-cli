@@ -27,7 +27,9 @@ remain independent obligations.
 `mayDeliver` in `meridian-spawn-watch` is the whole rule. It reads how the chat's last run
 ended, which is known only at `agent_settled`: `agent_end` can be followed by a retry or a
 compaction. A run ended normally when it was not aborted and its last reply did not stop on
-an error.
+an error. In the TUI, cancelling automatic compaction also counts as an interrupt:
+Pi reports it at `session_compact_failed`, but not at `agent_settled`. The last reply
+can still look successful, so reloading loses this interrupt.
 
 | Last run | At a tool boundary | While idle |
 |---|---|---|
@@ -59,6 +61,31 @@ an error.
 A spawn has no person at the keyboard; its prompts arrive over RPC and count as the person's.
 A spawn whose run is aborted or fails is over: Python records the failure at `agent_settled` and
 cancels its children, so the closed gate cannot strand it.
+
+## Incoming messages
+
+`meridian-message` answers `posted` before Pi has saved anything, so a message must not depend on
+Pi's queues surviving. It never enters the steering queue: Esc empties that queue, and Pi puts
+back in the editor only what the person typed. A custom message in it vanishes.
+
+| Pi, when the message arrives | What happens |
+|---|---|
+| idle | `sendMessage` with `triggerTurn: true`. Pi marks the run active at once, so a prompt sent next joins it. `sendUserMessage` runs every `input` handler first, and Pi refused a prompt sent in that wait |
+| running | `triggerTurn: false`. Pi keeps the message aside and adds it to the session when the turn ends, however it ends: a tool boundary, the last reply, Esc, `/compact`, or quitting. The next request carries it |
+| a person's prompt is on its way | held until its `agent_start` (above) |
+| manual `/compact`, `/tree` navigation | refused. Pi would start a run on a context it is about to replace |
+
+- `triggerTurn: false` starts no request, so a message that lands after the last reply would sit
+  unread. At `agent_before_settle` the extension continues a completed turn when a message comes
+  after the session's last assistant message. Esc during a reply skips that event. Esc during
+  a retry leaves an error outcome, and Esc during automatic compaction leaves the previous
+  reply's outcome. Neither cancellation may start another request.
+- Known gap: a message that arrives while another extension's `agent_before_settle` handler is
+  still working, after this one ran, is saved but read only with the next prompt.
+- Pi gives no event for a `/tree` navigation that is cancelled or fails, so the refusal ends when
+  Pi says it is idle again, not at an event.
+- With no model or login, the message is saved and Pi shows the error below it. A user turn was
+  dropped there.
 
 ## What counts as arrived
 

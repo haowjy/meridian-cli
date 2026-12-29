@@ -17,8 +17,8 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-/// The product owner's choice for a turn that a report or a message has started: what Codex asks there is declined, as nobody
-/// may be there. Otherwise the TUI asks the person as usual, and a key that was meant for their draft can approve it.
+/// What Codex asks to approve in a turn that a report or a message has started is declined, as nobody may be there. Were the TUI
+/// asked, the turn would wait for a person, and a key that was meant for their draft could approve it.
 const DECLINES_IN_OUR_TURN: bool = true;
 
 /// Codex tells its agent that the user has rejected what was declined.

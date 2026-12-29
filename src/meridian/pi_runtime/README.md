@@ -12,7 +12,7 @@ Meridian does not bundle or control Pi itself.
 | `meridian-spawn-watch` | Canonical child-spawn observation, result notifications, `/spawn*` |
 | `session-boundary` | Bounded launch-correlated native entry/exit observations |
 | `meridian-idle` | Primary TUI idle sensing and push/warn notification timers |
-| `meridian-message` | Primary TUI control socket: `meridian message` becomes a user turn, or joins the run of a prompt the person just sent |
+| `meridian-message` | Primary TUI control socket: `meridian message` becomes a custom message (`[meridian-message]`) that starts a run, or joins the one that is going or about to start ([contract](.context/delivery-contract.md#incoming-messages)) |
 | `user-append-prompt` | The user's or project's `APPEND_SYSTEM.md`, which Pi skips when Meridian passes `--append-system-prompt` |
 | `tool-rules` | The `promptGuidelines` of tools that extensions add, which Pi drops when Meridian passes `--system-prompt` |
 | `meridian-permissions` | Scoped tool rules, allowlist backstops, and interactive/headless `ask` |
@@ -32,7 +32,7 @@ call and blocks, prompts or lets it run on the answer (see `.context/CONTEXT.md`
 Meridian-idle marks every core call `--interactive` but `idle activity`. User input
 cancels timers synchronously and queues its return behind any in-flight arm without
 awaiting the CLI. A run arms at `agent_settled` (after retries, compaction and queued
-continuations), with the last `agent_end`'s excerpts. Due push/warn timers call
+continuations), with the last prompt and reply. Due push/warn timers call
 `meridian idle fire`; the core decides whether to notify.
 
 It also reports `spawn list`'s `activity`, with idle notifications on or off: `idle` at

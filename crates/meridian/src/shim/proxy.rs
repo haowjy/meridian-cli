@@ -6,7 +6,8 @@
 //! **It changes what a conversation is opened with**: it adds Meridian's instructions, as every user of the machine could read
 //! them among the server's arguments (`TuiLink::open`), and has one that may not go by them yet take them before the TUI hears
 //! that it is open. For a conversation that goes on, the daemon says which and whose they are, as it may have begun in another
-//! chat (`Daemon::chat_instructions`). Only that conversation waits for the answer, for `ASK_LIMIT` at most.
+//! chat (`Daemon::chat_instructions`). Only that conversation waits for the answer, for `ASK_LIMIT` at most, and as long
+//! for Codex to take new instructions. One that they don't reach isn't opened.
 //!
 //! **It shows every message to the chat's client** ([`Client`]), before that goes on. The client may hold a prompt of the
 //! person's back for a moment, and answers what nobody is there to approve.
@@ -40,7 +41,8 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::{accept_hdr_async_with_config, client_async_with_config};
 
-/// How long the daemon has to say what a conversation is opened with, its start included. The TUI waits for that.
+/// How long the daemon has to say what a conversation is opened with, its start included, and then Codex to take new
+/// instructions. The TUI waits for that.
 const ASK_LIMIT: Duration = Duration::from_secs(10);
 
 /// What it takes to ask the daemon something as this session.
@@ -77,10 +79,12 @@ impl Asker {
         match daemon.receive().await? {
             Some(ClientResponse::ChatInstructions {
                 file,
+                name,
                 told_by,
                 is_changed,
             }) => Ok(Telling {
                 instructions: file.map(fs::read_to_string).transpose()?,
+                name,
                 told_by,
                 is_changed,
             }),
@@ -96,7 +100,7 @@ pub struct Link {
     pub port: u16,
     pub secret: String,
     /// For the agent of a conversation that begins here.
-    pub instructions: Option<String>,
+    pub telling: Telling,
     pub daemon: Asker,
     pub record: Rc<RefCell<Record>>,
     pub client: Rc<Client>,
@@ -182,6 +186,7 @@ impl Link {
             }),
         };
         let mut asked = FuturesUnordered::new();
+        let mut late = FuturesUnordered::new();
         let is_own = |message: &Message| matches!(message, Message::Ping(_) | Message::Pong(_));
         let up = async {
             loop {
@@ -223,11 +228,7 @@ impl Link {
                     FromTui::Open(opening) => asked.push(async {
                         let telling = match opening.goes_on_with() {
                             Some(native_id) => self.daemon.telling(native_id).await,
-                            None => Ok(Telling {
-                                instructions: self.instructions.clone(),
-                                told_by: None,
-                                is_changed: false,
-                            }),
+                            None => Ok(self.telling.clone()),
                         };
                         (opening, telling)
                     }),
@@ -251,6 +252,18 @@ impl Link {
                         to_tui.send(Message::text::<String>(answer)).await?;
                         continue;
                     }
+                    Some(id) = late.next() => {
+                        let seconds = ASK_LIMIT.as_secs();
+                        let why = format!(
+                            "Meridian doesn't open this conversation: Codex didn't take its new instructions in {seconds} \
+                             seconds. Try again"
+                        );
+                        let answer = link.borrow_mut().give_up(&id, &why);
+                        if let Some(answer) = answer {
+                            to_tui.send(Message::text(answer)).await?;
+                        }
+                        continue;
+                    }
                 };
                 if let Message::Text(text) = &message {
                     let instead = present.client.with(|talk| {
@@ -266,6 +279,14 @@ impl Link {
                         Some(Instead::ToServer(request)) => {
                             // Its other end is in this very task.
                             let _ = release.send(request);
+                            continue;
+                        }
+                        Some(Instead::Instruct { id, request }) => {
+                            let _ = release.send(request);
+                            late.push(async {
+                                sleep(ASK_LIMIT).await;
+                                id
+                            });
                             continue;
                         }
                         Some(Instead::ToTui(answer)) => message = Message::text(answer),

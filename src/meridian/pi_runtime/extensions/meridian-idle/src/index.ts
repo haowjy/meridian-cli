@@ -56,10 +56,9 @@ function messageText(content: unknown): string | null {
   return parts.length > 0 ? parts.join(" ") : null;
 }
 
-export function messageExcerpts(messages: unknown): {
-  user: string | null;
-  assistant: string | null;
-} {
+type Excerpts = { user: string | null; assistant: string | null };
+
+export function messageExcerpts(messages: unknown): Excerpts {
   let user: string | null = null;
   let assistant: string | null = null;
   if (!Array.isArray(messages)) return { user, assistant };
@@ -97,9 +96,8 @@ export class IdleRuntime {
   private readonly timers = new Map<IdleStage, NodeJS.Timeout>();
   private readonly deadlines = new Map<IdleStage, number>();
   private transitionQueue: Promise<void> = Promise.resolve();
-  private lastUserText: string | null = null;
-  /** The last agent_end's messages: the run's excerpts, read when it settles. */
-  private lastMessages: unknown = undefined;
+  /** Read at every agent_end: a retry or continuation's messages leave out what came before it. */
+  private excerpts: Excerpts = { user: null, assistant: null };
   /** What Meridian last heard; a retry or continuation's agent_start repeats `turn_active`. */
   private reported: Activity | null = null;
   /** A run is in flight: from its agent_start until agent_settled. */
@@ -115,8 +113,7 @@ export class IdleRuntime {
     this.enabled = false;
     this.clearSchedule();
     this.active = null;
-    this.lastUserText = null;
-    this.lastMessages = undefined;
+    this.excerpts = { user: null, assistant: null };
     this.reported = null;
     this.running = false;
     this.prompting = false;
@@ -158,21 +155,21 @@ export class IdleRuntime {
   }
 
   agentEnd(messages: unknown): void {
-    this.lastMessages = messages;
+    const { user, assistant } = messageExcerpts(messages);
+    this.excerpts = { user: user ?? this.excerpts.user, assistant };
   }
 
   /** The run is over: no retry, compaction or queued continuation follows. An arm that
    * replies records the turn's end itself; otherwise the end is reported alone. */
   async agentSettled(ctx: ExtensionContext): Promise<void> {
-    const messages = this.lastMessages;
-    this.lastMessages = undefined;
+    const excerpts = this.excerpts;
     const revision = this.revision;
     this.running = false;
     this.prompting = false;
     await this.enqueueTransition(async () => {
       let ended = false;
       try {
-        ended = await this.arm(ctx, messages, revision);
+        ended = await this.arm(ctx, excerpts, revision);
       } finally {
         if (!ended) await this.reportActivity("idle");
       }
@@ -180,7 +177,7 @@ export class IdleRuntime {
   }
 
   /** Arms the settled run's stretch; true when its reply shows the turn's end was recorded. */
-  private async arm(ctx: ExtensionContext, messages: unknown, revision: number): Promise<boolean> {
+  private async arm(ctx: ExtensionContext, excerpts: Excerpts, revision: number): Promise<boolean> {
     if (revision !== this.revision || !this.enabled) {
       return false;
     }
@@ -201,10 +198,8 @@ export class IdleRuntime {
     if (backgroundTasks.length > 0) {
       args.push(`--background-tasks=${JSON.stringify(backgroundTasks)}`);
     }
-    const excerpts = messageExcerpts(messages);
-    if (excerpts.user !== null) this.lastUserText = excerpts.user;
-    if (this.lastUserText !== null) {
-      args.push(`--user-text=${this.lastUserText}`);
+    if (excerpts.user !== null) {
+      args.push(`--user-text=${excerpts.user}`);
     }
     if (excerpts.assistant !== null) {
       args.push(`--assistant-text=${excerpts.assistant}`);
@@ -246,7 +241,7 @@ export class IdleRuntime {
     this.enabled = false;
     this.clearSchedule();
     this.active = null;
-    this.lastUserText = null;
+    this.excerpts = { user: null, assistant: null };
   }
 
   private restore(rows: unknown[], session: string): void {

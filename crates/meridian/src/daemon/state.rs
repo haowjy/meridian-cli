@@ -65,7 +65,7 @@ pub struct RequestRecord {
 }
 
 /// How a process was started. No environment, and nothing secret.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Recipe {
     pub harness: HarnessKind,
     pub program: Option<PathBuf>,
@@ -118,10 +118,14 @@ impl Recipe {
         self.resume.is_some() || self.fork.is_some()
     }
 
+    /// The name of its instructions. Having none has one too, the empty: a conversation can be known for that, and be told it.
+    pub fn instructions(&self) -> &str {
+        self.system_prompt_hash.as_deref().unwrap_or_default()
+    }
+
     /// Whether it goes on with a conversation, known to go by the instructions `held`, that may not go by its own.
-    pub fn may_miss_in(&self, held: Option<&String>) -> bool {
-        let own = self.system_prompt_hash.as_ref();
-        self.goes_on() && own.is_some() && own != held
+    pub fn may_miss_in(&self, held: Option<&str>) -> bool {
+        self.goes_on() && held != Some(self.instructions())
     }
 
     /// The model as last heard of. What its harness calls another one, nobody has said.
@@ -277,7 +281,7 @@ pub struct Created {
     pub old_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked_by: Option<CallerRecord>,
-    /// Of a fork: the instructions that its parent's conversation went by.
+    /// Of a fork: the instructions that its parent's conversation went by, as in the state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions_held: Option<String>,
 }
@@ -369,6 +373,9 @@ pub enum Fact {
         proc_num: u32,
         attempt_id: String,
         recipe: Box<Recipe>,
+        /// It gives the conversation its instructions anew.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        instructions_changed: bool,
     },
     /// The same, of one that another machine is to run.
     #[serde(rename = "process.asked")]
@@ -845,7 +852,7 @@ pub struct State {
     pub old_ids: Vec<String>,
     pub asked_by: Option<CallerRecord>,
     pub rebuild_recipe_on_next_start: bool,
-    /// The instructions that its conversation is known to go by, named as in a recipe.
+    /// The instructions that its conversation is known to go by ([`Recipe::instructions`]). Absent where nobody knows it.
     pub instructions_held: Option<String>,
     /// Absent once anything else was journaled.
     pub last_refusal: Option<Refusal>,
@@ -877,6 +884,8 @@ pub struct ProcessState {
     pub attempt_id: String,
     /// Absent before the first.
     pub runs: Option<Runs>,
+    /// It gives the conversation that it goes on with its instructions anew.
+    pub instructions_changed: bool,
     pub started_ms: Option<u64>,
     pub ended_ms: Option<u64>,
     /// Its CLI may run.
@@ -1111,15 +1120,21 @@ impl State {
                 proc_num,
                 attempt_id,
                 recipe,
+                instructions_changed,
             } => {
                 self.follow_recipe(&recipe);
-                if !recipe.goes_on() {
-                    self.instructions_held = recipe.system_prompt_hash.clone();
-                } else if self.instructions_held != recipe.system_prompt_hash {
+                let own = recipe.instructions();
+                // One that begins again in place of a conversation that couldn't be found may fail, and that one be there after
+                // all.
+                let is_first = self.process.runs.is_none() || self.native_id.is_none();
+                if is_first && !recipe.goes_on() {
+                    self.instructions_held = Some(own.to_owned());
+                } else if self.instructions_held.as_deref() != Some(own) {
                     // Its CLI may be given them, and be gone before that is known.
                     self.instructions_held = None;
                 }
                 self.start(proc_num, attempt_id, Runs::Here(recipe), ts_ms);
+                self.process.instructions_changed = instructions_changed;
             }
             Fact::ProcessAsked {
                 proc_num,
@@ -1295,7 +1310,7 @@ impl State {
 
     /// Whether a process by this recipe goes on with a conversation that may not go by its instructions.
     pub fn may_lack(&self, recipe: &Recipe) -> bool {
-        recipe.may_miss_in(self.instructions_held.as_ref())
+        recipe.may_miss_in(self.instructions_held.as_deref())
     }
 
     fn start(&mut self, proc_num: u32, attempt_id: String, runs: Runs, ts_ms: u64) {
