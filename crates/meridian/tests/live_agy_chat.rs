@@ -10,6 +10,8 @@
 mod home;
 #[path = "../../meridian-engine/tests/support/scripted_model.rs"]
 mod scripted_model;
+#[path = "support/spawning.rs"]
+mod spawning;
 #[path = "support/window.rs"]
 mod window;
 
@@ -53,7 +55,7 @@ impl Scene {
         let settings = json!({
             "modelProvider": "gemini",
             "trustedWorkspaces": [home.work.path().canonicalize().unwrap()],
-            "permissions": { "allow": ["command(echo)"] },
+            "permissions": { "allow": ["command(echo)", "command(sleep)"] },
         });
         fs::write(own.join("settings.json"), settings.to_string()).unwrap();
         let seen = json!({ "consumerOnboardingComplete": true, "onboardingComplete": true });
@@ -367,4 +369,73 @@ fn live_agy_has_meridians_plugin_beside_a_persons_own() {
     assert!(said[0].contains("p1"), "{said:?}");
     window.close();
     println!("[LIVE] agy: Meridian's plugin and a person's own count beside each other");
+}
+
+const DRAFT: &str = "half a thought";
+
+fn wait_for(what: &str, window: &Window, is_so: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !is_so() {
+        let screen = window.screen();
+        assert!(start.elapsed() < home::LIMIT, "no {what}:\n{screen}");
+        sleep(Duration::from_millis(50));
+    }
+}
+
+/// Reports rest on this too: the hook before each call of the model and what it may put in, the token that `agy` takes from its
+/// environment on Linux and writes to a file elsewhere, `agentapi send-message`, and how its database says that a turn has ended.
+#[test]
+#[ignore = "live: runs a real Antigravity with a scripted model"]
+fn live_agy_chat_is_given_reports() {
+    for args in [&[][..], &["--arg=--sandbox"]] {
+        let scene = Scene::new();
+        let arrived = || scene.home.count("c1", "reports.confirmed");
+        let window = scene.chat(&[&["chat", "--harness", "agy"], args].concat());
+        let report = |report| meridian(&["spawn", "--bg", "--harness", "fake", "--prompt", report]);
+        scene.turn(&window, "begin with this", vec![report("the first report")]);
+        // By itself, beside a draft, which stays.
+        window.write(DRAFT);
+        scene.home.end("p1");
+        let has = |text: &str| {
+            scene
+                .model
+                .asked()
+                .iter()
+                .any(|it| it.to_string().contains(text))
+        };
+        wait_for("report", &window, || has("echo: the first report"));
+        wait_for("word that it arrived", &window, || arrived() == 1);
+        window.sees(DRAFT);
+        let asked = scene.model.asked().last().unwrap().to_string();
+        assert_eq!(
+            asked.matches("echo: the first report").count(),
+            1,
+            "{asked}"
+        );
+        assert!(!asked.contains("pressed Esc"), "{asked}");
+
+        // After an Esc too, and it says so.
+        sleep(Duration::from_secs(2));
+        window.press("C-u");
+        let sleeps = json!({ "CommandLine": "sleep 60", "WaitMsBeforeAsync": 60_000, "toolSummary": "waits" });
+        scene
+            .model
+            .then(vec![report("the second report"), ("run_command", sleeps)]);
+        window.enter("go on");
+        wait_for("spawn", &window, || scene.model.results()[0].contains("p2"));
+        scene.home.end("p2");
+        sleep(Duration::from_secs(2));
+        window.sees("sleep 60");
+        window.press("Escape");
+        window.sees("Interrupted");
+        wait_for("report", &window, || has("echo: the second report"));
+        let asked = scene.model.asked().last().unwrap().to_string();
+        assert_eq!(asked.matches("pressed Esc").count(), 1, "{asked}");
+        wait_for("word that it arrived", &window, || arrived() == 2);
+        assert_eq!(scene.home.count("c1", "reports.lost"), 0);
+        window.close();
+    }
+    println!(
+        "[LIVE] agy: reports come by themselves, beside a draft and after an Esc, in its sandbox too"
+    );
 }
