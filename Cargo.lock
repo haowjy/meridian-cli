@@ -695,6 +695,7 @@ dependencies = [
 name = "meridian-engine"
 version = "0.0.0"
 dependencies = [
+ "ignore",
  "libc",
  "proptest",
  "serde",

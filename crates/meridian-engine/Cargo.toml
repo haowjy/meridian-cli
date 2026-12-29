@@ -13,6 +13,8 @@ path = "tests/support/fake_cli.rs"
 test = false
 
 [dependencies]
+# Claude takes its rules for files as patterns of `.gitignore`.
+ignore = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Codex keeps in it whether the user trusts a project.

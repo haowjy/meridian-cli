@@ -311,9 +311,11 @@ and hand it over (`Carried`):
 - **No file that the policy closes is handed over, whatever link or import names it**, and none of the project's instructions from outside of it
   unless the user let Claude include those (`hasClaudeMdExternalIncludesApproved`). Every file is opened by its real path, and
   not if a link has taken a place in that by then.
-- **A file that a `deny` rule for Read may mean is named in the prompt and not shown**, and Claude's own Read decides. `may_mean` only
-  asks whether the literal parts of the rule are in the path, so it also names some that no rule means. The files in the account directory
-  that the user's own `CLAUDE.md` consists of are shown all the same, as Claude does.
+- **A file that a `deny` rule for Read covers is named in the prompt and not shown, and so is all that it imports.** Claude's own Read
+  decides, and the notes tell the person. Claude takes a rule as a pattern of `.gitignore`, so `Forbidden` uses the `ignore` crate. What Claude does beyond that,
+  tried with 125 rules: capitals don't matter, braces are plain characters, `[!a]` covers an `a` (so any brackets count as `?` here), `.` or `..` inside a pattern makes it find nothing, and links are
+  followed in the part before the first wildcard. A rule that can't be read covers everything. The files in the account directory that the user's own
+  `CLAUDE.md` consists of are shown all the same, as Claude does.
 - **The project's skills, commands and agents are lists: a name, a description and the file**, which the model reads. So nothing in one takes effect, neither
   `allowed-tools` nor hooks, a `permissionMode` or a command in its text. The Skill tool doesn't know them, and `/name` arrives as text. For an
   agent the model starts `general-purpose` and has it read the file. **An agent so loses its own model, effort, tools and

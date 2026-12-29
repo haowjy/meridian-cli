@@ -1,7 +1,7 @@
 //! What is taken from the user's settings, and from the project's, for a Claude that loads none of them: what they forbid, and
 //! what signs the user in.
 
-use super::carried::{Catalog, Places};
+use super::carried::{Catalog, Forbidden, Places};
 use super::sandbox::{in_rule, join, managed_openings};
 use crate::contract::{LaunchRequest, SHELL_FILES, UserFiles};
 use crate::sandbox::{Approvals, Axis, Carried, Enforcement, Opening, System, UserSetup};
@@ -162,7 +162,7 @@ pub(super) fn read_setup(
 
     let forbidden = settings["permissions"]["deny"].as_array();
     let forbidden = forbidden.into_iter().flatten().filter_map(Value::as_str);
-    let forbidden: Vec<_> = forbidden.map(str::to_owned).collect();
+    let forbidden = Forbidden::new(forbidden, request.system, files, cwd);
     let places = Places {
         files,
         account: &account,

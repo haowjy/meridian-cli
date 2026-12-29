@@ -2,8 +2,10 @@
 //! of the project, and where the project's skills and agents are. Claude's own rules for what counts are followed as far as
 //! they are known (`.context/clis.md`). It is all text, so nothing of it gives a permission.
 
+use super::sandbox::in_rule;
 use crate::contract::UserFiles;
 use crate::sandbox::System;
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use yaml_rust2::parser::{Event, Parser};
@@ -45,7 +47,7 @@ pub(super) struct Places<'a> {
     /// Nothing in these is handed over, whoever names it.
     pub closed: &'a [PathBuf],
     /// The rules of the user and of the project that forbid something.
-    pub forbidden: &'a [String],
+    pub forbidden: &'a Forbidden,
     /// The user let this project's instructions bring in files from elsewhere.
     pub may_leave: bool,
 }
@@ -70,20 +72,23 @@ struct Instructions {
     text: Option<String>,
 }
 
+/// A file that was found.
+struct Read {
+    real: PathBuf,
+    text: String,
+    /// Or else Claude's own Read has to decide whether the agent gets the text.
+    is_shown: bool,
+}
+
 struct Entry {
     description: String,
     file: PathBuf,
 }
 
 impl Places<'_> {
-    /// Where it really is, and what it says if that may be shown. None where there is nothing, or nothing to tell of.
+    /// None where there is nothing, or nothing to tell of.
     /// Of a project's file `within` is what it may not lead out of.
-    fn read(
-        &self,
-        path: &Path,
-        within: Option<&Path>,
-        notes: &mut Vec<String>,
-    ) -> Option<(PathBuf, Option<String>)> {
+    fn read(&self, path: &Path, within: Option<&Path>, notes: &mut Vec<String>) -> Option<Read> {
         let real = (self.files.real)(path);
         let is_closed = self.closed.iter().any(|it| real.starts_with(it));
         let leaves = !self.may_leave && within.is_some_and(|it| !real.starts_with(it));
@@ -94,12 +99,15 @@ impl Places<'_> {
             notes.push(why);
             String::new()
         });
-        let may_be_forbidden = |rule: &String| may_mean(rule, path) || may_mean(rule, &real);
         // Claude shows the user's own instructions whatever they forbid.
         let is_own = path.starts_with(self.account);
-        let is_shown =
-            text.len() < LONGEST && (is_own || !self.forbidden.iter().any(may_be_forbidden));
-        (!text.is_empty()).then(|| (real, is_shown.then_some(text)))
+        let is_forbidden = || self.forbidden.covers(path) || self.forbidden.covers(&real);
+        let is_shown = text.len() < LONGEST && (is_own || !is_forbidden());
+        (!text.is_empty()).then_some(Read {
+            real,
+            text,
+            is_shown,
+        })
     }
 
     /// What it has, or nothing where it can't be read.
@@ -165,9 +173,9 @@ impl<'a> Catalog<'a> {
 
     fn read_instructions(&mut self) {
         let places = self.places;
-        self.follow(&places.account.join("CLAUDE.md"), USERS, None, HOPS);
+        self.follow(&places.account.join("CLAUDE.md"), USERS, None, HOPS, false);
         for rule in places.markdown(&places.account.join("rules")) {
-            self.follow(&rule, USERS, None, HOPS);
+            self.follow(&rule, USERS, None, HOPS, false);
         }
         let mut above: Vec<_> = places.cwd.ancestors().collect();
         // Not the root of the disk.
@@ -180,7 +188,7 @@ impl<'a> Catalog<'a> {
             } else {
                 directory
             };
-            let mut add = |path: &Path, whose| self.follow(path, whose, Some(within), HOPS);
+            let mut add = |path: &Path, whose| self.follow(path, whose, Some(within), HOPS, false);
             has_own |= add(&directory.join("CLAUDE.md"), PROJECTS);
             has_own |= add(&directory.join(".claude/CLAUDE.md"), PROJECTS);
             for rule in places.markdown(&directory.join(".claude/rules")) {
@@ -190,43 +198,54 @@ impl<'a> Catalog<'a> {
         }
         for directory in above.iter().filter(|_| !has_own) {
             for name in ["AGENTS.md", ".claude/AGENTS.md"] {
-                self.follow(&directory.join(name), PROJECTS, Some(directory), HOPS);
+                self.follow(
+                    &directory.join(name),
+                    PROJECTS,
+                    Some(directory),
+                    HOPS,
+                    false,
+                );
             }
         }
     }
 
-    /// Whether the file is there. With it come those that it names.
+    /// Whether the file is there. With it come those that it names, and if it `is_named` alone, so are they.
     fn follow(
         &mut self,
         path: &Path,
         whose: &'static str,
         within: Option<&Path>,
         hops: usize,
+        is_named: bool,
     ) -> bool {
-        let Some((real, text)) = self.places.read(path, within, &mut self.notes) else {
+        let Some(found) = self.places.read(path, within, &mut self.notes) else {
             return false;
         };
+        let Read { real, text, .. } = found;
         if !self.seen.insert(real.clone()) {
             return true;
         }
         let file = path.to_owned();
-        let Some(text) = text else {
-            self.instructions.push(Instructions {
-                file,
-                whose,
-                text: None,
-            });
-            return true;
+        let is_shown = found.is_shown && !is_named;
+        let (body, imports) = if is_shown {
+            let (front, body) = self.front_matter(&text, path);
+            if let Some(paths) = front.get("paths").filter(|it| !it.is_empty()) {
+                self.scoped.push((paths.join("`, `"), file));
+                return true;
+            }
+            without_comments(body)
+        } else {
+            without_comments(&text)
         };
-        let (front, body) = self.front_matter(&text, path);
-        if let Some(paths) = front.get("paths").filter(|it| !it.is_empty()) {
-            self.scoped.push((paths.join("`, `"), file));
-            return true;
+        if !found.is_shown {
+            self.notes.push(format!(
+                "{} is only named to the agent, and not shown: a rule that forbids to read may cover it, or it is too long",
+                path.display()
+            ));
         }
-        let (body, imports) = without_comments(body);
         let body = body.trim();
         if !body.is_empty() {
-            let text = Some(body.to_owned());
+            let text = is_shown.then(|| body.to_owned());
             self.instructions.push(Instructions { file, whose, text });
         }
         for import in imports.iter().filter(|_| hops > 0) {
@@ -234,7 +253,7 @@ impl<'a> Catalog<'a> {
                 Some(rest) => self.places.files.home.join(rest),
                 None => real.parent().unwrap_or(&real).join(import),
             };
-            self.follow(&target, whose, within, hops - 1);
+            self.follow(&target, whose, within, hops - 1, !is_shown);
         }
         true
     }
@@ -245,10 +264,14 @@ impl<'a> Catalog<'a> {
         file: PathBuf,
         name: Option<String>,
     ) {
-        let Some((_, text)) = self.places.read(&file, None, &mut self.notes) else {
+        let Some(found) = self.places.read(&file, None, &mut self.notes) else {
             return;
         };
-        let text = text.unwrap_or_default();
+        let text = if found.is_shown {
+            found.text
+        } else {
+            String::new()
+        };
         let (front, body) = self.front_matter(&text, &file);
         let field = |name: &str| front.get(name).map(|it| it.join(", "));
         let about: Vec<_> = ["description", "when_to_use"]
@@ -357,29 +380,128 @@ impl<'a> Catalog<'a> {
     }
 }
 
-/// Whether a rule may forbid to read this. It says yes too often, and never no wrongly: all that stands in the pattern as it is
-/// has to be somewhere in the path. Claude alone knows what a pattern means.
-fn may_mean(rule: &str, path: &Path) -> bool {
-    let pattern = rule.trim().strip_prefix("Read");
-    let Some(pattern) = pattern.filter(|it| it.is_empty() || it.starts_with('(')) else {
-        return false;
-    };
-    let pattern = pattern
-        .strip_prefix('(')
-        .and_then(|it| it.strip_suffix(')'));
-    let pattern = pattern.unwrap_or_default().to_lowercase();
-    if ["[", "{", "\\", "..", "/./"]
-        .iter()
-        .any(|it| pattern.contains(it))
-    {
-        return true;
+/// What the rules of the user and of the project forbid to read, as Claude takes them: as patterns of `.gitignore`, whatever the
+/// capitals. It says yes too often and not too seldom: a `!`, which takes back a rule, is passed over.
+pub(super) struct Forbidden {
+    system: System,
+    /// None where a rule covers every file, or can't be read.
+    rules: Option<Gitignore>,
+}
+
+impl Forbidden {
+    pub fn new<'r>(
+        rules: impl Iterator<Item = &'r str>,
+        system: System,
+        files: &UserFiles,
+        cwd: &Path,
+    ) -> Self {
+        let mut builder = GitignoreBuilder::new("");
+        let mut is_known = builder.case_insensitive(true).is_ok();
+        for rule in rules.map(str::trim) {
+            let Some(pattern) = rule.strip_prefix("Read(") else {
+                // `Read`, or all tools with such a name.
+                let is_for_all = match rule.split_once('*') {
+                    Some((name, _)) => "Read".starts_with(name),
+                    None => rule == "Read",
+                };
+                is_known &= !is_for_all;
+                continue;
+            };
+            let pattern = pattern.strip_suffix(')').filter(|it| *it != "*");
+            is_known &= pattern.is_some();
+            for line in whole_patterns(pattern.unwrap_or_default(), system, files, cwd) {
+                is_known &= builder.add_line(None, &line).is_ok();
+            }
+        }
+        let rules = builder.build().ok().filter(|_| is_known);
+        Self { system, rules }
     }
-    let path = path.display().to_string().replace('\\', "/").to_lowercase();
-    let mut pieces = pattern.split(['*', '?']).map(|it| {
-        let it = it.trim_start_matches(['!', '~', '/']);
-        it.strip_prefix("./").unwrap_or(it).trim_end_matches('/')
-    });
-    pieces.all(|it| path.contains(it))
+
+    fn covers(&self, path: &Path) -> bool {
+        let path = in_rule(self.system, path);
+        self.rules.as_ref().is_none_or(|it| {
+            let path = path.trim_start_matches('/');
+            it.matched_path_or_any_parents(path, false).is_ignore()
+        })
+    }
+}
+
+/// The pattern of a rule from the root of the disk on: as it stands, and with the links followed in all that comes before its first
+/// wildcard.
+fn whole_patterns(pattern: &str, system: System, files: &UserFiles, cwd: &Path) -> Vec<String> {
+    let (start, rest) = if let Some(rest) = pattern.strip_prefix("~/") {
+        (files.home, rest)
+    } else if pattern.starts_with('/') {
+        (Path::new("/"), pattern)
+    } else {
+        (cwd, pattern.strip_prefix("./").unwrap_or(pattern))
+    };
+    // Those before a backslash count.
+    let rest = match rest.contains('\\') {
+        true => rest,
+        false => rest.trim_end_matches(' '),
+    };
+    let mut parts: Vec<_> = rest.split('/').filter(|it| !it.is_empty()).collect();
+    // Claude finds nothing by those.
+    if parts.is_empty()
+        || pattern.starts_with('!')
+        || parts.iter().any(|it| [".", ".."].contains(it))
+    {
+        return Vec::new();
+    }
+    if start == cwd && parts.len() == 1 {
+        parts.insert(0, "**");
+    }
+    let is_wild = |it: &&str| it.contains(['*', '?', '[', '\\']);
+    let (fixed, wild) = parts.split_at(parts.iter().position(is_wild).unwrap_or(parts.len()));
+    let fixed = match fixed.split_first() {
+        Some((drive, rest)) if system == System::Windows && pattern.starts_with('/') => {
+            Path::new(&format!("{drive}:/")).join(rest.join("/"))
+        }
+        _ => start.join(fixed.join("/")),
+    };
+    let is_directory = rest.ends_with('/') && wild.last() != Some(&"**");
+    let line = |fixed: &Path| {
+        let fixed = in_rule(system, fixed);
+        let fixed = fixed.split('/').filter(|it| !it.is_empty());
+        let fixed = fixed.map(|it| escaped(it, "*?[]{}\\! "));
+        let wild = wild.iter().map(|it| in_gitignore(it));
+        let line: String = fixed.chain(wild).map(|it| format!("/{it}")).collect();
+        line + if is_directory { "/" } else { "" }
+    };
+    vec![line(&fixed), line(&(files.real)(&fixed))]
+}
+
+fn escaped(text: &str, marks: &str) -> String {
+    let mut found = String::new();
+    for it in text.chars() {
+        found.extend(marks.contains(it).then_some('\\'));
+        found.push(it);
+    }
+    found
+}
+
+/// A part of Claude's pattern for the crate. Claude knows no choice of texts in braces. What it takes `[!a]` for isn't what git does,
+/// so any character will do for brackets.
+fn in_gitignore(part: &str) -> String {
+    let mut found = String::new();
+    let mut rest = part.chars();
+    while let Some(it) = rest.next() {
+        let closed = rest.as_str().char_indices().skip(1);
+        let closed = closed.filter(|(_, it)| *it == ']').map(|(at, _)| at).next();
+        match (it, closed) {
+            ('\\', _) => {
+                found.push(it);
+                found.extend(rest.next());
+            }
+            ('[', Some(at)) => {
+                found.push('?');
+                rest = rest.as_str()[at + 1..].chars();
+            }
+            _ => found += &escaped(&it.to_string(), "[{}"),
+        }
+    }
+    found
 }
 
 /// A text without the comments that begin a line, and the files that it brings in by `@path`. In code both are as they stand.
