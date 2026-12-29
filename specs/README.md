@@ -68,7 +68,7 @@ at that moment, and the report shows as one that may not have arrived until a wa
 
 A cancelled report becomes ready only after final log reconciliation; physical cancellation can complete first.
 
-Coarser than the code: one wait at a time, no limit to a batch's size, and no other thread that goes on with a child.
+Coarser than the code: one wait at a time, no limit to a batch's size, and no other thread that takes over a child.
 Permission requests (`permissions.rs`) aren't in it: none is sent again when its fate is unknown. They put off the end of
 an assignment only while there is one to send (`Daemon::next_step`), which is once for each, or again when it is proved
 not to have arrived.
@@ -198,5 +198,7 @@ Coarser than the code, so not checked here:
   that is set back to between accepting and starting does start the CLI again: what the first run changed there is gone too,
   except outside of the copy.
 - Time is absent: being unreachable, forgetting and giving up can happen at any moment.
+- That a machine can't be reached is told and written down in one step. The code writes it once the answer to a wait is
+  out, so a daemon killed in between tells it again. While nobody waits, nobody is told.
 - From the end on, the report goes to the parent's agent as a local one does (`shim_delivery.qnt`).
 - Trust that is removed while a CLI runs doesn't end it. `hub.remote_access` and limits are left out.

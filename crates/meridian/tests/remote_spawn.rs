@@ -16,7 +16,7 @@ mod serving;
 #[path = "remote_spawn/what_is_known.rs"]
 mod what_is_known;
 
-use home::{Home, LIMIT, first_log, handle_in, kill, shim_of, text};
+use home::{Home, LIMIT, first_log, handle_in, kill, output_of, shim_of, text};
 use machines::{Relay, machine, trusting, until};
 use meridian::wire::Status;
 use serde_json::{Value, json};
@@ -385,7 +385,7 @@ fn what_an_agent_started_there_ends_with_it() {
     assert!(!waits.waiting_for.is_empty());
     hub.restart();
     reconnect(&[&laptop, &desk]);
-    let output = cancel.wait_with_output().unwrap();
+    let output = output_of(cancel);
     let state: Value = serde_json::from_str(&text(&output.stdout)).unwrap();
     assert_eq!(state["status"], "cancelled", "{state}");
     assert_eq!(laptop.show("p2").status, Status::Cancelled);
@@ -425,7 +425,7 @@ fn what_only_that_machine_can_do_it_does_for_the_spawn_here() {
     let attach = attach.stdin(Stdio::piped()).stdout(Stdio::piped());
     let mut attach = attach.stderr(Stdio::piped()).spawn().unwrap();
     writeln!(attach.stdin.take().unwrap(), "/interrupt").unwrap();
-    attach.wait_with_output().unwrap();
+    output_of(attach);
     let state = laptop.end(&handle);
     assert_eq!(state.reason.as_deref(), Some("interrupted"), "{state:?}");
 
@@ -437,7 +437,7 @@ fn what_only_that_machine_can_do_it_does_for_the_spawn_here() {
     let mut attach = attach.stderr(Stdio::piped()).spawn().unwrap();
     let id = &asking.permissions[0].id;
     writeln!(attach.stdin.take().unwrap(), "/allow {id}").unwrap();
-    attach.wait_with_output().unwrap();
+    output_of(attach);
     assert_eq!(laptop.end(&handle).status, Status::Ok);
 
     // Without waiting for its own spawn.
@@ -484,7 +484,7 @@ fn attach_stays_while_the_hub_is_away_and_goes_on_where_it_was() {
     for (mut child, said, id, prompt) in attached {
         until("it goes on", || said().contains("connected again"));
         writeln!(child.stdin.take().unwrap(), "/allow {id}").unwrap();
-        let output = child.wait_with_output().unwrap();
+        let output = output_of(child);
         assert!(output.status.success(), "{}", said());
         let shown = String::from_utf8(output.stdout).unwrap();
         assert_eq!(count(&shown, &format!("echo: {prompt}")), 1, "{shown}");
@@ -514,7 +514,7 @@ fn a_spawn_there_says_that_it_waits_for_somebody_and_that_it_goes_on() {
         writeln!(attach.stdin.as_mut().unwrap(), "/allow {request}").unwrap();
         desk.wait_until("p2", |it| it.permissions.is_empty());
         attach.kill().unwrap();
-        attach.wait().unwrap();
+        output_of(attach);
     };
     let is_waiting = || {
         let rows = laptop.json(&["spawn", "list"]);
@@ -863,7 +863,7 @@ fn kill_at_each_step(killed: Killed, cancels: bool) -> usize {
         relay.let_all_pass();
         relay.cut();
         reconnect(&[&laptop, &desk]);
-        let output = command.wait_with_output().unwrap();
+        let output = output_of(command);
         if laptop.spawns() == before {
             // The command was killed before its daemon had read it.
             assert_eq!(killed, Killed::Command, "{words} {output:?}");

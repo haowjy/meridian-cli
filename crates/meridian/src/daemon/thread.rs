@@ -65,6 +65,8 @@ pub struct Thread {
     rereading: Option<u64>,
     /// Of one that another machine runs, while it does.
     pub said: Option<Said>,
+    /// Nothing has come from that machine for so long that whoever waits is to be told.
+    is_out_of_reach: bool,
     /// The permission requests of that spawn that were answered from here.
     answered_there: Vec<String>,
     /// As the index has it.
@@ -96,6 +98,7 @@ impl Thread {
             stuck: false,
             rereading: None,
             said: None,
+            is_out_of_reach: false,
             answered_there: Vec::new(),
             indexed: None,
             indexed_reports: 0,
@@ -331,6 +334,16 @@ impl Thread {
     pub fn hear_anew(&mut self) {
         if let Some(said) = &mut self.said {
             said.state.sequence = None;
+        }
+    }
+
+    pub fn is_out_of_reach(&self) -> bool {
+        self.is_out_of_reach
+    }
+
+    pub fn set_out_of_reach(&mut self, is_it: bool) {
+        if std::mem::replace(&mut self.is_out_of_reach, is_it) != is_it {
+            self.wake();
         }
     }
 

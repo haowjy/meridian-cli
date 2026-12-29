@@ -17,9 +17,7 @@ use crate::wire::{
     ShimHello, ShimLaunch, now_ms,
 };
 use fork::Forking;
-use meridian_engine::adapter::{
-    LaunchPlan, LaunchRequest, SessionMode, adapter, capabilities, plan_launch,
-};
+use meridian_engine::adapter::{LaunchPlan, LaunchRequest, SessionMode, capabilities, plan_launch};
 use meridian_engine::core::{Engine, EngineStep, Input};
 use meridian_engine::events::HarnessEvent;
 use meridian_engine::{
@@ -170,7 +168,7 @@ fn request(launch: &ShimLaunch, mode: SessionMode) -> io::Result<LaunchRequest> 
 fn prepare(launch: &ShimLaunch, mode: SessionMode) -> io::Result<(LaunchPlan, Engine)> {
     let request = request(launch, mode)?;
     let plan = plan_launch(&request).map_err(io::Error::other)?;
-    let engine = Engine::new(adapter(&request), plan.cache_lifetime_secs);
+    let engine = Engine::new(&request, plan.cache_lifetime_secs);
     Ok((plan, engine))
 }
 
@@ -234,7 +232,7 @@ enum Cli {
     NotStarted,
     Forking(Forking),
     Running {
-        cli: RunningCli,
+        cli: Box<RunningCli>,
         /// Lines for it.
         input: blocking::Sender<String>,
         /// A second handle on its stdin, which stays open until the engine closes it.
@@ -347,7 +345,8 @@ impl Shim {
                 Event::Forked(forked) => self.on_forked(forked),
                 Event::OutputEnded => {
                     self.open_streams -= 1;
-                    self.close()
+                    self.on_cli_ended();
+                    Next::Continue
                 }
                 Event::Ended(outcome) => {
                     self.drain(&mut events).await;
@@ -453,6 +452,9 @@ impl Shim {
         {
             eprintln!("can't interrupt the CLI: {error}");
         }
+        if step.close_stdin {
+            self.end_cli();
+        }
     }
 
     fn check_on_cli(&mut self) -> Next {
@@ -472,11 +474,12 @@ impl Shim {
         let alone = self
             .alone_since
             .is_some_and(|since| since.elapsed() >= ALONE_LIMIT);
-        if exited || alone {
-            self.close()
-        } else {
-            Next::Continue
+        if exited {
+            self.on_cli_ended();
+        } else if alone {
+            return self.close();
         }
+        Next::Continue
     }
 
     fn take(&mut self, command: ShimCommand) -> Next {
@@ -558,7 +561,7 @@ impl Shim {
             let request = request.map_err(|error| error.to_string())?;
             self.plan = plan_launch(&request).map_err(|error| error.to_string())?;
             let lifetime = self.plan.cache_lifetime_secs;
-            self.engine.replace_adapter(adapter(&request), lifetime);
+            self.engine.go_on_with(&request, lifetime);
             Ok(())
         });
         match opened {
@@ -588,10 +591,15 @@ impl Shim {
             cwd: Some(self.launch.cwd.clone()),
             env,
             mode: LaunchMode::Contained,
+            mount_points: plan.mount_points,
             stdin_piped: true,
             stdout_piped: true,
             stderr_piped: true,
         })?;
+        if let Some(warning) = cli.warning() {
+            let shown = HarnessEvent::unknown("meridian.warning", &warning.into());
+            self.record(vec![LogEvent::Harness(shown)]);
+        }
         let stdin = stdio.stdin.expect("it is piped");
         let stdout = stdio.stdout.expect("it is piped");
         let stderr = stdio.stderr.expect("it is piped");
@@ -602,33 +610,52 @@ impl Shim {
         let input = plan.connection.start(password, &stdin, stdout, emit)?;
         let sender = self.sender.clone();
         thread::spawn(move || read_complaints(stderr, &sender));
-        Ok(Cli::Running { cli, input, stdin })
+        Ok(Cli::Running {
+            cli: Box::new(cli),
+            input,
+            stdin,
+        })
     }
 
-    /// The engine waits for the CLI on a thread of its own, since its output must be read meanwhile.
     fn close(&mut self) -> Next {
-        match std::mem::replace(&mut self.cli, Cli::Ending) {
-            Cli::NotStarted => self.leave_without_cli(CLOSED_EARLY.to_owned()),
-            // It says when it is over.
+        match &self.cli {
+            Cli::NotStarted => return self.leave_without_cli(CLOSED_EARLY.to_owned()),
             Cli::Forking(forking) => {
+                // It says when it is over.
                 forking.stop();
-                Next::Continue
+                self.cli = Cli::Ending;
             }
-            Cli::Ending => Next::Continue,
-            Cli::Running {
-                mut cli,
-                input,
-                stdin,
-            } => {
-                self.engine.input(Input::Close);
-                drop(input);
-                let sender = self.sender.clone();
-                thread::spawn(move || {
-                    let outcome = cli.end(Some(stdin), DEFAULT_GRACE);
-                    let _ = sender.blocking_send(Event::Ended(outcome));
-                });
-                Next::Continue
+            // The engine says when its CLI may end.
+            Cli::Running { .. } => {
+                let step = self.engine.input(Input::Close);
+                self.carry_out(step);
             }
+            Cli::Ending => {}
+        }
+        Next::Continue
+    }
+
+    /// By itself, or it closed its output.
+    fn on_cli_ended(&mut self) {
+        let step = self.engine.input(Input::Ended);
+        self.carry_out(step);
+        self.end_cli();
+    }
+
+    /// It is waited for on a thread of its own, since its output must be read meanwhile.
+    fn end_cli(&mut self) {
+        if let Cli::Running {
+            mut cli,
+            input,
+            stdin,
+        } = std::mem::replace(&mut self.cli, Cli::Ending)
+        {
+            drop(input);
+            let sender = self.sender.clone();
+            thread::spawn(move || {
+                let outcome = cli.end(Some(stdin), DEFAULT_GRACE);
+                let _ = sender.blocking_send(Event::Ended(outcome));
+            });
         }
     }
 }

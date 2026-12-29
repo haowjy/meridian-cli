@@ -79,7 +79,7 @@
   ],
   "approval": {
     "symbols": {
-      "crates/meridian-engine/src/core.rs#EngineCore::step": "19fb03e5f16ad9499ad6e7986be80145c9c80c8e7326e7db9bd239dbcdb1e728",
+      "crates/meridian-engine/src/core.rs#EngineCore::step": "bf1bc7d55c1bd176d5fc76b52947933f122503202a033ca45ce28ce40c20594c",
       "crates/meridian-engine/src/core.rs#EngineCore::interrupt": "cebf522290c7e7ef2307199f05ac3a8ec68fb1cbde356bf065c0aeffc8ecad41",
       "crates/meridian-engine/src/core.rs#EngineCore::address_what_runs": "d997de366df1850335883e8883623fb611c6d02958d34bbbfb7ab435c8fb5d9b",
       "crates/meridian-engine/src/core.rs#EngineCore::is_the_persons": "8801e48b678977c2392747bb9c50933cb49e899ef2890740ad1ac710cbdf9db8",

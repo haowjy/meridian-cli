@@ -7,7 +7,7 @@
 mod live_cli;
 
 use live_cli::{LiveCli, drain, ending};
-use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode};
+use meridian_engine::adapter::{HarnessKind, LaunchRequest, SandboxPolicy, SessionMode};
 use meridian_engine::events::HarnessEvent;
 use meridian_engine::{
     AttemptSpec, CleanupOutcome, CliStdio, LaunchMode, RunningCli, cleanup_attempt,
@@ -86,9 +86,10 @@ fn live_version_and_contain_all_clis() {
             record_path: record_path.clone(),
             program: name.into(),
             args: vec!["--version".into()],
-            cwd: Some(dir.path().to_path_buf()),
+            cwd: Some(dir.path().canonicalize().unwrap()),
             env: std::env::vars_os().collect(),
             mode: LaunchMode::Contained,
+            mount_points: Default::default(),
             stdin_piped: false,
             stdout_piped: true,
             stderr_piped: true,
@@ -142,6 +143,7 @@ fn start_long_command(
         cwd: Some(live.work()),
         env: live.environment(),
         mode: LaunchMode::Contained,
+        mount_points: Default::default(),
         stdin_piped: true,
         stdout_piped: true,
         stderr_piped: true,
@@ -451,6 +453,7 @@ fn live_opencode_serve_stdio() {
         cwd: Some(live.work()),
         env,
         mode: LaunchMode::Contained,
+        mount_points: Default::default(),
         stdin_piped: true,
         stdout_piped: true,
         stderr_piped: true,
@@ -602,7 +605,8 @@ fn live_claude_fork() {
     let mut request = live.request(HarnessKind::Claude, SessionMode::Fresh);
     request.model = Some("haiku".into());
     request.effort = Some("low".into());
-    request.lockdown = true;
+    request.sandbox = Some(SandboxPolicy::read_and_ask());
+    request.ledger = live.directory("ledger");
     let bare = [
         "-p",
         "--model",
@@ -625,7 +629,8 @@ fn live_codex_fork() {
     let mut request = live.request(HarnessKind::Codex, SessionMode::Fresh);
     request.model = Some(model.clone());
     request.effort = Some("low".into());
-    request.lockdown = true;
+    request.sandbox = Some(SandboxPolicy::read_and_ask());
+    request.ledger = live.directory("ledger");
     let sessions = request.account_dir.clone().unwrap().join("sessions");
     let effort = "model_reasoning_effort=\"low\"";
     let bare = [
@@ -636,6 +641,8 @@ fn live_codex_fork() {
         &model,
         "-c",
         effort,
+        "-c",
+        "default_permissions=\":workspace\"",
     ];
     check_forks(&live, request, &sessions, &bare);
 }

@@ -9,6 +9,7 @@ mod codex_attached;
 mod opencode;
 mod pi;
 mod replay;
+mod sandbox;
 
 use meridian_engine::adapter::{
     AcpProgram, HarnessKind, LaunchError, LaunchRequest, SessionMode, capabilities, plan_launch,
@@ -204,10 +205,10 @@ fn launches_say_what_was_asked() {
         line(&request).0,
         "app-server --stdio -c allow_login_shell=false"
     );
-    request.lockdown = true;
+    ask_first(&mut request);
     let (args, _) = line(&request);
     for setting in [
-        r#"-c sandbox_mode="read-only""#,
+        r#"-c default_permissions=":read-only""#,
         r#"-c approvals_reviewer="user""#,
         r#"-c web_search="disabled""#,
         "--disable apps",

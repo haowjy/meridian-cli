@@ -105,6 +105,8 @@ struct Answer {
     gives: bool,
     /// It tells the caller of these.
     asks: Vec<Ask>,
+    /// The spawns whose machines it says can't be reached.
+    out_of_reach: Vec<String>,
 }
 
 impl Daemon {
@@ -168,6 +170,10 @@ impl Daemon {
         let mut response = answer.response;
         self.name_for(asked, &mut response);
         let sent = connection.send(&response).await;
+        if sent.is_ok() {
+            // Not before: if this daemon is killed first, the wait that is asked again has to hear it.
+            self.note_told(&answer.out_of_reach)?;
+        }
         if let Some(claim) = claim.filter(|_| answer.gives || !answer.asks.is_empty()) {
             let is_printed =
                 sent.is_ok() && matches!(connection.receive::<Printed>().await, Ok(Some(_)));
@@ -193,6 +199,22 @@ impl Daemon {
         }
         // The answer is out, so whatever failed since isn't one.
         sent.or(Ok(()))
+    }
+
+    /// Somebody was told that the machines of these can't be reached.
+    fn note_told(&self, spawns: &[String]) -> io::Result<()> {
+        for spawn in spawns {
+            let thread = self.thread(spawn)?;
+            let mut thread = thread.borrow_mut();
+            // It may be over by now, or another wait has told it too.
+            if thread.state.process.ended.is_none()
+                && !is_told(&thread)
+                && let Err(error) = thread.record(vec![Fact::ToldThere])
+            {
+                super::daemon_log!("can't write {spawn}'s journal: {error}");
+            }
+        }
+        Ok(())
     }
 
     async fn answer_wait(
@@ -224,12 +246,21 @@ impl Daemon {
                 response: answer_with(reason, states.collect::<io::Result<_>>()?, left)?,
                 gives: true,
                 asks: Vec::new(),
+                out_of_reach: Vec::new(),
             });
         }
         self.permit(asked)?;
         let (reason, because) = self.wait(asked, wanted).await?;
         self.admit(asked)?;
         let (states, left) = self.fitting(asked, &wanted.of, because)?;
+        let mut out_of_reach = Vec::new();
+        if matches!(reason, WaitEnd::Unreachable) {
+            for state in &states {
+                if self.thread(&state.handle)?.borrow().is_out_of_reach() {
+                    out_of_reach.push(state.handle.clone());
+                }
+            }
+        }
         let moved = self.has_moved(asked);
         let mut on_their_way = Vec::new();
         let mut gives = false;
@@ -280,6 +311,7 @@ impl Daemon {
             response,
             gives,
             asks,
+            out_of_reach,
         })
     }
 
@@ -348,7 +380,6 @@ impl Daemon {
         };
         tokio::pin!(timeout);
         let mut timed_out = false;
-        let is_told = |it: &Thread| it.state.process.remote().is_some_and(|it| it.is_told);
         let was_told: Vec<_> = threads.iter().map(|it| is_told(&it.borrow())).collect();
         let look_at_all = || -> Vec<_> {
             let elsewhere = wanted
@@ -396,7 +427,7 @@ impl Daemon {
                     return Ok((WaitEnd::Permission, Some(at)));
                 }
                 // Whoever waits again knows it.
-                if is_told(&thread) && !was_told {
+                if thread.is_out_of_reach() && !was_told {
                     return Ok((WaitEnd::Unreachable, Some(at)));
                 }
             }
@@ -435,6 +466,12 @@ impl Daemon {
             on_their_way,
         })
     }
+}
+
+/// Whether a wait has said already that its machine can't be reached.
+fn is_told(spawn: &Thread) -> bool {
+    let remote = spawn.state.process.remote();
+    remote.is_some_and(|it| it.is_told)
 }
 
 fn answer_with(

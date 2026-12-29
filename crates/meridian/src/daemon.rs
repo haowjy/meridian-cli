@@ -74,8 +74,11 @@ use waits::Waits;
 
 type Shared = Rc<RefCell<Thread>>;
 
-/// Of everything under `state/`.
-const STATE_VERSION: u32 = 1;
+/// Of everything under `state/`, and of where the daemon's key is. A daemon refuses a home with a higher one, so raise it
+/// for whatever an earlier build would get wrong. In 1 the key was `run/key`. In 2 no journal said what a thread is owed or
+/// was given, and a build of then takes one that does for damaged. In 3 no chat was offered
+/// anything, and a build of then would never settle an offer.
+const STATE_VERSION: u32 = 4;
 
 /// Of a thread outside of any project.
 const PROJECT: &str = "default";
@@ -243,19 +246,23 @@ fn hold(home: Home, _lock: ShimLock, supervised: bool) -> io::Result<Left> {
     Ok(left)
 }
 
+/// Raises an earlier one before anything else in the home changes: from then on no earlier build starts here, wherever
+/// this one is killed.
 fn check_version(state: &Path) -> io::Result<()> {
     let path = state.join("state-version");
-    match fs::read_to_string(&path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+    let found = match fs::read_to_string(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        found => Some(found?.trim().parse::<u32>()),
+    };
+    match found {
+        Some(Ok(STATE_VERSION)) => Ok(()),
+        None | Some(Ok(..STATE_VERSION)) => {
             replace_private(&path, STATE_VERSION.to_string().as_bytes())
         }
-        found => match found?.trim().parse::<u32>() {
-            Ok(..=STATE_VERSION) => Ok(()),
-            _ => {
-                let problem = format!("{} was written by a newer Meridian", state.display());
-                Err(error(io::ErrorKind::Unsupported, problem))
-            }
-        },
+        Some(_) => {
+            let problem = format!("{} was written by a newer Meridian", state.display());
+            Err(error(io::ErrorKind::Unsupported, problem))
+        }
     }
 }
 

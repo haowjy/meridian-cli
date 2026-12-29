@@ -7,6 +7,7 @@ use crate::contract::{
     withdrawn,
 };
 use crate::events::HarnessEvent;
+use crate::sandbox::{Approvals, EnforcementReport};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -73,16 +74,22 @@ impl Harness for Acp {
     }
 
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
-        if request.lockdown {
-            // An agent asks only for what its own configuration says.
+        let policy = request.sandbox.as_ref();
+        if policy.is_some_and(|it| it.approvals == Approvals::Confirm) {
             return Err(LaunchError::SettingUnsupported {
                 cli: self.name(),
-                setting: "a lockdown",
+                setting: "a policy that asks the host",
             });
         }
         let program = request.acp.clone().unwrap_or_default();
         let variable = program.account_variable.as_deref();
-        LaunchPlan::new(self, request, "", program.args, variable)
+        let mut plan = LaunchPlan::new(self, request, "", program.args, variable)?;
+        plan.enforcement = policy.map(|_| {
+            EnforcementReport::unsupported(
+                "the Agent Client Protocol has no sandbox, and an agent asks only for what its own configuration says",
+            )
+        });
+        Ok(plan)
     }
 
     fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter> {

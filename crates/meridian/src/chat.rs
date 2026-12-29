@@ -132,6 +132,7 @@ fn spec(launch: ChatLaunch, env: Vec<(String, String)>, home: &Home) -> io::Resu
             .map(|(name, value)| (name.into(), value.into()))
             .collect(),
         mode: LaunchMode::NativeTui,
+        mount_points: Default::default(),
         stdin_piped: false,
         stdout_piped: false,
         stderr_piped: false,

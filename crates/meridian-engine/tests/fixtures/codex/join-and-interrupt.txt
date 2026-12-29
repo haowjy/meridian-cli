@@ -1,10 +1,12 @@
 > {"id": "engine:initialize", "jsonrpc": "2.0", "method": "initialize", "params": {"capabilities": {"experimentalApi": true}, "clientInfo": {"name": "meridian-engine", "version": "0.0.0"}}}
 < {"id": "engine:initialize", "result": {"userAgent": "meridian-engine/0.180.0"}}
 > {"jsonrpc": "2.0", "method": "initialized", "params": {}}
+> {"id": "engine:requirements", "jsonrpc": "2.0", "method": "configRequirements/read", "params": {}}
+< {"id": "engine:requirements", "result": {"requirements": null}}
 > {"id": "engine:config", "jsonrpc": "2.0", "method": "config/read", "params": {"cwd": "/work", "excludeOrigins": true}}
-< {"id": "engine:config", "result": {"config": {"mcp_servers": {"theirs": {"command": "x"}}}}}
+< {"id": "engine:config", "result": {"config": {"mcp_servers": {"theirs": {"command": "x"}}}, "layers": []}}
 > {"id": "engine:thread", "jsonrpc": "2.0", "method": "thread/start", "params": {"approvalPolicy": "on-request", "approvalsReviewer": "user", "cwd": "/work", "model": "gpt-5.6-luna", "sandbox": "read-only"}}
-< {"id": "engine:thread", "result": {"thread": {"id": "01a2afaf-eb05-7e43-b3ab-a0c3bb1d6817"}}}
+< {"id": "engine:thread", "result": {"activePermissionProfile": {"id": "meridian"}, "thread": {"id": "01a2afaf-eb05-7e43-b3ab-a0c3bb1d6817"}}}
 > {"id": "aaaaaaaa-1111-4111-8111-111111111111", "jsonrpc": "2.0", "method": "turn/start", "params": {"clientUserMessageId": "aaaaaaaa-1111-4111-8111-111111111111", "effort": "low", "input": [{"text": "Run this shell command, asking for escalated permission since the sandbox is read-only: sleep 5 && touch codex-made.txt . Then reply with the word done.", "type": "text"}], "threadId": "01a2afaf-eb05-7e43-b3ab-a0c3bb1d6817"}}
 < {"method": "thread/started", "params": {"thread": {"id": "01a2afaf-eb05-7e43-b3ab-a0c3bb1d6817", "sessionId": "01a2afaf-eb05-7e43-b3ab-a0c3bb1d6817", "preview": "", "ephemeral": false, "historyMode": "paginated", "modelProvider": "openai", "model": "gpt-5.6-luna", "reasoningEffort": "high", "createdAt": 1798243871, "updatedAt": 1798243871, "recencyAt": 1798243871, "status": {"type": "idle"}, "path": "/home/user", "cwd": "/work", "cliVersion": "0.180.0", "originator": "meridian-engine", "source": "vscode", "canAcceptDirectInput": true, "daybreakProgramPropagationEnrolled": false, "turns": []}}}
 < {"method": "thread/settings/updated", "params": {"threadId": "01a2afaf-eb05-7e43-b3ab-a0c3bb1d6817", "threadSettings": {"disabledPluginIds": [], "cwd": "/work", "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandboxPolicy": {"type": "readOnly", "networkAccess": false}, "model": "gpt-5.6-luna", "modelProvider": "openai", "serviceTier": "default", "effort": "low", "collaborationMode": {"mode": "default", "settings": {"model": "gpt-5.6-luna", "reasoning_effort": "low"}}, "multiAgentMode": "explicitRequestOnly"}}}

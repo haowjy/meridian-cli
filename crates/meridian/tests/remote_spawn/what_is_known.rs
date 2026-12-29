@@ -2,7 +2,7 @@
 //! never by a list of what runs there. One of the two is played by hand, as in `one_side.rs`.
 
 use super::LONG;
-use super::home::{Home, text};
+use super::home::{Home, output_of, text};
 use super::machines::until;
 use super::one_side::{
     Hand, K, NEW, accepted, answer_of, cancelled, ended, error, handle_of, hub, known, real,
@@ -356,7 +356,7 @@ fn a_list_of_one_status_goes_by_what_it_shows() {
     assert_eq!(of("cancelling").0, json!(["cancelling"]));
     assert!(!is_waiting(&laptop, "p2"));
     cancel.kill().unwrap();
-    cancel.wait().unwrap();
+    output_of(cancel);
 }
 
 /// A person who only looks at what runs here isn't told of a machine that is away.

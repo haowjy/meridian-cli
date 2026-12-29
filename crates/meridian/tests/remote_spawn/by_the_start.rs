@@ -4,7 +4,7 @@
 //! **Each goes over every operation that another machine may ask for of a thread**, by the registry, so that a later one
 //! can't go around it.
 
-use super::home::{Home, LIMIT};
+use super::home::{Home, LIMIT, output_of};
 use super::one_side::{
     Hand, K, accepted, answer_of, cancelled, ended, error, handle_of, hub, real, report, started,
 };
@@ -186,7 +186,7 @@ fn whoever_is_attached_to_a_spawn_there_stays_with_it() {
     // Refused, as the spawn that it is for is over.
     tells(&format!("{here} "));
     drop(typed);
-    attach.wait().unwrap();
+    output_of(attach);
     reads.join().unwrap();
     let journal = desk.said(&there);
     assert!(
@@ -243,6 +243,6 @@ fn whoever_is_attached_hears_of_the_end_also_when_the_report_comes_last() {
     let begun = Instant::now();
     until("its end", || attached.try_wait().unwrap().is_some());
     assert!(begun.elapsed() < Duration::from_secs(30));
-    let output = attached.wait_with_output().unwrap();
+    let output = output_of(attached);
     assert!(output.status.success(), "{output:?}");
 }

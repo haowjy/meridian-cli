@@ -1,5 +1,5 @@
 use crate::replay::*;
-use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode, adapter, plan_launch};
+use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode, plan_launch};
 use meridian_engine::core::{Engine, Input};
 use meridian_engine::events::HarnessEvent as Event;
 use serde_json::{Value, json};
@@ -19,7 +19,7 @@ fn with_skill(mode: SessionMode, recording: &str) -> Run {
     let mut request = LaunchRequest::new(HarnessKind::Pi, mode, "/work".into());
     // Pi says it without the `..`.
     request.skills = vec!["/work/../skills/probe-skill".into()];
-    run.engine = Engine::new(adapter(&request), None);
+    run.engine = Engine::new(&request, None);
     run.input(Input::Opened);
     run
 }
@@ -650,7 +650,7 @@ fn pi_launch_says_all_that_pi_would_not_miss() {
     request.system_prompt_file = Some("/prompt.md".into());
     request.skills = vec!["/a/skill".into()];
     request.extensions = vec!["/a/gate.ts".into()];
-    request.lockdown = true;
+    ask_first(&mut request);
     let line = |request: &LaunchRequest| {
         let args = plan_launch(request).unwrap().args;
         let args: Vec<_> = args.iter().map(|arg| arg.to_str().unwrap()).collect();
@@ -684,6 +684,6 @@ fn pi_launch_says_all_that_pi_would_not_miss() {
     );
     assert_eq!(
         refusal(&|it| it.extensions = Vec::<PathBuf>::new()),
-        "pi can't take a lockdown without an extension that asks"
+        "pi can't take a policy that asks the host, without an extension that asks"
     );
 }

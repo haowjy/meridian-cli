@@ -76,7 +76,8 @@ is said at its head: read that before you change it.
   (`running_below`, `all_owed_to`, `holds_of`). A report is owed from the message that asked for it, also when another
   thread has adopted the spawn since. So never cancel a spawn because a report of it is owed.
 - **What became of a report is in the journal of the thread that is owed it** (`receipts.rs`), never in the spawn's. An
-  intent names its reports before anything is sent. Its text is never made again, and a resend is a new intent.
+  intent names its reports before anything is sent. Its text is fixed then: don't rebuild it from how things stand
+  later. A resend is a new intent.
 - **An offer to a person's chat is an intent too, and also carries held messages and permission requests**
   (`offers.rs`). It belongs to the conversation that is owed them, whichever process shows that. Only the chat's client,
   or the end of the process that took it, says what became of it: no clock does. `specs/chat_delivery.qnt` is its model.
@@ -90,11 +91,11 @@ is said at its head: read that before you change it.
   aren't over in memory, and reads the others once.
 - **A message has arrived once it is saved** (`Message::is_saved`), and not when an execution begins with it.
 - **An open `spawn wait` goes first** (`waits.rs`). It claims its reports before its first `await`, journals them before
-  it answers, and has given them once the client says `Printed`. Whoever ends a command that prints reports calls
-  `Reply::confirm`, or they are sent again.
+  it answers, and counts them as given once the client says `Printed`. A command that prints reports calls
+  `Reply::confirm` when it is done, or they are sent again.
 - **Only an agent that could do a thing itself unasked allows it for its spawn** (`permissions::may_allow`,
-  `Harness::may_hold_back`), in every process that has its conversation. Another chat can open that, with other limits.
-  A CLI that never asks isn't enough: it may refuse instead.
+  `Harness::may_hold_back`), in every process that has its conversation: another chat can open that, with other limits.
+  That a CLI never asks doesn't show this: it may refuse instead.
 - **A text that gives a command calls the program by `Audience::program`**: `meridian` for an agent of ours, whose `PATH`
   has it by that name, and `meridian-next` for the person, whose `meridian` is the Python one.
 - **Whether a thread is cold comes from `State::cold_at`**, never from `is_warm_or_live`: a process that runs and does
@@ -126,8 +127,8 @@ is said at its head: read that before you change it.
   (`Daemon::must_show_token`, once for each connection, before anything else). A caller below one of our CLIs is refused
   with the code `token_missing`, and so is a Python session there that shows only its own identity. Who works at a
   terminal there is a person and passes, and so does what has detached itself, such as a tmux server that an agent
-  started. A new CLI's tools have to be looked at for this: one that opens terminals for them through a helper with a
-  session of its own would pass for a person. Commands that ask no daemon, `hub serve`'s own among them, see only the
+  started. Look at a new CLI's tools for this: if it opens their terminals through a helper process with a session of
+  its own, what runs there passes for a person. Commands that ask no daemon, `hub serve`'s own among them, see only the
   environment.
 - **An operation is a variant of `ClientRequest` and a row in `registry.rs`.** The row says who may ask, also with
   `--force` and from another machine, and `Daemon::permit` holds the caller to it right before the operation acts:
@@ -149,6 +150,8 @@ is said at its head: read that before you change it.
 
 ## What must not get out
 
+- **No secret goes in `run/`.** `run/bin` is on every agent's `PATH`, so a sandbox can't close `run/` to it. The daemon's
+  key, which signs every token and every shim's key, is in `secrets/`, and only the daemon reads it (`DaemonKey`).
 - **No environment is written to disk or to a log**, nor are a chat's token and proxy secret, though the answer to
   `chat_start` is journaled. An environment goes from the caller to the shim's stdin, and `[env]` only into processes
   that are being started.
@@ -241,6 +244,8 @@ is said at its head: read that before you change it.
 - **What is owed to another machine is of its own start, not of the thread.** Before this machine's owner goes on with
   that thread, `wake` writes down how the start stood (`Thread::leave_behind`), and from then on only that goes out. A new
   way to start another process in a spawn's thread has to do the same.
+- **That a machine can't be reached is written down by the wait that says so**, once its answer is out (`there.told`),
+  and not when the time is up. Nobody may be waiting then, and whoever waits next would hear nothing until its limit.
 - **Why nothing comes from a machine is worked out in one place** (`Daemon::silence`), for every command that says so.
 - **No client's request to another machine is sent twice, unless its row says `repeatable`.** When a connection is cut
   off, `Client::ask` repeats it or says that the outcome isn't known and how to look.
