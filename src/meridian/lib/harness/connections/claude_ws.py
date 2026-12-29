@@ -15,7 +15,6 @@ from meridian.lib.core.delivery import DeliveryKind, TransportDead
 from meridian.lib.core.types import HarnessId, SpawnId
 from meridian.lib.harness.bundle import project_subprocess_spec
 from meridian.lib.harness.claude_drain import ClaudeNativeTaskSource
-from meridian.lib.harness.claude_version import claude_version
 from meridian.lib.harness.connections.base import (
     ConnectionCapabilities,
     ConnectionConfig,
@@ -163,7 +162,7 @@ class ClaudeConnection(HarnessConnection[ResolvedLaunchSpec]):
         self._set_state("starting")
 
         try:
-            await self._check_claude_version(config.child_env)
+            self._check_claude_version(spec.claude_runtime.version)
             self._emit_startup_phase(StartupPhase.LAUNCHING_SUBPROCESS)
             await self._start_subprocess(config, spec)
             self._emit_startup_phase(StartupPhase.WAITING_FOR_CONNECTION)
@@ -319,8 +318,7 @@ class ClaudeConnection(HarnessConnection[ResolvedLaunchSpec]):
                 logger.exception("Failed to transition Claude connection into failed state")
         logger.warning("Claude connection failed: %s", reason)
 
-    async def _check_claude_version(self, child_env: dict[str, str]) -> None:
-        version = await asyncio.to_thread(claude_version, child_env)
+    def _check_claude_version(self, version: tuple[int, int, int] | None) -> None:
         if version is None:
             logger.warning("Could not read `claude --version`; skipping version gate.")
             return
