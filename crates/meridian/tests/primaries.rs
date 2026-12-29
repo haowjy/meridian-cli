@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::Stdio;
+use std::time::Duration;
 
 const TUI: [&str; 7] = [
     "chat",
@@ -740,6 +741,43 @@ fn a_codex_conversation_keeps_its_directory_in_another_ones_tui() {
     again.chat.exit();
 }
 
+/// What an agent was told is what was sent to it, whatever its thread goes by meanwhile.
+#[test]
+fn a_codex_conversation_holds_the_instructions_that_it_was_sent() {
+    let home = Home::new();
+    let define = |text: &str| {
+        home.define_agent(home.work.path(), text);
+        home.run(&["config", "reload", "--force"]);
+    };
+    let go_on = |program: &str| {
+        let on = ["--prompt", "on", "--program", program];
+        home.run(&[&["spawn", "--bg", "--continue", "p1"], &on[..]].concat());
+        home.end("p1")
+    };
+    home.define_agent(home.work.path(), "Say RUBY.");
+    let begin = ["spawn", "--bg", "--harness", "codex", "--program", CODEX[3]];
+    home.run(&[&begin[..], &["--agent", "probe", "--prompt", "go"]].concat());
+    let id = home.end("p1").native_id.unwrap();
+    define("Say COBALT.");
+    go_on("/nowhere/codex");
+
+    let (mut chat, _) = Codex::start(&home, &CODEX);
+    let held = home.root.path().join("held");
+    std::fs::write(&held, "").unwrap();
+    let asked = chat.ask("", "thread/resume", json!({ "threadId": id }));
+    let is_asked = home.root.path().join("asked-to-add");
+    while !is_asked.exists() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    define("Say AMBER.");
+    go_on("/nowhere/codex");
+    std::fs::remove_file(held).unwrap();
+    chat.answer(&asked);
+    chat.chat.exit();
+    let state = go_on(CODEX[3]);
+    assert!(state.report.contains("Say AMBER."), "{state:?}");
+}
+
 /// `codex fork` makes one without Meridian.
 #[test]
 fn a_codex_copy_made_outside_goes_by_the_tui_that_opens_it_first() {
@@ -758,7 +796,15 @@ fn a_codex_copy_made_outside_goes_by_the_tui_that_opens_it_first() {
         |id: &str| -> Value { serde_json::from_slice(&std::fs::read(file(id)).unwrap()).unwrap() };
     let mut copied = history(&of_a);
     copied["forked_from"] = json!(of_a);
-    std::fs::write(file("copy"), copied.to_string()).unwrap();
+    for id in ["copy", "in-the-root"] {
+        std::fs::write(file(id), copied.to_string()).unwrap();
+    }
+    // Nobody needs to be told of that directory, but this one was told of another.
+    let (mut root, _) = Codex::start(&home, &CODEX);
+    root.resume("in-the-root");
+    let told = history("in-the-root")["told"].take();
+    assert!(!told.as_str().unwrap().contains("task directory"), "{told}");
+    root.chat.exit();
 
     let (mut b, _, place) = start("b");
     b.resume("copy");

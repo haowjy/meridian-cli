@@ -9,7 +9,7 @@
 use super::deliver::{LONGEST, MOST_IN_CHAT};
 use super::environment::Environment;
 use super::held::HeldMessage;
-use super::instructions::Renewal;
+use super::instructions::{Renewal, Takes};
 use super::launch::{Profile, check_headless};
 use super::openings::Opening;
 use super::process::Start;
@@ -53,7 +53,7 @@ struct Readied {
     project: Project,
     profile: Option<Profile>,
     /// [`Daemon::can_renew`].
-    can_be_given: bool,
+    takes_new: Takes,
     env: Vec<(String, String)>,
 }
 
@@ -353,11 +353,12 @@ impl Daemon {
         let profile = profile.await?;
         let program = delivery.takeover.as_ref();
         let program = program.and_then(|it| it.program.as_ref());
-        let can_be_given = self.can_renew(asked, thread, &project, profile.as_ref(), program, &env);
+        let takes_new =
+            self.next_takes_new(asked, thread, &project, profile.as_ref(), program, &env);
         Ok(Readied {
             after,
             leftovers,
-            can_be_given: can_be_given.await,
+            takes_new: takes_new.await,
             profile,
             project,
             env,
@@ -414,7 +415,7 @@ impl Daemon {
             leftovers,
             project,
             profile,
-            can_be_given,
+            takes_new,
             env,
             ..
         }: Readied,
@@ -440,7 +441,7 @@ impl Daemon {
         }
         let mut warnings = profile.as_ref().map(Profile::warnings).unwrap_or_default();
         change_model(&mut recipe, model, profile, &thread.borrow())?;
-        let renewal = Renewal::of_next(&thread.borrow().state, &recipe, &project, can_be_given);
+        let renewal = Renewal::of_next(&thread.borrow().state, &recipe, &project, takes_new);
         warnings.extend(renewal.warning);
         let attempt = self.next_attempt(&thread);
         let response = ClientResponse::Accepted(Accepted {

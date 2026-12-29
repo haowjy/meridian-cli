@@ -13,7 +13,7 @@
 //! server's arguments (`TuiLink::open`), and has one that may not go by them yet take them before the TUI hears that it is
 //! open. For a conversation that goes on, the daemon says which and whose they are, as it
 //! may have begun in another chat (`Daemon::chat_instructions`). Only that conversation waits for the answer, for
-//! `ASK_LIMIT` at most.
+//! `ASK_LIMIT` at most, and as long for Codex to take new instructions. One that they don't reach isn't opened.
 //!
 //! The daemon reads that log before it refuses a call or opens a chat again (`learn_conversation`, `catch_up_chats`), so a
 //! call can't be earlier than its conversation. The proxy passes on none of the TUI's headers: one of them turns on compression, and then
@@ -268,7 +268,11 @@ impl Server {
         let link = Link {
             port,
             secret,
-            instructions: self.instructions.take(),
+            telling: Telling {
+                instructions: self.instructions.take(),
+                name: Some(self.launch.instructions_name.clone()),
+                ..Telling::default()
+            },
             daemon,
             record,
         };
@@ -352,10 +356,12 @@ impl Asker {
         match daemon.receive().await? {
             Some(ClientResponse::ChatInstructions {
                 file,
+                name,
                 told_by,
                 is_changed,
             }) => Ok(Telling {
                 instructions: file.map(fs::read_to_string).transpose()?,
+                name,
                 told_by,
                 is_changed,
             }),
@@ -370,7 +376,7 @@ struct Link {
     port: u16,
     secret: String,
     /// For the agent of a conversation that begins here.
-    instructions: Option<String>,
+    telling: Telling,
     daemon: Asker,
     record: Rc<RefCell<Record>>,
 }
@@ -436,6 +442,7 @@ impl Link {
         let (release, mut released) = mpsc::unbounded_channel();
         let (refuse, mut refused) = mpsc::unbounded_channel();
         let mut asked = FuturesUnordered::new();
+        let mut late = FuturesUnordered::new();
         let is_own = |message: &Message| matches!(message, Message::Ping(_) | Message::Pong(_));
         let up = async {
             loop {
@@ -472,11 +479,7 @@ impl Link {
                     asked.push(async {
                         let telling = match opening.goes_on_with() {
                             Some(native_id) => self.daemon.telling(native_id).await,
-                            None => Ok(Telling {
-                                instructions: self.instructions.clone(),
-                                told_by: None,
-                                is_changed: false,
-                            }),
+                            None => Ok(self.telling.clone()),
                         };
                         (opening, telling)
                     });
@@ -499,6 +502,18 @@ impl Link {
                         to_tui.send(Message::text::<String>(answer)).await?;
                         continue;
                     }
+                    Some(id) = late.next() => {
+                        let seconds = ASK_LIMIT.as_secs();
+                        let why = format!(
+                            "Meridian doesn't open this conversation: Codex didn't take its new instructions in {seconds} \
+                             seconds. Try again"
+                        );
+                        let answer = link.borrow_mut().give_up(&id, &why);
+                        if let Some(answer) = answer {
+                            to_tui.send(Message::text(answer)).await?;
+                        }
+                        continue;
+                    }
                 };
                 if let Message::Text(text) = &message {
                     let instead = {
@@ -514,6 +529,15 @@ impl Link {
                             let _ = release.send(request);
                             continue;
                         }
+                        Some(Instead::Instruct { id, request }) => {
+                            let _ = release.send(request);
+                            late.push(async {
+                                sleep(ASK_LIMIT).await;
+                                id
+                            });
+                            continue;
+                        }
+                        Some(Instead::Nothing) => continue,
                         Some(Instead::ToTui(answer)) => message = Message::text(answer),
                     }
                 }
@@ -554,6 +578,7 @@ mod tests {
             resume: None,
             fork: None,
             system_prompt_file: None,
+            instructions_name: String::new(),
             instructions_changed: false,
             env: Vec::new(),
             shim_key: String::new(),

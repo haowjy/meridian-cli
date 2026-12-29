@@ -179,31 +179,31 @@ pub struct Conversations {
 #[derive(Debug, Default)]
 pub struct TuiLink {
     asked: BTreeMap<String, Asked>,
-    /// Requests that wait for what the person's own instructions are, each with ours for it.
-    held: BTreeMap<String, (Value, String)>,
+    /// Requests that wait for what the person's own instructions are.
+    held: BTreeMap<String, Value>,
     /// Conversations that are open and have yet to take our new instructions, each with the answer that opened it.
     telling: BTreeMap<String, (String, Asked)>,
+    /// Those that never answered in time.
+    given_up: BTreeSet<String>,
 }
 
 #[derive(Debug)]
 struct Asked {
     /// The person goes to it.
     is_shown: bool,
-    told_by: Option<String>,
-    /// Ours, where its history may not have them.
-    changed: Option<String>,
-    /// Its history has ours once it is open.
-    is_told: bool,
+    telling: Telling,
 }
 
 /// What a conversation is opened with, and what goes on record of that. It is settled before the conversation opens.
 #[derive(Debug, Clone, Default)]
 pub struct Telling {
-    /// Ours for its agent.
+    /// Ours for its agent, if there are any.
     pub instructions: Option<String>,
+    /// What the host calls them, or that there are none. Absent where nobody said.
+    pub name: Option<String>,
     /// The thread whose instructions they are, unless it is the TUI's own.
     pub told_by: Option<String>,
-    /// The conversation goes on, and may not have these instructions.
+    /// The conversation goes on, and may go by others.
     pub is_changed: bool,
 }
 
@@ -236,6 +236,14 @@ pub struct Told {
 #[derive(Debug)]
 pub enum Instead {
     ToServer(String),
+    /// The same, of our new instructions for the conversation that this request of the TUI's opened. The TUI is owed an answer,
+    /// so [`TuiLink::give_up`] on it at some time.
+    Instruct {
+        id: Value,
+        request: String,
+    },
+    /// It was too late.
+    Nothing,
     ToTui(String),
 }
 
@@ -270,24 +278,30 @@ impl TuiLink {
         let by_a_tool = id.as_str().is_some_and(|id| id.starts_with("tui-dynamic-"));
         let asked = Asked {
             is_shown: !by_a_tool,
-            told_by: telling.told_by,
-            changed: telling.instructions.clone().filter(|_| telling.is_changed),
-            is_told: telling.instructions.is_some(),
+            telling,
         };
+        let has_ours = asked.telling.instructions.is_some();
         self.asked.insert(id.to_string(), asked);
-        let Some(instructions) = telling.instructions else {
+        if !has_ours {
             return request.to_string();
-        };
+        }
         // Under the same ID, so that an error answers the TUI's own request.
         let params = config_params(&request["params"]["cwd"]);
         let question = json!({ "id": id, "method": "config/read", "params": params });
-        self.held.insert(id.to_string(), (request, instructions));
+        self.held.insert(id.to_string(), request);
         question.to_string()
     }
 
     /// The TUI's answer, for one that isn't to be opened.
     pub fn refuse(opening: &Opening, why: &str) -> String {
-        json!({ "id": opening.id, "error": { "code": -32603, "message": why } }).to_string()
+        refusal(&opening.id, why)
+    }
+
+    /// The TUI's answer if Codex hasn't taken our new instructions by now. Whatever it says later counts for nothing.
+    pub fn give_up(&mut self, id: &Value, why: &str) -> Option<String> {
+        self.telling.remove(&id.to_string())?;
+        self.given_up.insert(id.to_string());
+        Some(refusal(id, why))
     }
 
     /// A message of the app-server's. What comes of it goes on record before the TUI hears the message, or a
@@ -316,6 +330,12 @@ impl TuiLink {
     /// To a request that opens a conversation, or that gave one our new instructions.
     fn on_answer(&mut self, id: &Value, message: &str, all: &mut Conversations) -> Told {
         let key = id.to_string();
+        if self.given_up.remove(&key) {
+            return Told {
+                events: Vec::new(),
+                instead: Some(Instead::Nothing),
+            };
+        }
         let parsed = || serde_json::from_str::<Value>(message).unwrap_or_default();
         if let Some((opened, asked)) = self.telling.remove(&key) {
             // An error is the answer then: the TUI's own request had the same ID.
@@ -332,15 +352,16 @@ impl TuiLink {
             return Told::default();
         };
         let reply = parsed();
-        if let Some(ours) = &asked.changed
+        if asked.telling.is_changed
             && let Some(native_id) = opened(&reply)
         {
-            let params = new_instructions(native_id, ours);
+            let params = new_instructions(native_id, asked.telling.instructions.as_deref());
             let request = json!({ "id": id, "method": ADD_TO_HISTORY, "params": params });
+            let (id, request) = (id.clone(), request.to_string());
             self.telling.insert(key, (message.to_owned(), asked));
             return Told {
                 events: Vec::new(),
-                instead: Some(Instead::ToServer(request.to_string())),
+                instead: Some(Instead::Instruct { id, request }),
             };
         }
         Told {
@@ -356,13 +377,19 @@ impl TuiLink {
         }
         let envelope = serde_json::from_str::<Envelope>(message).ok()?;
         let id = envelope.id.filter(|_| envelope.method.is_none())?;
-        let (mut request, instructions) = self.held.remove(&id.to_string())?;
+        let mut request = self.held.remove(&id.to_string())?;
+        let instructions = self.asked.get(&id.to_string())?;
+        let instructions = instructions.telling.instructions.as_deref()?;
         let answer = serde_json::from_str::<Value>(message).ok()?;
         let config = answer.pointer("/result/config")?;
         let configured = text(config, INSTRUCTIONS);
-        add_instructions(&mut request["params"], configured, &instructions);
+        add_instructions(&mut request["params"], configured, instructions);
         Some(request.to_string())
     }
+}
+
+fn refusal(id: &Value, why: &str) -> String {
+    json!({ "id": id, "error": { "code": -32603, "message": why } }).to_string()
 }
 
 fn on_status(method: &str, message: &str, all: &mut Conversations) -> Option<HarnessEvent> {
@@ -396,9 +423,10 @@ impl Conversations {
         let Some(native_id) = opened(reply).map(str::to_owned) else {
             return Vec::new();
         };
-        let told_by = asked.told_by;
-        let held = asked.is_told.then(|| HarnessEvent::InstructionsHeld {
+        let Telling { name, told_by, .. } = asked.telling;
+        let held = name.map(|name| HarnessEvent::InstructionsHeld {
             native_id: native_id.clone(),
+            name: Some(name),
             told_by: told_by.clone(),
         });
         let is_new = self.held.insert(native_id.clone());

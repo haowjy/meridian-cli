@@ -703,6 +703,7 @@ impl OpenCodeAdapter {
                     if self.request.instructions_changed {
                         out.events.push(HarnessEvent::InstructionsHeld {
                             native_id: self.session_id.clone(),
+                            name: Some(self.request.instructions_name.clone()),
                             told_by: None,
                         });
                     }
@@ -782,16 +783,20 @@ impl OpenCodeAdapter {
     /// Put our instructions into the session, unless it has them.
     fn instruct(&mut self, out: &mut AdapterStep) {
         let request = &self.request;
-        let is_due = matches!(request.mode, SessionMode::Fresh) || request.instructions_changed;
-        let Some(prompt) = request.system_prompt.as_ref().filter(|_| is_due) else {
-            return self.ready(out);
+        let is_new = matches!(request.mode, SessionMode::Fresh);
+        let (method, body) = match &request.system_prompt {
+            Some(prompt) if is_new || request.instructions_changed => {
+                ("PUT", Some(json!({ "value": prompt })))
+            }
+            // It answers the same where there is none.
+            None if request.instructions_changed => ("DELETE", None),
+            _ => return self.ready(out),
         };
-        let body = json!({ "value": prompt });
         let path = format!(
             "/api/experimental/session/{}/instructions/entries/meridian",
             encoded(&self.session_id)
         );
-        self.call(INSTRUCTIONS, "PUT", path, Some(body), out);
+        self.call(INSTRUCTIONS, method, path, body, out);
     }
 
     fn ready(&mut self, out: &mut AdapterStep) {

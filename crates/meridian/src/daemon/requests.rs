@@ -5,7 +5,7 @@
 use super::converse::{Delivery, Takeover, first_message};
 use super::environment::Environment;
 use super::fork::Copied;
-use super::instructions::Renewal;
+use super::instructions::{Renewal, Takes};
 use super::launch::{
     Profile, Wanted as WantedProfile, check_description, check_headless, is_model_of,
     keep_instructions, where_a_chat_works,
@@ -1050,9 +1050,9 @@ impl Daemon {
                 Some(profile.await?)
             }
         };
-        let can_be_given = match &thread {
+        let takes_new = match &thread {
             Some(thread) => {
-                self.can_renew(
+                self.next_takes_new(
                     asked,
                     thread,
                     &project,
@@ -1062,7 +1062,7 @@ impl Daemon {
                 )
                 .await
             }
-            None => true,
+            None => Ok(()),
         };
         if profile.is_some() || thread.is_some() {
             if thread.is_some() {
@@ -1077,7 +1077,7 @@ impl Daemon {
                 None => {}
             }
         }
-        let launch = self.start_chat(asked, request, &project, place, profile, can_be_given)?;
+        let launch = self.start_chat(asked, request, &project, place, profile, takes_new)?;
         self.complete(asked, launch, &project).await
     }
 
@@ -1090,7 +1090,7 @@ impl Daemon {
         project: &Project,
         place: Option<Place>,
         profile: Option<Profile>,
-        can_be_given: bool,
+        takes_new: Takes,
     ) -> io::Result<ChatLaunch> {
         self.takes_new_work()?;
         let max_depth = project.config.effective_config.spawn.max_depth;
@@ -1122,7 +1122,7 @@ impl Daemon {
             keep_instructions(&mut recipe, &thread.borrow(), None)?;
         }
         warnings.extend(where_a_chat_works(&recipe));
-        let renewal = Renewal::of_next(&thread.borrow().state, &recipe, project, can_be_given);
+        let renewal = Renewal::of_next(&thread.borrow().state, &recipe, project, takes_new);
         warnings.extend(renewal.warning);
         let plan = self.plan_chat(
             &thread.borrow(),
@@ -1181,6 +1181,7 @@ impl Daemon {
             proc_num,
             attempt_id,
             recipe: Box::new(recipe),
+            instructions_changed: renewal.is_due,
         });
         if !has_server {
             let build = BUILD.to_owned();

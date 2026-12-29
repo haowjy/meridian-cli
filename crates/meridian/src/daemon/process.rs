@@ -133,6 +133,7 @@ impl Daemon {
             proc_num,
             attempt_id,
             recipe: Box::new(recipe),
+            instructions_changed: start.instructions_changed,
         });
         facts.push(Fact::Message(start.message));
         thread.borrow_mut().record_request(facts, start.request)?;
@@ -171,6 +172,7 @@ impl Daemon {
             resume: recipe.resume.clone(),
             fork: recipe.fork.clone(),
             system_prompt_file: prompt.map(|hash| thread.input_path(hash)),
+            instructions_name: recipe.instructions().to_owned(),
             instructions_changed: false,
             env: child_environment(env, &self.home.root, &self.home.launchers(), token)?,
             shim_key: self.key.shim_key(&thread.handle, proc_num),

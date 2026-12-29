@@ -60,7 +60,7 @@ impl Copied {
     }
 
     fn lacks_instructions(&self) -> bool {
-        self.recipe.may_miss_in(self.instructions_held.as_ref())
+        self.recipe.may_miss_in(self.instructions_held.as_deref())
     }
 
     pub fn warning(&self) -> Option<String> {
@@ -123,19 +123,24 @@ impl Daemon {
         let (_, limits) = self.may_begin(&asked.caller, &project, &place, &task, harness)?;
         copied.recipe_within(limits)?;
         let env = env.read().await?;
-        let mut can_be_given = false;
-        if copied.lacks_instructions() {
+        let mut takes_new = Ok(());
+        let mut about = None;
+        let (mut copied, project, place) = loop {
+            self.identify_again(asked)?;
+            if let Some(answer) = self.repeated(asked)? {
+                return Ok(answer);
+            }
+            let (copied, project, place) = self.to_copy(asked, parent)?;
+            if !copied.lacks_instructions() || about.as_ref() == Some(&copied.recipe) {
+                break (copied, project, place);
+            }
+            // The parent may go on by another recipe while this one's CLI is asked.
             let project = project.with_variables(&asked.caller, &env)?;
-            let given =
-                self.can_give_new_instructions(&copied.recipe, &project, &asked.caller, &env);
-            can_be_given = given.await;
-        }
-        self.identify_again(asked)?;
-        if let Some(answer) = self.repeated(asked)? {
-            return Ok(answer);
-        }
-        let (mut copied, project, place) = self.to_copy(asked, parent)?;
-        let renewal = Renewal::new(copied.lacks_instructions(), &copied.recipe, can_be_given);
+            let takes = self.takes_new_instructions(&copied.recipe, &project, &asked.caller, &env);
+            takes_new = takes.await;
+            about = Some(copied.recipe);
+        };
+        let renewal = Renewal::new(copied.lacks_instructions(), &copied.recipe, takes_new);
         copied.instructions_changed = renewal.is_due;
         let warnings = copied.warning().into_iter().chain(renewal.warning);
         let prepared = Prepared {

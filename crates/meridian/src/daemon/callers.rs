@@ -18,7 +18,7 @@ use super::process::tui_attempt;
 use super::remote::Via;
 use super::requests::{Asked, invalid};
 use super::settings::Project;
-use super::state::{Conversation, Created, Debt, Fact, Recipe};
+use super::state::{Conversation, Created, Debt, Fact, ProcessState, Recipe};
 use super::thread::{GoesBy, Thread, Visit, Visited};
 use super::{Daemon, Shared};
 use crate::limits::{Caller, Claim, Origin, TOKEN_VARIABLE, refused};
@@ -27,7 +27,7 @@ use crate::platform::{ServerStream, client_pid};
 use crate::registry::{OperationSpec, lookup};
 use crate::transport::error;
 use crate::wire::{ClientHello, ClientResponse, LeftBehind, now_ms, refused_as};
-use meridian_engine::adapter::capabilities;
+use meridian_engine::adapter::{NewInstructions, capabilities};
 use meridian_engine::events::HarnessEvent;
 use meridian_engine::{
     AttemptFile, AttemptRecord, LaunchMode, agent_behind, is_child_of, read_attempt,
@@ -274,13 +274,15 @@ impl Daemon {
         recipe.places.must_be_there()?;
         let teller = teller.borrow();
         let held = conversation.as_ref();
-        let held = held.and_then(|_| teller.state.instructions_held.as_ref());
-        let instructions = recipe.system_prompt_hash.as_ref();
-        let is_changed = instructions != held;
-        let file = instructions.map(|name| teller.input_path(name));
+        let held = held.and_then(|_| teller.state.instructions_held.as_deref());
+        let name = recipe.instructions().to_owned();
+        let is_changed = held != Some(&name);
+        let file = recipe.system_prompt_hash.as_ref();
+        let file = file.map(|name| teller.input_path(name));
         let told_by = conversation.filter(|_| teller.handle != own);
         Ok(ClientResponse::ChatInstructions {
             file,
+            name: Some(name),
             told_by,
             is_changed,
         })
@@ -364,6 +366,7 @@ impl Daemon {
     ) -> io::Result<ClientResponse> {
         let (thread, proc_num) = self.own_tui(origin, reporter)?;
         let (native_id, shown) = (visit.native_id.clone(), visit.shown);
+        let is_said = visit.goes_by != GoesBy::Unsaid;
         let before = {
             let thread = thread.borrow();
             let process = thread.state.running_process(proc_num);
@@ -395,13 +398,43 @@ impl Daemon {
             // A client of that chat may be ready there, or in a conversation that nothing else has open any more.
             self.follow_up();
         }
-        let left = before.filter(|it| shown && it.thread != handle);
-        let left = left.map(|it| self.left_behind(&it.thread)).transpose()?;
+        let before = before.filter(|it| shown && it.thread != handle);
+        let goes_by = match before.is_some() && !is_said {
+            true => self.goes_by_another(&thread.borrow(), proc_num, &handle)?,
+            false => None,
+        };
+        let left = before.map(|it| self.left_behind(&it.thread)).transpose()?;
         Ok(ClientResponse::ConversationReported {
             handle,
             conflicted_with: self.conflicts(&own),
             left: left.flatten(),
+            goes_by,
         })
+    }
+
+    /// The chat whose instructions the agent of this older conversation goes by in the TUI of this process, where its own thread
+    /// has others. **Only where the TUI is known to give every conversation its own**: otherwise the CLI keeps to what the
+    /// conversation began with.
+    fn goes_by_another(
+        &self,
+        thread: &Thread,
+        proc_num: u32,
+        shown: &str,
+    ) -> io::Result<Option<String>> {
+        let process = thread.state.running_process(proc_num);
+        let process = process.filter(|it| it.instructions_changed);
+        let Some(recipe) = process.and_then(ProcessState::recipe) else {
+            return Ok(None);
+        };
+        let new = capabilities(recipe.harness).new_instructions;
+        if shown == thread.handle || !matches!(new, NewInstructions::Replaced { .. }) {
+            return Ok(None);
+        }
+        let shown = self.thread(shown)?;
+        let shown = shown.borrow();
+        let own = shown.state.process.recipe();
+        let is_other = own.is_some_and(|it| it.instructions() != recipe.instructions());
+        Ok(is_other.then(|| thread.handle.clone()))
     }
 
     /// What the agent of this conversation is still owed.
@@ -478,7 +511,10 @@ impl Daemon {
             return Ok(Visited {
                 handle: thread.handle.clone(),
                 facts: Vec::new(),
-                instructions_held: recipe.system_prompt_hash,
+                instructions_held: match goes_by {
+                    GoesBy::Told(name) => Some(name),
+                    _ => None,
+                },
             });
         }
         let is_it = |it: &&Conversation| it.native_id == native_id;
@@ -497,9 +533,9 @@ impl Daemon {
             let told = teller.borrow().state.process.recipe().cloned();
             recipe = recipe.of_copy(told.ok_or_else(gone)?);
         }
-        let told = recipe.system_prompt_hash.clone();
         let instructions_held = match (goes_by, &process.shown) {
-            (GoesBy::Told | GoesBy::OfTheProcess, _) => told,
+            (GoesBy::Told(name), _) => Some(name),
+            (GoesBy::OfTheProcess, _) => Some(recipe.instructions().to_owned()),
             (GoesBy::OfTheOneBefore, Some(before)) if before.thread == thread.handle => {
                 thread.state.instructions_held.clone()
             }

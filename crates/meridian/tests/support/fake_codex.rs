@@ -6,7 +6,8 @@
 //! with, and `told` returns it.
 //!
 //! As `codex app-server --stdio` it runs one spawn, and answers a message with what that thread's agent was told. While
-//! there is a file `gone` in Meridian's home, it is killed as soon as something is added to the history.
+//! there is a file `gone` in Meridian's home, it is killed as soon as something is added to the history. While there is one
+//! `held`, neither of them adds anything, and `asked-to-add` is there once they are to.
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -178,6 +179,11 @@ fn open_thread(method: &str, params: &Value, number: u32) -> Value {
 }
 
 fn add_to_history(params: &Value) -> Value {
+    let file = |name: &str| history_file("").with_file_name(name);
+    std::fs::write(file("asked-to-add"), "").unwrap();
+    while file("held").exists() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let thread = params["threadId"].as_str().unwrap();
     let item = &params["items"][0];
     assert_eq!(item["role"], "developer");

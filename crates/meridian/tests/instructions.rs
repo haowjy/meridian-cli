@@ -9,32 +9,72 @@ mod home;
 
 use chats::{CLAUDE, Chat};
 use home::Home;
+#[cfg(unix)]
+use meridian::wire::Accepted;
+use meridian::wire::ClientResponse;
 use serde_json::Value;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::Command;
+#[cfg(unix)]
+use std::{process::Stdio, time::Duration};
+
+/// With a directory of its own for what Claude saves.
+struct Claude {
+    home: Home,
+    config: PathBuf,
+}
+
+impl Claude {
+    fn new() -> Self {
+        let home = Home::new();
+        let config = home.work.path().join("claude");
+        Self { home, config }
+    }
+
+    fn define(&self, text: &str) {
+        self.home.define_agent(self.home.work.path(), text);
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = self.home.command(args);
+        command.env("CLAUDE_CONFIG_DIR", &self.config);
+        command
+    }
+
+    /// Returns the arguments that Claude got.
+    fn launch(&self, args: &[&str]) -> Vec<String> {
+        let chat = Chat::start_with(self.command(args));
+        let given = serde_json::from_str(&chat.given).unwrap();
+        chat.exit();
+        given
+    }
+
+    /// The first chat, which Claude has saved.
+    fn begin(&self) -> Vec<String> {
+        let first = self.launch(&[&CLAUDE[..], &["--agent", "probe", "--model", "haiku"]].concat());
+        let id = self.home.show("c1").native_id.unwrap();
+        let saved = self.config.join("projects/of-this-one");
+        std::fs::create_dir_all(&saved).unwrap();
+        std::fs::write(saved.join(format!("{id}.jsonl")), "").unwrap();
+        first
+    }
+}
+
+fn is_renewed(given: &[String]) -> bool {
+    let option = ["--system-prompt-snapshot", "off"];
+    given.windows(2).any(|it| it == option)
+}
 
 /// Claude goes by what a conversation began with, unless each launch says otherwise.
 #[test]
 fn a_changed_claude_session_is_launched_so_for_good_and_another_as_ever() {
-    let home = Home::new();
-    let define = |text: &str| home.define_agent(home.work.path(), text);
-    let config = home.work.path().join("claude");
-    let launch = |args: &[&str]| {
-        let mut command = home.command(args);
-        command.env("CLAUDE_CONFIG_DIR", &config);
-        let chat = Chat::start_with(command);
-        let given: Vec<String> = serde_json::from_str(&chat.given).unwrap();
-        chat.exit();
-        given
-    };
-    let is_renewed = |given: &[String]| {
-        let option = ["--system-prompt-snapshot", "off"];
-        given.windows(2).any(|it| it == option)
-    };
+    let claude = Claude::new();
+    let (home, define) = (&claude.home, |text: &str| claude.define(text));
+    let launch = |args: &[&str]| claude.launch(args);
     define("Say RUBY.");
-    let first = launch(&[&CLAUDE[..], &["--agent", "probe", "--model", "haiku"]].concat());
-    let id = home.show("c1").native_id.unwrap();
-    let saved = config.join("projects/of-this-one");
-    std::fs::create_dir_all(&saved).unwrap();
-    std::fs::write(saved.join(format!("{id}.jsonl")), "").unwrap();
+    let first = claude.begin();
     let unchanged = launch(&["--continue", "c1"]);
     assert!(!is_renewed(&first) && !is_renewed(&unchanged));
     // Only the model is another one.
@@ -52,6 +92,65 @@ fn a_changed_claude_session_is_launched_so_for_good_and_another_as_ever() {
         let given = launch(args);
         assert!(is_renewed(&given), "{args:?}: {given:?}");
     }
+}
+
+/// Its session can't be found for a while, and what is started in its place never runs.
+#[test]
+fn a_claude_session_that_failed_to_begin_again_is_not_taken_for_a_new_one() {
+    let claude = Claude::new();
+    claude.define("Say RUBY.");
+    claude.begin();
+    claude.define("Say COBALT.");
+    let again = ["--continue", "c1", "--model", "sonnet"];
+    let missing = [&again[..], &["--program", "/nowhere/claude"]].concat();
+    let mut elsewhere = claude.command(&missing);
+    elsewhere.env("CLAUDE_CONFIG_DIR", claude.config.join("empty"));
+    let failed = elsewhere.output().unwrap();
+    assert!(!failed.status.success(), "{failed:?}");
+    let given = claude.launch(&["--continue", "c1", "--program", CLAUDE[3]]);
+    assert!(is_renewed(&given), "{given:?}");
+}
+
+/// What its CLI can do is asked before the fork, and its parent may go on by another CLI meanwhile.
+#[cfg(unix)]
+#[test]
+fn a_fork_goes_by_the_cli_that_it_is_started_with() {
+    let claude = Claude::new();
+    let work = claude.home.work.path();
+    let program = |name: &str, version: &str| {
+        let path = work.join(name);
+        let version = format!("[ \"$1\" = --version ] && {{ {version}; exit; }}");
+        let script = format!("#!/bin/sh\n{version}\nexec {} \"$@\"\n", CLAUDE[3]);
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    claude.define("Say RUBY.");
+    claude.begin();
+    claude.define("Say COBALT.");
+    let new = program("new", "echo 99.0.0");
+    let given = claude.launch(&["--continue", "c1", "--model", "sonnet", "--program", &new]);
+    assert!(is_renewed(&given));
+
+    let slow = "touch asked; while [ ! -e answer ]; do sleep 0.01; done; echo 99.0.0";
+    program("new", slow);
+    let mut fork = claude.command(&["spawn", "--bg", "--fork", "c1", "--prompt", "go", "--json"]);
+    let fork = fork.stdout(Stdio::piped()).spawn().unwrap();
+    while !work.join("asked").exists() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let old = program("old", "echo 2.0.0");
+    assert!(!is_renewed(&claude.launch(&[
+        "--continue",
+        "c1",
+        "--program",
+        &old
+    ])));
+    std::fs::write(work.join("answer"), "").unwrap();
+    let fork = home::output_of(fork);
+    let accepted: Accepted = serde_json::from_slice(&fork.stdout).unwrap();
+    let warned = |it: &String| it.contains("may keep its old ones");
+    assert!(accepted.warnings.iter().any(warned), "{accepted:?}");
 }
 
 /// Codex goes by what is in a conversation's history.
@@ -100,4 +199,25 @@ fn a_changed_codex_session_is_told_once_and_again_when_nobody_knows_that_it_was(
         go_on();
         goes_by("Say AMBER.", 3);
     }
+    // Having none is news to it as well.
+    define("");
+    for _ in 0..2 {
+        go_on();
+        goes_by("", 4);
+        assert!(!home.show(&handle).report.contains("AMBER"));
+    }
+}
+
+/// A daemon of before that says nothing of whether a conversation has them, or what they are called.
+#[test]
+fn what_an_older_daemon_does_not_say_counts_as_lacking() {
+    let said = r#"{"type":"chat_instructions","file":"/x","told_by":null}"#;
+    let answer: ClientResponse = serde_json::from_str(said).unwrap();
+    let ClientResponse::ChatInstructions {
+        name, is_changed, ..
+    } = answer
+    else {
+        panic!("{answer:?}")
+    };
+    assert_eq!((name, is_changed), (None, true));
 }
