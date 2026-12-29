@@ -22,7 +22,7 @@ const LOCK: &str = "mars.lock";
 /// Its own record of what is installed. Once that says it is complete, Mars takes nothing for a launch from [`LOCK`].
 const MACHINE_LOCK: &str = ".mars/machine.lock";
 
-/// By the source of Mars 0.56.13: `build/mod.rs` and what it calls. Else each version that is raised would ask the owner.
+/// By the source of Mars 0.56.14: `build/mod.rs` and what it calls. Else each version that is raised would ask the owner.
 const ONLY_AT_A_SYNC: [&[&str]; 11] = [
     &["package"],
     &["plugin"],

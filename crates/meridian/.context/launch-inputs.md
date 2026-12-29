@@ -25,7 +25,7 @@ There are three ways to hold one. Take the first that fits:
 | `mars.local.toml` | the same as `mars.toml` | kept by the sandbox. Compared as well, since a directory below a root may be another's |
 | `mars.lock` | the packages' model aliases and what they append to instructions, only while `.mars/machine.lock` isn't complete | then its owner confirms it, else Mars doesn't read it |
 | a `mars.toml` that is new, or gone | another directory is the project that Mars reads, down to the user level | its owner confirms it |
-| `.mars/` | everything: these are the agents that Mars has installed | kept by the sandbox |
+| `.mars/` | everything: these are the agents that Mars has installed, and the skills, with what those bring along | kept by the sandbox |
 | `.mars-src/` and packages by `path` | nothing before `mars sync` | nothing; `docs/sandboxing.md` tells the owner to look first |
 | `mars.curated.toml` | what a list shows | nothing |
 | `.claude`, `.codex`, `.mcp.json` and what else a CLI runs or obeys | hooks, servers and settings of the CLI | kept by the sandbox, in the checkout and in each project further in where any agent was started, limited or not. Elsewhere further down nothing: `docs/sandboxing.md` says so |
