@@ -60,7 +60,7 @@ async function playNow(steps: Step[]): Promise<any[][]> {
 		},
 		find: (offer) => (offer === "there" ? "arrived" : "unknown") as Fate,
 	};
-	const chat = new Chat(cli);
+	const chat = new Chat(cli, shown);
 	const tell = (answer: object) => hear(JSON.stringify(answer));
 	const rest = async () => {
 		for (let i = 0; i < 8; i++) await Promise.resolve();
@@ -81,20 +81,20 @@ async function playNow(steps: Step[]): Promise<any[][]> {
 				lose();
 				break;
 			case "turn_began":
-				chat.turnBegan();
+				chat.turnBegan(more[0] ?? shown);
 				break;
 			case "wrote":
-				chat.wrote();
+				chat.wrote(more[0] ?? shown);
 				break;
 			case "waits":
-				chat.waits();
+				chat.waits(more[0] ?? shown);
 				break;
 			case "turn_ended":
-				chat.turnEnded(shown, more[0], more[1]);
+				chat.turnEnded(more[2] ?? shown, more[0], more[1]);
 				break;
 			case "switched":
 				shown = more[0];
-				chat.switched();
+				chat.switched(shown);
 				break;
 			case "prompt": {
 				const at = shown;
@@ -153,7 +153,8 @@ export function madeUp(number: number): Step[] {
 	let shown = "A";
 	while (steps.length < 40) {
 		const offer = offers[below(offers.length || 1)];
-		switch (below(14)) {
+		const other = shown === "A" ? "B" : "A";
+		switch (below(15)) {
 			case 0:
 			case 1:
 				steps.push(["pass", [100, 450, 1000, 2000, 2500, 5000][below(6)]!]);
@@ -183,7 +184,7 @@ export function madeUp(number: number): Step[] {
 				isRunning = false;
 				break;
 			case 8:
-				shown = shown === "A" ? "B" : "A";
+				shown = other;
 				steps.push(["switched", shown]);
 				isRunning = false;
 				break;
@@ -201,6 +202,10 @@ export function madeUp(number: number): Step[] {
 				break;
 			case 13:
 				if (isConnected) steps.push(offer && below(2) ? ["settled", offer] : ["ask", offer && below(2) ? offer : below(2) ? "there" : "gone"]);
+				break;
+			case 14:
+				// Of the conversation that isn't on the screen.
+				steps.push([["waits", other], ["wrote", other], ["turn_began", other], ["turn_ended", below(2) > 0, 5, other]][below(4)] as Step);
 		}
 	}
 	return steps;

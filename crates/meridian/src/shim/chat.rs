@@ -3,6 +3,9 @@
 //! **`clients/chat.ts` in the engine keeps the same rules** for the CLIs that have Meridian's plugin inside.
 //! `clients/cases.json` holds both to them, and so does what `cargo xtask check-clients` makes up.
 //!
+//! **Whatever changes how the chat stands names its conversation**, and does nothing unless that one is on the screen: what is
+//! learned late of one that the person has left says nothing of where they are now.
+//!
 //! It has no clock, no file and no connection: each call says what has happened, and [`Chat::acts`] what is to be done
 //! about it. Whoever runs it calls [`Chat::tick`] at the time that [`Chat::next`] says.
 
@@ -70,10 +73,13 @@ enum Turn {
     Resting { rest: Rest, word: Option<String> },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Offer {
-    /// The CLI has been given it. Whether it saved it nobody knows yet.
-    Inserted,
+    /// The CLI has been given it for this conversation. Whether it saved it nobody knows yet, and until then nothing else starts a turn
+    /// there.
+    Inserted {
+        native_id: String,
+    },
     /// What became of it, said until the daemon has it on disk.
     Settling(Fate),
     Settled(Fate),
@@ -111,7 +117,7 @@ pub struct Chat {
     look_at: Option<u64>,
     waiting: Option<Waiting>,
     offers: BTreeMap<String, Offer>,
-    /// This CLI takes nothing of ours. Then no prompt waits for an offer, whatever the daemon knows of that.
+    /// The conversation on the screen takes nothing of ours. Then no prompt waits for an offer, whatever the daemon knows of that.
     is_refused: bool,
     asks: Option<Asks>,
     acts: Vec<Act>,
@@ -191,15 +197,15 @@ impl Chat {
     }
 
     /// A turn has begun. Whatever began it, that doesn't bring the person back.
-    pub fn turn_began(&mut self) {
-        if !matches!(self.turn, Turn::Waits { .. }) {
+    pub fn turn_began(&mut self, native_id: &str) {
+        if self.is_shown(native_id) && !matches!(self.turn, Turn::Waits { .. }) {
             self.turn = Turn::Busy;
         }
     }
 
     /// A turn has a prompt of the person's: it begins with it, or takes it in while it runs.
-    pub fn wrote(&mut self) {
-        if matches!(self.turn, Turn::Waits { .. }) {
+    pub fn wrote(&mut self, native_id: &str) {
+        if self.is_shown(native_id) && matches!(self.turn, Turn::Waits { .. }) {
             self.turn = Turn::Busy;
         }
     }
@@ -210,6 +216,9 @@ impl Chat {
         is_by_itself: bool,
         context_tokens: Option<u64>,
     ) {
+        if !self.is_shown(&native_id) {
+            return;
+        }
         let rest = Rest {
             native_id,
             since_ms: self.now_ms,
@@ -228,7 +237,10 @@ impl Chat {
     }
 
     /// The person stopped something, or their prompt was refused, and no turn runs whose end would say so.
-    pub fn waits(&mut self) {
+    pub fn waits(&mut self, native_id: &str) {
+        if !self.is_shown(native_id) {
+            return;
+        }
         let rest = match &self.turn {
             Turn::Waits { rest, .. } => rest.clone(),
             Turn::Busy => None,
@@ -242,6 +254,7 @@ impl Chat {
     /// This conversation comes on the screen, perhaps again.
     pub fn switched(&mut self, native_id: String) {
         self.shown = Some(native_id);
+        self.is_refused = false;
         self.turn = Turn::Waits {
             rest: None,
             word: None,
@@ -255,7 +268,7 @@ impl Chat {
 
     /// The person's prompt is going out. [`Act::LetGo`] follows, at once or in time in any case.
     pub fn prompt(&mut self, native_id: String) {
-        self.turn_began();
+        self.turn_began(&native_id);
         if self.waiting.is_some() {
             self.let_go(None);
         }
@@ -356,9 +369,9 @@ impl Chat {
         offers.all(|it| matches!(it, Offer::Settled(_)))
     }
 
-    /// From now on, for as long as the chat is there.
-    pub fn takes_nothing(&mut self) {
-        if std::mem::replace(&mut self.is_refused, true) {
+    /// From now on, for as long as this conversation is on the screen.
+    pub fn takes_nothing(&mut self, native_id: &str) {
+        if !self.is_shown(native_id) || std::mem::replace(&mut self.is_refused, true) {
             return;
         }
         if self.waiting.is_some() {
@@ -366,6 +379,10 @@ impl Chat {
         }
         self.unsay();
         self.look_soon(LOOK_AGAIN);
+    }
+
+    fn is_shown(&self, native_id: &str) -> bool {
+        self.shown.as_deref() == Some(native_id)
     }
 
     /// The daemon may not have heard yet which conversation came on the screen.
@@ -416,7 +433,10 @@ impl Chat {
             // What it was for has gone without it.
             _ => return self.settle(offer, Fate::NotArrived),
         };
-        self.offers.insert(offer.clone(), Offer::Inserted);
+        let inserted = Offer::Inserted {
+            native_id: native_id.clone(),
+        };
+        self.offers.insert(offer.clone(), inserted);
         let given = Given {
             offer,
             native_id,
@@ -437,7 +457,7 @@ impl Chat {
                 let word = word_of(*fate, offer);
                 self.say(word);
             }
-            Some(Offer::Inserted) => {}
+            Some(Offer::Inserted { .. }) => {}
             // It got lost on its way here.
             None if is_own => self.settle(offer, Fate::NotArrived),
             None => self.acts.push(Act::Find {
@@ -480,9 +500,6 @@ impl Chat {
                 (Some(rest.clone()), !self.is_refused)
             }
         };
-        if may_start && self.offers.values().any(|it| *it == Offer::Inserted) {
-            return self.look_soon(LOOK_AGAIN);
-        }
         let Some(native_id) = rest
             .as_ref()
             .map(|it| &it.native_id)
@@ -491,6 +508,11 @@ impl Chat {
             return;
         };
         let native_id = native_id.clone();
+        let is_open =
+            |it: &Offer| matches!(it, Offer::Inserted { native_id: to } if *to == native_id);
+        if may_start && self.offers.values().any(is_open) {
+            return self.look_soon(LOOK_AGAIN);
+        }
         let id = self.word();
         match &mut self.turn {
             Turn::Waits { word, .. } | Turn::Resting { word, .. } => *word = Some(id.clone()),

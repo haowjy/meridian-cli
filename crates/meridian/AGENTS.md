@@ -315,6 +315,8 @@ What it doesn't hold, and a person has to be told:
 - **The client's rules are written twice, and one list of cases holds both to them**: `chat.ts` in the engine's `clients/`, as a plugin
   runs in the CLI, and `shim/chat.rs`. Change both, and add the case to `clients/cases.json`. `cargo xtask check-clients` also plays
   2000 made-up orders of events in both.
+- **Whatever changes how a chat stands names its conversation, and does nothing for one that isn't on the screen** (`Chat`, and
+  `News` of `tui/codex/talk.rs`): a late answer in one conversation once stopped the reports of another.
 - **What a plugin submits is a line without content**, and the text goes in when the CLI stores the row: look at `insert` before you
   give a text to a CLI any earlier. Codex needs none of that: it refuses a turn of ours while another runs, so the text is in the request.
 - **The shim's client stays for as long as the server does**, over every connection of the TUI's and every daemon: only the server's end
@@ -328,8 +330,9 @@ What it doesn't hold, and a person has to be told:
 - **Limit: after the connection between Codex's TUI and its shim broke, the person is asked in every turn that runs**, also in one that a
   report began. Whose turn it is is known only from what the connection has carried. Don't work it out from Codex's history or the
   thread's file: each way to do that had an order of events in which it declined for a person who was there.
-- **Limit: a message that goes along with the first prompt of a new Codex conversation comes twice, the second time marked, if the server
-  is killed before the thread has a file.** A file that isn't found proves nothing, wherever it is looked for.
+- **Limit: a message that goes along with the first prompt of a new Codex conversation is listed as one that may have arrived, if the
+  server is killed before the thread has a file**, and waits for somebody to send it again (`held.rs`). A file that isn't found proves
+  nothing, wherever it is looked for.
 - **What a client shows of permissions fits the conversation on the screen**: the daemon's answer names it, and may come after the
   person has gone to another one.
 - **What a plugin shows the person** (`Cli.show`) **is in no conversation, stays until it is taken away, and takes no key.** It gets

@@ -42,6 +42,21 @@
 			"is": [[0, "rests", "A", 0, 10], [2000, "ready", 1, "A", 0, 10], [2000, "starts", "one"], [2000, "arrived", "one"], [4000, "waits", 2, "B"]]
 		},
 		{
+			"name": "while an offer to one conversation stays open, another is ready all the same, and the first isn't until that is settled",
+			"do": [["connected"], ["wrote"], ["turn_ended", true, 10], ["pass", 2000], ["offer", "last", "one"], ["switched", "B"], ["wrote"], ["turn_ended", true, 20], ["pass", 5000], ["switched", "A"], ["wrote"], ["turn_ended", true, 30], ["pass", 5000], ["settle", "one", "arrived"], ["pass", 2000]],
+			"is": [[0, "rests", "A", 0, 10], [2000, "ready", 1, "A", 0, 10], [2000, "starts", "one"], [2000, "rests", "B", 2000, 20], [4000, "ready", 2, "B", 2000, 20], [7000, "rests", "A", 7000, 30], [12000, "arrived", "one"], [13000, "ready", 3, "A", 7000, 30]]
+		},
+		{
+			"name": "a late refusal settles its offer and changes nothing in the conversation on the screen",
+			"do": [["connected"], ["wrote"], ["turn_ended", true, 10], ["pass", 2000], ["offer", "last", "one"], ["switched", "B"], ["wrote"], ["turn_ended", true, 20], ["pass", 5000], ["settle", "one", "not_arrived"], ["waits", "A"], ["pass", 5000], ["offer", "last", "two"]],
+			"is": [[0, "rests", "A", 0, 10], [2000, "ready", 1, "A", 0, 10], [2000, "starts", "one"], [2000, "rests", "B", 2000, 20], [4000, "ready", 2, "B", 2000, 20], [7000, "not_arrived", "one"], [12000, "starts", "two"]]
+		},
+		{
+			"name": "nor does what the first one's file or its last turn tells while a turn runs in the other",
+			"do": [["connected"], ["wrote"], ["turn_ended", true, 10], ["pass", 2000], ["offer", "last", "one"], ["switched", "B"], ["turn_ended", false, 50, "A"], ["wrote"], ["settle", "one", "unknown"], ["waits", "A"], ["turn_ended", true, 60, "A"], ["pass", 3000], ["turn_ended", true, 20], ["pass", 5000]],
+			"is": [[0, "rests", "A", 0, 10], [2000, "ready", 1, "A", 0, 10], [2000, "starts", "one"], [2000, "unknown", "one"], [5000, "rests", "B", 5000, 20], [7000, "ready", 2, "B", 5000, 20]]
+		},
+		{
 			"name": "what became of an offer is said again on each new connection until the daemon has it, and only the first word counts",
 			"do": [["connected"], ["prompt"], ["offer", "last", "one"], ["disconnected"], ["settle", "one", "not_arrived"], ["settle", "one", "arrived"], ["connected"], ["disconnected"], ["connected"], ["settled", "one"], ["disconnected"], ["connected"], ["ask", "one"]],
 			"is": [[0, "prompt", 1, "A"], [0, "goes", "one"], [0, "not_arrived", "one"], [0, "not_arrived", "one"], [0, "not_arrived", "one"]]

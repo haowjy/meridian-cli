@@ -23,17 +23,18 @@ impl Played {
             let at = self.ids.len().checked_sub(back);
             at.map_or("none".to_owned(), |at| self.ids[at].clone())
         };
+        let here = |at: usize| step[at].as_str().unwrap_or(&self.shown).to_owned();
         let chat = &mut self.chat;
         match step[0].as_str().unwrap() {
             "pass" => return self.pass(step[1].as_u64().unwrap()),
             "connected" => chat.connected(),
             "disconnected" => chat.disconnected(),
-            "turn_began" => chat.turn_began(),
-            "wrote" => chat.wrote(),
-            "waits" => chat.waits(),
+            "turn_began" => chat.turn_began(&here(1)),
+            "wrote" => chat.wrote(&here(1)),
+            "waits" => chat.waits(&here(1)),
             "turn_ended" => {
                 let is_by_itself = step[1].as_bool().unwrap();
-                chat.turn_ended(self.shown.clone(), is_by_itself, step[2].as_u64());
+                chat.turn_ended(here(3), is_by_itself, step[2].as_u64());
             }
             "switched" => {
                 self.shown = text(1);
@@ -170,7 +171,7 @@ fn once_the_cli_takes_nothing_no_prompt_waits_for_an_offer() {
     chat.connected();
     chat.prompt("A".to_owned());
     chat.acts();
-    chat.takes_nothing();
+    chat.takes_nothing("A");
     assert!(matches!(chat.acts()[..], [Act::LetGo(None)]));
     chat.prompt("A".to_owned());
     let acts = chat.acts();

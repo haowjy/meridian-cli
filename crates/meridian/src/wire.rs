@@ -874,7 +874,7 @@ pub enum ChatWord {
         since_ms: Option<u64>,
         #[serde(default)]
         context_tokens: Option<u64>,
-        /// What this client can't do with this CLI, until the chat is closed: `NotWithThisCli`.
+        /// What this client can't do with this CLI in this conversation, until the chat is closed: `NotWithThisCli`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         why: Option<HeldUp>,
     },
@@ -1349,7 +1349,7 @@ pub enum HeldUp {
     /// it something, it failed, or it has had none since it was opened.
     WaitsForPerson,
     /// This version of its CLI, or how it is set up, takes nothing of ours, or it failed with a prompt that had something of ours.
-    /// So until the chat is closed.
+    /// So for this conversation until the chat is closed.
     NotWithThisCli,
 }
 

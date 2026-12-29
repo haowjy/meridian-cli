@@ -26,7 +26,7 @@ class Stand implements Cli {
 	screen: Line[] = [];
 	hear: (line: string) => void = () => {};
 	lose: () => void = () => {};
-	chat = new Chat(this);
+	chat = new Chat(this, this.conversation);
 
 	open(heard: (line: string) => void, ended: () => void): Bridge {
 		this.bridges += 1;
@@ -75,7 +75,7 @@ class Stand implements Cli {
 		const text = fill(lineOf(next.offer), (it) => this.chat.insert(it, this.conversation) ?? NOTHING);
 		this.rows.push({ conversation: this.conversation, text });
 		if (text !== NOTHING) {
-			this.chat.turnBegan();
+			this.chat.turnBegan(this.conversation);
 			this.isRunning = true;
 		}
 	}
@@ -89,7 +89,7 @@ class Stand implements Cli {
 		// The old copy is gone, and nobody hears it any more.
 		this.lose();
 		this.chat.stop();
-		this.chat = new Chat(this);
+		this.chat = new Chat(this, this.conversation);
 		this.chat.start();
 		this.connect();
 	}
@@ -106,7 +106,7 @@ async function ready(): Promise<Stand> {
 	const stand = new Stand();
 	stand.chat.start();
 	stand.connect();
-	stand.chat.wrote();
+	stand.chat.wrote(stand.conversation);
 	stand.chat.turnEnded("A", true, 1000);
 	await pass(20_000);
 	return stand;
@@ -141,7 +141,7 @@ withClock("it waits for its person until a turn of theirs has ended by itself, a
 	await pass(60_000);
 	assert.deepEqual(words(), [{ say: "waits", native_id: "A" }]);
 	stand.box = "";
-	stand.chat.wrote();
+	stand.chat.wrote(stand.conversation);
 	stand.chat.turnEnded("A", false, 55);
 	await pass(60_000);
 	const { since_ms, ...stopped } = words()[1];
@@ -152,7 +152,8 @@ withClock("it waits for its person until a turn of theirs has ended by itself, a
 	await pass(60_000);
 	assert.deepEqual(words().slice(2), [{ say: "waits", native_id: "B" }]);
 	stand.conversation = "A";
-	stand.chat.wrote();
+	stand.chat.switched();
+	stand.chat.wrote(stand.conversation);
 	stand.chat.turnEnded("A", true, 77);
 	await pass(1_500);
 	assert.deepEqual(words().slice(3), [{ say: "rests", native_id: "A", since_ms: Date.now() - 1_500, context_tokens: 77 }]);
@@ -168,8 +169,8 @@ withClock("after a turn was stopped, one that something else began doesn't make 
 	const stand = await ready();
 	const before = stand.last("ready")!.id;
 	const turn = async (isPersons: boolean, isByItself: boolean) => {
-		stand.chat.turnBegan();
-		if (isPersons) stand.chat.wrote();
+		stand.chat.turnBegan(stand.conversation);
+		if (isPersons) stand.chat.wrote(stand.conversation);
 		stand.chat.turnEnded("A", isByItself, 1000);
 		await pass(20_000);
 	};
@@ -203,7 +204,7 @@ withClock("when a turn is stopped, what starts one by itself is taken back, and 
 	stand.offer(stand.last("ready")!.id, "c1.a");
 	assert.equal(stand.queue.length, 1);
 	// Something else has begun a turn before it.
-	stand.chat.turnBegan();
+	stand.chat.turnBegan(stand.conversation);
 	stand.isRunning = true;
 	stand.end(false);
 	assert.equal(stand.last("not_arrived")!.offer, "c1.a");
@@ -330,7 +331,7 @@ withClock("what the CLI refuses isn't offered again before the person's next pro
 	await pass(60_000);
 	assert.equal(stand.last("not_arrived")!.offer, "c1.a");
 	assert.equal(stand.last("ready")!.id, first);
-	stand.chat.wrote();
+	stand.chat.wrote(stand.conversation);
 	stand.chat.turnEnded("A", true, 1000);
 	await pass(20_000);
 	assert.notEqual(stand.last("ready")!.id, first);

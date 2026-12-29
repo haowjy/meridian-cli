@@ -33,7 +33,7 @@ impl World {
         world.begin("t0");
         world.take_prompt("t0", "first");
         world.end("t0", "completed");
-        assert_eq!(world.news(), [News::Began, News::Wrote, ended(true)]);
+        assert_eq!(world.news(), [began(), wrote(), ended(true)]);
         world
     }
 
@@ -75,9 +75,13 @@ impl World {
 
     /// Returns what goes to the server.
     fn prompt(&mut self, prompt: &str, given: Option<&str>) -> Value {
+        self.prompt_to(HERE, prompt, given)
+    }
+
+    fn prompt_to(&mut self, thread: &str, prompt: &str, given: Option<&str>) -> Value {
         self.ids += 1;
         let params = json!({
-            "threadId": HERE, "input": [{ "type": "text", "text": "hi" }], "clientUserMessageId": prompt,
+            "threadId": thread, "input": [{ "type": "text", "text": "hi" }], "clientUserMessageId": prompt,
         });
         let request = json!({ "id": 100 + self.ids, "method": "turn/start", "params": params });
         let FromTui::Hold(held) = self.link.from_tui(&request.to_string(), &mut self.talk) else {
@@ -205,6 +209,26 @@ fn shown(thread: &str) -> News {
     }
 }
 
+fn began() -> News {
+    let native_id = HERE.to_owned();
+    News::Began { native_id }
+}
+
+fn wrote() -> News {
+    let native_id = HERE.to_owned();
+    News::Wrote { native_id }
+}
+
+fn waits() -> News {
+    let native_id = HERE.to_owned();
+    News::Waits { native_id }
+}
+
+fn takes_nothing() -> News {
+    let native_id = HERE.to_owned();
+    News::TakesNothing { native_id }
+}
+
 fn ended(is_by_itself: bool) -> News {
     News::Ended {
         native_id: HERE.to_owned(),
@@ -309,7 +333,7 @@ fn a_stop_holds_until_codex_takes_in_a_prompt_that_was_sent_after_it() {
             world.begin("t2");
             world.take_prompt("t2", early);
             world.end("t2", "completed");
-            assert_eq!(world.news(), [News::Began, ended(false)], "{stop}");
+            assert_eq!(world.news(), [began(), ended(false)], "{stop}");
         }
         assert!(!world.start("a"));
 
@@ -317,7 +341,7 @@ fn a_stop_holds_until_codex_takes_in_a_prompt_that_was_sent_after_it() {
         world.begin("t3");
         world.take_prompt("t3", "late");
         world.end("t3", "completed");
-        assert_eq!(world.news(), [News::Began, News::Wrote, ended(true)]);
+        assert_eq!(world.news(), [began(), wrote(), ended(true)]);
     }
 }
 
@@ -341,8 +365,79 @@ fn a_prompt_opens_only_the_conversation_that_was_there_when_it_was_sent() {
             is_by_itself: false,
             context_tokens: None,
         };
-        assert_eq!(world.news(), [News::Began, ended]);
+        let native_id = thread.to_owned();
+        assert_eq!(world.news(), [News::Began { native_id }, ended]);
     }
+}
+
+/// The person has left this conversation, and had a turn in another one that ended well.
+fn in_another(world: &mut World) {
+    world.open("another", "idle", json!({}));
+    world.prompt_to("another", "there", None);
+    let id = json!(100 + world.ids);
+    world.hear(json!({ "id": id, "result": { "turn": { "id": "t9" } } }));
+    let turn =
+        |status: &str| json!({ "threadId": "another", "turn": { "id": "t9", "status": status } });
+    world.hear(json!({ "method": "turn/started", "params": turn("inProgress") }));
+    let item = json!({ "type": "userMessage", "clientId": "there" });
+    let params = json!({ "threadId": "another", "turnId": "t9", "item": item });
+    world.hear(json!({ "method": "item/completed", "params": params }));
+    world.hear(json!({ "method": "turn/completed", "params": turn("completed") }));
+    world.news();
+}
+
+fn may_start_in_another(world: &mut World) -> bool {
+    let given = Gift {
+        native_id: "another",
+        ..gift("b")
+    };
+    world.talk.start(given, "now").is_some()
+}
+
+#[test]
+fn what_comes_late_of_one_conversation_changes_nothing_in_another() {
+    // Neither a turn of ours that Codex refuses, nor one whose file says that it was empty.
+    let mut world = World::new();
+    assert!(world.start("a"));
+    in_another(&mut world);
+    let mut answer = error(RUNS);
+    answer["id"] = json!("meridian:a");
+    world.hear(answer);
+    assert_eq!(world.news(), [settled("a", Fate::NotArrived), waits()]);
+    assert!(may_start_in_another(&mut world));
+
+    let mut world = World::new();
+    assert!(world.start("a"));
+    world.answer("a", "t1");
+    in_another(&mut world);
+    world.save_end("t1");
+    assert_eq!(world.look(), [waits(), settled("a", Fate::NotArrived)]);
+    assert!(may_start_in_another(&mut world));
+
+    // Nor a prompt that Codex has yet to answer, or fails with.
+    let mut world = World::new();
+    let id = world.prompt("mine", Some("a"))["id"].take();
+    in_another(&mut world);
+    assert!(may_start_in_another(&mut world));
+    let mut answer = error(BROKEN);
+    answer["id"] = id;
+    world.hear(answer);
+    assert_eq!(world.news(), [takes_nothing(), waits()]);
+    let sent = world.prompt_to("another", "next", None);
+    assert_eq!(sent["params"]["threadId"], "another");
+    // It still counts there.
+    world.open(HERE, "idle", json!({}));
+    assert_eq!(world.news(), [shown(HERE), takes_nothing()]);
+
+    // Nor a "no" there.
+    let mut world = World::new();
+    world.begin("t1");
+    let turn = json!({ "threadId": HERE, "turnId": "t1" });
+    assert!(world.asks_person(7, APPROVALS[0], turn));
+    in_another(&mut world);
+    let no = json!({ "id": 7, "result": { "decision": "cancel" } });
+    world.link.from_tui(&no.to_string(), &mut world.talk);
+    assert!(may_start_in_another(&mut world));
 }
 
 /// Who joined the turn meanwhile nobody can tell, so its approvals are the person's from then on, and at once.
@@ -379,7 +474,7 @@ fn after_a_new_connection_reports_come_again_once_the_person_had_a_turn() {
         world.take_prompt("t2", "mine");
         assert!(!world.start("a"), "a turn runs");
         world.end("t2", "completed");
-        assert_eq!(world.news(), [News::Began, News::Wrote, ended(true)]);
+        assert_eq!(world.news(), [began(), wrote(), ended(true)]);
         assert!(world.start("a"), "{status}");
     }
 }
@@ -396,7 +491,7 @@ fn a_turn_of_ours_begins_only_where_nothing_else_does() {
     refused["id"] = id;
     world.news();
     assert_eq!(world.hear(refused), None, "the TUI hears of it");
-    assert_eq!(world.news(), [News::Waits]);
+    assert_eq!(world.news(), [waits()]);
 }
 
 /// What becomes of one that began a turn of ours, by what Codex shows, saves and answers.
@@ -432,7 +527,7 @@ fn it_has_arrived_once_the_file_has_it() {
     world.show("t1", "a");
     world.end("t1", "completed");
     world.save_end("t1");
-    assert_eq!(world.look(), [News::Waits, settled("a", Fate::Unknown)]);
+    assert_eq!(world.look(), [waits(), settled("a", Fate::Unknown)]);
 
     // Codex took it for something else.
     let mut world = World::new();
@@ -441,7 +536,7 @@ fn it_has_arrived_once_the_file_has_it() {
     world.begin("t1");
     world.end("t1", "completed");
     world.save_end("t1");
-    let news = [News::Waits, settled("a", Fate::NotArrived)];
+    let news = [waits(), settled("a", Fate::NotArrived)];
     assert_eq!(world.look(), news);
 }
 
@@ -481,7 +576,7 @@ fn a_refused_turn_of_ours_didnt_arrive() {
         match runs {
             true => assert_eq!(world.news(), [refused]),
             // Nothing is known that would end, so it goes along with the person's next prompt.
-            false => assert_eq!(world.news(), [refused, News::Waits]),
+            false => assert_eq!(world.news(), [refused, waits()]),
         }
     }
 }
@@ -500,7 +595,7 @@ fn a_prompt_is_answered_as_if_nothing_went_along() {
     );
     assert_eq!(
         world.news(),
-        [settled("a", Fate::NotArrived), News::TakesNothing]
+        [settled("a", Fate::NotArrived), takes_nothing()]
     );
     assert_eq!(world.hear(refused), None);
 
@@ -511,7 +606,7 @@ fn a_prompt_is_answered_as_if_nothing_went_along() {
     let mut refused = error("no active turn to steer");
     refused["id"] = sent["id"].clone();
     assert_eq!(world.hear(refused), None);
-    assert_eq!(world.news(), [settled("a", Fate::NotArrived), News::Waits]);
+    assert_eq!(world.news(), [settled("a", Fate::NotArrived), waits()]);
 }
 
 #[test]
@@ -527,7 +622,7 @@ fn after_an_error_that_isnt_known_one_look_decides() {
         let mut answer = error(BROKEN);
         answer["id"] = id;
         assert_eq!(world.hear(answer), None, "the prompt isn't sent again");
-        assert!(world.news().contains(&News::TakesNothing));
+        assert!(world.news().contains(&takes_nothing()));
         for seen in seen {
             world.talk.looked(seen);
         }
@@ -544,7 +639,7 @@ fn after_an_error_that_isnt_known_one_look_decides() {
         world.begin("t2");
         world.take_prompt("t2", "next");
         world.end("t2", "completed");
-        assert!(world.start("b"), "nothing is left open");
+        assert!(!world.talk.waits_for_files() && !world.start("b"));
     }
 }
 
@@ -587,7 +682,7 @@ fn a_prompt_that_codex_drops_takes_the_rest_with_it() {
 fn a_chat_whose_limit_is_too_low_is_given_nothing() {
     let mut world = World::new();
     world.open(HERE, "idle", json!({ "tool_output_token_limit": 50 }));
-    assert_eq!(world.news(), [News::TakesNothing, shown(HERE)]);
+    assert_eq!(world.news(), [shown(HERE), takes_nothing()]);
     assert!(!world.start("a"));
     let params = json!({ "threadId": HERE, "input": [{}], "clientUserMessageId": "mine" });
     let request = json!({ "id": 9, "method": "turn/start", "params": params }).to_string();

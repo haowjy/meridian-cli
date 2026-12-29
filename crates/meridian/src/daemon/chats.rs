@@ -67,8 +67,8 @@ struct Client {
     number: u64,
     answers: UnboundedSender<ChatAnswer>,
     turn: Turn,
-    /// What it can't do with its CLI.
-    lacks: Option<HeldUp>,
+    /// What can't be done with its CLI in this conversation.
+    lacks: Option<(String, HeldUp)>,
     /// The conversation on its screen, whose thread this keeps in memory.
     shows: Option<(Conversation, Shared)>,
     /// The offers it was sent or asked about since it shows that one. It says by itself what it learns of them. Those of its
@@ -137,11 +137,15 @@ impl Chats {
     fn why_not(&self, process: &Process, handle: &str) -> Option<HeldUp> {
         let clients = self.clients.borrow();
         let client = clients.get(process)?;
-        let waits = matches!((&client.turn, client.shows(handle)), (Turn::Waits { native_id }, Some(shown)) if shown.native_id == *native_id);
-        match client.lacks {
-            Some(HeldUp::NotWithThisCli) => client.lacks,
-            _ if !waits => None,
-            lacks => lacks.or(Some(HeldUp::WaitsForPerson)),
+        let is_shown = |it: &String| {
+            client
+                .shows(handle)
+                .is_some_and(|shown| shown.native_id == *it)
+        };
+        match (&client.lacks, &client.turn) {
+            (Some((native_id, why)), _) if is_shown(native_id) => Some(*why),
+            (_, Turn::Waits { native_id }) if is_shown(native_id) => Some(HeldUp::WaitsForPerson),
+            _ => None,
         }
     }
 
@@ -453,7 +457,7 @@ impl Daemon {
                 why,
             } => {
                 if let Some(client) = self.chats.clients.borrow_mut().get_mut(process) {
-                    client.lacks = why;
+                    client.lacks = why.map(|why| (native_id.clone(), why));
                 }
                 let Some(thread) = self.on_screen(process, &native_id) else {
                     return self.answer_chat(process, ChatAnswer::Nothing { to: id });

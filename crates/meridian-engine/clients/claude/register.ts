@@ -9,7 +9,7 @@
 // Claude refuses a module in which `$` is anything but the beginning of a call: it can't be passed or kept.
 
 import type { Register } from "claude-code";
-import { Chat, type Line, NOTHING, fill, lineOf, proofOf } from "./chat.ts";
+import { Chat, type Cli, type Line, NOTHING, fill, lineOf, proofOf } from "./chat.ts";
 import { MERIDIAN } from "./program.ts";
 
 /** This plugin's, in `plugin.json`: what it submits is from that. */
@@ -31,7 +31,7 @@ export const register: Register = (on) => {
 	on("session.start", async ($, e, next) => {
 		const started = await next(e);
 		if (chat === undefined && e.isInteractive) {
-			chat = new Chat({
+			const cli: Cli = {
 				open(heard, ended) {
 					const child = $.process.open({ argv: [MERIDIAN, "chat-bridge"] });
 					const read = async () => {
@@ -78,7 +78,8 @@ export const register: Register = (on) => {
 					shown = lines;
 					$.ui.invalidate("ui.render");
 				},
-			});
+			};
+			chat = new Chat(cli, await $.session.id());
 			chat.start();
 		}
 		return started;
@@ -111,11 +112,13 @@ export const register: Register = (on) => {
 
 	on("prompt.submit", async ($, e, next) => {
 		if (chat === undefined || !PERSONS.includes(e.origin.kind)) return next(e);
-		chat.wrote();
-		const offer = await chat.prompt(await $.session.id());
+		const id = await $.session.id();
+		const given = chat.prompt(id);
+		chat.wrote(id);
+		const offer = await given;
 		const entered = await next(offer === undefined ? e : { ...e, context: [...(e.context ?? []), lineOf(offer)] });
 		// A hook refused it, and it wasn't sent during a turn.
-		if (entered.drop !== undefined && e.turnId === undefined) chat.waits();
+		if (entered.drop !== undefined && e.turnId === undefined) chat.waits(id);
 		return entered;
 	});
 
@@ -130,7 +133,7 @@ export const register: Register = (on) => {
 		const { origin } = e;
 		const isPrompt = e.door === "prompt";
 		// It may have waited behind a turn that was stopped after it was sent.
-		if (isPrompt && PERSONS.includes(origin.kind)) chat.wrote();
+		if (isPrompt && PERSONS.includes(origin.kind)) chat.wrote(await $.session.id());
 		const isPlugins = origin.kind === "plugin";
 		const isOurs = isPrompt && isPlugins && "name" in origin && origin.name === NAME;
 		if (isPrompt) ours = isOurs ? { isEmpty: true } : undefined;
@@ -156,7 +159,7 @@ export const register: Register = (on) => {
 		ours = undefined;
 		empty = isEmpty ? e.turnId : undefined;
 		if (!isEmpty) {
-			chat.turnBegan();
+			chat.turnBegan(await $.session.id());
 		} else {
 			// It may have ended by itself.
 			await $.turn.abort({ turnId: e.turnId }).catch(() => {});

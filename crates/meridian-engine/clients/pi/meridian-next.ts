@@ -7,7 +7,7 @@
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { type ChildProcess, spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
-import { Chat, type Fate } from "./chat.ts";
+import { Chat, type Cli, type Fate } from "./chat.ts";
 import { MERIDIAN } from "./program.ts";
 
 /** Python Meridian's extensions have other ones. */
@@ -34,7 +34,7 @@ export default function (pi: ExtensionAPI): void {
 		// By this a command in the agent's shell says which conversation it is from. Pi's own shell sets it, and one that
 		// another extension puts in its place may not.
 		process.env.PI_SESSION_ID = ctx.sessionManager.getSessionId();
-		const copy = new Chat({
+		const cli: Cli = {
 			open(heard, ended) {
 				const child = start(["chat-bridge"]);
 				bridge = child;
@@ -60,7 +60,8 @@ export default function (pi: ExtensionAPI): void {
 				const styled = lines.map(({ text, isFirst }) => (isFirst ? theme.fg("warning", text) : text));
 				ctx.ui.setWidget(TYPE, styled.length > 0 ? styled : undefined);
 			},
-		});
+		};
+		const copy = new Chat(cli, ctx.sessionManager.getSessionId());
 		chat = copy;
 		stopListening = ctx.ui.onTerminalInput(() => {
 			copy.touched();
@@ -84,8 +85,8 @@ export default function (pi: ExtensionAPI): void {
 	pi.on("input", (event, ctx) => {
 		source = event.source;
 		// It joins the run. One that begins a run is seen below, unless another extension takes it before.
-		if (source === "interactive" && !ctx.isIdle()) chat?.wrote();
-		chat?.turnBegan();
+		if (source === "interactive" && !ctx.isIdle()) chat?.wrote(ctx.sessionManager.getSessionId());
+		chat?.turnBegan(ctx.sessionManager.getSessionId());
 	});
 
 	pi.on("before_agent_start", async (event, ctx) => {
@@ -99,19 +100,19 @@ export default function (pi: ExtensionAPI): void {
 			offer = event.message.customType === TYPE ? detail(event.message.details, "offer") : undefined;
 			if (offer !== undefined) isPutOff = false;
 		} else if (source === "interactive") {
-			chat.wrote();
+			chat.wrote(id);
 			offer = await chat.prompt(id);
 		}
 		const text = offer === undefined ? undefined : chat.insert(offer, id);
 		if (offer !== undefined && text !== undefined) {
-			chat.turnBegan();
+			chat.turnBegan(id);
 			return { message: { customType: TYPE, content: text, display: true, details: { given: offer } } };
 		}
 		if (event.messageType === "custom" && offer !== undefined) {
 			isEmpty = true;
 			ctx.abort();
 		} else {
-			chat.turnBegan();
+			chat.turnBegan(id);
 		}
 	});
 

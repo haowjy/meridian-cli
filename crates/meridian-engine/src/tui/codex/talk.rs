@@ -35,7 +35,8 @@ const NOBODY_IS_THERE: &str = "[Meridian] In this turn nobody is there to approv
 /// Our requests' IDs. The TUI's are numbers, or begin with its own name.
 const OURS: &str = "meridian:";
 
-/// What came of a message, for the chat's client.
+/// What came of a message, for the chat's client. **All that changes how the chat stands names its conversation**: what comes late
+/// for another than the one on the screen changes nothing there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum News {
     /// This conversation came on the screen, perhaps again.
@@ -43,9 +44,13 @@ pub enum News {
         native_id: String,
     },
     /// A turn runs in it.
-    Began,
+    Began {
+        native_id: String,
+    },
     /// Codex has taken in a prompt of the person's.
-    Wrote,
+    Wrote {
+        native_id: String,
+    },
     Ended {
         native_id: String,
         /// Neither stopped nor failed, and the person refused nothing in it.
@@ -53,15 +58,19 @@ pub enum News {
         context_tokens: Option<u64>,
     },
     /// Only the person goes on, and no turn runs whose end would say so.
-    Waits,
+    Waits {
+        native_id: String,
+    },
     /// The files may have something new ([`Talk::to_look`]).
     Look,
     Settled {
         offer: String,
         fate: Fate,
     },
-    /// Nothing more may go along with a prompt.
-    TakesNothing,
+    /// Nothing of ours may go to it any more.
+    TakesNothing {
+        native_id: String,
+    },
 }
 
 /// A prompt of the person's in the conversation on the screen.
@@ -96,12 +105,26 @@ pub struct Talk {
     boundary: u64,
     /// Codex has taken in a prompt from after that.
     is_back: bool,
-    /// The prompts on this connection that aren't answered. Each as the TUI sent it, with the offer that went along, if one did.
-    unanswered: BTreeMap<String, Option<(Value, String)>>,
+    /// The prompts on this connection that aren't answered.
+    unanswered: BTreeMap<String, Unanswered>,
     /// The requests that the TUI was asked to answer, and those that were declined for it.
-    asked: BTreeMap<String, (Approval, bool)>,
+    asked: BTreeMap<String, Request>,
     sent: BTreeMap<String, Sent>,
     news: Vec<News>,
+}
+
+#[derive(Debug)]
+struct Unanswered {
+    native_id: String,
+    /// The prompt as the TUI sent it, with the offer that went along, if one did.
+    alone: Option<(Value, String)>,
+}
+
+#[derive(Debug)]
+struct Request {
+    approval: Approval,
+    native_id: String,
+    is_declined: bool,
 }
 
 #[derive(Debug, Default)]
@@ -111,8 +134,10 @@ struct Thread {
     /// A turn runs, by the answer that opened it or by what was heard since.
     is_active: bool,
     path: Option<PathBuf>,
-    /// How long a part of an offer may be there.
+    /// How long a part of an offer may be there. None: nothing would arrive.
     longest_part: Option<usize>,
+    /// It has shown that it takes nothing of ours. That lasts for as long as the server does.
+    is_refused: bool,
     /// How much of its file has been read.
     read: u64,
     context_tokens: Option<u64>,
@@ -193,11 +218,20 @@ impl Talk {
     fn show(&mut self, native_id: &str) {
         self.draw_boundary();
         self.shown = Some(native_id.to_owned());
-        if self.longest_part(native_id).is_none() {
-            self.news.push(News::TakesNothing);
-        }
         let native_id = native_id.to_owned();
-        self.news.push(News::Shown { native_id });
+        let takes_nothing = self.longest_part(&native_id).is_none();
+        self.news.push(News::Shown {
+            native_id: native_id.clone(),
+        });
+        if takes_nothing {
+            self.news.push(News::TakesNothing { native_id });
+        }
+    }
+
+    fn takes_nothing(&mut self, native_id: String) {
+        let thread = self.threads.entry(native_id.clone()).or_default();
+        thread.is_refused = true;
+        self.news.push(News::TakesNothing { native_id });
     }
 
     /// What the person sent until now no longer brings them back.
@@ -219,15 +253,21 @@ impl Talk {
     pub fn disconnected(&mut self) {
         self.unanswered.clear();
         self.ours.clear();
+        // No turn of ours can start, and nobody hears how one ends.
+        if let Some(native_id) = self.shown.clone() {
+            self.news.push(News::Waits { native_id });
+        }
     }
 
     fn is_shown(&self, native_id: &str) -> bool {
         self.shown.as_deref() == Some(native_id)
     }
 
-    fn runs(&self) -> bool {
-        let shown = self.shown.as_ref().and_then(|it| self.threads.get(it));
-        shown.is_some_and(|it| it.is_active)
+    /// A turn runs there, or a prompt of the person's is about to begin one.
+    fn is_busy(&self, native_id: &str) -> bool {
+        let mut unanswered = self.unanswered.values();
+        self.threads.get(native_id).is_some_and(|it| it.is_active)
+            || unanswered.any(|it| it.native_id == native_id)
     }
 
     /// A request of the TUI's, or an answer of its to one of the server's.
@@ -256,8 +296,11 @@ impl Talk {
                 FromTui::Pass
             }
             None => {
-                if let Some((approval, false)) = self.asked.get(&id.to_string())
-                    && approval.is_no(&parse())
+                // Whose subagent asked isn't known. It is the person's "no" now, so it counts where they are.
+                if let Some(asked) = self.asked.get(&id.to_string())
+                    && !asked.is_declined
+                    && (self.is_shown(&asked.native_id) || !self.is_open(&asked.native_id))
+                    && asked.approval.is_no(&parse())
                 {
                     self.stop();
                 }
@@ -269,12 +312,14 @@ impl Talk {
 
     fn stop(&mut self) {
         self.draw_boundary();
-        self.waits_if_nothing_runs();
+        if let Some(native_id) = self.shown.clone() {
+            self.waits_if_nothing_runs(native_id);
+        }
     }
 
-    fn waits_if_nothing_runs(&mut self) {
-        if !self.runs() && self.unanswered.is_empty() {
-            self.news.push(News::Waits);
+    fn waits_if_nothing_runs(&mut self, native_id: String) {
+        if !self.is_busy(&native_id) {
+            self.news.push(News::Waits { native_id });
         }
     }
 
@@ -303,17 +348,15 @@ impl Talk {
             self.send(&given, Some(prompt.to_owned()));
         }
         let id = request["id"].to_string();
-        self.unanswered.insert(id, alone);
+        self.unanswered.insert(id, Unanswered { native_id, alone });
         request.to_string()
     }
 
     /// The request that starts a turn with this, or none if it can't be now. Then Codex was sent nothing.
     pub fn start(&mut self, given: Gift<'_>, now_iso: &str) -> Option<String> {
         let longest = self.longest_part(given.native_id)?;
-        let may_start = self.is_shown(given.native_id)
-            && !self.runs()
-            && self.is_back
-            && self.unanswered.is_empty();
+        let may_start =
+            self.is_shown(given.native_id) && !self.is_busy(given.native_id) && self.is_back;
         if !may_start {
             return None;
         }
@@ -333,7 +376,7 @@ impl Talk {
     }
 
     fn longest_part(&self, native_id: &str) -> Option<usize> {
-        let thread = self.threads.get(native_id)?;
+        let thread = self.threads.get(native_id).filter(|it| !it.is_refused)?;
         thread.path.as_ref().and(thread.longest_part)
     }
 
@@ -426,13 +469,14 @@ impl Talk {
             }
         };
         let is_absent = is_absent && !sent.was_seen;
+        let native_id = sent.native_id.clone();
         if has_turn_ended {
             // Codex took it in, and its text never showed up.
             match sent.prompt {
                 Some(_) if is_absent => {}
-                Some(_) => self.news.push(News::TakesNothing),
+                Some(_) => self.takes_nothing(native_id),
                 // Or an empty turn could follow another.
-                None => self.news.push(News::Waits),
+                None => self.news.push(News::Waits { native_id }),
             }
         }
         let fate = match is_absent {
@@ -452,13 +496,14 @@ impl Talk {
         let parse = || serde_json::from_str::<Value>(message).unwrap_or_default();
         if let Some(offer) = id.as_str().and_then(|it| it.strip_prefix(OURS)) {
             let answer = parse();
+            let native_id = self.sent.get(offer).map(|it| it.native_id.clone());
             self.answered(offer, &answer);
-            if turn_of(&answer).is_none() {
-                self.waits_if_nothing_runs();
+            if let (None, Some(native_id)) = (turn_of(&answer), native_id) {
+                self.waits_if_nothing_runs(native_id);
             }
             return Some(Instead::Nothing);
         }
-        let alone = self.unanswered.remove(&id.to_string())?;
+        let Unanswered { native_id, alone } = self.unanswered.remove(&id.to_string())?;
         let answer = parse();
         if let Some((_, offer)) = &alone {
             self.answered(offer, &answer);
@@ -466,16 +511,17 @@ impl Talk {
         let error = answer.get("error").filter(|it| !it.is_null())?;
         if let Some((request, _)) = alone {
             if offer::is_about_entries(error) {
-                self.news.push(News::TakesNothing);
+                self.takes_nothing(native_id.clone());
                 let (id, request) = (request["id"].to_string(), request.to_string());
-                self.unanswered.insert(id, None);
+                let alone = None;
+                self.unanswered.insert(id, Unanswered { native_id, alone });
                 return Some(Instead::ToServer(request));
             }
             if !offer::is_refusal(error) {
-                self.news.push(News::TakesNothing);
+                self.takes_nothing(native_id.clone());
             }
         }
-        self.waits_if_nothing_runs();
+        self.waits_if_nothing_runs(native_id);
         None
     }
 
@@ -521,7 +567,7 @@ impl Talk {
             }
             "thread/status/changed" => Some(text(params, "/status/type") == Some("active")),
             "item/completed" => {
-                self.on_item(&params["item"], text(params, "/turnId"));
+                self.on_item(native_id, &params["item"], text(params, "/turnId"));
                 None
             }
             "thread/tokenUsage/updated" => {
@@ -545,7 +591,8 @@ impl Talk {
             self.roots.insert(id.to_owned(), root.to_owned());
         }
         if self.is_shown(native_id) {
-            self.news.push(News::Began);
+            let native_id = native_id.to_owned();
+            self.news.push(News::Began { native_id });
         }
     }
 
@@ -568,7 +615,7 @@ impl Talk {
         self.news.push(News::Look);
     }
 
-    fn on_item(&mut self, item: &Value, turn: Option<&str>) {
+    fn on_item(&mut self, native_id: &str, item: &Value, turn: Option<&str>) {
         match text(item, "/type") {
             Some("userMessage") => {
                 if let Some(turn) = turn {
@@ -583,9 +630,10 @@ impl Talk {
                     self.news.push(News::Look);
                 }
                 let sent_at = self.prompts.get(prompt);
-                if sent_at.is_some_and(|at| *at > self.boundary) {
+                if self.is_shown(native_id) && sent_at.is_some_and(|at| *at > self.boundary) {
                     self.is_back = true;
-                    self.news.push(News::Wrote);
+                    let native_id = native_id.to_owned();
+                    self.news.push(News::Wrote { native_id });
                 }
             }
             Some("functionCallOutput") if item["kind"] == "automation" => {
@@ -623,8 +671,12 @@ impl Talk {
         });
         // The server asks again on a new connection.
         let asked = self.asked.entry(id.to_string());
-        let (_, is_declined) = asked.or_insert((approval, is_ours && DECLINES_IN_OUR_TURN));
-        is_declined.then(|| {
+        let asked = asked.or_insert_with(|| Request {
+            approval,
+            native_id: text(params, "/threadId").unwrap_or_default().to_owned(),
+            is_declined: is_ours && DECLINES_IN_OUR_TURN,
+        });
+        asked.is_declined.then(|| {
             let result = approval.answer(params, false, None);
             Instead::ToServer(json!({ "id": id, "result": result }).to_string())
         })

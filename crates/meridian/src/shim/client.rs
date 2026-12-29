@@ -101,8 +101,6 @@ impl Client {
         self.run(|state| {
             state.link = None;
             state.talk.disconnected();
-            // No turn of ours can start, and nobody hears how one ends.
-            state.chat.waits();
         });
     }
 
@@ -171,17 +169,17 @@ impl Client {
                 state.were_shown.clear();
                 self.find(state);
             }
-            News::Began => chat.turn_began(),
-            News::Wrote => chat.wrote(),
+            News::Began { native_id } => chat.turn_began(&native_id),
+            News::Wrote { native_id } => chat.wrote(&native_id),
             News::Ended {
                 native_id,
                 is_by_itself,
                 context_tokens,
             } => chat.turn_ended(native_id, is_by_itself, context_tokens),
-            News::Waits => chat.waits(),
+            News::Waits { native_id } => chat.waits(&native_id),
             News::Look => self.look.notify_one(),
             News::Settled { offer, fate } => chat.settle(offer, fate),
-            News::TakesNothing => chat.takes_nothing(),
+            News::TakesNothing { native_id } => chat.takes_nothing(&native_id),
         }
     }
 
