@@ -2699,6 +2699,9 @@ fn live_sandbox_starts_no_agent_without_the_hosts_server() {
             }
             let why = answer.unwrap_err();
             assert!(why.contains("host"), "{why}");
+            if kind == HarnessKind::Claude {
+                assert!(why.contains(python().to_str().unwrap()), "{why}");
+            }
             assert_eq!(model.asked(), Vec::<Value>::new());
         }
     }

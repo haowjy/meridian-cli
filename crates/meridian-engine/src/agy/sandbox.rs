@@ -92,8 +92,22 @@ pub(super) fn report(request: &LaunchRequest, sandbox: &Sandbox) -> EnforcementR
     report
 }
 
+/// Where agy keeps the user's settings, below the home. The second is where it keeps its own, with plugins too.
+const CONFIG: &str = ".gemini/config";
+const OWN: &str = ".gemini/antigravity-cli";
+
+/// Empty is nothing.
+fn read_json(files: &UserFiles, path: &Path) -> Result<Value, String> {
+    let text = files.read(path)?;
+    let text = match text.trim() {
+        "" => "null",
+        text => text,
+    };
+    serde_json::from_str(text).map_err(|error| format!("can't read {}: {error}", path.display()))
+}
+
 /// That neither the user nor the project has a server or a plugin of this name: `agy` would start that one in place of the host's, and
-/// our rule would approve it. `plugins.json`, which leads to plugins elsewhere, isn't followed.
+/// our rule would approve it. A list of plugins elsewhere isn't followed, and none may be there.
 fn check_name(
     request: &LaunchRequest,
     files: &UserFiles,
@@ -103,28 +117,27 @@ fn check_name(
     // It takes each of these for the same, also from the directories above.
     const OF_PROJECT: [&str; 4] = [".agents", ".agent", "_agents", "_agent"];
     let above = request.cwd.ancestors();
-    let mut places: Vec<_> = above
-        .flat_map(|it| OF_PROJECT.map(|name| it.join(name)))
-        .collect();
-    places.push(files.home.join(".gemini/config"));
-    let json = |path: &Path| {
-        let text = files.read(path)?;
-        let text = if text.trim().is_empty() {
-            "null"
-        } else {
-            &text
-        };
-        serde_json::from_str::<Value>(text)
-            .map_err(|error| format!("can't read {}: {error}", path.display()))
-    };
-    for place in places {
+    let of_project = above.flat_map(|it| OF_PROJECT.map(|name| it.join(name)));
+    let of_user = [CONFIG, OWN].map(|it| files.home.join(it));
+    for place in of_project.chain(of_user) {
         let servers = place.join("mcp_config.json");
-        if !json(&servers)?["mcpServers"][format!("{name}_{name}")].is_null() {
+        if !read_json(files, &servers)?["mcpServers"][format!("{name}_{name}")].is_null() {
             return Err(server.is_taken(&servers));
+        }
+        for list in ["plugins.json", "plugins.txt"].map(|it| place.join(it)) {
+            if !files.read(&list)?.trim().is_empty() {
+                return Err(format!(
+                    "{} can lead agy to a plugin with an MCP server `{name}`, the name of the one by which this agent reaches \
+                     Meridian. Move the plugins that it names into {}, or delete it if you don't know it: an agent may have put \
+                     it there",
+                    list.display(),
+                    place.join("plugins").display()
+                ));
+            }
         }
         for plugin in (files.names)(&place.join("plugins"))? {
             let is_named = plugin.file_name().is_some_and(|it| *it == **name);
-            if is_named || json(&plugin.join("plugin.json"))?["name"] == **name {
+            if is_named || read_json(files, &plugin.join("plugin.json"))?["name"] == **name {
                 return Err(server.is_taken(&plugin));
             }
         }
@@ -145,7 +158,7 @@ pub(super) fn read_setup(request: &LaunchRequest, files: &UserFiles) -> Result<U
     let Some(directory) = request.task_dir.as_ref().filter(|_| is_open) else {
         return Ok(setup);
     };
-    let path = files.home.join(".gemini/antigravity-cli/settings.json");
+    let path = files.home.join(OWN).join("settings.json");
     // One that isn't JSON agy ignores too.
     let settings: Value = serde_json::from_str(&files.read(&path)?).unwrap_or_default();
     let is_unasked = settings["toolPermission"] == "proceed-in-sandbox";

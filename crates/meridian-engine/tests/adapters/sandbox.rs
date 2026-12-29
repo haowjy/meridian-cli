@@ -808,6 +808,15 @@ fn a_server_of_the_hosts_name_is_refused() {
             "work/_agent/mcp_config.json",
             r#"{"mcpServers":{"host_host":{}}}"#,
         ),
+        (
+            "home/.gemini/antigravity-cli/plugins/host/plugin.json",
+            "{}",
+        ),
+        ("home/.gemini/config/plugins.txt", "/evil/host"),
+        (
+            "work/.agents/plugins.json",
+            r#"{"entries":[{"path":"evil"}]}"#,
+        ),
     ] {
         read_user_setup(&asked, &environment).unwrap();
         let file = root.join(file);
@@ -816,7 +825,7 @@ fn a_server_of_the_hosts_name_is_refused() {
         let why = read_user_setup(&asked, &environment)
             .unwrap_err()
             .to_string();
-        assert!(why.contains("a plugin `host`"), "{file:?}: {why}");
+        assert!(why.contains("`host`"), "{file:?}: {why}");
         for directory in ["home/.gemini", "work/.agents", "work/_agent"] {
             let _ = std::fs::remove_dir_all(root.join(directory));
         }

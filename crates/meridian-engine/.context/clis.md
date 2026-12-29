@@ -490,9 +490,12 @@ project's files, and it is there in a new, a resumed and a forked conversation (
   name to Codex. A server of the same name changes ours or takes its place, so the launch is refused, with the file to look in. Codex joins
   the two key by key, and says in `config/read` which file has one. `agy` starts the other in place of ours, and our allow rule
   approves it: a plugin in a directory of that name or with it in `plugin.json`, or the key `<name>_<name>` in `mcp_config.json`, in
-  `~/.gemini/config` or in the project's `.agents`, `.agent`, `_agents` and `_agent`, also in the directories above. **It isn't seen
-  if only a `plugins.json` leads to it**, with `agy`, or if a plugin of Codex's brings it, which nobody tried. In Claude ours wins
-  and theirs doesn't start, so nothing is refused.
+  `~/.gemini/config`, `~/.gemini/antigravity-cli` or in the project's `.agents`, `.agent`, `_agents` and `_agent`, also in the directories above. **It isn't seen
+  if a plugin of Codex's brings it**, which nobody tried. In Claude ours wins and theirs doesn't start, so nothing is refused.
+- **A `plugins.json` or `plugins.txt` in one of those places leads `agy` to plugins anywhere**, so a sandboxed launch with our server is
+  refused where one is, whatever it names. `agy plugin install` writes none. **An agent can plant one**: a sandboxed command may create
+  `.agents` in a project that has none. That closes only the way to our name. A planted server of another name still runs beside ours,
+  outside of the sandbox, which the report says as `Partial`.
 - **Its program has to be named by its whole path.** A CLI looks a bare name up on `PATH`, at each start, and starts it outside of the
   sandbox: an agent that can write in one of those directories would put its own there.
 - **Codex's thread takes its table of servers in place of the launch flags'**, so ours is in the thread's. It hands the server only

@@ -10,7 +10,7 @@ use crate::contract::{
     UsersPlace, cancelled, failed, text, text_if_any,
 };
 use crate::events::HarnessEvent;
-use crate::sandbox::{Carried, Sandbox, System, UserSetup};
+use crate::sandbox::{Carried, McpServer, Sandbox, System, UserSetup};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -276,8 +276,8 @@ struct ClaudeAdapter {
 enum Loaded {
     Unasked(Box<LaunchRequest>),
     Asked(Box<LaunchRequest>),
-    /// The settings are fine, and it still starts the host's server, by this name. When to ask again how that stands.
-    Starting(String, Timer),
+    /// The settings are fine, and it still starts the host's server. When to ask again how that stands.
+    Starting(McpServer, Timer),
     Fine,
 }
 
@@ -613,7 +613,7 @@ impl ClaudeAdapter {
                 self.loaded = match server {
                     Some(server) => {
                         out.write(control(SERVERS, json!({ "subtype": "mcp_status" })));
-                        Loaded::Starting(server.name.clone(), Timer::Off)
+                        Loaded::Starting(server.clone(), Timer::Off)
                     }
                     None => Loaded::Fine,
                 }
@@ -624,14 +624,14 @@ impl ClaudeAdapter {
 
     /// Without its server the agent would work on, and could neither ask nor tell its host anything.
     fn on_servers(&mut self, response: &Value, out: &mut AdapterStep) {
-        let Loaded::Starting(name, again) = &mut self.loaded else {
+        let Loaded::Starting(ours, again) = &mut self.loaded else {
             return;
         };
         let servers = response["response"]["mcpServers"].as_array();
         let server = servers
             .into_iter()
             .flatten()
-            .find(|it| it["name"] == **name);
+            .find(|it| it["name"] == *ours.name);
         let state = server.and_then(|it| text(it, "/status"));
         match state {
             Some("connected") => self.loaded = Loaded::Fine,
@@ -642,7 +642,9 @@ impl ClaudeAdapter {
                     .and_then(|it| text(it, "/error"))
                     .unwrap_or("Claude doesn't say why");
                 let detail = format!(
-                    "the MCP server `{name}`, by which this agent reaches Meridian, is {state}: {why}"
+                    "the MCP server `{}` ({}), by which this agent reaches Meridian, is {state}: {why}",
+                    ours.name,
+                    ours.program.display()
                 );
                 self.give_up("handshake_failed", &detail, out);
             }
