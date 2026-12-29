@@ -49,7 +49,7 @@ fn migrate(home: &Path) {
 pub fn tui(directory: &Path, args: &[String]) {
     migrate(directory);
     say_line(&format!("READY {} {}", std::process::id(), json!(args)));
-    let plugin = directory.join(".meridian-next/meridian-next");
+    let plugin = directory.join(".meridian-next/meridian-next-chat");
     let mut lock = None;
     for line in stdin().lines().map_while(Result::ok) {
         let (name, rest) = line.split_once(' ').unwrap_or((&line, ""));

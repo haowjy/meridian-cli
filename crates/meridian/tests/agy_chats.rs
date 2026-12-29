@@ -196,7 +196,7 @@ fn an_agy_chat_leaves_a_persons_files_as_they_are() {
     let before = person.files();
 
     let mut chat = person.chat_heard(&AGY);
-    let ours = "mcp(meridian-next_meridian/*)";
+    let ours = "mcp(meridian-next-chat_meridian/*)";
     assert_eq!(allowed(&chat), json!(["command(echo)", ours]));
     let links = person.links("c1", 1);
     let through = |path: &str| fs::read_to_string(links.join(path)).unwrap();
@@ -236,11 +236,45 @@ fn an_agy_chat_leaves_a_persons_files_as_they_are() {
     // Whoever clears it away deletes nothing of theirs.
     fs::remove_dir_all(links).unwrap();
     assert_eq!(person.files(), before);
+}
 
+/// Only its own, that is: a plugin about Meridian that the person has or turned off is another one.
+#[test]
+fn an_agy_chat_isnt_opened_without_meridians_plugin() {
+    let person = Person::new();
+    let off = |name: &str| json!({ "plugins": { name: { "enabled": false } } }).to_string();
     person.save("config/plugins/meridian-next/plugin.json", "{}");
+    person.save("config/config.json", &off("meridian-next"));
+    assert_eq!(end(person.chat_heard(&AGY)), "");
+
+    person.save("config/config.json", &off("meridian-next-chat"));
+    let refused = person.refusal(&AGY);
+    assert!(refused.contains("config.json turns off"), "{refused}");
+    person.save("config/config.json", "{}");
+    person.save("config/plugins/meridian-next-chat/plugin.json", "{}");
     let refused = person.refusal(&AGY);
     assert!(refused.contains("needs that name"), "{refused}");
-    assert!(!person.links("c2", 1).exists(), "it was made all the same");
+    for handle in ["c2", "c3"] {
+        assert!(
+            !person.links(handle, 1).exists(),
+            "it was made all the same"
+        );
+    }
+}
+
+/// Such as one of which only the configuration was restored.
+#[test]
+fn an_agy_chats_conversations_are_the_persons_whatever_their_home_lacks() {
+    let person = Person::new();
+    person.save("config/.migrated", "");
+    person.save("config/mcp_config.json", "");
+    let mut chat = person.chat_heard(&AGY);
+    chat.enter("show a");
+    let home = &person.home;
+    home.wait_until("c1", |it| it.native_id.as_deref() == Some("a"));
+    assert_eq!(end(chat), "");
+    let theirs = person.own.join(".gemini/antigravity-cli/presence/a.lock");
+    assert!(theirs.exists());
 }
 
 /// In a launch's directory `agy` would move them into that, and leave links there in the person's home.
@@ -276,7 +310,7 @@ fn what_a_person_gives_agy_themselves_counts_too() {
     let saved = json!({ "permissions": { "allow": ["command(saved)"] } });
     person.save("antigravity-cli/settings.json", &saved.to_string());
     let start = |arg: &str| person.chat(&[&AGY[..], &["--arg", arg]].concat());
-    let ours = "mcp(meridian-next_meridian/*)";
+    let ours = "mcp(meridian-next-chat_meridian/*)";
     // Their list takes the place of the saved one, as it does without Meridian.
     let own = r#"{"permissions":{"allow":["command(own)"]}}"#;
     fs::write(person.home.work.path().join("own.json"), own).unwrap();

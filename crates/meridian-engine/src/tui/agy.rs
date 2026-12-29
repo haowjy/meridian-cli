@@ -14,24 +14,32 @@ pub use crate::agy::runner_marker;
 
 /// Where it keeps all that is the person's, below their home.
 pub const PERSONS: &str = ".gemini";
-/// What it makes at a start where it is missing: the first once it had moved what older versions kept elsewhere into `config`. It
-/// does so with [`SET_UP`] too, without a turn, a window or a sign-in. In a launch's directory it would move the person's files into
-/// that.
-pub const IS_SET_UP: [&str; 2] = ["config/.migrated", "config/mcp_config.json"];
+/// What each start of `agy` leaves in the person's home. Where one is missing, it would set up the launch's directory in its place:
+/// move what older versions kept elsewhere into that, and save the conversations there. [`SET_UP`] is such a start, without a turn,
+/// a window or a sign-in.
+pub const IS_SET_UP: [&str; 3] = [
+    "antigravity-cli",
+    "config/.migrated",
+    "config/mcp_config.json",
+];
 pub const SET_UP: [&str; 1] = ["agents"];
-/// Made before the links, as it would make them in the launch's directory: what the person installs there, or gives a project, has to
-/// last.
+/// The directories that it makes only once it needs them, for what the person installs, and gives a project. That has to last too, so
+/// they are made before the links, and after what `agy` moves there.
 pub const LASTING: [&str; 2] = ["config/plugins", "config/projects"];
 /// The directories that a launch has for itself, each with a link for everything that the person's has but [`REGISTERED`].
 pub const OWN: [&str; 2] = ["", "config"];
 /// It names the directories with plugins that aren't in `config/plugins`: Meridian's, and all that the person's names.
 pub const REGISTERED: &str = "config/plugins.json";
-/// In the launch's directory. `agy` knows a plugin by the name of its directory, and looks into this one for such.
+/// In the launch's directory. `agy` looks into this one for plugins.
 pub const OURS: &str = ".meridian-next";
-/// Python Meridian's is `meridian`, and may be there too.
-pub const PLUGIN: &str = "meridian-next";
-/// Where a plugin of the person's has its name.
-pub const PLUGINS: &str = "config/plugins";
+/// The directory of Meridian's plugin, by which `agy` names its server and knows whether it is turned off. It is the same in each chat,
+/// as `agy` leaves a directory for each name of a server in the person's home. A plugin about Meridian that the person has is
+/// called something else.
+pub const PLUGIN: &str = "meridian-next-chat";
+/// Where a plugin of the person's would stand in the way of that.
+pub const INSTALLED: &str = "config/plugins/meridian-next-chat";
+/// Where the person's plugins are turned on and off.
+pub const CONFIG: &str = "config/config.json";
 pub const SETTINGS: &str = "antigravity-cli/settings.json";
 /// It holds the lock `<ID>.lock` in there for the conversation on its screen, from the first prompt on.
 pub const PRESENCE: &str = "antigravity-cli/presence";
@@ -107,9 +115,11 @@ fn option(arg: &str) -> Option<(&str, Option<&str>)> {
 }
 
 /// What Meridian puts into the launch's directory, with whole paths. An agent reads there what doesn't fit into the rules.
-/// `registered` is the person's [`REGISTERED`], if they have one.
+/// `registered` is the person's [`REGISTERED`], if they have one. No other plugin may have this `name`, wherever it is from: of two
+/// `agy` drops one, without a word.
 pub fn files(
     launch: &Path,
+    name: &str,
     meridian: &str,
     prompt: Option<&str>,
     registered: Option<&Path>,
@@ -120,12 +130,23 @@ pub fn files(
     if let Some(theirs) = registered {
         names["inherits"] = path(theirs);
     }
-    let mut files = plugin(&plugins.join(PLUGIN), meridian, prompt);
+    let mut files = plugin(&plugins.join(PLUGIN), name, meridian, prompt);
     files.push((launch.join(REGISTERED), names.to_string()));
     files
 }
 
-fn plugin(directory: &Path, meridian: &str, prompt: Option<&str>) -> Vec<(PathBuf, String)> {
+/// Whether this [`CONFIG`] turns Meridian's plugin off. `agy` ignores one that isn't JSON too.
+pub fn is_off(config: &str) -> bool {
+    let config: Value = serde_json::from_str(config).unwrap_or_default();
+    config["plugins"][PLUGIN]["enabled"] == false
+}
+
+fn plugin(
+    directory: &Path,
+    name: &str,
+    meridian: &str,
+    prompt: Option<&str>,
+) -> Vec<(PathBuf, String)> {
     let server = McpServer {
         name: SERVER.to_owned(),
         program: meridian.into(),
@@ -136,7 +157,7 @@ fn plugin(directory: &Path, meridian: &str, prompt: Option<&str>) -> Vec<(PathBu
     let prompt = prompt.filter(|it| !it.is_empty());
     let rules = prompt.map(|it| rules(it, &Rest::In(directory)).files);
     let rules = within(Path::new("rules"), rules.unwrap_or_default());
-    let files = plugin_files(PLUGIN, &server).into_iter().chain(rules);
+    let files = plugin_files(name, &server).into_iter().chain(rules);
     within(directory, files).collect()
 }
 

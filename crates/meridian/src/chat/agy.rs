@@ -61,7 +61,8 @@ pub fn prepare(launch: &mut ChatLaunch) -> io::Result<Option<Links>> {
     if !is_set_up(&persons) {
         set_up(&persons, launch)?;
     }
-    let made = lay(&persons, &follow)?;
+    let name = format!("{}-{}-{}", agy_tui::PLUGIN, launch.handle, launch.proc_num);
+    let made = lay(&persons, &follow, &name)?;
     Ok(Some(Links {
         persons,
         directory: follow.directory,
@@ -111,23 +112,36 @@ fn set_up(persons: &Path, launch: &ChatLaunch) -> io::Result<()> {
     }
 }
 
-/// What it made: [`Links::made`].
-fn lay(persons: &Path, follow: &ToFollow) -> io::Result<BTreeMap<PathBuf, Option<PathBuf>>> {
+/// What it made: [`Links::made`]. The plugin in it has this name.
+fn lay(
+    persons: &Path,
+    follow: &ToFollow,
+    name: &str,
+) -> io::Result<BTreeMap<PathBuf, Option<PathBuf>>> {
     let ToFollow {
         directory,
         meridian,
         instructions,
         ..
     } = follow;
-    let taken = persons.join(agy_tui::PLUGINS).join(agy_tui::PLUGIN);
+    let taken = persons.join(agy_tui::INSTALLED);
     if taken.symlink_metadata().is_ok() {
         return Err(io::Error::other(format!(
             "agy has a plugin of yours in {}, and Meridian needs that name for its own. Move it away",
             taken.display()
         )));
     }
+    let config = persons.join(agy_tui::CONFIG);
+    if agy_tui::is_off(&text_of(&config)?) {
+        return Err(io::Error::other(format!(
+            "{} turns off `{}`, Meridian's plugin, without which it can't open a chat in agy. Take that out of `plugins` there",
+            config.display(),
+            agy_tui::PLUGIN
+        )));
+    }
     for place in agy_tui::LASTING {
-        fs::create_dir_all(persons.join(place))?;
+        let place = persons.join(place);
+        fs::create_dir_all(&place).map_err(|why| unlinked(&place, directory, &why))?;
     }
     let mut made = BTreeMap::new();
     let ours = [agy_tui::OURS, agy_tui::REGISTERED];
@@ -155,6 +169,7 @@ fn lay(persons: &Path, follow: &ToFollow) -> io::Result<BTreeMap<PathBuf, Option
     let registered = Some(persons.join(agy_tui::REGISTERED)).filter(|it| it.exists());
     let files = agy_tui::files(
         directory,
+        name,
         meridian,
         prompt.as_deref(),
         registered.as_deref(),

@@ -359,7 +359,8 @@ What it doesn't hold, and a person has to be told:
   links that a recursive delete takes away without what they lead to: a symlink, and on Windows a junction or a hard link. Don't clear
   these directories away: a conversation names files by their paths in them.
 - **`agy` may move a person's files only in their own home, so a chat has `agy agents` set that up before it lays a link**
-  (`set_up`, only while something of `agy_tui::IS_SET_UP` is missing). In a chat it would move their rules, skills and hooks into the launch's directory. Where that command
+  (`set_up`, only while something of `agy_tui::IS_SET_UP` is missing). In a chat it would move their rules, skills and hooks into the launch's directory, and save the
+  conversations there. A directory that `agy` makes only once it needs it, and whose content has to last, belongs into `agy_tui::LASTING`. Where that command
   doesn't do it, the chat isn't opened. Limit: what a later `agy` moves when it first runs after an update isn't known beforehand, as `agy` notes nowhere
   which version ran last. In a chat such files would end up in the launch's directory, with links to them from the person's home, and the person is told at the end. Nobody deletes that
   directory. `live_agy_chat` fails with an `agy` that has another migration: then have it done in `set_up` too.
@@ -367,6 +368,11 @@ What it doesn't hold, and a person has to be told:
   person is told when the chat ends (`Links::differs`), as `agy` has no place for a notice before that. There is no list of what `agy` changes, so a new
   kind of file is told too. It is so for what `agy` saves by a rename: plugins turned on or off, MCP servers, permissions "for all projects",
   and the first global hook. Don't copy it back: another `agy` may have saved something there meanwhile.
+- **Of two plugins with one name `agy` drops one, without a word, so ours has a name that nobody else's has**: the chat's and its process's
+  (`lay`). Its directory has the same name in each chat, `agy_tui::PLUGIN`, as `agy` leaves something in the person's home for each name of a server.
+  By that one a plugin is turned off, so a chat isn't opened where `config/config.json` does that to ours, or where the person has a plugin installed
+  in such a directory. Limit: one of theirs in a directory of that name that `config/plugins.json` names, with a server called `meridian`, can take our tool's place. To
+  find it we would have to look for plugins as `agy` does.
 - **A file of theirs that can't be linked stops the chat**, by name and with what to do (`unlinked`): without it their hooks or permissions could be missing.
 - **Nothing in `agy` says which conversation is on its screen, so `meridian-next chat` looks** which lock it holds (`Links::follow`). It
   proves with its shim key that it speaks for the chat, since it is the TUI's parent and not its child. Limits: a call of the tool in

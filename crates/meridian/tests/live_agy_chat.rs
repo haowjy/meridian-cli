@@ -24,7 +24,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 use window::Window;
 
-const PLUGIN: &str = "meridian-next";
+const PLUGIN: &str = "meridian-next-chat";
 /// What agy 1.6.5 has done to a home that it set up, in its own words.
 const DONE: [u32; 4] = [3, 4, 5, 11];
 const RULE: &str = "---\ntrigger: always_on\n---\nThe person likes short answers.";
@@ -158,7 +158,7 @@ impl Scene {
             let ours = [
                 "",
                 ".meridian-next",
-                ".meridian-next/meridian-next",
+                ".meridian-next/meridian-next-chat",
                 "config",
                 "config/plugins.json",
             ];
@@ -210,7 +210,7 @@ fn live_agy_chat_is_known_and_leaves_nothing_of_itself() {
     let window = scene.chat(&["chat", "--harness", "agy", "--task-dir", "sub"]);
     scene.turn(&window, "the first question", vec![]);
     let asked = scene.model.asked()[0].to_string();
-    for text in ["Your task directory is", "meridian-next_meridian"] {
+    for text in ["Your task directory is", "meridian-next-chat_meridian"] {
         assert!(asked.contains(text), "{text}: {asked}");
     }
     let first = native_id(&home.wait_until("c1", |it| it.native_id.is_some()));
@@ -263,9 +263,9 @@ fn live_agy_chat_is_known_and_leaves_nothing_of_itself() {
     let ours = home::text(&found.unwrap().stdout);
     // What its tool takes, and an empty directory, which it doesn't always make.
     let expected = [
-        "antigravity-cli/mcp/meridian-next_meridian",
-        "antigravity-cli/mcp/meridian-next_meridian/meridian.json",
-        "antigravity-cli/plugin_data/meridian-next",
+        "antigravity-cli/mcp/meridian-next-chat_meridian",
+        "antigravity-cli/mcp/meridian-next-chat_meridian/meridian.json",
+        "antigravity-cli/plugin_data/meridian-next-chat",
     ];
     for path in ours.lines() {
         assert!(
@@ -333,4 +333,38 @@ fn live_agy_sets_up_a_home_only_where_it_is() {
     );
     scene.is_theirs_alone();
     println!("[LIVE] agy: it moves a person's files only in their own home");
+}
+
+/// Of two plugins with one name `agy` drops one, and doesn't say so.
+#[test]
+#[ignore = "live: runs a real Antigravity with a scripted model"]
+fn live_agy_has_meridians_plugin_beside_a_persons_own() {
+    let scene = Scene::new();
+    let work = scene.home.work.path();
+    let theirs = [
+        // A copy of Meridian's, in the project, whose plugins come first.
+        (work.join(".agents/plugins").join(PLUGIN), PLUGIN, "RUBY"),
+        (work.join("own/meridian-next"), "meridian-next", "COBALT"),
+    ];
+    for (plugin, name, word) in &theirs {
+        fs::create_dir_all(plugin.join("rules")).unwrap();
+        let manifest = json!({ "name": name }).to_string();
+        fs::write(plugin.join("plugin.json"), manifest).unwrap();
+        let rule = format!("---\ntrigger: always_on\n---\nThe person says {word}.");
+        fs::write(plugin.join("rules/own.md"), rule).unwrap();
+    }
+    let registered = json!({ "entries": [{ "path": work.join("own") }] });
+    scene.save("config/plugins.json", &registered.to_string());
+
+    let window = scene.chat(&["chat", "--harness", "agy", "--task-dir", "sub"]);
+    scene.turn(&window, "the first question", vec![]);
+    let asked = scene.model.asked()[0].to_string();
+    for text in ["Your task directory is", "says RUBY", "says COBALT"] {
+        assert!(asked.contains(text), "{text}: {asked}");
+    }
+    scene.home.wait_until("c1", |it| it.native_id.is_some());
+    let said = scene.turn(&window, "the second question", vec![meridian(&SPAWN)]);
+    assert!(said[0].contains("p1"), "{said:?}");
+    window.close();
+    println!("[LIVE] agy: Meridian's plugin and a person's own count beside each other");
 }
