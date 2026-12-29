@@ -7,13 +7,15 @@ use meridian::wire::{ClientRequest, ClientResponse};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Lines, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 /// A chat with a stand-in for Claude that runs the hooks and the MCP server Meridian gives it.
 pub struct Chat {
     pub next: Child,
     /// The process of the CLI.
     pub tui: u32,
+    /// Its arguments, as JSON. The stand-in for Codex doesn't say them.
+    pub given: String,
     pub stdin: ChildStdin,
     pub lines: Lines<BufReader<ChildStdout>>,
     /// What its client was told while something else was read.
@@ -23,6 +25,15 @@ pub struct Chat {
 pub const CLAUDE: [&str; 6] = [
     "--harness",
     "claude",
+    "--program",
+    env!("CARGO_BIN_EXE_fake_agent"),
+    "--arg",
+    "--tui",
+];
+
+pub const PI: [&str; 6] = [
+    "--harness",
+    "pi",
     "--program",
     env!("CARGO_BIN_EXE_fake_agent"),
     "--arg",
@@ -40,19 +51,23 @@ pub const FAKE: [&str; 6] = [
 
 impl Chat {
     pub fn start(home: &Home, args: &[&str]) -> Self {
-        let mut command = home.command(args);
+        Self::start_with(home.command(args))
+    }
+
+    pub fn start_with(mut command: Command) -> Self {
         command.stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut next = command.spawn().unwrap();
         let mut lines = BufReader::new(next.stdout.take().unwrap()).lines();
         let first = lines.next().unwrap().unwrap();
-        let mut first = first.split(' ');
-        assert_eq!(first.next(), Some("READY"));
-        let tui = first.next().unwrap().parse().unwrap();
+        let first = first.strip_prefix("READY ").unwrap();
+        let (tui, given) = first.split_once(' ').unwrap_or((first, ""));
+        let (tui, given) = (tui.parse().unwrap(), given.to_owned());
         let stdin = next.stdin.take().unwrap();
         let told = VecDeque::new();
         Self {
             next,
             tui,
+            given,
             stdin,
             lines,
             told,

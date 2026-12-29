@@ -1,5 +1,7 @@
 //! What one machine asks of another: real daemons at a real hub, with spawns of a fake agent.
 
+#[path = "support/chats.rs"]
+mod chats;
 #[path = "support/home.rs"]
 mod home;
 #[path = "support/machines.rs"]
@@ -7,6 +9,7 @@ mod machines;
 #[path = "support/hub.rs"]
 mod serving;
 
+use chats::{Chat, FAKE};
 use home::{Home, LIMIT, kill, output_of, text};
 use machines::{Relay, error_of, machine, trusting, until};
 use meridian::limits::{Claim, Origin, Who};
@@ -412,6 +415,39 @@ fn an_agent_looks_and_sends_notes_and_nobody_takes_it_for_another_of_its_name() 
     // Nor does a client here speak for one of another machine.
     let claimed = desk.ask(Claim::Elsewhere(Who::Owner), None, note("c"));
     assert!(matches!(&claimed, ClientResponse::Error { code: Some(it), .. } if it == "refused"));
+}
+
+/// As a note from an agent here does.
+#[test]
+fn a_note_from_an_agent_of_a_trusted_machine_starts_a_turn_in_an_idle_chat() {
+    let hub = Hub::start();
+    let [laptop, desk] = trusting(&hub);
+    let mut chat = Chat::start(&desk, &FAKE);
+    let session = desk.show("c1").native_id.unwrap();
+    chat.turn_to(&session);
+    chat.follow(&session);
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as u64;
+    chat.say(json!({"say": "ready", "id": "w1", "native_id": session, "since_ms": now}));
+    let note = json!(["message", "desk/c1", "the coffee is ready", "--json"]).to_string();
+    laptop.start("one", &["--run-meridian", &note]);
+    let told = chat.told();
+    assert_eq!(
+        (&told["answer"], &told["to"]),
+        (&json!("offer"), &json!("w1"))
+    );
+    let text = told["text"].as_str().unwrap();
+    for words in [
+        "laptop/p1",
+        "another agent, not your user",
+        "the coffee is ready",
+    ] {
+        assert!(text.contains(words), "{words}: {text}");
+    }
+    chat.say(json!({"say": "arrived", "offer": told["offer"]}));
+    assert_eq!(chat.told()["answer"], "settled");
+    let report = laptop.end("p1").report;
+    assert!(report.contains(r#""in_chat""#), "{report}");
+    chat.exit();
 }
 
 #[test]

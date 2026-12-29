@@ -486,9 +486,9 @@ fn tui(options: &Options) {
     #[cfg(unix)]
     show_signals();
     show(&format!(
-        "READY {} {:?}",
+        "READY {} {}",
         std::process::id(),
-        &options.0[1..]
+        json!(options.0[1..])
     ));
     let mut clients = Vec::new();
     for line in stdin().lines().map_while(Result::ok) {
