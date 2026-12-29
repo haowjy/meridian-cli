@@ -139,7 +139,7 @@ impl Sandbox {
 }
 
 /// A path goes into the rules of a CLI, where some characters are patterns.
-fn check_path(path: &Path) -> Result<(), String> {
+pub(crate) fn check_path(path: &Path) -> Result<(), String> {
     let shown = path.display();
     let is_plain = path.components().collect::<PathBuf>().as_os_str() == path.as_os_str()
         && !path.components().any(|part| part.as_os_str() == "..");

@@ -216,8 +216,8 @@ fn live_places_of_claude() {
     a_cli_starts_in_the_project_and_its_agent_knows_where_it_works(&CLAUDE);
 }
 
-/// With the user's own settings: a Claude that edits unasked, and an Antigravity whose commands do, in a sandbox that
-/// hides the worktree. On macOS they could not write in the project either.
+/// With the user's own settings: a Claude that edits unasked, and an Antigravity whose sandbox hides the worktree. Its commands
+/// read the project unasked and write nothing there, so in the worktree they read too.
 #[test]
 #[ignore = "live: runs a real Claude and Antigravity with a scripted model"]
 fn live_places_can_be_edited_unasked() {
@@ -235,9 +235,6 @@ fn live_places_can_be_edited_unasked() {
             }),
         ),
     ] {
-        if cli.name == "agy" && !cfg!(target_os = "linux") {
-            continue;
-        }
         let mut scene = Scene::new(cli);
         if cli.name == "agy" {
             scene.person = scene.main.parent().unwrap().to_owned();
@@ -246,12 +243,21 @@ fn live_places_can_be_edited_unasked() {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, settings.to_string()).unwrap();
         let new = scene.tree.join("new");
+        fs::write(scene.tree.join("there"), "the-text").unwrap();
+        let command = format!(
+            "cat '{}/there'; echo x > '{}'",
+            scene.tree.display(),
+            new.display()
+        );
         scene.model.then(vec![match cli.name {
             "claude" => ("Write", json!({ "file_path": new, "content": "x" })),
-            _ => (cli.shell)(&format!("echo x > '{}'", new.display())),
+            _ => (cli.shell)(&command),
         }]);
         scene.home.end(&scene.begin(&["--prompt", "go"]));
-        assert!(new.exists(), "{}: {:?}", cli.name, scene.model.results());
+        let results = scene.model.results();
+        let is_claude = cli.name == "claude";
+        assert_eq!(new.exists(), is_claude, "{}: {results:?}", cli.name);
+        assert_eq!(results[0].contains("the-text"), !is_claude, "{results:?}");
     }
 }
 

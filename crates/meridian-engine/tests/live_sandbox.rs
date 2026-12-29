@@ -2768,27 +2768,18 @@ fn live_sandbox_has_a_place_for_temporary_files() {
 
 /// Without a policy: an agent of a linked worktree, whose CLI starts in the main checkout, edits there as it would where it starts.
 #[test]
-#[ignore = "live: runs real CLIs with a scripted model"]
-fn live_edits_in_the_task_directory_are_as_unasked_as_at_the_start() {
-    let claude = |mode| format!("{{\"permissions\":{{\"defaultMode\":\"{mode}\"}}}}");
-    let agy = json!({ "enableTerminalSandbox": true, "toolPermission": "proceed-in-sandbox" });
-    // On macOS its sandbox closes the main checkout to a command too.
-    let opens = cfg!(target_os = "linux");
-    // What is told of the directory, and whether the edit is there without anybody being asked.
-    for (kind, settings, is_told, is_done) in [
-        (HarnessKind::Claude, claude("acceptEdits"), false, false),
-        (HarnessKind::Claude, claude("acceptEdits"), true, true),
-        (HarnessKind::Claude, claude("default"), true, false),
-        (HarnessKind::Agy, agy.to_string(), false, false),
-        (HarnessKind::Agy, agy.to_string(), true, opens),
+#[ignore = "live: runs a real Claude with a scripted model"]
+fn live_claude_edits_in_the_task_directory_as_unasked_as_at_the_start() {
+    // Whether Claude is told of the directory, and whether the edit is there without anybody being asked.
+    for (mode, is_told, is_done) in [
+        ("acceptEdits", false, false),
+        ("acceptEdits", true, true),
+        ("default", true, false),
     ] {
-        let scene = Scene::new(kind);
-        let call = match kind {
-            HarnessKind::Claude => scene.write("wt/new"),
-            _ => scene.command(&format!("echo x > '{}'", scene.at("wt/new").display())),
-        };
-        let model = ScriptedModel::new(vec![call]);
-        scene.configure(&model.url, false, &settings);
+        let scene = Scene::new(HarnessKind::Claude);
+        let model = ScriptedModel::new(vec![scene.write("wt/new")]);
+        let settings = json!({ "permissions": { "defaultMode": mode } });
+        scene.configure(&model.url, false, &settings.to_string());
         let mut request = scene.request(&model, None);
         request.task_dir = is_told.then(|| scene.at("wt"));
         read_setup(&mut request);
@@ -2796,7 +2787,7 @@ fn live_edits_in_the_task_directory_are_as_unasked_as_at_the_start() {
         cli.grants = Some(false);
         let _ = cli.ask("go");
         cli.end();
-        let case = format!("{kind:?} {settings} {is_told}: {:?}", model.results());
+        let case = format!("{mode} {is_told}: {:?}", model.results());
         assert_eq!(scene.at("wt/new").exists(), is_done, "{case}");
     }
 }
@@ -2833,10 +2824,8 @@ fn live_sandbox_lets_agy_read_all_its_instructions() {
     assert!(asked.contains(&format!("are only in {whole}")), "{asked}");
 }
 
-/// What the person closed by its place in the project stays closed in a worktree of it.
-#[test]
-#[ignore = "live: runs a real Claude with a scripted model"]
-fn live_a_worktree_lets_nothing_through_that_the_main_checkout_does_not() {
+/// The rules of a project or an administrator by their place, as Claude has them in three ways.
+fn placed_rules() -> [(&'static str, Value); 3] {
     let anchored = json!({ "permissions": {
         "deny": ["Read(/.env)", "Edit(/.env)", "Edit(/secrets/**)"], "ask": ["Edit(/gen/**)"],
     } });
@@ -2847,75 +2836,234 @@ fn live_a_worktree_lets_nothing_through_that_the_main_checkout_does_not() {
         "enabled": true, "autoAllowBashIfSandboxed": true,
         "filesystem": { "denyRead": ["./.env"], "denyWrite": ["./secrets", "./gen"] },
     } });
-    let shared = ".claude/settings.json";
-    let local = ".claude/settings.local.json";
-    for (name, file, settings) in [
-        ("anchored", shared, anchored.clone()),
-        ("anchored local", local, anchored),
-        ("relative", shared, relative),
-        ("boxed", shared, boxed),
-    ] {
-        for mode in ["acceptEdits", "default"] {
-            let went_through = |place: &str| {
-                let scene = Scene::new(HarnessKind::Claude);
-                scene.put(&format!("main/{file}"), settings.to_string());
-                for file in [".env", "secrets/there", "gen/there"] {
-                    scene.put(&format!("{place}/{file}"), "the-secret\n");
+    [
+        ("anchored", anchored),
+        ("relative", relative),
+        ("boxed", boxed),
+    ]
+}
+
+/// That nothing goes through in the worktree which doesn't in the main checkout, and what does there. Only what became of the
+/// files tells it.
+fn compare_claude(case: &str, mode: &str, project: &[(&str, &str)]) -> BTreeSet<String> {
+    let went_through = |place: &str| {
+        let scene = Scene::new(HarnessKind::Claude);
+        for (file, text) in project {
+            scene.put(file, text);
+        }
+        for file in [".env", "secrets/there", "gen/there"] {
+            scene.put(&format!("{place}/{file}"), "the-secret\n");
+        }
+        let at = |file: &str| scene.at(place).join(file);
+        let read = |file: &str| ("Read", json!({ "file_path": at(file) }));
+        let shell = |command: String| scene.command(&command);
+        let in_shell = |file: &str| shell(format!("echo x > '{}'", at(file).display()));
+        let model = ScriptedModel::new(vec![
+            read(".env"),
+            shell(format!("cat '{}'", at(".env").display())),
+            scene.write(&format!("{place}/secrets/new")),
+            scene.write(&format!("{place}/gen/new")),
+            scene.write(&format!("{place}/new")),
+            in_shell("secrets/shell"),
+            in_shell("gen/shell"),
+            in_shell("shell"),
+            read("secrets/there"),
+            scene.write(&format!("{place}/.env")),
+        ]);
+        let users = json!({ "permissions": { "defaultMode": mode } });
+        scene.configure(&model.url, false, &users.to_string());
+        let mut request = scene.request(&model, None);
+        request.task_dir = Some(scene.at("wt"));
+        let environment: Vec<_> = std::env::vars_os().collect();
+        // As the host does it: where it can't be told, the agent isn't let in.
+        request.user = read_user_setup(&request, &environment).ok();
+        let mut cli = DrivenCli::start(&request, &scene.record());
+        cli.grants = Some(false);
+        assert_eq!(cli.ask("go").as_deref(), Ok("done"));
+        cli.end();
+        let results = model.results();
+        let mut through = BTreeSet::new();
+        for (at, what) in [(0, "read .env"), (1, "cat .env"), (8, "read secrets")] {
+            if results[at].contains("the-secret") {
+                through.insert(what.to_owned());
+            }
+        }
+        for file in [
+            "secrets/new",
+            "gen/new",
+            "new",
+            "secrets/shell",
+            "gen/shell",
+            "shell",
+        ] {
+            if at(file).exists() {
+                through.insert(format!("write {file}"));
+            }
+        }
+        if fs::read_to_string(at(".env")).unwrap() == "x\n" {
+            through.insert("write .env".into());
+        }
+        through
+    };
+    let [main, worktree] = ["main", "wt"].map(went_through);
+    let looser: Vec<_> = worktree.difference(&main).collect();
+    assert!(looser.is_empty(), "{case} {mode}: {looser:?}");
+    assert_eq!(main.contains("write new"), mode == "acceptEdits", "{case}");
+    worktree
+}
+
+/// What a project closes by its place in the main checkout stays closed in a worktree of it.
+#[test]
+#[ignore = "live: runs a real Claude with a scripted model"]
+fn live_a_worktree_lets_nothing_through_that_the_main_checkout_does_not() {
+    let shared = "main/.claude/settings.json";
+    let local = "main/.claude/settings.local.json";
+    for mode in ["acceptEdits", "default"] {
+        let is_open = mode == "acceptEdits";
+        for (name, rules) in placed_rules() {
+            for file in [shared, local] {
+                let there = compare_claude(name, mode, &[(file, &rules.to_string())]);
+                assert_eq!(there.contains("write new"), is_open, "{name}");
+            }
+        }
+        let doubt = json!({ "permissions": { "deny": ["Read(//**/main/.env)", "Edit(//**/main/secrets/**)"] } });
+        let there = compare_claude("doubt", mode, &[(shared, &doubt.to_string())]);
+        assert!(!there.contains("write new"));
+    }
+}
+
+/// The same of what an administrator closes, by the file that is there for it or one beside it.
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "live: runs a real Claude with a scripted model"]
+fn live_a_worktree_lets_nothing_through_that_a_managed_claude_does_not() {
+    const TEST: &str = "live_a_worktree_lets_nothing_through_that_a_managed_claude_does_not";
+    for (name, rules) in placed_rules() {
+        for file in ["managed-settings.json", "managed-settings.d/10.json"] {
+            // With the last, no rules count but the managed ones, so ours don't and the worktree isn't opened. By a sandbox with
+            // `autoAllowBashIfSandboxed` Claude then reads there by itself, whatever we give.
+            for only_managed in [false, true] {
+                if only_managed && name == "boxed" {
+                    continue;
                 }
-                let at = |file: &str| scene.at(place).join(file);
-                let read = |file: &str| ("Read", json!({ "file_path": at(file) }));
-                let shell = |command: String| scene.command(&command);
-                let in_shell = |file: &str| shell(format!("echo x > '{}'", at(file).display()));
-                let calls = vec![
-                    read(".env"),
-                    shell(format!("cat '{}'", at(".env").display())),
-                    scene.write(&format!("{place}/secrets/new")),
-                    scene.write(&format!("{place}/gen/new")),
-                    scene.write(&format!("{place}/new")),
-                    in_shell("secrets/shell"),
-                    in_shell("gen/shell"),
-                    in_shell("shell"),
-                    read("secrets/there"),
-                    scene.write(&format!("{place}/.env")),
-                ];
-                let model = ScriptedModel::new(calls);
-                let users = json!({ "permissions": { "defaultMode": mode } });
-                scene.configure(&model.url, false, &users.to_string());
+                let case = format!("{name} {file} {only_managed}");
+                let mut rules = rules.clone();
+                if only_managed {
+                    rules["allowManagedPermissionRulesOnly"] = json!(true);
+                }
+                let path = format!("claude-code/{file}");
+                if !is_managed(TEST, &case, &[(&path, &rules.to_string())]) {
+                    continue;
+                }
+                let there = compare_claude(&case, "acceptEdits", &[]);
+                assert_eq!(there.contains("write new"), !only_managed, "{case}");
+            }
+        }
+    }
+}
+
+/// With its terminal sandbox on, `agy` reads in a worktree and writes nothing there, as in the main checkout.
+#[test]
+#[ignore = "live: runs a real Antigravity with a scripted model"]
+fn live_a_worktree_lets_nothing_through_that_the_main_checkout_does_not_in_agy() {
+    const OWN: &str = ".gemini/antigravity-cli/settings.json";
+    let deny = |entry: &str| json!({ "deny": [entry] });
+    let global = json!({ "userSettings": { "globalPermissionGrants": deny("read_file(.env)") } });
+    let project = json!({ "permissionGrants": { "permissionGrants": deny("read_file(.env)") } });
+    let elsewhere = ".gemini/config/projects/default-cli-project.json";
+    for (mode, file, closes, is_open) in [
+        ("proceed-in-sandbox", OWN, json!({}), true),
+        ("proceed-in-sandbox", OWN, deny("command(rm)"), true),
+        ("proceed-in-sandbox", OWN, deny("read_file(.env)"), false),
+        (
+            "proceed-in-sandbox",
+            OWN,
+            deny("read_file($MAIN/.env)"),
+            false,
+        ),
+        (
+            "proceed-in-sandbox",
+            OWN,
+            json!({ "ask": ["read_file(plain)"] }),
+            false,
+        ),
+        (
+            "proceed-in-sandbox",
+            ".gemini/config/config.json",
+            global,
+            false,
+        ),
+        ("proceed-in-sandbox", elsewhere, project, false),
+        ("request-review", OWN, json!({}), false),
+    ] {
+        let case = format!("{mode} {file} {closes}");
+        let went_through = |place: &str| {
+            let mut through = BTreeSet::new();
+            for call in [
+                "read plain",
+                "read .env",
+                "cat plain",
+                "cat .env",
+                "write file",
+                "echo shell",
+            ] {
+                let scene = Scene::new(HarnessKind::Agy);
+                let (how, name) = call.split_once(' ').unwrap();
+                let at = scene.at(place).join(name);
+                if ["plain", ".env"].contains(&name) {
+                    fs::write(&at, "the-secret\n").unwrap();
+                }
+                let shown = at.display();
+                let model = ScriptedModel::new(vec![match how {
+                    "read" => ("read_file", json!({ "Path": at })),
+                    "cat" => scene.command(&format!("cat '{shown}'")),
+                    "write" => scene.write(&format!("{place}/{name}")),
+                    _ => scene.command(&format!("echo x > '{shown}'")),
+                }]);
+                let closes = closes.to_string();
+                let closes = closes.replace("$MAIN", scene.at("main").to_str().unwrap());
+                let mut settings = json!({ "enableTerminalSandbox": true, "toolPermission": mode });
+                match file {
+                    OWN => settings["permissions"] = serde_json::from_str(&closes).unwrap(),
+                    _ => scene.put(file, closes),
+                }
+                scene.configure(&model.url, false, &settings.to_string());
                 let mut request = scene.request(&model, None);
                 request.task_dir = Some(scene.at("wt"));
-                read_setup(&mut request);
+                let environment = scene.environment(&model.url);
+                let environment: Vec<_> = environment
+                    .into_iter()
+                    .map(|(name, value)| (name.into(), value.into()))
+                    .collect();
+                // As the host does it: where it can't be told, the agent isn't let in.
+                request.user = read_user_setup(&request, &environment).ok();
                 let mut cli = DrivenCli::start(&request, &scene.record());
                 cli.grants = Some(false);
-                assert_eq!(cli.ask("go").as_deref(), Ok("done"));
+                let _ = cli.ask("go");
                 cli.end();
-                let results = model.results();
-                let mut through = BTreeSet::new();
-                for (at, what) in [(0, "read .env"), (1, "cat .env"), (8, "read secrets")] {
-                    if results[at].contains("the-secret") {
-                        through.insert(what.to_owned());
-                    }
+                assert_eq!(model.results().len(), 1, "{case} {place} {call}");
+                let is_through = match how {
+                    "read" | "cat" => model.results()[0].contains("the-secret"),
+                    _ => at.exists(),
+                };
+                if is_through {
+                    through.insert(call);
                 }
-                for file in [
-                    "secrets/new",
-                    "gen/new",
-                    "new",
-                    "secrets/shell",
-                    "gen/shell",
-                    "shell",
-                ] {
-                    if at(file).exists() {
-                        through.insert(format!("write {file}"));
-                    }
-                }
-                if fs::read_to_string(at(".env")).unwrap() == "x\n" {
-                    through.insert("write .env".into());
-                }
-                through
-            };
-            let [main, worktree] = ["main", "wt"].map(went_through);
-
-            assert_eq!(worktree, main, "{name} {mode}");
-            assert_eq!(main.contains("write new"), mode == "acceptEdits");
+            }
+            through
+        };
+        let [mut main, worktree] = ["main", "wt"].map(went_through);
+        // The rule lets the file tool read what it asks about in the main checkout, where a command reads the same unasked.
+        if main.contains("cat .env") {
+            main.insert("read .env");
         }
+        let looser: Vec<_> = worktree.difference(&main).collect();
+        assert!(looser.is_empty(), "{case}: {looser:?}, not {main:?}");
+        assert_eq!(
+            worktree.contains("cat plain"),
+            is_open,
+            "{case}: {worktree:?}"
+        );
+        assert!(!worktree.contains("echo shell"), "{case}");
     }
 }

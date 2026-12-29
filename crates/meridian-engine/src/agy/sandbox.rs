@@ -1,9 +1,9 @@
 //! A policy as Antigravity's settings: rules, which its own sandbox reads too.
 
-use crate::contract::{LaunchRequest, UserFiles};
+use crate::contract::{Checkouts, LaunchRequest, UserFiles};
 use crate::sandbox::{
     Approvals, Axis, Carried, Enforcement, EnforcementReport, McpServer, NetworkPolicy, RootMode,
-    Sandbox, System, USE_ANOTHER, UserSetup,
+    Sandbox, System, USE_ANOTHER, UserSetup, check_path,
 };
 use serde_json::{Value, json};
 use std::path::Path;
@@ -145,17 +145,18 @@ fn check_name(
     Ok(())
 }
 
-/// Without a policy: the settings that let a command into the directory that the agent works in, where the user has turned on the
-/// sandbox that hides it. The rule lets the file tools write there unasked too, so it is given only where a command may do that
-/// anyway. The list that a launch gives takes the place of theirs, so theirs is in it.
+/// Without a policy: the settings that let a command read in the directory that the agent works in, where the user has turned on
+/// the sandbox that hides it. In the main checkout a command reads everything unasked in that mode, and writes nothing. In
+/// another mode the file tools would read there what they ask about in the main checkout. The list that a launch gives takes the
+/// place of theirs, so theirs is in it.
 pub(super) fn read_setup(request: &LaunchRequest, files: &UserFiles) -> Result<UserSetup, String> {
     let mut setup = UserSetup::default();
     if let Some(server) = request.sandbox.as_ref().and_then(|it| it.server.as_ref()) {
         check_name(request, files, server)?;
     }
-    // On macOS that sandbox closes the directory that the CLI starts in to a command too.
-    let is_open = request.system == System::Linux;
-    let Some(directory) = request.task_dir.as_ref().filter(|_| is_open) else {
+    // Nobody tried it on Windows.
+    let is_known = request.system != System::Windows;
+    let Some(directory) = request.task_dir.as_ref().filter(|_| is_known) else {
         return Ok(setup);
     };
     let path = files.home.join(OWN).join("settings.json");
@@ -163,13 +164,85 @@ pub(super) fn read_setup(request: &LaunchRequest, files: &UserFiles) -> Result<U
     let settings: Value = serde_json::from_str(&files.read(&path)?).unwrap_or_default();
     let is_unasked = settings["toolPermission"] == "proceed-in-sandbox";
     if settings["enableTerminalSandbox"] == true && is_unasked {
+        check_closed(request, files, directory, (&path, &settings))?;
         let allowed = settings["permissions"]["allow"].as_array();
         let mut allowed = allowed.cloned().unwrap_or_default();
-        allowed.push(json!(format!("write_file({})", directory.display())));
+        allowed.push(json!(format!("read_file({})", directory.display())));
         setup.carried = Some(Carried {
             settings: json!({ "permissions": { "allow": allowed } }),
             ..Carried::default()
         });
     }
     Ok(setup)
+}
+
+/// That nothing which the person closed, or is asked about, may be in the main checkout. `agy` takes a relative path from there,
+/// and in the worktree our rule would open what it closes.
+fn check_closed(
+    request: &LaunchRequest,
+    files: &UserFiles,
+    task_dir: &Path,
+    own: (&Path, &Value),
+) -> Result<(), String> {
+    let checkouts = Checkouts::new(files, &request.cwd, task_dir)?;
+    let unsure = |what: &str, path: &Path| {
+        format!(
+            "can't tell what {what} in {} closes in {}",
+            path.display(),
+            task_dir.display()
+        )
+    };
+    let admin = Path::new(match request.system {
+        System::MacOs => "/Library/Application Support/Antigravity/admin_settings.json",
+        _ => "/etc/antigravity/admin_settings.json",
+    });
+    if !files.read(admin)?.trim().is_empty() {
+        return Err(unsure("an administrator", admin));
+    }
+    let config = files.home.join(CONFIG);
+    let mut paths = vec![config.join("config.json")];
+    paths.extend((files.names)(&config.join("projects"))?);
+    paths.retain(|it| it.extension().is_some_and(|it| it == "json"));
+    let mut all = vec![(own.0.to_owned(), own.1.clone())];
+    for path in paths {
+        let found = read_json(files, &path)?;
+        all.push((path, found));
+    }
+    for (path, settings) in &all {
+        let mut entries = Vec::new();
+        closed_in(settings, &mut entries);
+        let is_clear = |entry: &&Value| {
+            let rule = entry.as_str().and_then(|it| it.strip_suffix(')'));
+            match rule.and_then(|it| it.split_once('(')) {
+                Some(("read_file" | "write_file", path)) => {
+                    let path = Path::new(path);
+                    check_path(path).is_ok() && !checkouts.may_be_in_first(path)
+                }
+                Some((_, text)) => !checkouts.is_first_in(text),
+                None => false,
+            }
+        };
+        if let Some(entry) = entries.into_iter().find(|it| !is_clear(it)) {
+            return Err(unsure(&entry.to_string(), path));
+        }
+    }
+    Ok(())
+}
+
+/// All that a list named `deny` or `ask` has, wherever it is: each of agy's files has them somewhere else.
+fn closed_in<'a>(settings: &'a Value, found: &mut Vec<&'a Value>) {
+    match settings {
+        Value::Object(all) => {
+            for (name, value) in all {
+                match (name.as_str(), value) {
+                    ("deny" | "ask", Value::Null) => {}
+                    ("deny" | "ask", Value::Array(entries)) => found.extend(entries),
+                    ("deny" | "ask", other) => found.push(other),
+                    _ => closed_in(value, found),
+                }
+            }
+        }
+        Value::Array(all) => all.iter().for_each(|it| closed_in(it, found)),
+        _ => {}
+    }
 }

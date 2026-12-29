@@ -28,6 +28,7 @@ struct State {
     asked: Vec<Value>,
     /// What it signed in with, each once.
     keys: BTreeSet<String>,
+    is_over: bool,
 }
 
 impl State {
@@ -51,11 +52,14 @@ impl ScriptedModel {
             results: BTreeMap::new(),
             asked: Vec::new(),
             keys: BTreeSet::new(),
+            is_over: false,
         }));
         let shared = Arc::clone(&state);
-        // It ends with the test's process.
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
+                if shared.lock().unwrap().is_over {
+                    break;
+                }
                 let state = Arc::clone(&shared);
                 std::thread::spawn(move || {
                     let _ = serve(&stream, &state);
@@ -98,6 +102,16 @@ impl ScriptedModel {
                 .unwrap_or("never ran".into())
         })
         .collect()
+    }
+}
+
+/// A test may have a hundred of these, and macOS gives a process 256 open files.
+impl Drop for ScriptedModel {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.is_over = true;
+        }
+        let _ = TcpStream::connect(self.url.trim_start_matches("http://"));
     }
 }
 

@@ -3,7 +3,9 @@
 
 use crate::events::HarnessEvent;
 use crate::own_files::OwnFiles;
-use crate::sandbox::{Enforcement, EnforcementReport, MountPoints, Sandbox, System, UserSetup};
+use crate::sandbox::{
+    Enforcement, EnforcementReport, MountPoints, Sandbox, System, UserSetup, check_path,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -45,6 +47,67 @@ impl UserFiles<'_> {
     /// What it says, wherever links lead.
     pub fn read(&self, path: &Path) -> Result<String, String> {
         (self.text)(&(self.real)(path))
+    }
+
+    /// The root of the repository or worktree around a directory, or itself outside of one.
+    pub fn checkout_of<'b>(&self, directory: &'b Path) -> &'b Path {
+        let has_git = |it: &&Path| {
+            let git = it.join(".git");
+            !(self.names)(&git).unwrap_or_default().is_empty()
+                || self.read(&git).is_ok_and(|it| !it.is_empty())
+        };
+        directory.ancestors().find(has_git).unwrap_or(directory)
+    }
+}
+
+/// The checkout that a CLI starts in, and the other one that its agent works in, each by its real path. A call may go through in
+/// the second only if it does in the first, so whatever closes something in the first has to close the same in the second.
+pub struct Checkouts<'a> {
+    files: &'a UserFiles<'a>,
+    pub first: PathBuf,
+    pub second: PathBuf,
+    /// The first as the launch was given it, by whatever links.
+    given: PathBuf,
+}
+
+impl<'a> Checkouts<'a> {
+    /// An error where a rule couldn't name one of the two directories.
+    pub fn new(files: &'a UserFiles, cwd: &Path, task_dir: &Path) -> Result<Self, String> {
+        let root = |path: &Path| {
+            let path = (files.real)(path);
+            check_path(&path)?;
+            Ok::<_, String>(files.checkout_of(&path).to_owned())
+        };
+        Ok(Self {
+            files,
+            first: root(cwd)?,
+            second: root(task_dir)?,
+            given: files.checkout_of(cwd).to_owned(),
+        })
+    }
+
+    /// Whether a whole path without patterns is in the first or above it, by whatever links.
+    pub fn may_be_in_first(&self, path: &Path) -> bool {
+        let real = |it: &Path| (self.files.real)(it);
+        // Of a path to nothing, only what is above it has a real one.
+        let is_in = path.ancestors().any(|it| real(it).starts_with(&self.first));
+        is_in || self.first.starts_with(real(path))
+    }
+
+    /// Whether a text that isn't a path has the first one's in it, also as `~/` or `$HOME/` would begin it.
+    pub fn is_first_in(&self, text: &str) -> bool {
+        let spelled = |it: &Path| it.display().to_string().replace('\\', "/");
+        let text = text.replace('\\', "/");
+        let home = self.files.home;
+        let real_home = (self.files.real)(home);
+        [(&self.first, &*real_home), (&self.given, home)]
+            .into_iter()
+            .any(|(first, home)| match first.strip_prefix(home) {
+                Ok(rest) if !rest.as_os_str().is_empty() => {
+                    text.contains(&format!("/{}", spelled(rest)))
+                }
+                _ => text.contains(&spelled(first)),
+            })
     }
 }
 
