@@ -320,8 +320,8 @@ export class SpawnWatchRuntime {
    */
   private async withoutArrived(items: NotificationItem[]): Promise<NotificationItem[]> {
     if (!items.length || !this.host) return items;
-    const arrived = arrivedDeliveries(this.host);
-    const missing = arrived.filter(({ workIds }) => items.some((item) => workIds.includes(item.workId)));
+    const owed = new Set(items.map((item) => item.workId));
+    const missing = arrivedDeliveries(this.host).filter(({ workIds }) => workIds.some((id) => owed.has(id)));
     for (const delivery of missing) await this.writeReceipt(delivery);
     const inSession = new Set(missing.flatMap(({ workIds }) => workIds));
     return items.filter((item) => !inSession.has(item.workId));
@@ -715,8 +715,10 @@ function arrivedDeliveries(host: Host): Delivery[] {
   return host.sessionManager.getEntries().flatMap((entry) => {
     if (entry.type !== "custom_message" || entry.customType !== DELIVERY_TYPE) return [];
     const details = entry.details as { delivery_id?: unknown; work_ids?: unknown } | undefined;
-    return typeof details?.delivery_id === "string" && Array.isArray(details.work_ids)
-      ? [{ id: details.delivery_id, workIds: details.work_ids as string[] }] : [];
+    const workIds = details?.work_ids;
+    return typeof details?.delivery_id === "string" && Array.isArray(workIds)
+      && workIds.every((id): id is string => typeof id === "string")
+      ? [{ id: details.delivery_id, workIds }] : [];
   });
 }
 

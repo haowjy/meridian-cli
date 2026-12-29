@@ -996,6 +996,20 @@ describe('durable result delivery', () => {
     expect(idle).not.toHaveBeenCalled();
   });
 
+  it('never copies malformed session work IDs into the receipt file', async () => {
+    const root = await setup();
+    await child(root, 'p1');
+    const h = host(false);
+    h.entries.push({ type: 'custom_message', customType: 'meridian-spawn-watch',
+      details: { delivery_id: 'mixed', work_ids: ['p1:1', null] } });
+    const runtime = owner(h);
+    await runtime.deliverAtBoundary(h.ctx);
+    expect(h.notices[0]!.details.work_ids).toEqual(['p1:1']);
+    save(h, h.notices[0]!);
+    await runtime.confirmArrival(h.ctx);
+    const receipts = JSON.parse(await readFile(path.join(root, 'pi-bash', 'p-parent', 'launch-receipts.json'), 'utf8'));
+    expect(Object.values(receipts.messages)).toEqual([['p1:1']]);
+  });
   it('does not deliver again after a reload what the session already holds', async () => {
     const root = await setup();
     await bash(root, record('b1'));
