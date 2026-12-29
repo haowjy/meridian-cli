@@ -803,6 +803,13 @@ pub enum ChatWord {
         #[serde(default)]
         context_tokens: Option<u64>,
     },
+    /// The last turn has ended. `Ready` follows once the person isn't at the box.
+    Rests {
+        native_id: String,
+        since_ms: u64,
+        #[serde(default)]
+        context_tokens: Option<u64>,
+    },
     /// Only the person's next prompt starts a turn in this conversation: it has had none since it is on the screen, or
     /// the last one was interrupted, failed or was refused something. Until this client says something else.
     Waits {

@@ -41,6 +41,8 @@ struct Ready {
 enum Turn {
     /// One is under way, or the client hasn't said yet.
     Works,
+    /// None is under way, and the person is at the box.
+    Rests,
     /// Only the person's prompt, in this conversation.
     Waits {
         native_id: String,
@@ -334,6 +336,17 @@ impl Daemon {
                         since_ms,
                     }),
                 );
+                None
+            }
+            ChatWord::Rests {
+                native_id,
+                since_ms,
+                context_tokens,
+            } => {
+                if let Some(thread) = self.on_screen(process, &native_id) {
+                    self.mark_idle(process, &thread, since_ms.min(now_ms()), context_tokens);
+                    self.set_turn(process, Turn::Rests);
+                }
                 None
             }
             ChatWord::Waits {

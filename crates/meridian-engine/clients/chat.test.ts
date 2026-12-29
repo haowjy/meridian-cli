@@ -147,13 +147,13 @@ withClock("it waits for its person until a turn of theirs has ended by itself, a
 	stand.chat.wrote();
 	stand.chat.turnEnded("A", true, 77);
 	await pass(1_500);
-	assert.equal(stand.said.length, 3);
+	assert.deepEqual(words().slice(3), [{ say: "rests", native_id: "A", since_ms: Date.now() - 1_500, context_tokens: 77 }]);
 	await pass(1_500);
 	const { id, ...rest } = stand.last("ready")!;
 	assert.deepEqual(rest, { say: "ready", native_id: "A", since_ms: rest.since_ms, context_tokens: 77 });
 	void stand.chat.prompt("A");
 	await pass(60_000);
-	assert.equal(stand.said.length, 5);
+	assert.equal(stand.said.length, 6);
 });
 
 withClock("after a turn was stopped, one that something else began doesn't make it ready", async () => {

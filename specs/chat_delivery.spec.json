@@ -90,10 +90,10 @@
       "crates/meridian/src/daemon/chats.rs#Chats::send_offer": "1d90775c47c7985caa5dcba287f9f6eadd2f1f5dd82af7c339e624de02095e5a",
       "crates/meridian/src/daemon/chats.rs#Daemon::in_question": "a65f9bf16e665ac278afc3ea05c229a2b56bb433389f4ae2e4a0f6e06d2a465c",
       "crates/meridian/src/daemon/chats.rs#Daemon::look_at_chats": "5139c1675218bcd2146c3b4b0ea5c0b89e67126b76adb887a81d73f778f64c83",
-      "crates/meridian/src/daemon/chats.rs#Daemon::take_word": "2af9bf47ae459f000cc9c426934faf9b92cbb7dbbd2022b1276af374d2ebd96c",
+      "crates/meridian/src/daemon/chats.rs#Daemon::take_word": "a3192cebd4b75fc10b9fcfea9e097a0dd95695798f6fb4e3f2595d55acf81b51",
       "crates/meridian/src/daemon/chats.rs#Daemon::settle_offer": "c89780eb90a126e3f580648f398290ebd40bd075476971431977fdee876dca60"
     },
-    "fingerprint": "41247c74b74fce45f3387f732e9b11cddbb80561e73978025b28ed15ef1912cf",
+    "fingerprint": "68c60cf4e5c612065ee89d7becf7f65a6bf221c3c75fbe85c4cf2272b88ab3d5",
     "specFingerprint": "9bdc759b6db6741cb843a675b18d5bc2db259194fe3d4c60fc902be9f6294f1a"
   }
 }

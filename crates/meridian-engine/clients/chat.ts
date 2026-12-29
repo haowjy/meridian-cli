@@ -168,6 +168,7 @@ export class Chat {
 		this.turn = { is: isByItself && this.turn.is !== "waits" ? "resting" : "waits", rest };
 		// The CLI may have its line in a queue already. What goes along with a prompt is the person's to send.
 		if (!isByItself) this.takeBack((it) => it.startsTurn);
+		this.sayRests();
 		this.lookSoon(AFTER_TURN);
 	}
 
@@ -314,6 +315,7 @@ export class Chat {
 		for (const [offer, it] of this.offers) {
 			if (it.is === "settling") this.say({ say: it.fate, offer });
 		}
+		this.sayRests();
 		this.lookSoon(LOOK_AGAIN);
 	}
 
@@ -350,7 +352,9 @@ export class Chat {
 		}
 		// It would refuse the next one as well. The person's prompt takes it along.
 		if (isAsked && !isTaken && this.turn === turn && turn.is === "resting") this.turn = { is: "waits", rest: turn.rest };
-		if (!isTaken && isWanted()) this.settle(id, "not_arrived");
+		if (isTaken) return;
+		if (isWanted()) this.settle(id, "not_arrived");
+		this.sayRests();
 	}
 
 	/** Says what became of an offer to this conversation. Of one that this copy has had, it says by itself what it learns. */
@@ -389,6 +393,11 @@ export class Chat {
 		const now = Date.now();
 		const { turn } = this;
 		return turn.is === "resting" && now - turn.rest.since_ms >= AFTER_TURN && now - this.touched_ms >= AFTER_TOUCH;
+	}
+
+	/** It may be long until it is ready: a draft may stay in the box. */
+	private sayRests(): void {
+		if (this.turn.is === "resting") this.say({ say: "rests", ...this.turn.rest });
 	}
 
 	private lookSoon(ms: number): void {

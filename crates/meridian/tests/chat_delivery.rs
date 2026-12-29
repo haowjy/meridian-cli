@@ -799,6 +799,11 @@ fn a_chat_that_waits_for_its_person_says_so_and_only_their_prompt_brings_it_anyt
     assert_eq!(text.matches("sent while it waits").count(), 2);
     lead.settle("arrived", &id);
     assert!(!row(&home).contains("idle"), "{}", row(&home));
+    // It has ended, and a draft is in the box.
+    lead.chat
+        .say(json!({"say": "rests", "native_id": lead.session, "since_ms": now_ms()}));
+    lead.is_heard();
+    assert!(row(&home).contains("  idle 0s ("), "{}", row(&home));
     // They stopped that turn.
     let id = lead.word();
     let since_ms = now_ms() - 100_000;
