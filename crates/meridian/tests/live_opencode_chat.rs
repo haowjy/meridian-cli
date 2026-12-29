@@ -1,4 +1,4 @@
-//! What a person's OpenCode chat rests on when it is given reports and messages, with a real server and a real TUI in a tmux of the
+//! What a person's OpenCode chat rests on when it is given the tool, reports and messages, with a real server and a real TUI in a tmux of the
 //! test's own. Most of that OpenCode documents nowhere. The model is scripted, so it needs no sign-in and costs nothing. After an
 //! update of OpenCode, run:
 //! `cargo test --locked -p meridian --test live_opencode_chat -- --ignored --nocapture`
@@ -94,6 +94,81 @@ fn live_opencode_chat_is_given_reports() {
     );
     println!(
         "[LIVE] opencode, a chat: a report by itself, which asks beside a draft, and one held after an Esc"
+    );
+}
+
+const TOOL: &str = "meridian-next-chat_meridian";
+
+fn tool(prompt: &str) -> Call {
+    let args = ["spawn", "--harness", "fake", "--prompt", prompt];
+    (TOOL, json!({ "args": args }))
+}
+
+/// The person has another server with the same tool, and is asked before whatever they don't name.
+fn careful(ours: &str) -> Scene {
+    let theirs = json!({
+        "type": "local", "command": [env!("CARGO_BIN_EXE_meridian-next"), "mcp"], "codemode": false,
+    });
+    Scene::new(json!({
+        "permission": { "*": "ask", "subagent": "allow", TOOL: ours },
+        "mcp": { "meridian": theirs },
+    }))
+}
+
+#[test]
+#[ignore = "live: runs a real OpenCode with a scripted model"]
+fn live_opencode_chat_has_the_tool() {
+    let scene = careful("ask");
+    let task = json!({ "agent": "general", "description": "help", "prompt": "go on for me" });
+    // Nobody is there. Both the agent and its subagent make one of the last two calls.
+    let calls = [
+        &["one", "two", "three"].map(tool)[..],
+        &[("subagent", task)],
+    ]
+    .concat();
+    let calls = [calls, vec![tool("four"), tool("five")]].concat();
+    scene.model.then(calls);
+    let window = scene.chat(&["--harness", "opencode"]);
+    window.enter("begin with this");
+    let has_come = |report: &str| {
+        let results = scene.model.results();
+        results.iter().any(|it| it.contains(report))
+    };
+    for report in ["one", "two", "three", "four", "five"] {
+        wait_for(report, || has_come(&format!("echo: {report}")));
+    }
+    for spawn in ["p1", "p2", "p3", "p4", "p5"] {
+        let shown = scene.home.show(spawn);
+        assert_eq!(shown.parent.as_deref(), Some("c1"), "{spawn}");
+    }
+    wait_for("the end of all turns", || {
+        !window.screen().contains("esc interrupt")
+    });
+
+    // The one of theirs is asked about, though all that differs is the server's name.
+    let theirs = ("meridian_meridian", tool("six").1);
+    scene.model.then(vec![theirs]);
+    window.enter("and with this");
+    window.sees("Permission required");
+    assert!(!scene.run(&["spawn", "list"]).contains("p6"));
+    window.press("Escape");
+    window.close();
+    drop(window);
+
+    let server = Server::start(&scene);
+    let servers = || server.ask("GET", "/api/mcp", &Value::Null).to_string();
+    wait_for("the person's own", || servers().contains("\"meridian\""));
+    assert!(!servers().contains("meridian-next-chat"));
+
+    let scene = careful("deny");
+    scene.model.then(vec![tool("one")]);
+    let window = scene.chat(&["--harness", "opencode"]);
+    window.enter("begin with this");
+    wait_for("the refusal", || {
+        scene.model.results()[0].contains("No tool named")
+    });
+    println!(
+        "[LIVE] opencode, a chat: the tool runs unasked, for a subagent too. Nothing else does, a bare OpenCode hasn't got it, and a deny counts"
     );
 }
 

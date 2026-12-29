@@ -15,7 +15,7 @@ use super::state::{CallerRecord, Recipe};
 use super::thread::Thread;
 use super::{Daemon, Shared};
 use crate::config::schema::{MeridianConfig, SkillDelivery};
-use crate::limits::{Claim, Sandbox, is_meridians, refused};
+use crate::limits::{Claim, Sandbox, as_it_was, is_meridians, refused};
 use crate::mars::{
     LaunchBundle, LaunchBundleArgs, MarsError, compose_system_prompt, harnesses_that,
     models_equivalent, run_launch_bundle,
@@ -284,8 +284,8 @@ impl Daemon {
             excluded_harnesses: harnesses_that(|name| !is_here(name) || is_denied(name)),
         };
         // Mars too belongs to the caller, and must not take this for a session of Python Meridian's.
-        let env = env.iter().filter(|(name, _)| !is_meridians(name)).cloned();
-        let mut env: Vec<_> = env.collect();
+        let mut env = as_it_was(env.to_vec());
+        env.retain(|(name, _)| !is_meridians(name));
         env.push(("MERIDIAN_MANAGED".to_owned(), "1".to_owned()));
         let root = project.root.clone();
         let root = root.unwrap_or_else(|| directory.to_owned());

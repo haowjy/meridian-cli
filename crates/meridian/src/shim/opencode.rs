@@ -37,13 +37,13 @@ use hyper_util::rt::TokioIo;
 use meridian_engine::adapter::Telling;
 use meridian_engine::adapter::opencode_tui::{
     Asks, FromTui, REST_LIMIT_MS, Rest, Said, ask_for_session, choose_model, conversation,
-    directory, from_tui, has_ticket, instruct, is_event_stream, read_session, refusal,
+    directory, from_tui, grant, has_ticket, instruct, is_event_stream, read_session, refusal,
 };
 use meridian_engine::events::HarnessEvent;
 use serde_json::Value;
 use server::{describe, other, said};
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::io;
 use std::rc::Rc;
@@ -74,6 +74,8 @@ pub struct Link {
     /// Those that the TUI has used, and whether each is a subagent's. Meridian has nothing to do with those. Whoever needs one
     /// that isn't ready yet waits for that one alone.
     sessions: RefCell<BTreeMap<String, Rc<OnceCell<bool>>>>,
+    /// Those that the daemon was told of.
+    subagents: RefCell<BTreeSet<String>>,
     is_ending: Cell<bool>,
 }
 
@@ -98,6 +100,7 @@ impl Link {
             record,
             client,
             sessions: RefCell::default(),
+            subagents: RefCell::default(),
             is_ending: Cell::new(false),
         })
     }
@@ -188,10 +191,11 @@ impl Link {
         })?;
         let native_id = &session.native_id;
         let add = || async {
-            if !session.is_subagent {
-                self.add(native_id, telling, is_new).await?;
+            match &session.parent {
+                Some(parent) => self.hold_subagent(native_id, parent).await,
+                None => self.add(native_id, telling, is_new).await?,
             }
-            Ok::<_, io::Error>(session.is_subagent)
+            Ok::<_, io::Error>(session.parent.is_some())
         };
         self.session(native_id).get_or_try_init(add).await?;
         Ok(Response::from_parts(head, whole(body)))
@@ -246,11 +250,14 @@ impl Link {
             let (status, body) = answer;
             let session = read_session(&body)
                 .ok_or_else(|| io::Error::other(describe("say what it is", status, &body)))?;
-            if !session.is_subagent {
-                let telling = self.daemon.telling(native_id).await?;
-                self.add(native_id, telling, false).await?;
+            match &session.parent {
+                Some(parent) => self.hold_subagent(native_id, parent).await,
+                None => {
+                    let telling = self.daemon.telling(native_id).await?;
+                    self.add(native_id, telling, false).await?;
+                }
             }
-            Ok(session.is_subagent)
+            Ok(session.parent.is_some())
         };
         match self.session(native_id).get_or_try_init(add).await {
             Ok(_) => Ok(true),
@@ -290,15 +297,60 @@ impl Link {
         }
     }
 
-    /// Only of those that are Meridian's, so of no subagent's.
-    fn log_what_runs(&self, events: impl IntoIterator<Item = HarnessEvent>) {
+    /// Only of those that are Meridian's, so of no subagent's. One that begins to work here is known by its parent from then on.
+    fn log_what_runs(self: &Rc<Self>, events: impl IntoIterator<Item = HarnessEvent>) {
         for event in events {
             if let HarnessEvent::ConversationActive { native_id, .. } = &event
                 && self.session(native_id).get() != Some(&false)
             {
+                if !self.subagents.borrow().contains(native_id) {
+                    let (link, native_id) = (self.clone(), native_id.clone());
+                    spawn_local(async move { link.meet(&native_id).await });
+                }
                 continue;
             }
             self.log(event);
+        }
+    }
+
+    /// An agent works in a session that isn't known to be of ours. If it isn't a subagent, OpenCode has begun it by itself, as
+    /// for an automation.
+    async fn meet(&self, native_id: &str) {
+        if let Some(parent) = self.parent(native_id).await {
+            self.hold_subagent(native_id, &parent).await;
+        }
+    }
+
+    async fn parent(&self, native_id: &str) -> Option<String> {
+        let answer = self.server.ask(ask_for_session(native_id)).await;
+        let (_, session) = answer.ok()?;
+        read_session(&session)?.parent
+    }
+
+    /// It works for the conversation of ours that its parents lead to, whichever of them is known by now. One that leads to none
+    /// is asked about again when it next begins to work.
+    async fn hold_subagent(&self, native_id: &str, parent: &str) {
+        let mut works_for = parent.to_owned();
+        while self.session(&works_for).get() != Some(&false) {
+            let Some(parent) = self.parent(&works_for).await else {
+                return;
+            };
+            works_for = parent;
+        }
+        let native_id = native_id.to_owned();
+        if self.subagents.borrow_mut().insert(native_id.clone()) {
+            self.log(HarnessEvent::SubagentHeld {
+                native_id,
+                works_for,
+            });
+        }
+    }
+
+    /// Its answer is of no use: OpenCode asks the person all the same if this comes to nothing.
+    fn allow_our_tool(self: &Rc<Self>, event: &str) {
+        if let Some(grant) = grant(event) {
+            let link = self.clone();
+            spawn_local(async move { link.server.ask(grant).await });
         }
     }
 

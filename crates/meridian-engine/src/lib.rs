@@ -59,7 +59,7 @@ pub enum LaunchMode {
     NativeTui,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AttemptSpec {
     /// Never used before, and never again.
     pub attempt_id: String,

@@ -44,7 +44,9 @@ of one of these files is refused, since where that leads can change with no file
 
 ## What a limited agent asks for itself
 
-Its request names no program, no arguments and no environment: what it starts gets the login shell's. The name of the agent it
+Its request names no program, no arguments and no environment: what it starts gets the login shell's. What a chat's
+server keeps of its person's variables (`BEFORE_MERIDIAN_NEXT`, `limits.rs`) is in that environment as well, so an agent's word for it counts for
+nothing either. The name of the agent it
 wants is a plain name, never a path, and that profile only narrows what the caller has. Files that it names are read as the agent could read
 them (`read_for_agent`). `config reload` from an agent reads the settings again and confirms nothing (`is_owner`), and tells it what its
 owner still has to confirm.
