@@ -580,6 +580,10 @@ struct Late {
     came: Receiver<&'static str>,
     may_answer: Arc<Semaphore>,
     /// For what it says later to whoever is connected.
+    #[cfg_attr(
+        windows,
+        expect(dead_code, reason = "only a test at a terminal needs it")
+    )]
     may_go_on: Arc<Semaphore>,
 }
 
