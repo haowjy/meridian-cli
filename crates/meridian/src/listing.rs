@@ -186,7 +186,7 @@ pub fn threads(list: &ThreadList, details: bool) -> String {
                 ("started by", thread.parent.clone()),
                 ("forked from", thread.forked_from.clone()),
                 ("terminal", thread.terminal.clone()),
-                ("works in", path(&thread.cwd)),
+                ("works in", path(&thread.task_dir)),
                 ("since", Some(thread.created_at.clone())),
             ];
             let about = about.into_iter().filter_map(|(what, it)| Some((what, it?)));

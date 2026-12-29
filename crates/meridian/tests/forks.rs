@@ -134,7 +134,7 @@ fn what_a_fork_cannot_have_is_refused_with_the_way_out() {
         "--model",
         "--program",
         "--arg",
-        "--cwd",
+        "--task-dir",
         "--machine",
     ] {
         let refused = refusal(&[fixed, "fake"]);
@@ -179,7 +179,7 @@ fn a_fork_never_gets_a_workspace_that_its_parent_had_not() {
     for project in [&own, &outside] {
         std::fs::create_dir_all(project.join(".git")).unwrap();
     }
-    let there = ["--cwd", own.to_str().unwrap()];
+    let there = ["--task-dir", own.to_str().unwrap()];
     let parent = home.run(&[&spawn("fake", "one", &[])[..], &there].concat());
     home.end(&parent);
     std::fs::rename(&own, home.work.path().join("moved")).unwrap();

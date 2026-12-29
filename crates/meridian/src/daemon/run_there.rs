@@ -154,7 +154,7 @@ impl Daemon {
         }
         let caller = &asked.caller;
         let is_owner = caller.is_owner();
-        if !is_owner && (new.program.is_some() || new.cwd_there.is_some()) {
+        if !is_owner && (new.program.is_some() || new.task_dir_there.is_some()) {
             return Err(refused(
                 "only a person names a program or a directory on another machine",
             ));
@@ -166,31 +166,32 @@ impl Daemon {
             super::launch::check_description(text)?;
         }
         task.work = self.work_of(asked, task.work.take())?;
-        let project = self.project_for(asked, &new.cwd)?;
+        let (project, task_dir) = self.placed(asked, new.caller_dir.take(), new.task_dir.take())?;
         let project = project.with_variables(caller, env)?;
         let max_depth = project.config.effective_config.spawn.max_depth;
-        let (cwd, limits) = caller.child_limits(&new.cwd, max_depth)?;
-        let asked_in = new.cwd_there.is_some() && project.shared;
+        let (task_dir, limits) = caller.child_limits(&task_dir, max_depth)?;
+        let asked_in = new.task_dir_there.is_some() && project.shared;
         let asked_in = asked_in.then(|| project.id.clone());
-        let (project_id, root) = match (&new.cwd_there, &project.root) {
+        let (project_id, root) = match (&new.task_dir_there, &project.root) {
             (Some(_), _) => (None, None),
             (None, Some(root)) if project.shared => (Some(project.id.clone()), Some(root)),
             (None, _) => {
                 let name = self.machine_name(machine);
                 return Err(invalid(format!(
                     "{name} can't tell which project this is. Give it a `project.id` in its meridian.toml, the same on \
-                     both machines, or name a directory on {name} with --cwd and an absolute path"
+                     both machines, or name a directory on {name} with --task-dir and an absolute path"
                 )));
             }
         };
         let thread = self.next_thread(&project.id, 'p')?;
         let handle = thread.handle.clone();
         let prompt = std::mem::take(&mut task.prompt);
-        new.cwd = match (new.cwd_there.take(), root) {
-            (Some(directory), _) => directory.into(),
-            (None, Some(root)) => place_of(&cwd, root)?.into(),
+        let there = match (new.task_dir_there.take(), root) {
+            (Some(directory), _) => directory,
+            (None, Some(root)) => place_of(&task_dir, root)?,
             (None, None) => unreachable!("one of the two says where"),
         };
+        new.task_dir = Some(there.into());
         let portable = root.filter(|_| !is_owner);
         let portable = portable
             .map(|root| portable_limits(&limits, root))

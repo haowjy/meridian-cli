@@ -364,10 +364,11 @@ impl Daemon {
         let project = beside.project.clone();
         let created = Created::new(handle.clone(), project, recipe.limits.clone());
         let created = Fact::ThreadCreated(Box::new(Created {
+            task_dir: Some(recipe.places.task_dir.clone()),
+            cwd: Some(recipe.places.cwd.clone()),
             recipe: Some(recipe),
             project_shared: beside.project_shared,
             project_root: beside.project_root.clone(),
-            task_dir: beside.task_dir.clone(),
             asked_by: beside.asked_by.clone(),
             ..created
         }));

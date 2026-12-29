@@ -114,23 +114,27 @@ pub fn headless_args(kind: HarnessKind, passed: &[String]) -> Vec<String> {
     }
 }
 
-/// The server behind a TUI, on a port of this machine that it picks (`tui_server_port`). It lets in whoever
-/// has the secret with this SHA-256. `variables` are the names of all in the server's environment, which
-/// Meridian's MCP server gets too: what it starts runs in that. `None` for a CLI whose TUI needs no server.
-pub fn plan_tui_server(
-    kind: HarnessKind,
-    secret_sha256: &str,
-    meridian: &str,
-    variables: &[&str],
-) -> Option<TuiPlan> {
+/// What the server behind a TUI is started with.
+#[derive(Debug, Clone, Copy)]
+pub struct TuiServerRequest<'a> {
+    pub kind: HarnessKind,
+    /// Of the secret that lets a TUI in.
+    pub secret_sha256: &'a str,
+    /// The program that its MCP server runs.
+    pub meridian: &'a str,
+    /// The names of all in the server's environment, which Meridian's MCP server gets too: what it starts runs in that.
+    pub variables: &'a [&'a str],
+    /// For the agent of every conversation that begins there. Every user of the machine can read them. They replace the
+    /// person's own (`UserSetup::instructions`), so a host puts those in.
+    pub instructions: Option<&'a str>,
+}
+
+/// The server behind a TUI, on a port of this machine that it picks (`tui_server_port`). `None` for a CLI whose TUI needs
+/// no server.
+pub fn plan_tui_server(request: &TuiServerRequest) -> Option<TuiPlan> {
     let left_out = NESTED_VARIABLE;
-    let variables = variables.iter().filter(|name| **name != left_out);
-    let variables: Vec<_> = variables.copied().collect();
-    let (name, args) = match kind {
-        HarnessKind::Codex => (
-            Codex.name(),
-            codex::server_args(secret_sha256, meridian, &variables),
-        ),
+    let (name, args) = match request.kind {
+        HarnessKind::Codex => (Codex.name(), codex::server_args(request, left_out)),
         _ => return None,
     };
     Some(TuiPlan {

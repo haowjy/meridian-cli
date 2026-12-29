@@ -164,7 +164,7 @@ impl Daemon {
                 false => recipe.args.clone(),
             },
             model: recipe.model_there().map(str::to_owned),
-            cwd: recipe.cwd.clone(),
+            cwd: recipe.places.cwd.clone(),
             resume: recipe.resume.clone(),
             fork: recipe.fork.clone(),
             system_prompt_file: prompt.map(|hash| thread.input_path(hash)),

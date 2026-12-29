@@ -10,8 +10,9 @@ pub use crate::sandbox::{
     Opening, RootMode, SandboxPolicy, StandIn, SymlinkPattern, System, UserSetup,
 };
 pub use crate::tui::{
-    ClaudeHook, Conversations, ToolCaller, TuiLink, TuiPlan, TuiRequest, TuiServer, caller_of_tool,
-    headless_args, is_session_saved, plan_tui, plan_tui_server, read_claude_hook, tui_server_port,
+    ClaudeHook, Conversations, ToolCaller, TuiLink, TuiPlan, TuiRequest, TuiServer,
+    TuiServerRequest, caller_of_tool, headless_args, is_session_saved, plan_tui, plan_tui_server,
+    read_claude_hook, tui_server_port,
 };
 
 use crate::contract::{CliAdapter, Harness};

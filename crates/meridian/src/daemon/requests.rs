@@ -6,7 +6,7 @@ use super::converse::{Delivery, Takeover, first_message};
 use super::fork::Copied;
 use super::launch::{
     Profile, Wanted as WantedProfile, check_description, check_headless, is_model_of,
-    tui_instructions,
+    keep_instructions, tui_instructions, where_a_chat_works,
 };
 use super::live::Look;
 use super::permissions::Decision;
@@ -21,7 +21,8 @@ use super::thread::{LogReader, PIECE, Thread};
 use super::views::Listing;
 use super::waits::Wanted;
 use super::{Daemon, Shared, refusal};
-use crate::limits::{Authority, Caller, Origin, PROXY_SECRET_VARIABLE, with_configured};
+use crate::limits::{Authority, Caller, Claim, Origin, PROXY_SECRET_VARIABLE, with_configured};
+use crate::places::Places;
 use crate::registry::{OperationSpec, lookup};
 use crate::transport::{Connection, error, hash, is_random_id, random_uuid};
 use crate::wire::{
@@ -38,6 +39,7 @@ use serde::de::IgnoredAny;
 use serde_json::Value;
 use std::cell::RefCell;
 use std::io;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -115,13 +117,14 @@ pub enum Reader<'a> {
 /// What a new spawn is started by, as it was when it was asked for.
 pub struct Prepared {
     pub project: Project,
+    pub task_dir: PathBuf,
     pub source: Source,
     pub warnings: Vec<String>,
 }
 
 /// Where its recipe comes from.
 pub enum Source {
-    New(NewSpawn, Option<Box<Profile>>),
+    New(Box<NewSpawn>, Option<Box<Profile>>),
     Copy(Box<Copied>),
 }
 
@@ -299,7 +302,34 @@ impl Daemon {
 
     /// The thread that asks, if one does.
     pub fn calling_thread(&self, asked: &Asked) -> Option<Shared> {
-        self.threads.borrow().get(asked.caller.handle()?).cloned()
+        self.thread(asked.caller.handle()?).ok()
+    }
+
+    /// The project that a new thread is to begin in, and where it is to work. **The project never follows from `--task-dir`**,
+    /// which may name another repository.
+    pub fn placed(
+        &self,
+        asked: &Asked,
+        caller_dir: Option<PathBuf>,
+        named: Option<PathBuf>,
+    ) -> io::Result<(Project, PathBuf)> {
+        let nowhere = || invalid("no directory says where it is to work");
+        let stands_in = caller_dir.or_else(|| named.clone()).ok_or_else(nowhere)?;
+        let project = self.project_for(asked, &stands_in)?;
+        let task_dir = named.or_else(|| self.own_task_dir(asked));
+        Ok((project, task_dir.unwrap_or(stands_in)))
+    }
+
+    /// Where the agent that asks works. Its commands run elsewhere, so what it starts would otherwise go to the wrong tree.
+    fn own_task_dir(&self, asked: &Asked) -> Option<PathBuf> {
+        match &asked.origin.claim {
+            Claim::Python(session) | Claim::PythonWithin { session, .. }
+                if session.task_dir.is_some() =>
+            {
+                session.task_dir.clone()
+            }
+            _ => self.calling_thread(asked)?.borrow().state.task_dir.clone(),
+        }
     }
 
     /// In the journal of the thread that asked, for its person to see.
@@ -787,11 +817,12 @@ impl Daemon {
         self: &Rc<Self>,
         asked: &mut Asked,
         task: Task,
-        new: NewSpawn,
+        mut new: NewSpawn,
         env: Vec<(String, String)>,
     ) -> io::Result<ClientResponse> {
-        let project = self.project_for(asked, &new.cwd)?;
-        let prepared = self.prepare(&asked.caller, project, new, &env).await?;
+        let (project, task_dir) = self.placed(asked, new.caller_dir.take(), new.task_dir.take())?;
+        let prepared = self.prepare(&asked.caller, project, task_dir, new, &env);
+        let prepared = prepared.await?;
         self.identify_again(asked)?;
         if let Some(answer) = self.repeated(asked)? {
             return Ok(answer);
@@ -804,17 +835,19 @@ impl Daemon {
         &self,
         caller: &Caller,
         project: Project,
+        task_dir: PathBuf,
         mut new: NewSpawn,
         env: &[(String, String)],
     ) -> io::Result<Prepared> {
         let project = project.with_variables(caller, env)?;
         // Before Mars runs anywhere.
         let max_depth = project.config.effective_config.spawn.max_depth;
-        let (cwd, _) = caller.child_limits(&new.cwd, max_depth)?;
+        let (task_dir, _) = caller.child_limits(&task_dir, max_depth)?;
         let Some(agent) = new.agent.take() else {
             return Ok(Prepared {
                 project,
-                source: Source::New(new, None),
+                task_dir,
+                source: Source::New(Box::new(new), None),
                 warnings: Vec::new(),
             });
         };
@@ -827,11 +860,12 @@ impl Daemon {
             model: new.model.take(),
             mode: LaunchMode::Contained,
         };
-        let profile = self.profile(&project, &cwd, wanted, env).await?;
+        let profile = self.profile(&project, &task_dir, wanted, env).await?;
         Ok(Prepared {
             warnings: profile.warnings(),
             project,
-            source: Source::New(new, Some(Box::new(profile))),
+            task_dir,
+            source: Source::New(Box::new(new), Some(Box::new(profile))),
         })
     }
 
@@ -844,6 +878,7 @@ impl Daemon {
         env: Vec<(String, String)>,
         Prepared {
             project,
+            task_dir,
             source,
             warnings,
         }: Prepared,
@@ -851,13 +886,12 @@ impl Daemon {
     ) -> io::Result<ClientResponse> {
         self.takes_new_work()?;
         let config = &project.config.effective_config;
-        let (harness, cwd) = match &source {
+        let harness = match &source {
             Source::New(new, profile) => {
                 let harness = profile.as_ref().map(|it| it.harness).or(new.harness);
-                let harness = harness.ok_or_else(|| invalid("name an --agent or a --harness"))?;
-                (harness, &new.cwd)
+                harness.ok_or_else(|| invalid("name an --agent or a --harness"))?
             }
-            Source::Copy(copied) => (copied.recipe.harness, &copied.recipe.cwd),
+            Source::Copy(copied) => copied.recipe.harness,
         };
         check_headless(config, harness)?;
         must_be_takeable(harness, &task.prompt)?;
@@ -865,28 +899,28 @@ impl Daemon {
             check_description(text)?;
         }
         let work = self.work_of(asked, task.work)?;
-        let (cwd, limits) = asked.caller.child_limits(cwd, config.spawn.max_depth)?;
+        let max_depth = config.spawn.max_depth;
+        let (task_dir, limits) = asked.caller.child_limits(&task_dir, max_depth)?;
         let (thread, recipe, copied) = match source {
             Source::Copy(copied) => {
-                let recipe = copied.recipe_in(cwd, limits)?;
+                let recipe = copied.recipe_within(limits)?;
                 (self.next_thread(&project.id, 'p')?, recipe, Some(copied))
             }
             Source::New(new, profile) => {
+                let places = Places::new(project.root.as_deref(), task_dir);
                 let mut recipe = Recipe {
                     program: new.program,
                     args: new.args,
                     model: new.model,
-                    ..Recipe::new(harness, LaunchMode::Contained, cwd, limits)
+                    ..Recipe::new(harness, LaunchMode::Contained, places, limits)
                 };
                 if let Some(profile) = &profile {
                     recipe.limits = profile.narrow(recipe.limits)?;
                 }
                 let thread = self.next_thread(&project.id, 'p')?;
-                if let Some(profile) = profile {
-                    profile.apply(&mut recipe, &thread)?;
-                }
-                if let Some(text) = new.system_prompt {
-                    recipe.system_prompt_hash = Some(thread.keep_input(&text)?);
+                match profile {
+                    Some(profile) => profile.apply(&mut recipe, &thread)?,
+                    None => keep_instructions(&mut recipe, &thread, new.system_prompt)?,
                 }
                 (thread, recipe, None)
             }
@@ -905,8 +939,8 @@ impl Daemon {
         let response = ClientResponse::Accepted(accepted);
         let created = Created {
             parent: asked.caller.parent_name(),
-            task_dir: Some(recipe.cwd.clone()),
-            cwd: Some(recipe.cwd.clone()),
+            task_dir: Some(recipe.places.task_dir.clone()),
+            cwd: Some(recipe.places.cwd.clone()),
             agent: recipe.agent.clone(),
             work,
             description: task.description.filter(|it| !it.is_empty()),
@@ -940,7 +974,12 @@ impl Daemon {
         let thread = thread.map(|handle| self.thread(handle)).transpose()?;
         let project = match &thread {
             Some(thread) => self.project_of(thread)?,
-            None => self.project_at(&request.cwd)?,
+            None => {
+                let (caller_dir, named) = (request.caller_dir.take(), request.task_dir.take());
+                let (project, task_dir) = self.placed(asked, caller_dir, named)?;
+                request.task_dir = Some(task_dir);
+                project
+            }
         };
         let project = project.with_variables(&asked.caller, &request.env)?;
         let profile = match (&thread, request.agent.take()) {
@@ -957,8 +996,9 @@ impl Daemon {
                     model: request.model.take(),
                     mode: LaunchMode::NativeTui,
                 };
-                let cwd = request.cwd.clone();
-                Some(self.profile(&project, &cwd, wanted, &request.env).await?)
+                let directory = request.task_dir.clone().unwrap_or_default();
+                let profile = self.profile(&project, &directory, wanted, &request.env);
+                Some(profile.await?)
             }
         };
         if profile.is_some() {
@@ -992,10 +1032,12 @@ impl Daemon {
         let (native_id, mut recipe) = match &request.resume {
             Some(handle) => self.continued_chat(asked, handle, request.begin_again, max_depth)?,
             None => {
-                let (cwd, limits) = asked.caller.chat_limits(&request.cwd, max_depth)?;
+                let task_dir = request.task_dir.as_deref().unwrap_or(Path::new(""));
+                let (task_dir, limits) = asked.caller.chat_limits(task_dir, max_depth)?;
                 let harness = profile.as_ref().map(|it| it.harness).or(request.harness);
                 let harness = harness.ok_or_else(|| invalid("name an --agent or a --harness"))?;
-                let recipe = Recipe::new(harness, LaunchMode::NativeTui, cwd, limits);
+                let places = Places::new(project.root.as_deref(), task_dir);
+                let recipe = Recipe::new(harness, LaunchMode::NativeTui, places, limits);
                 let is_named_here = !capabilities(harness).tui_has_server;
                 (is_named_here.then(random_uuid).transpose()?, recipe)
             }
@@ -1009,8 +1051,12 @@ impl Daemon {
             Some(handle) => self.thread(handle)?,
             None => Rc::new(RefCell::new(self.next_thread(&project.id, 'c')?)),
         };
-        let warnings = profile.as_ref().map(Profile::warnings).unwrap_or_default();
+        let mut warnings = profile.as_ref().map(Profile::warnings).unwrap_or_default();
         change_model(&mut recipe, request.model, profile, &thread.borrow())?;
+        if request.resume.is_none() && recipe.agent.is_none() {
+            keep_instructions(&mut recipe, &thread.borrow(), None)?;
+        }
+        warnings.extend(where_a_chat_works(&recipe));
         let plan = self.plan_chat(&thread.borrow(), &recipe, native_id.as_deref(), None)?;
         let handle = thread.borrow().handle.clone();
         let (proc_num, attempt_id, _) = self.next_attempt(&thread);
@@ -1032,7 +1078,7 @@ impl Daemon {
             program: recipe.program.clone().unwrap_or(plan.program),
             args: plan.args,
             env_remove: plan.env_remove,
-            cwd: recipe.cwd.clone(),
+            cwd: recipe.places.cwd.clone(),
             warnings,
         };
         let server = match has_server {
@@ -1047,8 +1093,8 @@ impl Daemon {
         let mut facts = Vec::new();
         if request.resume.is_none() {
             let created = Created {
-                task_dir: Some(recipe.cwd.clone()),
-                cwd: Some(recipe.cwd.clone()),
+                task_dir: Some(recipe.places.task_dir.clone()),
+                cwd: Some(recipe.places.cwd.clone()),
                 agent: recipe.agent.clone(),
                 asked_by: Some(self.caller_record(asked)),
                 ..project.created(handle.clone(), recipe.limits.clone())
@@ -1088,7 +1134,7 @@ impl Daemon {
         let instructions = recipe.system_prompt_hash.as_ref();
         let instructions = instructions.map(|hash| {
             let file = thread.input_path(hash);
-            tui_instructions(recipe.harness, &file)
+            tui_instructions(recipe, &file)
         });
         let mut passed = instructions.transpose()?.unwrap_or_default();
         passed.extend_from_slice(&recipe.args);
@@ -1184,10 +1230,10 @@ impl Daemon {
         // Absent when its TUI never got as far as one, where the harness names it.
         let native_id = state.native_id.clone();
         let mut recipe = recipe.clone();
-        (recipe.cwd, recipe.limits) =
+        (recipe.places, recipe.limits) =
             asked
                 .caller
-                .waking_limits(granted, &recipe.cwd, false, max_depth)?;
+                .waking_limits(granted, &recipe.places, false, max_depth)?;
         recipe.resume = native_id.clone().filter(|_| !begin_again);
         recipe.follow_model(state.model.clone());
         Ok((native_id, recipe))

@@ -24,13 +24,18 @@ use super::{Complaint, Event, Log, connect, environment, read_complaints};
 use crate::transport::{error, hash};
 use crate::wire::{CommandKind, LogEvent, SERVER_COMMANDS, ShimCommand, ShimLaunch};
 use futures_util::{SinkExt, StreamExt};
-use meridian_engine::adapter::{Conversations, TuiLink, plan_tui_server, tui_server_port};
+use meridian_engine::adapter::{
+    Conversations, LaunchRequest, SessionMode, TuiLink, TuiServerRequest, plan_tui_server,
+    tui_server_port,
+};
+use meridian_engine::setup::read_user_setup;
 use meridian_engine::{
     ATTEMPT_VARIABLE, AttemptSpec, DEFAULT_GRACE, EngineError, ExitOutcome, LaunchMode, RunningCli,
     start_cli,
 };
 use std::cell::RefCell;
 use std::ffi::OsString;
+use std::fs;
 use std::io;
 use std::net::Ipv4Addr;
 use std::rc::Rc;
@@ -186,7 +191,15 @@ impl Server {
         let harness = self.launch.harness;
         let variables = self.launch.env.iter().map(|(name, _)| name.as_str());
         let variables: Vec<_> = variables.chain([ATTEMPT_VARIABLE]).collect();
-        let plan = plan_tui_server(harness, &hash(&secret), meridian, &variables);
+        let instructions = self.instructions()?;
+        let secret_hash = hash(&secret);
+        let plan = plan_tui_server(&TuiServerRequest {
+            kind: harness,
+            secret_sha256: &secret_hash,
+            meridian,
+            variables: &variables,
+            instructions: instructions.as_deref(),
+        });
         let plan = plan.ok_or_else(|| io::Error::other("this harness's TUI has no server"))?;
         let env = environment(std::mem::take(&mut self.launch.env), |name| {
             plan.env_remove.iter().any(|it| *name == **it)
@@ -213,6 +226,22 @@ impl Server {
         let sender = self.sender.clone();
         thread::spawn(move || read_complaints(stderr, &sender));
         Ok(())
+    }
+
+    /// Meridian's for the chat's agent, after the person's own, whose place they take.
+    fn instructions(&self) -> io::Result<Option<String>> {
+        let launch = &self.launch;
+        let Some(file) = &launch.system_prompt_file else {
+            return Ok(None);
+        };
+        let ours = fs::read_to_string(file)?;
+        let request = LaunchRequest::new(launch.harness, SessionMode::Fresh, launch.cwd.clone());
+        let env = launch.env.iter();
+        let env: Vec<_> = env.map(|(name, it)| (name.into(), it.into())).collect();
+        let own = read_user_setup(&request, &env)?.instructions;
+        Ok(Some(
+            own.map_or(ours.clone(), |own| format!("{own}\n\n{ours}")),
+        ))
     }
 
     /// The server listens on this port, so TUIs can come.

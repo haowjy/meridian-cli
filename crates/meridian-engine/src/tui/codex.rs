@@ -1,6 +1,6 @@
 //! Codex's TUI, the app-server behind it, and what goes between the two.
 
-use super::TuiRequest;
+use super::{TuiRequest, TuiServerRequest};
 use crate::codex::NO_LOGIN_SHELL;
 use crate::contract::text;
 use crate::events::HarnessEvent;
@@ -9,13 +9,15 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// `codex app-server` for a TUI. Its token isn't among these: every user of the machine can read them.
-pub(super) fn server_args(secret_sha256: &str, meridian: &str, variables: &[&str]) -> Vec<String> {
+pub(super) fn server_args(request: &TuiServerRequest, left_out: &str) -> Vec<String> {
+    let variables = request.variables.iter().filter(|name| **name != left_out);
+    let variables: Vec<_> = variables.collect();
     // A JSON string or list of them is TOML too. Codex gives an MCP server next to nothing of its own
     // environment, unless it is named here. Only the call itself is approved: what a spawn then does is
     // decided where it runs.
     let server = format!(
         r#"mcp_servers.meridian={{command={},args=["mcp"],env_vars={},tools={{meridian={{approval_mode="approve"}}}}}}"#,
-        json!(meridian),
+        json!(request.meridian),
         json!(variables),
     );
     let args = [
@@ -26,12 +28,16 @@ pub(super) fn server_args(secret_sha256: &str, meridian: &str, variables: &[&str
         "--ws-auth",
         "capability-token",
         "--ws-token-sha256",
-        secret_sha256,
+        request.secret_sha256,
         "-c",
         &server,
     ];
-    let args = args.into_iter().chain(NO_LOGIN_SHELL);
-    args.map(str::to_owned).collect()
+    let args = args.into_iter().chain(NO_LOGIN_SHELL).map(str::to_owned);
+    let instructions = request.instructions.into_iter().flat_map(|text| {
+        let setting = format!("developer_instructions={}", json!(text));
+        ["-c".to_owned(), setting]
+    });
+    args.chain(instructions).collect()
 }
 
 /// `  listening on: ws://127.0.0.1:38741`

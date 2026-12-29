@@ -72,8 +72,9 @@ type Shared = Rc<RefCell<Thread>>;
 
 /// Of everything under `state/`, and of where the daemon's key is. A daemon refuses a home with a higher one, so raise it
 /// for whatever an earlier build would get wrong. In 1 the key was `run/key`. In 2 no journal said what a thread is owed or
-/// was given, and a build of then takes one that does for damaged.
-const STATE_VERSION: u32 = 3;
+/// was given, and a build of then takes one that does for damaged. In 3 a CLI started where its agent worked, and a start on
+/// another machine that names a task directory can't be read.
+const STATE_VERSION: u32 = 4;
 
 /// Of a thread outside of any project.
 const PROJECT: &str = "default";

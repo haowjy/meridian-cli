@@ -674,12 +674,18 @@ pub struct NewSpawn {
     pub args: Vec<String>,
     pub model: Option<String>,
     pub system_prompt: Option<String>,
-    pub cwd: PathBuf,
+    /// The directory that whoever asks is in. It says which project a person means.
+    pub caller_dir: Option<PathBuf>,
+    /// Where it is to work, if that was said: else where the agent that asks works, or the person is. Of a start on another
+    /// machine, its place below the project's root there.
+    #[serde(alias = "cwd")]
+    pub task_dir: Option<PathBuf>,
     /// One of the project's agents, which Mars knows.
     pub agent: Option<String>,
     /// A directory on the machine that is to run it, when that is another one. Without it, the one that is to the project
-    /// there what `cwd` is to it here.
-    pub cwd_there: Option<String>,
+    /// there what the task directory is to it here.
+    #[serde(alias = "cwd_there")]
+    pub task_dir_there: Option<String>,
 }
 
 /// An ended spawn to go on with, which then becomes the caller's. What is absent stays as it was.
@@ -709,7 +715,11 @@ pub struct ChatStartRequest {
     pub program: Option<PathBuf>,
     pub args: Vec<String>,
     pub model: Option<String>,
-    pub cwd: PathBuf,
+    /// As in [`NewSpawn`].
+    #[serde(default)]
+    pub caller_dir: Option<PathBuf>,
+    #[serde(default, alias = "cwd")]
+    pub task_dir: Option<PathBuf>,
     pub terminal: TerminalInfo,
     /// The harness never saved the continued chat's session, so it is begun under the same ID. Only the
     /// client can tell: where the harness keeps sessions follows from its environment.
@@ -1000,7 +1010,7 @@ pub struct ThreadState {
     pub project_shared: bool,
     #[serde(default)]
     pub project_root: Option<PathBuf>,
-    /// Where it was asked to work.
+    /// Where it works.
     #[serde(default)]
     pub task_dir: Option<PathBuf>,
     /// Where its CLI starts.

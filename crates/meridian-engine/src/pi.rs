@@ -78,6 +78,7 @@ impl Harness for Pi {
             needs_whole_session_id: true,
             late_results_follow_the_screen: false,
             tui_has_server: false,
+            tui_takes_instructions: false,
             closing_check: false,
             default_cache_lifetime_secs: None,
             min_version: "1.11.0",

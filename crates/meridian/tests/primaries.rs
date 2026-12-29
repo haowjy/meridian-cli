@@ -394,6 +394,35 @@ fn a_chat_that_was_left_can_be_opened_again_and_two_in_one_are_told() {
     assert_eq!(home.show("c1").exit_code, Some(0));
 }
 
+/// A TUI can show a conversation that began in another chat's, which worked elsewhere.
+#[test]
+fn a_conversation_goes_on_where_its_own_thread_says() {
+    let home = Home::new();
+    std::fs::create_dir(home.work.path().join("sub")).unwrap();
+    let work = home.work.path().canonicalize().unwrap();
+    let sub = work.join("sub");
+    let place = |handle: &str| home.show(handle).task_dir.unwrap();
+    let first = Chat::start(&home, &CLAUDE);
+    let a = native_id(&home, "c1");
+    first.exit();
+
+    let mut second = Chat::start(&home, &[&CLAUDE[..], &["--task-dir", "sub"]].concat());
+    second.go_to(&a);
+    second.go_to("session-b");
+    second.exit();
+    let places = ["c1", "c2", "c3"].map(place);
+    assert_eq!(places, [work.clone(), sub.clone(), sub.clone()]);
+
+    for (handle, place, session) in [("c1", &work, &*a), ("c3", &sub, "session-b")] {
+        let mut again = Chat::start(&home, &["--continue", handle]);
+        let (spawn, done) = again.cli(session, &SPAWN);
+        assert!(done, "{spawn}");
+        assert_eq!(home.show(&spawn).task_dir.as_ref(), Some(place));
+        again.exit();
+        assert_eq!(home.show(handle).task_dir.as_ref(), Some(place));
+    }
+}
+
 /// A chat with a stand-in for both halves of Codex.
 struct Codex {
     chat: Chat,

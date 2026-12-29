@@ -20,9 +20,10 @@ use crate::mars::{
     LaunchBundle, LaunchBundleArgs, MarsError, compose_system_prompt, harnesses_that,
     models_equivalent, run_launch_bundle,
 };
+use crate::places::Places;
 use crate::transport::error;
-use meridian_engine::LaunchMode;
-use meridian_engine::adapter::HarnessKind;
+use meridian_engine::adapter::{HarnessKind, capabilities};
+use meridian_engine::{LaunchMode, plain_path};
 use serde_json::json;
 use std::io;
 use std::path::Path;
@@ -60,8 +61,7 @@ impl Profile {
         let policy = json!({ "execution": bundle.execution_policy, "tools": bundle.tools });
         let name = |text: String| (!text.is_empty()).then_some(text);
         recipe.policy_hash = Some(thread.keep_input(&policy.to_string())?);
-        let prompt = name(self.system_prompt);
-        recipe.system_prompt_hash = prompt.map(|it| thread.keep_input(&it)).transpose()?;
+        keep_instructions(recipe, thread, name(self.system_prompt))?;
         recipe.agent = Some(self.agent);
         recipe.model = name(bundle.routing.model);
         recipe.harness_model = name(bundle.routing.harness_model);
@@ -146,14 +146,54 @@ fn denies_headless(config: &MeridianConfig, harness: &str) -> bool {
     denied.any(|it| it.eq_ignore_ascii_case(harness))
 }
 
-/// How an agent's instructions reach a TUI, which has no other way in: as arguments.
-pub fn tui_instructions(harness: HarnessKind, file: &Path) -> io::Result<Vec<String>> {
+/// What the agent is told ahead of everything: its own instructions, and where it works. It stays in `inputs/`, so that a
+/// process that goes on and a fork get the same bytes.
+pub fn keep_instructions(
+    recipe: &mut Recipe,
+    thread: &Thread,
+    own: Option<String>,
+) -> io::Result<()> {
+    let is_tui = recipe.mode == LaunchMode::NativeTui;
+    let harness = capabilities(recipe.harness);
+    // A TUI's server is given them as an argument, which every user of the machine can read.
+    let quotes_file = !(is_tui && harness.tui_has_server);
+    let places = recipe.places.instructions(quotes_file);
+    let places = places.filter(|_| !is_tui || harness.tui_takes_instructions);
+    let all: Vec<_> = own.into_iter().chain(places).collect();
+    let all = Some(all.join("\n\n")).filter(|it| !it.is_empty());
+    recipe.system_prompt_hash = all.map(|it| thread.keep_input(&it)).transpose()?;
+    Ok(())
+}
+
+/// For a chat's person, before it starts, when its CLI starts elsewhere than it works.
+pub fn where_a_chat_works(recipe: &Recipe) -> Option<String> {
+    let Places { task_dir, cwd } = &recipe.places;
+    if task_dir == cwd {
+        return None;
+    }
+    let (task_dir, cwd) = (plain_path(task_dir), plain_path(cwd));
+    let (task_dir, cwd, name) = (task_dir.display(), cwd.display(), recipe.harness.name());
+    Some(match capabilities(recipe.harness).tui_takes_instructions {
+        true => format!(
+            "{name} starts in {cwd}, the root of the project, and its agent is told to work in {task_dir}. A path or a \
+             command that you type there yourself means {cwd}"
+        ),
+        false => format!(
+            "{name} starts in {cwd}, the root of the project, and not in {task_dir}. Meridian can't tell its agent to work \
+             there, so tell it yourself, or run {name} in {task_dir} without Meridian"
+        ),
+    })
+}
+
+/// How a chat's instructions reach its TUI: as arguments, or not at all where the server behind it has them.
+pub fn tui_instructions(recipe: &Recipe, file: &Path) -> io::Result<Vec<String>> {
     let file = file.to_str();
     let file = file
         .ok_or_else(|| invalid("a path isn't UTF-8"))?
         .to_owned();
-    match harness {
+    match recipe.harness {
         HarnessKind::Claude => Ok(vec!["--append-system-prompt-file".to_owned(), file]),
+        _ if recipe.agent.is_none() => Ok(Vec::new()),
         other => Err(invalid(format!(
             "this build can't give {}'s own screen an agent's instructions; start it as a spawn, or \
              without --agent",
@@ -279,7 +319,9 @@ impl Daemon {
             model: model.map(str::to_owned).or(recipe.model_override),
             mode: recipe.mode,
         };
-        let profile = self.profile(project, &recipe.cwd, wanted, env).await?;
+        let profile = self
+            .profile(project, &recipe.places.cwd, wanted, env)
+            .await?;
         // Another name for the model it has is no reason to give up its cache.
         let is_same = !is_due && is_model_of(&recorded, &profile.bundle.routing.model);
         Ok((!is_same).then_some(profile))
