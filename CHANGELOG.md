@@ -6,6 +6,14 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.45.1] - 2026-12-29
+
+### Upgrade notes
+- The history index rebuilds once per project, on the first command that reads it. When exactly one running session continued the work, `error.command` in `meridian message --json` now messages that session, and `spawn --from` is in `error.alternative_command`. See [A refused message names who continued the work](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#a-refused-message-names-who-continued-the-work).
+
+### Added
+- `meridian message` to a session that ended, or is idle with its prompt cache expired, names the sessions that continued its work (`--from`, `/handoff`, `--fork`, `/clear`), with a ready command for each one still running. Nothing is sent to them for you. `--json` lists them in `error.successors`, with each one's status, agent, work item and command. See [Another session continued the work](https://github.com/haowjy/meridian-cli/blob/main/docs/messaging.md#another-session-continued-the-work).
+
 ## [0.45.0] - 2026-12-29
 
 ### Upgrade notes
