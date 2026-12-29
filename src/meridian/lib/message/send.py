@@ -38,7 +38,9 @@ from meridian.lib.machines.caller import (
     MachineCaller,
     build_machine_caller,
     caller_path,
+    is_machine_call,
     machine_call_caller,
+    machine_label,
 )
 from meridian.lib.machines.resolve import MachineError, other_machine
 from meridian.lib.machines.results import Answered, NotSent, Unanswered
@@ -61,9 +63,13 @@ from meridian.lib.message.result import (
     Receiver,
     Recovery,
     Retry,
+    Successor,
+    also_continued,
     delivery_kind,
     error_kind,
+    read_successors,
 )
+from meridian.lib.message.successors import find_successors
 from meridian.lib.message.wake import (
     held_reason,
     wait_for_answer,
@@ -73,7 +79,7 @@ from meridian.lib.message.wake import (
 from meridian.lib.ops.locate import RunTarget, locate_run
 from meridian.lib.ops.runtime import resolve_project_authority, resolve_runtime_root_for_read
 from meridian.lib.ops.spawn.idle import row_idle
-from meridian.lib.state.caller import find_caller_row
+from meridian.lib.state.caller import find_caller_row, same_runtime_root
 from meridian.lib.state.machine_ids import claim_root
 from meridian.lib.state.saved_machines import SavedMachine
 from meridian.lib.state.spawn.model import SpawnRecord
@@ -235,16 +241,8 @@ async def _send_to_session(
     wake: bool,
     on_wait: Callable[[str], None] | None = None,
 ) -> MessageResult:
-    """Deliver through a session's control socket, or wake a finished spawn with the message.
-
-    A launch that has stopped taking messages keeps its row ``running`` until its runner has
-    closed. It refuses them as ``not_running`` or its socket is already gone, and either way
-    nothing was sent: the message waits for the launch to end, then wakes the spawn.
-
-    Up to the first written byte a failure has the kind of its cause. After it, any
-    outcome without a parsed answer is ``maybe_delivered``: the session may have the
-    message, and a script that read it as a plain failure would send it twice.
-    """
+    """Deliver to the session here that *session_id* names. An answer that it can't take the
+    message, or that the message woke it, also names the sessions its work moved on to."""
 
     project_root = resolve_project_authority().project_root
     current_root = resolve_runtime_root_for_read(project_root)
@@ -256,9 +254,80 @@ async def _send_to_session(
         return Failed("not_found", str(exc), receiver)
     except ValueError as exc:
         return Failed("usage", str(exc), receiver)
+    sender_root = (
+        resolve_runtime_root_for_read(sender_project_root)
+        if sender_project_root is not None
+        else current_root
+    )
+    result = await _deliver(
+        target,
+        text,
+        dataclasses.replace(receiver, spawn_id=str(target.spawn_id), chat_id=target.chat_id),
+        sender_spawn_id=sender_spawn_id,
+        sender_root=sender_root,
+        sender_project=sender_project_root or project_root,
+        wake=wake,
+        on_wait=on_wait,
+    )
+    if isinstance(result, Failed):
+        if result.retry is None or result.kind not in ("not_running", "cold"):
+            return result
+        live_only = result.kind == "cold"
+    elif isinstance(result, Delivered) and result.woken:
+        live_only = True
+    else:
+        return result
+    # A caller on another machine is in no project here.
+    found = (
+        find_caller_row(sender_spawn_id, sender_root)
+        if sender_spawn_id is not None and not is_machine_call()
+        else None
+    )
+    caller = found[1].id if found and same_runtime_root(found[0], target.runtime_root) else None
+    successors = find_successors(target, caller=caller, live_only=live_only)
+    if not successors:
+        return result
+    if isinstance(result, Failed):
+        assert result.retry is not None
+        return dataclasses.replace(
+            result, retry=dataclasses.replace(result.retry, successors=successors)
+        )
+    also = also_continued(
+        target.chat_id or target.spawn_id,
+        successors,
+        machine=machine_label() if is_machine_call() else None,
+    )
+    return dataclasses.replace(
+        result,
+        note="\n".join(filter(None, (result.note, also))),
+        successors=successors,
+    )
+
+
+async def _deliver(
+    target: RunTarget,
+    text: str,
+    receiver: Receiver,
+    *,
+    sender_spawn_id: str | None,
+    sender_root: Path | None,
+    sender_project: Path,
+    wake: bool,
+    on_wait: Callable[[str], None] | None,
+) -> MessageResult:
+    """Deliver through a session's control socket, or wake a finished spawn with the message.
+
+    A launch that has stopped taking messages keeps its row ``running`` until its runner has
+    closed. It refuses them as ``not_running`` or its socket is already gone, and either way
+    nothing was sent: the message waits for the launch to end, then wakes the spawn.
+
+    Up to the first written byte a failure has the kind of its cause. After it, any
+    outcome without a parsed answer is ``maybe_delivered``: the session may have the
+    message, and a script that read it as a plain failure would send it twice.
+    """
+
     runtime_root = target.runtime_root
     spawn_id = str(target.spawn_id)
-    receiver = dataclasses.replace(receiver, spawn_id=spawn_id, chat_id=target.chat_id)
 
     def ended(record: SpawnRecord | None) -> Failed | None:
         name = f"chat {target.chat_id}" if target.chat_id is not None else spawn_id
@@ -296,13 +365,9 @@ async def _send_to_session(
     else:
         sender = _local_sender(
             sender_spawn_id,
-            sender_root=(
-                resolve_runtime_root_for_read(sender_project_root)
-                if sender_project_root is not None
-                else current_root
-            ),
+            sender_root=sender_root,
             runtime_root=runtime_root,
-            reply_project=sender_project_root or project_root,
+            reply_project=sender_project,
         )
     framed = framed_message(text.strip(), sender)
 
@@ -320,7 +385,7 @@ async def _send_to_session(
     elif sender_spawn_id is not None:
         request["sender"] = {
             "spawn_id": sender_spawn_id,
-            "project_root": (sender_project_root or project_root).as_posix(),
+            "project_root": sender_project.as_posix(),
         }
     line = (json.dumps(request, separators=(",", ":")) + "\n").encode("utf-8")
     if len(line) > MAX_REQUEST_BYTES:
@@ -499,6 +564,7 @@ def _delivered_or_failed(
             receiver,
             woken=parsed.get("woken") is True,
             wait_command=wait_command if isinstance(wait_command, str) else None,
+            successors=read_successors(parsed.get("successors")),
         )
     error = json_object(parsed.get("error")) or {}
     given = error.get("text")
@@ -519,9 +585,11 @@ def _delivered_or_failed(
             )
         if (plan := json_object(error.get("retry"))) is not None:
 
-            def session_id(name: str, *, chat: bool = True) -> str | None:
+            def session_id(name: str, *, chat: bool = True, spawn: bool = True) -> str | None:
                 value = plan.get(name)
-                if isinstance(value, str) and (is_spawn_id(value) or (chat and is_chat_id(value))):
+                if isinstance(value, str) and (
+                    (spawn and is_spawn_id(value)) or (chat and is_chat_id(value))
+                ):
                     return value
                 return None
 
@@ -529,18 +597,33 @@ def _delivered_or_failed(
             primary = kind == "no_route" and plan.get("primary") is True
             resume = session_id("resume", chat=primary)
             wake = session_id("wake") if kind != "no_route" else None
-            # An older build sends no `moved_to`: its recovery is `--from` alone.
-            moved_to = session_id("moved_to") if kind == "not_running" else None
             resend = session_id("resend") if kind == "no_route" else None
             # An older build sends no list: its IDs keep their -C.
             claimed = plan.get("claimed")
+            successors = (
+                read_successors(plan.get("successors")) if kind in ("not_running", "cold") else ()
+            )
+            moved_to = session_id("moved_to", spawn=False) if kind == "not_running" else None
+            if not successors and moved_to is not None:
+                # All an older build says of a session that ran `/clear` is where it is now.
+                successors = (
+                    Successor(
+                        chat_id=moved_to,
+                        spawn_id=receiver.spawn_id,
+                        kind="primary",
+                        relation="moved",
+                        hops=1,
+                        live=True,
+                        status="running",
+                        claimed=isinstance(claimed, list) and moved_to in claimed,
+                    ),
+                )
             retry = Retry(
                 source=session_id("source"),
                 resume=resume,
                 resume_refused=plan.get("resume_refused") is True,
                 project=caller_path(project) if isinstance(project, str) else None,
                 wake=wake,
-                moved_to=moved_to,
                 resend=resend,
                 primary=primary,
                 # An older build sends none: `--continue` comes first, as it did there.
@@ -550,10 +633,11 @@ def _delivered_or_failed(
                 claimed=tuple(
                     dict.fromkeys(
                         ref
-                        for ref in (resume, wake, moved_to, resend)
+                        for ref in (resume, wake, resend)
                         if ref is not None and isinstance(claimed, list) and ref in claimed
                     )
                 ),
+                successors=successors,
             )
             # Only a finished spawn's `not_running` has a `resume`.
             if kind == "not_running" and resume and plan.get("wakes_finished") is not True:
