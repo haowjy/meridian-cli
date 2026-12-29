@@ -338,8 +338,10 @@ impl AcpAdapter {
             prompt.started = true;
             self.preamble.arrived();
             let message_ids = vec![prompt.id.clone()];
+            let saved = message_ids.clone();
             out.events
                 .push(HarnessEvent::ExecutionStarted { message_ids });
+            out.saved(saved);
         }
     }
 

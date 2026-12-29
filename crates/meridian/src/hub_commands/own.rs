@@ -617,10 +617,7 @@ fn describe_standing(machine: &HubMachine) -> String {
 }
 
 fn describe_machines(list: &HubMachines) -> String {
-    let mut lines: Vec<_> = why_unknown(list.connection)
-        .map(str::to_owned)
-        .into_iter()
-        .collect();
+    let mut lines: Vec<_> = why_unknown(list.connection).into_iter().collect();
     if list.machines.is_empty() {
         if list.connection == HubConnection::Connected {
             lines.push(

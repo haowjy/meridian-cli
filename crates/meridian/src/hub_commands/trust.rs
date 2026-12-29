@@ -4,7 +4,7 @@
 //! then, and the daemon refuses that.
 
 use super::own::add_problem;
-use crate::client::{Client, code_of, unexpected};
+use crate::client::{Client, code_of, program, unexpected};
 use crate::command::{Args, Reply};
 use meridian::limits::Claim;
 use meridian::wire::{
@@ -347,19 +347,23 @@ pub fn grouped(fingerprint: &str) -> String {
 }
 
 /// Why a list of the hub's machines doesn't have them all, if it doesn't.
-pub fn why_unknown(connection: HubConnection) -> Option<&'static str> {
-    match connection {
-        HubConnection::Connected => None,
+pub fn why_unknown(connection: HubConnection) -> Option<String> {
+    let why = match connection {
+        HubConnection::Connected => return None,
         HubConnection::NotJoined => {
-            Some("This machine is in no hub. `meridian-next hub join <address>` joins one.")
+            "This machine is in no hub. `meridian-next hub join <address>` joins one."
         }
-        HubConnection::Connecting => Some(
-            "The connection to the hub is only being made, so nobody can say yet who is there. Ask again in a moment.",
-        ),
-        HubConnection::Waiting | HubConnection::Unusable => Some(
-            "There is no connection to the hub, so nobody can say who is there. `meridian-next hub status` says why.",
-        ),
-    }
+        HubConnection::Connecting => {
+            "The connection to the hub is only being made, so nobody can say yet who is there. Ask again in a moment."
+        }
+        HubConnection::Waiting | HubConnection::Unusable => {
+            return Some(format!(
+                "There is no connection to the hub, so nobody can say who is there. `{} hub status` says why.",
+                program()
+            ));
+        }
+    };
+    Some(why.to_owned())
 }
 
 fn describe(is_all: bool, outcome: &Outcome) -> String {

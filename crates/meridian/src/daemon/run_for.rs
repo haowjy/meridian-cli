@@ -23,7 +23,7 @@
 use super::courier::{Turns, until};
 use super::place::directory_at;
 use super::remote::Via;
-use super::requests::{Asked, Prepared, Source, invalid};
+use super::requests::{Asked, Prepared, Reader, Source, invalid};
 use super::state::{Fact, ReportTo};
 use super::{Daemon, Shared};
 use crate::hub::keys::Kind;
@@ -324,7 +324,7 @@ impl Daemon {
 
     fn stands_for(&self, accepted: &Accepted) -> io::Result<ClientResponse> {
         let thread = self.thread(&accepted.handle)?;
-        let state = self.describe(&thread, Some(&accepted.assignment))?;
+        let state = self.describe(&thread, Some(&accepted.assignment), Reader::Asker)?;
         Ok(ClientResponse::Thread(state))
     }
 
@@ -417,7 +417,7 @@ impl Daemon {
         to: ReportTo,
         is_over: bool,
     ) -> io::Result<bool> {
-        let state = self.describe(thread, Some(assignment))?;
+        let state = self.describe(thread, Some(assignment), Reader::Asker)?;
         let request = ClientRequest::RemoteReport {
             handle: to.handle,
             start: to.key,

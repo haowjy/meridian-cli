@@ -182,7 +182,7 @@ impl Command {
         let (action, data_dir, json) = match self {
             Self::Own(command) => {
                 let client = Client::from_environment()?;
-                let Reply { text, code } = in_runtime()?.block_on(command.perform(&client))?;
+                let Reply { text, code, .. } = in_runtime()?.block_on(command.perform(&client))?;
                 println!("{text}");
                 return Ok(code.into());
             }

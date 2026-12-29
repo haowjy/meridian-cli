@@ -1,4 +1,4 @@
-use super::{KILL_WAIT, Launched, at, poll, publish};
+use super::{KILL_WAIT, Launched, Seat, at, poll, publish};
 use crate::record::AttemptRecord;
 use crate::windows_process::{Creation, check, null_stream, own};
 use crate::{
@@ -9,14 +9,14 @@ use std::io;
 use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
 use std::time::Duration;
+use windows_sys::Wdk::System::Threading::{
+    NtQueryInformationProcess, PROCESSINFOCLASS, ProcessBasicInformation,
+};
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, INVALID_HANDLE_VALUE, WAIT_FAILED,
-    WAIT_OBJECT_0,
+    ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, INVALID_HANDLE_VALUE,
+    RtlNtStatusToDosError, WAIT_FAILED, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
-use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
-};
 use windows_sys::Win32::System::JobObjects::{
     CreateJobObjectW, JOB_OBJECT_LIMIT, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
@@ -26,9 +26,13 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_SUSPENDED, GetCurrentProcess, GetExitCodeProcess, GetProcessTimes,
-    INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, ResumeThread,
-    TerminateProcess, WaitForSingleObject,
+    INFINITE, OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_BASIC_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, ResumeThread, TerminateProcess,
+    WaitForSingleObject,
 };
+
+/// `ProcessConsoleHostProcess`, which windows-sys doesn't have.
+const PROCESS_CONSOLE_HOST_PROCESS: PROCESSINFOCLASS = 49;
 
 // --- Starting a CLI ---
 
@@ -159,8 +163,12 @@ pub fn own_birth() -> io::Result<String> {
     birth(&unsafe { BorrowedHandle::borrow_raw(GetCurrentProcess()) })
 }
 
-/// In 100 ns since 1601.
 fn birth(process: &impl AsRawHandle) -> io::Result<String> {
+    Ok(born(process)?.to_string())
+}
+
+/// In 100 ns since 1601.
+fn born(process: &impl AsRawHandle) -> io::Result<u64> {
     let mut times = [FILETIME {
         dwLowDateTime: 0,
         dwHighDateTime: 0,
@@ -176,8 +184,7 @@ fn birth(process: &impl AsRawHandle) -> io::Result<String> {
             user,
         ))?;
     }
-    let time = u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime);
-    Ok(time.to_string())
+    Ok(u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime))
 }
 
 fn has_exited(process: &OwnedHandle) -> io::Result<bool> {
@@ -264,45 +271,122 @@ fn open_recorded(record: &AttemptRecord) -> io::Result<Option<OwnedHandle>> {
     if record.mode == LaunchMode::Contained {
         access |= PROCESS_TERMINATE;
     }
-    // SAFETY: the handle returned is new.
-    let process = match unsafe { own(OpenProcess(access, 0, record.pid)) } {
-        // No such process; or one of another user, who has been given the number since. A CLI this
-        // user started lets this user open it.
-        Err(error) if is(&error, ERROR_INVALID_PARAMETER) || is(&error, ERROR_ACCESS_DENIED) => {
-            return Ok(None);
-        }
-        process => process?,
+    // One of another user has been given the number since: a CLI this user started lets this user open it.
+    let Some(process) = open(record.pid, access)? else {
+        return Ok(None);
     };
     Ok((birth(&process)? == record.birth).then_some(process))
 }
 
-pub fn is_child_of(pid: u32, record: &AttemptRecord) -> io::Result<bool> {
-    // While it is open here, no other process is given its number.
-    let Some(parent) = open_recorded(record)? else {
-        return Ok(false);
-    };
-    Ok(!has_exited(&parent)? && parent_of(pid)? == Some(record.pid))
+/// While it is open here, no other process is given its number. `None` when there is none, or another user's.
+fn open(pid: u32, access: PROCESS_ACCESS_RIGHTS) -> io::Result<Option<OwnedHandle>> {
+    // SAFETY: the handle returned is new.
+    match unsafe { own(OpenProcess(access, 0, pid)) } {
+        Err(error) if is(&error, ERROR_INVALID_PARAMETER) || is(&error, ERROR_ACCESS_DENIED) => {
+            Ok(None)
+        }
+        process => process.map(Some),
+    }
 }
 
-fn parent_of(pid: u32) -> io::Result<Option<u32>> {
-    // SAFETY: the snapshot is a new handle, and `entry` says how long it is and outlives each call.
+/// # Safety
+/// `T` is plain data, and what the system gives for this class.
+unsafe fn query<T>(process: &OwnedHandle, class: PROCESSINFOCLASS) -> io::Result<T> {
+    // SAFETY: as this function's; the system writes no more than the size it is given.
     unsafe {
-        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if snapshot == INVALID_HANDLE_VALUE {
-            return Err(io::Error::last_os_error());
-        }
-        let snapshot = own(snapshot)?;
-        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
-        entry.dwSize = size_of_val(&entry) as u32;
-        let mut more = Process32FirstW(snapshot.as_raw_handle(), &mut entry);
-        while more != 0 {
-            if entry.th32ProcessID == pid {
-                return Ok(Some(entry.th32ParentProcessID));
-            }
-            more = Process32NextW(snapshot.as_raw_handle(), &mut entry);
+        let mut answer: T = std::mem::zeroed();
+        let status = NtQueryInformationProcess(
+            process.as_raw_handle(),
+            class,
+            (&raw mut answer).cast(),
+            size_of::<T>() as u32,
+            null_mut(),
+        );
+        match status {
+            0.. => Ok(answer),
+            _ => Err(io::Error::from_raw_os_error(
+                RtlNtStatusToDosError(status) as i32
+            )),
         }
     }
-    Ok(None)
+}
+
+/// While it is held here, its number is no other process's.
+pub struct Known {
+    pid: u32,
+    process: OwnedHandle,
+}
+
+/// One that has ended is found too, as long as somebody holds on to it.
+fn known(pid: u32) -> io::Result<Option<Known>> {
+    let process = open(pid, PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE)?;
+    Ok(process.map(|process| Known { pid, process }))
+}
+
+/// The one that made it. Windows goes on naming that when it has ended. Git Bash runs a program in the place of
+/// another by ending that one, as in `env -i`, but holds on to it, so what is above is still found.
+fn parent_of(child: &Known) -> io::Result<Option<Known>> {
+    // SAFETY: it is what this class gives.
+    let about: PROCESS_BASIC_INFORMATION =
+        unsafe { query(&child.process, ProcessBasicInformation)? };
+    let Some(parent) = known(about.InheritedFromUniqueProcessId as u32)? else {
+        return Ok(None);
+    };
+    // Else a later process was given the number.
+    let is_it = born(&parent.process)? <= born(&child.process)?;
+    Ok(is_it.then_some(parent))
+}
+
+/// The process and those above it, nearest first, up to one that is gone or another user's. An error of the kind
+/// `NotFound` when it has ended.
+pub fn lineage(pid: u32) -> io::Result<Vec<Known>> {
+    let mut lineage = Vec::from_iter(known(pid)?);
+    if lineage.is_empty() || has_exited(&lineage[0].process)? {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    while let Some(parent) = parent_of(&lineage[lineage.len() - 1])? {
+        lineage.push(parent);
+    }
+    Ok(lineage)
+}
+
+pub fn is_recorded(it: &Known, record: &AttemptRecord) -> io::Result<bool> {
+    Ok(it.pid == record.pid && birth(&it.process)? == record.birth)
+}
+
+/// The process that serves its console.
+fn console(of: &Known) -> io::Result<Option<u32>> {
+    // SAFETY: a number is what this class gives.
+    let host: usize = unsafe { query(&of.process, PROCESS_CONSOLE_HOST_PROCESS)? };
+    // The lowest two bits say something else.
+    let pid = host as u32 & !3;
+    Ok((pid != 0).then_some(pid))
+}
+
+/// Of the first of these, seen from the CLI, which is the last.
+pub fn seat(lineage: &[Known]) -> io::Result<Seat> {
+    let (caller, cli) = (&lineage[0], &lineage[lineage.len() - 1]);
+    let Some(own) = console(caller)? else {
+        return Ok(Seat::Nowhere);
+    };
+    let clis = console(cli)?;
+    if clis == Some(own) {
+        return Ok(Seat::AtTheCli);
+    }
+    // The host of an ordinary console, such as the hidden one that a tool gets, is a child of the first program
+    // in it. That of a terminal program is a child of the terminal program, which is in another one or in none.
+    let host = known(own)?;
+    let Some(opener) = host.map(|it| parent_of(&it)).transpose()?.flatten() else {
+        return Ok(Seat::Nowhere);
+    };
+    let its = console(&opener)?;
+    Ok(match its == Some(own) {
+        true => Seat::Nowhere,
+        // A CLI can be several programs, as npm's Codex is.
+        false => Seat::Own {
+            opened_by_cli: opener.pid == cli.pid || its.is_some() && its == clis,
+        },
+    })
 }
 
 pub fn wait_for_exit(record: &AttemptRecord) -> io::Result<()> {

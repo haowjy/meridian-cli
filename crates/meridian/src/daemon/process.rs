@@ -25,6 +25,7 @@ use crate::wire::{
     BUILD, CommandKind, DaemonHello, LeftoverProcess, LogEvent, LogLine, LogNotice, ShimHello,
     ShimLaunch, now_ms,
 };
+use meridian_engine::adapter::cache_lifetime;
 use meridian_engine::events::HarnessEvent;
 use meridian_engine::{
     AttemptFile, AttemptRecord, CleanupOutcome, LaunchMode, cleanup_attempt, cleanup_record,
@@ -45,7 +46,7 @@ const CONNECT_LIMIT: Duration = Duration::from_secs(30);
 const TAKE_LIMIT: Duration = Duration::from_secs(10);
 const CLOSE_LIMIT: Duration = Duration::from_secs(30);
 /// A permission request nobody answers is declined while the conversation's cache is still warm.
-const ANSWER_LIMIT_MS: u64 = 4 * 60 * 1000;
+pub const ANSWER_LIMIT_MS: u64 = 4 * 60 * 1000;
 
 /// How long a client has to start its chat's CLI, and then to say how that exited. A killed one never
 /// does.
@@ -120,7 +121,8 @@ impl Daemon {
         (proc_num, attempt_id, _): (u32, String, String),
         start: Start,
     ) -> io::Result<()> {
-        let recipe = start.recipe;
+        let mut recipe = start.recipe;
+        recipe.cache_ttl_seconds = cache_lifetime(recipe.harness, &start.env);
         let launch =
             self.shim_launch(&thread.borrow(), proc_num, &attempt_id, &recipe, start.env)?;
         let mut facts = start.facts;
@@ -507,7 +509,7 @@ impl Daemon {
                 killed: 0,
                 error: error.clone(),
             };
-            let exited = vec![Fact::Log { event }];
+            let exited = vec![Fact::Log { event, at_ms: None }];
             thread.borrow_mut().record_of(proc_num, exited)?;
         }
         Ok(error)
@@ -689,7 +691,7 @@ fn decline_unanswered(thread: &Shared) -> io::Result<()> {
         return Ok(());
     };
     let command = CommandKind::Answer {
-        request_id: oldest.id.clone(),
+        request_id: oldest.harness_id.clone(),
         allow: false,
         message: Some("nobody answered in 4 minutes".to_owned()),
     };

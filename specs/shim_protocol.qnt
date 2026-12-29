@@ -1,5 +1,6 @@
 // One root thread with a child and grandchild, plus one possible later attempt
 // on the child thread. Only root mail is expanded; descendant CLI lifetimes are real.
+// The root may have a second child, the neighbour, of which there is only whether its report is ready.
 module shim_protocol {
   import shim_engine.* from "./shim_engine"
   import shim_delivery.* from "./shim_delivery"
@@ -30,9 +31,13 @@ module shim_protocol {
   }
   type State = {
     daemon: Daemon, attempts: int -> Attempt, covered: Set[int],
-    cancelComplete: bool, debt: Debt
+    cancelComplete: bool, debts: Debts, neighbour: Neighbour, early: Set[int], wait: Wait
   }
+  type Neighbour = NoNeighbour | Works | Finished
   var s: State
+  pure val CHILD = 2 // its first attempt, whose assignment the debt is for
+  pure val NEIGHBOUR = 5
+  pure val noDebts: Debts = Set(CHILD, NEIGHBOUR).mapBy(_ => noDebt)
   pure val ids = Set(1, 2, 3, 4)
   def at(i: int): Attempt = s.attempts.get(i)
   def updateAttempt(i: int, a: Attempt): State = { ...s, attempts: s.attempts.set(i, a) }
@@ -48,7 +53,9 @@ module shim_protocol {
     val a = at(i)
     ended(a.assignment) and (not(a.cancelledByCascade) or (vacant(a) and gone(a) and fullyRead(a)))
   }
-  def debtFor(i: int): bool = i == 1 and held(s.debt)
+  def isReady(d: int): bool = if (d == NEIGHBOUR) s.neighbour == Finished else reportReady(d)
+  val readyDebts = s.debts.keys().filter(isReady)
+  def holds(i: int): bool = i == 1 and s.debts.those(keepsOpen) != Set()
   def grant(i: int): bool = s.daemon == Ready and not(s.covered.contains(i))
   pure def alive(a: Attempt): bool = a.phase == Locked and not(a.engine.exited)
 
@@ -56,13 +63,15 @@ module shim_protocol {
     s' = {
       daemon: Ready, attempts: ids.mapBy(i =>
         { ...emptyAttempt(mode), needsCheck: i == 1 and check }),
-      covered: Set(), cancelComplete: false, debt: emptyDebt
+      covered: Set(), cancelComplete: false, debts: noDebts, neighbour: NoNeighbour,
+      early: Set(), wait: noWait
     }
   action init = {
     nondet mode = Set(Codex, Claude, InProcess).oneOf()
     nondet check = Set(true, false).oneOf()
     initAs(mode, check)
   }
+  pure def owes(d: Debt): Debt = { ...d, owed: true }
   action journal(i: int, asks: bool): bool = all {
     grant(i), at(i).phase == Absent,
     if (i == 4) gone(at(2)) and vacant(at(2))
@@ -71,8 +80,16 @@ module shim_protocol {
     {
       val b = { ...at(i), phase: Journaled, assignment: Open }
       val c = command(command(b, Start), Give(ordinary(if (asks) Request else Note)))
-      s' = { ...updateAttempt(i, c), debt: if (i == 2 and asks) { ...s.debt, owed: true } else s.debt }
+      s' = { ...updateAttempt(i, c), debts: if (i == CHILD and asks) s.debts.change(Set(CHILD), owes) else s.debts }
     }
+  }
+  action askNeighbour = all {
+    grant(1), at(1).assignment == Open, at(1).cli, s.neighbour == NoNeighbour,
+    s' = { ...s, neighbour: Works, debts: s.debts.change(Set(NEIGHBOUR), owes) }
+  }
+  action neighbourEnds = all {
+    s.daemon == Ready, s.neighbour == Works,
+    s' = { ...s, neighbour: Finished }
   }
   action spawn(i: int): bool = all {
     grant(i), at(i).phase == Journaled,
@@ -145,17 +162,14 @@ module shim_protocol {
     and a.commands.indices().forall(k => k >= n or observedTaken(a, k)
       or a.wire.indices().exists(j => a.wire[j] == k) or not(grant(i)))
   }
-  pure def isReport(c: Command): bool = match c {
-    | Give(m) => match m.purpose { | Report(_) => true | _ => false }
-    | _ => false
+  pure def reportsIn(c: Command): Set[int] = match c {
+    | Give(m) => match m.purpose { | Reports(r) => r.of | _ => Set() }
+    | _ => Set()
   }
+  pure def isReport(c: Command): bool = reportsIn(c) != Set()
   action send(i: int, n: int): bool = all {
     canSend(i, n),
-    val a = at(i)
-    all {
-      not(isReport(a.commands[n])) or s.debt.delivery == Reserved,
-      s' = updateAttempt(i, { ...a, wire: a.wire.append(n) })
-    }
+    s' = updateAttempt(i, { ...at(i), wire: at(i).wire.append(n) })
   }
   // A sent frame can be lost without a take. Later bytes from that connection
   // cannot overtake it. A reconnect consults the durable log, not this queue.
@@ -259,6 +273,16 @@ module shim_protocol {
       s' = updateAttempt(i, recordEvent({ ...a, offered: -1, written: false, steer: false }, e))
     }
   }
+  // Some time after the execution took it up: the CLI calls the model first, or writes just after it says so.
+  action saves(i: int): bool = all {
+    val a = at(i)
+    val unsaved = a.engine.members.filter(k => not(a.engine.mail.get(k).saved))
+    all {
+      alive(a), a.cli, unsaved != Set(), a.log.length() < 45,
+      nondet k = unsaved.oneOf()
+      s' = updateAttempt(i, recordEvent(a, MessageSaved(k)))
+    }
+  }
   action autonomous(i: int): bool = all {
     val a = at(i)
     all {
@@ -337,7 +361,7 @@ module shim_protocol {
   }
   action daemonDies = all {
     s.daemon != Down,
-    s' = { ...s, daemon: Down, debt: { ...s.debt, wait: NoWait, reply: Pending },
+    s' = { ...s, daemon: Down, wait: { ...s.wait, live: false },
       attempts: ids.mapBy(i => { ...at(i), connected: false }) }
   }
   action restart = all { s.daemon == Down, s' = { ...s, daemon: Recovering } }
@@ -365,6 +389,25 @@ module shim_protocol {
       s' = updateAttempt(i, { ...a, answers: a.answers.put(a.startLine, answerFrom(a, a.startLine, a.cursor)) })
     }
   }
+  // What the parent's journal says of one of its commands. Not that it arrived when an execution takes it up: that may
+  // be cut off before the CLI has saved it.
+  pure def fate(a: Attempt, k: int): Fate =
+    if (not(a.view.mail.keys().contains(k))) (if (a.phase == Closed) NotArrived else NotKnown)
+    else {
+      val m = a.view.mail.get(k)
+      if (m.saved) Arrived
+        else if (m.status == Unknown) Lost
+        else if (Set(Failed, Withdrawn).contains(m.status)) NotArrived
+        else NotKnown
+    }
+  // The state once this is what the daemon knows of the attempt.
+  def learn(i: int, b: Attempt): State = {
+    val a = at(i)
+    val news = if (i != 1) Set() else b.commands.indices().filter(k =>
+      isReport(b.commands[k]) and fate(b, k) != fate(a, k))
+    { ...updateAttempt(i, b), debts: news.fold(s.debts, (ds, k) =>
+      ds.settle(reportsIn(b.commands[k]), fate(b, k))) }
+  }
   action read(i: int): bool = all {
     val a = at(i)
     all {
@@ -377,15 +420,7 @@ module shim_protocol {
           startLine: if (startEvent(e)) a.cursor else if (endEvent(e)) -1 else a.startLine,
           committed: if (endEvent(e)) a.committed.union(Set(a.startLine)) else a.committed
         }
-        all {
-          val k = memberId(e)
-          all {
-            val delivered = i == 1 and k >= 0 and (match a.view.mail.get(k).message.purpose {
-              | Report(_) => true | _ => false
-            })
-            s' = { ...updateAttempt(i, b), debt: if (delivered) succeeded(s.debt) else s.debt }
-          }
-        }
+        s' = { ...learn(i, b), early: if (i == 1 and e == ExecutionEnded(Completed)) readyDebts else s.early }
       }
     }
   }
@@ -415,12 +450,23 @@ module shim_protocol {
     })
   def noHolds(i: int): bool = {
     val a = at(i)
-    a.done or (not(a.view.background) and not(a.rearm) and not(debtFor(i)))
+    (a.done or (not(a.view.background) and not(a.rearm))) and not(holds(i))
   }
+  // What ends an assignment that still waits: an interrupt, a request that went wrong, or a CLI that refuses reports,
+  // which would be given them again and again.
+  pure def problems(a: Attempt): Set[int] = a.view.mail.keys().filter(k => {
+    val m = a.view.mail.get(k)
+    val counts = match m.message.purpose { | Request => true | Reports(_) => m.saved or m.status == Failed | _ => false }
+    counts and isSettled(m.status) and not(m.answered) and not(m.interrupted)
+  })
+  pure def endsEarly(a: Attempt): bool = a.view.mail.keys().exists(k => {
+    val m = a.view.mail.get(k)
+    m.interrupted and m.status != Unknown
+  }) or problems(a) != Set()
   def mayEnd(i: int): bool = {
     val a = at(i)
     a.assignment == Open and fullyRead(a) and settled(a)
-      and noHolds(i)
+      and (noHolds(i) or endsEarly(a))
   }
   action setRearm(i: int, on: bool): bool = all {
     grant(i), at(i).assignment == Open, at(i).rearm != on,
@@ -431,6 +477,8 @@ module shim_protocol {
     val kids = Set(2, 3, 4).filter(i => at(i).phase != Absent and not(vacant(at(i))))
     all {
       s' = { ...s, covered: kids,
+        // What it asks for from now on holds it again.
+        debts: s.debts.change(s.debts.those(keepsOpen), d => { ...d, delivery: Waived }),
         attempts: ids.mapBy(i => if (i == 1) { ...at(i), done: true }
           else if (kids.contains(i)) cancel(at(i)) else at(i)) }
     }
@@ -458,7 +506,7 @@ module shim_protocol {
       pendingChecks(a) == Set() or interruptedRequests(a) != Set(),
       not(gone(a)), a.cli,
       val outcome = if (interruptedRequests(a) != Set()) AssignmentCancelled
-        else if (answered(a)) Ok else AssignmentFailed
+        else if (answered(a) and problems(a) == Set()) Ok else AssignmentFailed
       s' = updateAttempt(i, scheduleClose({ ...a, assignment: outcome }))
     }
   }
@@ -487,7 +535,7 @@ module shim_protocol {
             | Sending => withStatus(e, k, Unknown)
             | _ => e
           })
-        s' = updateAttempt(i, { ...c, view: recoveredView })
+        s' = learn(i, { ...c, view: recoveredView })
       }
     }
   }
@@ -500,73 +548,50 @@ module shim_protocol {
     }
   }
 
-  action planDelivery = all {
+  // Its last execution completed: anything else has ended its assignment.
+  val idle = all {
     grant(1), at(1).assignment == Open, at(1).cli, fullyRead(at(1)), settled(at(1)),
-    reportReady(2), mayPlan(s.debt), at(1).commands.length() < 9,
+    not(endsEarly(at(1)))
+  }
+  val isWaitedFor = s.wait.live and s.wait.takes and s.wait.of.exists(d => s.debts.get(d).free())
+  val dueNow = if (idle and not(isWaitedFor)) due(s.debts, readyDebts, s.early) else Set()
+  action giveReports = all {
+    dueNow != Set(), at(1).commands.length() < 9,
     // The intent and its numbered command are one journal append.
-    val a = command(at(1), Give({ purpose: Report(s.debt.generation), mayJoin: false }))
-    s' = { ...updateAttempt(1, a), debt: { ...s.debt, delivery: Reserved,
-      submissions: s.debt.submissions + 1 } }
+    val again = dueNow.filter(d => mayHaveArrived(s.debts.get(d)))
+    val a = command(at(1), Give({ purpose: Reports({ of: dueNow, again: again }), mayJoin: false }))
+    s' = { ...updateAttempt(1, a), debts: s.debts.reserve(dueNow, Reserved) }
   }
-  action resolveDelivery(i: int, k: int): bool = all {
-    i == 1, s.daemon == Ready, s.debt.delivery == Reserved,
-    val a = at(i)
-    all {
-      // Only the latest report command can settle the current intent.
-      val reports = a.commands.indices().filter(j => match a.commands[j] {
-        | Give(m) => match m.purpose { | Report(_) => true | _ => false }
-        | _ => false
-      })
-      all {
-        reports.contains(k), reports.forall(j => j <= k),
-        val dead = a.phase == Closed
-        all {
-          val status = if (a.view.mail.keys().contains(k)) a.view.mail.get(k).status else Waiting
-          all {
-            status == Unknown or Set(Failed, Withdrawn).contains(status) or dead,
-            s' = { ...s, debt: if (status == Unknown or (dead and status == Sending)) uncertain(s.debt)
-              else notSent(s.debt) }
-          }
-        }
-      }
-    }
+
+  // Whoever isn't owed them, or waits for what the child does later, takes nothing.
+  action openWait(which: Set[int], takes: bool): bool = all {
+    s.daemon == Ready, not(s.wait.live), s.debts.those(d => d.delivery == Given) == Set(),
+    which.forall(d => if (d == NEIGHBOUR) s.neighbour != NoNeighbour else at(d).phase != Absent),
+    not(takes) or which.subseteq(s.debts.keys()),
+    s' = { ...s, wait: { ...noWait, of: which, takes: takes, live: true, confirmed: s.wait.confirmed } }
   }
-  action openWait(who: Wait): bool = all {
-    s.daemon == Ready, s.debt.wait == NoWait, who != NoWait,
-    who != OwedWait or s.debt.receipt == Pending,
-    s' = { ...s, debt: { ...s.debt, wait: who, resolved: if (at(4).phase != Absent) 4 else 2,
-      reply: Pending } }
+  // Journaled before it is sent. What is on its way already is only named.
+  action answerWait = all {
+    s.daemon == Ready, s.wait.live, not(s.wait.answered), s.wait.of.forall(isReady),
+    val given = if (s.wait.takes) s.wait.of.filter(d => s.debts.get(d).free()) else Set()
+    s' = { ...s, debts: s.debts.reserve(given, Given),
+      wait: { ...s.wait, answered: true, given: given } }
   }
-  action settleWait = all {
-    s.daemon == Ready, s.debt.wait != NoWait, s.debt.reply == Pending,
-    s.debt.wait != OwedWait or s.debt.receipt == Pending,
-    val child = s.debt.resolved
-    reportReady(child),
-    val d = s.debt
-    all {
-      val p = if (d.resolved != 2 or d.wait == ReadOnly or not(outstanding(d))) Read
-        else if (Set(Reserved, UnknownOnce).contains(d.delivery)) OnItsWay
-        else if (d.delivery == Uncertain) MayHaveArrived else WaitTook
-      all {
-        s' = { ...s, debt: if (p == WaitTook) {
-          ...succeeded(d), receipt: WaitTook
-        } else { ...d, reply: p, wait: NoWait,
-          seen: d.seen or (d.resolved == 2 and d.delivery == Uncertain) } }
-      }
-    }
+  // The client has printed it.
+  action confirmWait = all {
+    s.daemon == Ready, s.wait.live, s.wait.answered,
+    s' = { ...s, debts: s.debts.settle(s.wait.given, Arrived),
+      wait: { ...s.wait, live: false, confirmed: s.wait.confirmed.union(s.wait.given) } }
   }
-  action replyWait = all {
-    s.daemon == Ready, s.debt.wait == OwedWait, s.debt.receipt == WaitTook,
-    s' = { ...s, debt: { ...s.debt, wait: NoWait, reply: WaitTook, replies: s.debt.replies + 1 } }
+  // Its time is over, or its connection.
+  action leaveWait = all { s.wait.live, s' = { ...s, wait: { ...s.wait, live: false } } }
+  action countLostWait = all {
+    s.daemon == Ready, not(s.wait.live), s.debts.those(d => d.delivery == Given) != Set(),
+    s' = { ...s, debts: s.debts.settle(s.wait.given, Lost) }
   }
-  action retryWait(sameInput: bool): bool = all {
-    s.daemon == Ready, s.debt.receipt == WaitTook, s.debt.replies < 3,
-    s' = { ...s, debt: { ...s.debt, reply: if (sameInput) WaitTook else KeyConflict,
-      replies: s.debt.replies + 1 } }
-  }
-  action waitTimeout = all {
-    s.daemon == Ready, s.debt.wait != NoWait, s.debt.receipt == Pending,
-    s' = { ...s, debt: { ...s.debt, wait: NoWait, reply: WaitTimedOut } }
+  action retryWait = all {
+    s.daemon == Ready, not(s.wait.live), s.wait.given != Set(),
+    s' = { ...s, wait: { ...s.wait, live: true } }
   }
 
   action lifecycle(i: int): bool = any {
@@ -580,7 +605,7 @@ module shim_protocol {
   action engineStep(i: int): bool = any {
     { nondet m = at(i).engine.mail.keys().oneOf(); offer(i, m) },
     { nondet m = at(i).engine.mail.keys().oneOf(); neverOffered(i, m) },
-    writeCli(i), refuse(i), failedWrite(i, false), failedWrite(i, true), member(i), autonomous(i),
+    writeCli(i), refuse(i), failedWrite(i, false), failedWrite(i, true), member(i), saves(i), autonomous(i),
     { nondet o = Set(Completed, Cancelled, ProcessExited).oneOf(); executionEnd(i, o) },
     { nondet e = Set(Stream, PermissionOpened, CheckWork).oneOf(); output(i, e) },
     { nondet on = Set(true, false).oneOf(); background(i, on) }
@@ -598,9 +623,11 @@ module shim_protocol {
     futureEvent(i)
   }
   action deliveryStep = any {
-    planDelivery,
-    { nondet k = at(1).commands.indices().oneOf(); resolveDelivery(1, k) },
-    openWait(OwedWait), openWait(ReadOnly), settleWait, replyWait, waitTimeout, retryWait(true), retryWait(false)
+    giveReports, askNeighbour, neighbourEnds,
+    { nondet which = Set(Set(CHILD), Set(NEIGHBOUR), Set(CHILD, NEIGHBOUR), Set(4)).oneOf()
+      nondet takes = Set(true, false).oneOf()
+      openWait(which, takes) },
+    answerWait, confirmWait, leaveWait, countLostWait, retryWait
   }
   action step = any {
     { nondet i = ids.oneOf(); lifecycle(i) },
@@ -627,24 +654,27 @@ module shim_protocol {
   }
   action initRunning = {
     nondet mode = Set(Codex, Claude).oneOf()
-    s' = { daemon: Ready, covered: Set(), cancelComplete: false, debt: emptyDebt,
+    s' = { daemon: Ready, covered: Set(), cancelComplete: false, debts: noDebts, neighbour: NoNeighbour,
+      early: Set(), wait: noWait,
       attempts: ids.mapBy(i => if (i == 1) readyRoot(mode, true) else emptyAttempt(mode)) }
   }
   action initOwed = {
     nondet retry = Set(true, false).oneOf()
+    nondet neighbour = Set(NoNeighbour, Works, Finished).oneOf()
     val child = command(command(emptyAttempt(Claude), Start), Give(ordinary(Request)))
     val root = readyRoot(Claude, false)
     val rs = [Taken(2), Applied(2), MessageSending(2), MessageUnknown(2)]
-    val rc = root.commands.append(Give({ ...ordinary(Report(0)), mayJoin: false }))
+    val rc = root.commands.append(Give({ purpose: Reports({ of: Set(CHILD), again: Set() }), mayJoin: false }))
     val rewound = {
       ...root, commands: rc, taken: Set(0, 1, 2), sentToCli: Set(1, 2),
       cursor: root.cursor + rs.length(), log: root.log.concat(rs),
       engine: rs.foldl(root.engine, (e, l) => apply(e, rc, l)),
       view: rs.foldl(root.view, (e, l) => apply(e, rc, l))
     }
-    val owed = { ...emptyDebt, owed: true }
-    s' = { daemon: Ready, covered: Set(), cancelComplete: false,
-      debt: if (retry) uncertain({ ...owed, delivery: Reserved, submissions: 1 }) else owed,
+    val first = noDebts.change(Set(CHILD), owes)
+    val second = if (retry) first.reserve(Set(CHILD), Reserved).settle(Set(CHILD), Lost) else first
+    s' = { daemon: Ready, covered: Set(), cancelComplete: false, neighbour: neighbour, early: Set(), wait: noWait,
+      debts: if (neighbour == NoNeighbour) second else second.change(Set(NEIGHBOUR), owes),
       attempts: ids.mapBy(i => if (i == 1) (if (retry) rewound else root)
         else if (i == 2) abandon(child, AssignmentFailed) else emptyAttempt(Claude)) }
   }
@@ -656,7 +686,8 @@ module shim_protocol {
     deliveryStep, done, s' = s
   }
   action owedStep = any {
-    deliveryStep, transport(1), engineStep(1), s' = s
+    deliveryStep, transport(1), engineStep(1), shimDies(1), cleanup(1), finishDead(1), finishAssignment(1),
+    daemonDies, restart, recovered, connect(1), done, s' = s
   }
   action launchOnlyStep = any {
     journal(1, true), spawn(1), lockLog(1), connect(1), authorize(1), startTimeout(1),
@@ -665,9 +696,10 @@ module shim_protocol {
   val observedCancel = s.cancelComplete
   val observedSteerLoss = at(1).view.mail.keys().exists(k => at(1).view.mail.get(k).status == Unknown)
   val observedRestartWithText = s.daemon == Recovering and unfinishedText(at(1)) != Set()
-  val observedWaitReceipt = s.debt.receipt == WaitTook
-  val observedRepeat = s.debt.generation == 1 and s.debt.submissions >= 2
-  val observedUncertain = s.debt.delivery == Uncertain
+  val observedConfirmed = s.wait.confirmed != Set()
+  val observedBatch = at(1).commands.indices().exists(k => reportsIn(at(1).commands[k]).size() == 2)
+  val observedMixed = Set(Consumed, UnknownOnce) == s.debts.keys().map(d => s.debts.get(d).delivery)
+  val observedUncertain = s.debts.those(d => d.delivery == Uncertain) != Set()
 
   val launchAndCancel = ids.forall(i => {
     val a = at(i)
@@ -690,6 +722,7 @@ module shim_protocol {
       and (not(a.engine.active) implies a.engine.members == Set())
       and (a.engine.interrupting implies a.engine.active)
       and a.engine.members.forall(k => a.engine.mail.get(k).status == Started)
+      and a.engine.mail.keys().forall(k => a.engine.mail.get(k).status == Ended implies a.engine.mail.get(k).saved)
       and a.log.indices().forall(k => match a.log[k] {
         | ExecutionJoined(m) => a.engine.mail.get(m).message.mayJoin
         | _ => true
@@ -722,19 +755,30 @@ module shim_protocol {
         a.phase == Closed or a.engine.mail.get(k).status == Unknown)
   })
   val deliverySafety = {
-    val d = s.debt
-    all { d.receipt == WaitTook implies (d.delivery == Consumed and d.owed
-        and at(1).log.indices().forall(k => {
-          val m = memberId(at(1).log[k])
-          m < 0 or not(isReport(at(1).commands[m]))
-        })),
-      d.reply == WaitTook implies d.receipt == WaitTook,
-      d.delivery == Uncertain implies d.generation == 1,
-      d.seen implies d.delivery == Uncertain,
-      d.delivery == Consumed implies d.owed }
+    val a = at(1)
+    val carrying = a.commands.indices().filter(k => isReport(a.commands[k]))
+    s.debts.keys().forall(d => {
+      val debt = s.debts.get(d)
+      val mine = carrying.filter(k => reportsIn(a.commands[k]).contains(d))
+      // Those that may have reached it, or still may.
+      val may = mine.filter(k => fate(a, k) != NotArrived)
+      all {
+        debt.delivery != NotSent implies debt.owed,
+        // Never lost: it counts as arrived only when the CLI has it or a client printed it.
+        debt.delivery == Consumed implies (s.wait.confirmed.contains(d)
+          or mine.exists(k => a.engine.mail.keys().contains(k) and a.engine.mail.get(k).saved)),
+        // Never sent more than twice, and then the second says so.
+        may.size() <= 2,
+        may.forall(k => may.forall(j => j < k implies (match a.commands[k] {
+          | Give(m) => match m.purpose { | Reports(r) => r.again.contains(d) | _ => false }
+          | _ => false
+        }))),
+        // What nobody will send holds nobody: once it is ready it is on its way, or can still be sent.
+        keepsOpen(debt) implies (open(debt) or debt.sent < 2)
+      }
+    })
   }
-  // Nothing is left that could hold the parent once no further push is allowed.
-  val holdSafety = held(s.debt) implies (s.debt.delivery == Reserved
-    or mayPlan({ ...s.debt, wait: NoWait }))
+  // Nobody is told that all went well while a report is still to come.
+  val holdSafety = at(1).assignment == Ok implies (s.debts.those(keepsOpen) == Set() or endsEarly(at(1)))
   val safety = holdSafety and launchAndCancel and orderedCommands and engineSafety and assignmentSafety and logSafety and deliverySafety and reportIsolation and noUnsafeMailboxRetry
 }

@@ -57,6 +57,36 @@ is said at its head: read that before you change it.
   fixed name, so that a killed program leaves one such file at most. Use it only in Meridian's own directories. Beside a
   person's file, that name could be a file of theirs: `replace` and `write_beside` take a new name each time.
 
+## What a thread is sent
+
+- **`Daemon::next_step` is the one place that decides what a thread is given next, or that its assignment ends**, and its
+  code is the order. What each step puts in the message is in the file of its `Purpose`: `permissions.rs`, `held.rs`,
+  `deliver.rs`. Only `converse.rs`, for what somebody says to it, sends anything else. A new kind of message is a `Step`.
+  `State::ending` says for each purpose whether one that was lost fails the assignment.
+- **One function decides whether a message is held and whether what is held goes** (`Daemon::holds_back`). So a thread
+  that has just finished an execution, and is warm, gets what is held for it before its assignment ends.
+- **A state is made for a reader** (`requests::Reader`), and `Daemon::describe` is the only way to one that is shown.
+  Text that hasn't arrived, held or sent, is in it only for those who may read it (`withhold`). `stands` has all of it.
+  For another reader, make the state again.
+- **What runs below a thread, what it is owed, and what keeps its assignment open are three questions**
+  (`running_below`, `all_owed_to`, `holds_of`). A report is owed from the message that asked for it, also when another
+  thread has adopted the spawn since. So never cancel a spawn because a report of it is owed.
+- **What became of a report is in the journal of the thread that is owed it** (`receipts.rs`), never in the spawn's. An
+  intent names its reports before anything is sent. Its text is fixed then: don't rebuild it from how things stand
+  later. A resend is a new intent.
+- **`follow_up` runs after every change**, so it may cost only what is still open: `Index::owed_to` keeps the reports that
+  aren't over in memory, and reads the others once.
+- **A message has arrived once it is saved** (`Message::is_saved`), and not when an execution begins with it.
+- **An open `spawn wait` goes first** (`waits.rs`). It claims its reports before its first `await`, journals them before
+  it answers, and counts them as given once the client says `Printed`. A command that prints reports calls
+  `Reply::confirm` when it is done, or they are sent again.
+- **Only an agent that could do a thing itself unasked allows it for its spawn** (`permissions::may_allow`,
+  `Harness::may_hold_back`). That a CLI never asks doesn't show this: it may refuse instead.
+- **A text that gives a command calls the program by `Audience::program`**: `meridian` for an agent of ours, whose `PATH`
+  has it by that name, and `meridian-next` for the person, whose `meridian` is the Python one.
+- **Whether a thread is cold comes from `State::cold_at`**, never from `is_warm_or_live`: a process that runs and does
+  nothing keeps no cache warm. Every execution's end writes `idle.marked`, at the time of the log's line.
+
 ## Forks
 
 - **New and forked spawns begin on one path** (`Daemon::begin`). A fork differs in what it is given (`daemon/fork.rs`):
@@ -74,10 +104,17 @@ is said at its head: read that before you change it.
 
 ## Who may do what
 
-- **Who asks is settled in `daemon/callers.rs`, and what they may do in `daemon/requests.rs` with `limits.rs`**, after
+- **Who asks is settled in `daemon/callers.rs`, and what they may do in `daemon/requests.rs` and `converse.rs` with `limits.rs`**, after
   the request's last `await` and before anything is journaled: a cancel, or a link that leads elsewhere, makes an
   earlier answer old. A bad token is refused, never taken for the owner. A Python session inside one of our processes
   shows its own identity and that process's token, and gets the narrower rights of the two.
+- **No token means the person only where the system doesn't show an agent behind the caller**
+  (`Daemon::must_show_token`, once for each connection, before anything else). A caller below one of our CLIs is refused
+  with the code `token_missing`, and so is a Python session there that shows only its own identity. Who works at a
+  terminal there is a person and passes, and so does what has detached itself, such as a tmux server that an agent
+  started. Look at a new CLI's tools for this: if it opens their terminals through a helper process with a session of
+  its own, what runs there passes for a person. Commands that ask no daemon, `hub serve`'s own among them, see only the
+  environment.
 - **An operation is a variant of `ClientRequest` and a row in `registry.rs`.** The row says who may ask, also with
   `--force` and from another machine, and `Daemon::permit` holds the caller to it right before the operation acts:
   don't check that again in a handler, which adds only what follows from the limits of a running process. That is
@@ -195,6 +232,8 @@ is said at its head: read that before you change it.
 - **What is owed to another machine is of its own start, not of the thread.** Before this machine's owner goes on with
   that thread, `wake` writes down how the start stood (`Thread::leave_behind`), and from then on only that goes out. A new
   way to start another process in a spawn's thread has to do the same.
+- **That a machine can't be reached is written down by the wait that says so**, once its answer is out (`there.told`),
+  and not when the time is up. Nobody may be waiting then, and whoever waits next would hear nothing until its limit.
 - **Why nothing comes from a machine is worked out in one place** (`Daemon::silence`), for every command that says so.
 - **No client's request to another machine is sent twice, unless its row says `repeatable`.** When a connection is cut
   off, `Client::ask` repeats it or says that the outcome isn't known and how to look.
@@ -211,6 +250,8 @@ is said at its head: read that before you change it.
   agent, so its memory counts many times.
 - **`Home::start_daemon` is the one place a daemon is started from** (`transport.rs`), and whether a home has a
   service is said by a file in the home alone (`Home::has_service`), never by what the system has.
+- **A daemon has to see the CLIs' processes**, or it takes each for dead. So none is started from a sandbox that hides
+  them, as `agy`'s does on Linux (`platform::pid_namespace`): the spawn's shim starts it.
 - **The exit code of `daemon --service` is what the system goes by**: 0 only when it was told to stop. The unit, the
   plist and `tasks.rs` each say so; change them together.
 
