@@ -1281,6 +1281,7 @@ def prepare_launch_surface(
         builtin_agents=load_config_for_launch(
             config_snapshot=runtime.config_snapshot, project_root=project_paths.project_root
         ).builtin_agents,
+        bundle_subagents=policies.bundle_subagents,
     )
     session_mode = ((request.session.primary_session_mode or "fresh").strip().lower()) or "fresh"
     guidance_blocks = ()
@@ -1459,6 +1460,8 @@ def prepare_launch_surface(
                 model_selection=model_selection,
                 loaded_skills=resolved_skills.loaded_skills,
                 available_skills=policies.bundle_available_skills,
+                subagents=policies.bundle_subagents,
+                requested_skills=policies.requested_skills,
                 profile=profile,
                 skill_delivery=policies.skill_delivery,
                 append_instructions=policies.append_instructions,

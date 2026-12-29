@@ -87,6 +87,7 @@ class ReplayedLaunchPolicySnapshot:
     execution_policy: ResolvedExecutionPolicy
     resolved_tool_rules: tuple[ToolRule, ...] = ()
     available_skills: tuple[AvailableSkillEntry, ...] = ()
+    bundle_subagents: tuple[str, ...] = ()
     # Candidate platform denies named for the snapshotted harness; empty when an older build
     # wrote the snapshot (the policy layer then asks Mars for them).
     platform_tool_rules: tuple[ToolRule, ...] = ()
@@ -144,6 +145,8 @@ def build_launch_policy_snapshot(
     model_selection: SnapshotModelSelection | None = None,
     loaded_skills: tuple[SkillContent, ...] = (),
     available_skills: tuple[AvailableSkillEntry, ...] = (),
+    subagents: tuple[str, ...] = (),
+    requested_skills: tuple[str, ...] = (),
     profile: AgentProfile | None = None,
     skill_delivery: SkillDeliveryMode,
     append_instructions: tuple[AppendInstructionPiece, ...] = (),
@@ -160,6 +163,8 @@ def build_launch_policy_snapshot(
         agent_opt_out=request.agent_opt_out,
         agent_profile=persisted_agent_profile(profile) if profile is not None else None,
         skills=request.skills,
+        requested_skills=requested_skills,
+        subagents=subagents,
         loaded_skills=loaded_skills,
         available_skills=available_skills,
         execution_policy=request.execution_policy,
@@ -228,6 +233,7 @@ def replay_launch_policy_snapshot(
         execution_policy=snapshot.execution_policy,
         resolved_tool_rules=snapshot.tool_rules or legacy_tool_rules(snapshot.tools),
         available_skills=snapshot.available_skills,
+        bundle_subagents=snapshot.subagents,
         platform_tool_rules=snapshot.platform_tool_rules,
         terminal_surface_mode=terminal_surface_mode,
         matched_policy_rule=snapshot.matched_policy_rule,

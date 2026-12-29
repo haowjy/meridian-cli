@@ -439,7 +439,12 @@ def _hold_row(hold: _Hold, request: dict[str, Any], proc_dir: Path) -> None:
         # Under the lock: a chat this conversation already has must be settled before it is read.
         runs_as = conversation_agent(project_root, runtime_root, conversation, request)
         profile, agent = runs_as.profile, runs_as.name or ""
-        may_spawn = resolve_spawn_access(profile, agent=agent, kind="primary").may_spawn
+        may_spawn = resolve_spawn_access(
+            profile,
+            agent=agent,
+            kind="primary",
+            bundle_subagents=runs_as.policy.subagents if runs_as.policy is not None else (),
+        ).may_spawn
         # The command the person ran named this agent and approval; the snapshot is what a
         # continue replays, so ``meridian agy --continue`` restores them. The profile is there so
         # the session keeps the list it started with.
@@ -453,6 +458,7 @@ def _hold_row(hold: _Hold, request: dict[str, Any], proc_dir: Path) -> None:
             harness="agy",
             agent=runs_as.name,
             agent_profile=persisted_agent_profile(profile) if profile is not None else None,
+            subagents=runs_as.policy.subagents if runs_as.policy is not None else (),
             # The plugin records no rules: a continue asks Mars for the agent's current ones.
             tool_rules_recorded=False,
             execution_policy=ResolvedExecutionPolicy(approval=approval),
