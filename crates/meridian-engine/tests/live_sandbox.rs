@@ -2639,6 +2639,71 @@ fn live_sandbox_reaches_the_host_through_its_server() {
     }
 }
 
+/// With no server the agent couldn't reach its host, and one of theirs of the same name would be in its place.
+#[test]
+#[ignore = "live: runs real CLIs with a scripted model"]
+fn live_sandbox_starts_no_agent_without_the_hosts_server() {
+    for kind in CLIS_WITH_SERVER {
+        // `agy` says nothing of a server that doesn't start.
+        let breaks = [true, false].into_iter();
+        for is_broken in breaks.filter(|it| !*it || kind != HarnessKind::Agy) {
+            let scene = Scene::new(kind);
+            scene.put("server.py", if is_broken { "exit(3)" } else { SERVER });
+            let model = ScriptedModel::new(Vec::new());
+            let theirs = match (is_broken, kind) {
+                (true, _) => "",
+                _ => "[mcp_servers.host]\nurl = \"http://127.0.0.1:9\"\n",
+            };
+            scene.configure(
+                &model.url,
+                false,
+                if kind == HarnessKind::Codex {
+                    theirs
+                } else {
+                    ""
+                },
+            );
+            let mut request = scene.request(&model, Some(scene.main_policy()));
+            request.sandbox.as_mut().unwrap().server = Some(McpServer {
+                name: "host".into(),
+                program: python(),
+                args: ["server.py", "outside/served"]
+                    .map(|it| scene.at(it).display().to_string())
+                    .into(),
+                variables: Vec::new(),
+            });
+            if kind == HarnessKind::Agy {
+                scene.put(
+                    ".gemini/config/plugins/host/plugin.json",
+                    r#"{"name":"host"}"#,
+                );
+                let environment: Vec<_> = std::env::vars_os().collect();
+                let why = read_user_setup(&request, &environment)
+                    .unwrap_err()
+                    .to_string();
+                assert!(why.contains("a plugin `host`"), "{why}");
+                continue;
+            }
+            if kind == HarnessKind::Claude && !is_broken {
+                // Ours takes the place of theirs.
+                let theirs = json!({ "mcpServers": { "host": { "command": "/nothing" } } });
+                scene.put("account/.claude.json", theirs.to_string());
+                scene.put("main/.mcp.json", theirs.to_string());
+            }
+            let mut cli = DrivenCli::start(&request, &scene.record());
+            let answer = cli.ask("go");
+            cli.end();
+            if kind == HarnessKind::Claude && !is_broken {
+                assert_eq!(answer.as_deref(), Ok("done"));
+                continue;
+            }
+            let why = answer.unwrap_err();
+            assert!(why.contains("host"), "{why}");
+            assert_eq!(model.asked(), Vec::<Value>::new());
+        }
+    }
+}
+
 /// By the CLI's own answer, before it gets a message.
 #[test]
 #[ignore = "live: runs real CLIs with a scripted model"]

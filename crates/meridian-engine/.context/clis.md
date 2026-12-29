@@ -482,8 +482,19 @@ project's files, and it is there in a new, a resumed and a forked conversation (
   Claude's own `timeout` is hard: progress doesn't move it.
 - **The server has to answer every request, also with an error.** With so long a limit `agy` waits for ever on one that leaves
   `server/discover` open, before it takes the first message.
-- **Codex waits for the server only because it is `required`.** Otherwise the first request goes to the model without its tools. A server
-  that can't start then ends the launch.
+- **A launch whose server doesn't start ends with the reason, before the agent does anything**, with Claude and Codex. Codex does that itself, since
+  the server is `required`; without that the first request goes to the model without its tools. Claude would go on without it, so the adapter asks (`mcp_status`)
+  after the settings and before the first message, until it is `connected`: Claude itself gives up after 30 seconds, and says why
+  (`failed`, with `error`). **`agy` goes on without the server and says nothing of it**: nobody found a line of its that does.
+- **The server's name has to be one that nobody else has**, and `meridian` isn't: Python's Meridian tells people to add a server of that
+  name to Codex. A server of the same name changes ours or takes its place, so the launch is refused, with the file to look in. Codex joins
+  the two key by key, and says in `config/read` which file has one. `agy` starts the other in place of ours, and our allow rule
+  approves it: a plugin in a directory of that name or with it in `plugin.json`, or the key `<name>_<name>` in `mcp_config.json`, in
+  `~/.gemini/config` or in the project's `.agents`, `.agent`, `_agents` and `_agent`, also in the directories above. **It isn't seen
+  if only a `plugins.json` leads to it**, with `agy`, or if a plugin of Codex's brings it, which nobody tried. In Claude ours wins
+  and theirs doesn't start, so nothing is refused.
+- **Its program has to be named by its whole path.** A CLI looks a bare name up on `PATH`, at each start, and starts it outside of the
+  sandbox: an agent that can write in one of those directories would put its own there.
 - **Codex's thread takes its table of servers in place of the launch flags'**, so ours is in the thread's. It hands the server only
   a few variables and those in `McpServer::variables`. Claude and `agy` hand on all of theirs.
 - **Codex in its code mode lets a call go after 30 seconds**, and the agent asks for it again with its `wait` tool.

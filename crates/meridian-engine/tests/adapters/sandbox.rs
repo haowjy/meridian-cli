@@ -761,6 +761,118 @@ fn a_task_directory_is_opened_only_with_what_the_project_closes() {
     }
 }
 
+/// Each CLI would join theirs with ours, or take it in place of ours.
+#[test]
+fn a_server_of_the_hosts_name_is_refused() {
+    let codex = |config: Value| {
+        let mut asked = request(HarnessKind::Codex, System::Linux, worktree());
+        asked.sandbox.as_mut().unwrap().server = Some(host_server());
+        let mut codex = opened(&asked);
+        codex.stdout_line(&initialized(HarnessKind::Codex, Some("9.0.0")));
+        let result = json!({ "requirements": null });
+        codex.stdout_line(&json!({ "id": "engine:requirements", "result": result }).to_string());
+        let layer =
+            json!({ "name": { "type": "user", "file": "/home/config.toml" }, "config": config });
+        let result = json!({ "config": {}, "layers": [layer] });
+        let line = json!({ "id": "engine:config", "result": result });
+        format!("{:?}", codex.stdout_line(&line.to_string()))
+    };
+    let said = codex(json!({ "mcp_servers": { "host": { "url": "x" } } }));
+    assert!(
+        said.contains("sandbox_unsafe") && said.contains("/home/config.toml has"),
+        "{said}"
+    );
+    let said = codex(json!({ "mcp_servers": { "other": { "url": "x" } } }));
+    assert!(said.contains("thread/start"), "{said}");
+
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    std::fs::create_dir(root.join("work")).unwrap();
+    let home_variable = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    let environment = [(home_variable.into(), root.join("home").into())];
+    let mut asked = request(HarnessKind::Agy, System::Linux, worktree());
+    asked.cwd = root.join("work");
+    asked.own_dir = Some(at("/own"));
+    asked.sandbox.as_mut().unwrap().server = Some(host_server());
+    for (file, text) in [
+        ("home/.gemini/config/plugins/host/plugin.json", "{}"),
+        (
+            "home/.gemini/config/mcp_config.json",
+            r#"{"mcpServers":{"host_host":{}}}"#,
+        ),
+        (
+            "work/.agents/plugins/other/plugin.json",
+            r#"{"name":"host"}"#,
+        ),
+        (
+            "work/_agent/mcp_config.json",
+            r#"{"mcpServers":{"host_host":{}}}"#,
+        ),
+    ] {
+        read_user_setup(&asked, &environment).unwrap();
+        let file = root.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, text).unwrap();
+        let why = read_user_setup(&asked, &environment)
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("a plugin `host`"), "{file:?}: {why}");
+        for directory in ["home/.gemini", "work/.agents", "work/_agent"] {
+            let _ = std::fs::remove_dir_all(root.join(directory));
+        }
+    }
+    asked.user = None;
+    assert!(
+        plan_launch(&asked)
+            .unwrap_err()
+            .to_string()
+            .contains("setup was read")
+    );
+}
+
+/// Without it the agent would work on, and couldn't reach its host.
+#[test]
+fn claude_gets_no_message_before_the_hosts_server_is_there() {
+    let mut asked = request(HarnessKind::Claude, System::Linux, worktree());
+    asked.sandbox.as_mut().unwrap().server = Some(host_server());
+    let answer = |id: &str, response: Value| {
+        let answer = json!({ "subtype": "success", "request_id": id, "response": response });
+        json!({ "type": "control_response", "response": answer }).to_string()
+    };
+    let is = |status: &str| {
+        let server = json!({ "name": "host", "status": status, "error": "it broke" });
+        answer("engine:servers", json!({ "mcpServers": [server] }))
+    };
+    let begun = || {
+        let mut claude = opened(&asked);
+        claude.stdout_line(&initialized(HarnessKind::Claude, Some("9.0.0")));
+        let sources = json!([{ "source": "flagSettings", "settings": {} }]);
+        let step = claude.stdout_line(&answer("engine:settings", json!({ "sources": sources })));
+        assert!(
+            step.lines_to_write.concat().contains("mcp_status"),
+            "{step:?}"
+        );
+        claude
+    };
+    let mut claude = begun();
+    let waits = claude.stdout_line(&is("pending"));
+    assert_eq!(waits.lines_to_write, [""; 0]);
+    claude.tick(1_000);
+    let asks = claude.tick(2_000).lines_to_write.concat();
+    assert!(asks.contains("mcp_status"), "{asks}");
+    let sent = claude.stdout_line(&is("connected")).lines_to_write.concat();
+    assert!(sent.contains(r#""go""#), "{sent}");
+    for state in ["failed", "disabled", "needs-auth"] {
+        let step = begun().stdout_line(&is(state));
+        assert!(step.lines_to_write.is_empty() && step.request_signal_interrupt);
+        assert!(format!("{step:?}").contains("it broke"), "{step:?}");
+    }
+    let mut claude = begun();
+    claude.tick(1_000);
+    let step = claude.tick(62_000);
+    assert!(format!("{step:?}").contains("never came"), "{step:?}");
+}
+
 #[test]
 fn opencode_opens_no_session_where_a_policy_lets_tools_run_unasked() {
     let own = json!({ "type": "document", "info": { "policies": [

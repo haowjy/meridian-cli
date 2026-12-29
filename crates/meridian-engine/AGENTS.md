@@ -46,7 +46,7 @@ on that system and from that version on; for anything else say why not, to a per
 stand-in, litter, reopened) and why the settings are as they are:
 [What a sandbox policy holds](.context/clis.md#what-a-sandbox-policy-holds). **Beside the policy a `Sandbox` holds what only the host can give**: the ledger's directory; `temp_dir`, a directory of this launch alone
 with a [short path](.context/clis.md#temporary-files), which is no root of the policy; and `server`, an MCP server by which the agent
-reaches the host ([how](.context/clis.md#how-an-agent-under-a-policy-reaches-its-host)). Name a server
+reaches the host ([how, and which name it can't have](.context/clis.md#how-an-agent-under-a-policy-reaches-its-host)). Name a server
 only for a CLI that takes one (`HarnessCapabilities::takes_server`): for any other `plan_launch` refuses the launch. What Claude no longer gets, and how it gets the rest:
 [What Claude leaves out](.context/clis.md#what-claude-leaves-out-and-gets-from-us). A person's TUI takes no policy yet.
 

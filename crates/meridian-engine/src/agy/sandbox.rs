@@ -2,8 +2,8 @@
 
 use crate::contract::{LaunchRequest, UserFiles};
 use crate::sandbox::{
-    Approvals, Axis, Carried, Enforcement, EnforcementReport, NetworkPolicy, RootMode, Sandbox,
-    System, USE_ANOTHER, UserSetup,
+    Approvals, Axis, Carried, Enforcement, EnforcementReport, McpServer, NetworkPolicy, RootMode,
+    Sandbox, System, USE_ANOTHER, UserSetup,
 };
 use serde_json::{Value, json};
 use std::path::Path;
@@ -92,11 +92,54 @@ pub(super) fn report(request: &LaunchRequest, sandbox: &Sandbox) -> EnforcementR
     report
 }
 
+/// That neither the user nor the project has a server or a plugin of this name: `agy` would start that one in place of the host's, and
+/// our rule would approve it. `plugins.json`, which leads to plugins elsewhere, isn't followed.
+fn check_name(
+    request: &LaunchRequest,
+    files: &UserFiles,
+    server: &McpServer,
+) -> Result<(), String> {
+    let name = &server.name;
+    // It takes each of these for the same, also from the directories above.
+    const OF_PROJECT: [&str; 4] = [".agents", ".agent", "_agents", "_agent"];
+    let above = request.cwd.ancestors();
+    let mut places: Vec<_> = above
+        .flat_map(|it| OF_PROJECT.map(|name| it.join(name)))
+        .collect();
+    places.push(files.home.join(".gemini/config"));
+    let json = |path: &Path| {
+        let text = files.read(path)?;
+        let text = if text.trim().is_empty() {
+            "null"
+        } else {
+            &text
+        };
+        serde_json::from_str::<Value>(text)
+            .map_err(|error| format!("can't read {}: {error}", path.display()))
+    };
+    for place in places {
+        let servers = place.join("mcp_config.json");
+        if !json(&servers)?["mcpServers"][format!("{name}_{name}")].is_null() {
+            return Err(server.is_taken(&servers));
+        }
+        for plugin in (files.names)(&place.join("plugins"))? {
+            let is_named = plugin.file_name().is_some_and(|it| *it == **name);
+            if is_named || json(&plugin.join("plugin.json"))?["name"] == **name {
+                return Err(server.is_taken(&plugin));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Without a policy: the settings that let a command into the directory that the agent works in, where the user has turned on the
 /// sandbox that hides it. The rule lets the file tools write there unasked too, so it is given only where a command may do that
 /// anyway. The list that a launch gives takes the place of theirs, so theirs is in it.
 pub(super) fn read_setup(request: &LaunchRequest, files: &UserFiles) -> Result<UserSetup, String> {
     let mut setup = UserSetup::default();
+    if let Some(server) = request.sandbox.as_ref().and_then(|it| it.server.as_ref()) {
+        check_name(request, files, server)?;
+    }
     // On macOS that sandbox closes the directory that the CLI starts in to a command too.
     let is_open = request.system == System::Linux;
     let Some(directory) = request.task_dir.as_ref().filter(|_| is_open) else {

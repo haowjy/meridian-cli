@@ -56,9 +56,10 @@ pub(super) struct Projection {
 }
 
 impl Projection {
-    /// The layers of Codex's configuration, less the one that a launch gives: whether any would change our profile.
-    /// Codex joins each with ours, key by key.
-    pub fn check_layers(&self, layers: &[Value]) -> Result<(), String> {
+    /// The layers of Codex's configuration, less the one that a launch gives: whether any would change our profile, or the host's
+    /// server. Codex joins each with ours, key by key.
+    pub fn check_layers(&self, layers: &[Value], request: &LaunchRequest) -> Result<(), String> {
+        let server = request.sandbox.as_ref().and_then(|it| it.server.as_ref());
         for layer in layers {
             let source = layer["name"]["type"].as_str().unwrap_or("unnamed");
             if source == "sessionFlags" || layer["disabledReason"].is_string() {
@@ -70,6 +71,10 @@ impl Projection {
                     "the permission profile `{PROFILE}` in {file} would change what this launch may do: \
                      give it another name"
                 ));
+            }
+            let servers = &layer["config"]["mcp_servers"];
+            if let Some(server) = server.filter(|it| !servers[&it.name].is_null()) {
+                return Err(server.is_taken(Path::new(file)));
             }
         }
         Ok(())

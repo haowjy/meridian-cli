@@ -48,13 +48,26 @@ pub struct Sandbox {
 /// it what a call may do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpServer {
-    /// Of letters, digits and `-`, since it goes into rules.
+    /// Of letters, digits and `-`, since it goes into rules. One that no person has for a server or a plugin of their own, or Codex
+    /// and Antigravity refuse the launch: `meridian` is taken, since Python Meridian tells people to call theirs so.
     pub name: String,
     /// By its whole path. A name would be looked up on `PATH`, where an agent may have put another one.
     pub program: PathBuf,
     pub args: Vec<String>,
     /// The names of all that it needs of the CLI's environment: not every CLI hands that on.
     pub variables: Vec<String>,
+}
+
+impl McpServer {
+    /// Why a CLI that would join another of this name with ours, or take that one, can't be launched.
+    pub(crate) fn is_taken(&self, path: &Path) -> String {
+        format!(
+            "{} has an MCP server or a plugin `{}`, the name of the one by which this agent reaches Meridian. Give yours another \
+             name, or delete it if you don't know it: an agent may have put it there",
+            path.display(),
+            self.name
+        )
+    }
 }
 
 /// For a longer one Claude silently goes back to the directory that all its sessions share: it takes 44 with its own

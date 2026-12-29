@@ -533,7 +533,7 @@ impl CodexAdapter {
 
     /// What a policy and our instructions need to know of the user's configuration, before a thread is there.
     fn on_config(&mut self, result: &Value, out: &mut AdapterStep) {
-        let Session::Own(_, sandbox) = &self.session else {
+        let Session::Own(request, sandbox) = &self.session else {
             return;
         };
         let servers = &result["config"]["mcp_servers"];
@@ -547,7 +547,7 @@ impl CodexAdapter {
         let Some(layers) = result["layers"].as_array() else {
             return self.give_up("protocol_changed", "config/read without layers", out);
         };
-        if let Err(why) = sandbox.check_layers(layers) {
+        if let Err(why) = sandbox.check_layers(layers, request) {
             return self.give_up("sandbox_unsafe", &why, out);
         }
         let proxy = &result["config"]["features"]["network_proxy"];

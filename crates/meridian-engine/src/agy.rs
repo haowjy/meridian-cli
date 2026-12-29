@@ -103,6 +103,12 @@ impl Harness for Agy {
                 setting: "an MCP server without a directory of the conversation's own",
             });
         }
+        if server.is_some() && request.user.is_none() {
+            return Err(LaunchError::SettingUnsupported {
+                cli: self.name(),
+                setting: "an MCP server before the user's setup was read with it",
+            });
+        }
         let mut plan = LaunchPlan::new(self, request, PROGRAM, args(request), None)?;
         plan.enforcement = sandbox.map(|it| sandbox::report(request, it));
         if let Some(directory) = &request.own_dir {
