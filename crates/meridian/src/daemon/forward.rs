@@ -290,6 +290,7 @@ impl Daemon {
                             && let Some(id) = answers.take()
                         {
                             spawn.borrow_mut().close_permission(id);
+                            self.follow_up();
                         }
                         let is_over = |it: &ClientResponse| match it {
                             ClientResponse::Thread(it) => it.ended,

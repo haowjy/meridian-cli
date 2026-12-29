@@ -133,6 +133,8 @@ leaves behind. Then the CLI goes into `CLIS` in `tests/live_sandbox.rs`.
   change, or nobody knows: it can cost the provider's cache. Give every launch the present text all the same, as Codex has
   only that from its next summary on.
 
+- **`Harness::asked_fields` names what in a permission's detail says what is to be done.** A person sees only its beginning, and
+  the model writes the other fields: without this a long description would push the command out of sight.
 - **`HarnessKind::Fake` obeys the same core as the real ones.** `crates/meridian`'s `fake_agent` speaks for it,
   so its spawn tests exercise joining, interrupts and permission requests as they are.
 

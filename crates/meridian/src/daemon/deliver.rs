@@ -358,6 +358,7 @@ impl Daemon {
             }
         }
         self.look_at_chats(&note);
+        self.show_asks(&note);
         let mut more = true;
         while std::mem::take(&mut more) {
             for (thread, step) in self.next_steps(&note) {

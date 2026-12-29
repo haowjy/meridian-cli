@@ -1,6 +1,6 @@
 //! How lists and settings look to a person. `--json` prints the answers themselves instead.
 
-use crate::plain::plain_line;
+use meridian::plain::plain_line;
 use meridian::wire::{
     ConfigReloaded, ConfigSetting, ConfigShown, HeldUp, HubPresence, OperationSchemas,
     OtherMachine, StandingOrders, ThreadList, ThreadSummary, WorkItem, WorkList, ago, duration,
