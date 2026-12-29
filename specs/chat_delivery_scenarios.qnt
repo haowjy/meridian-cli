@@ -223,6 +223,13 @@ module chat_delivery_scenarios {
     sentIntoATurn(Set(OldPromptOpensNothing)).then(isStopped).then(itsTurnEnds).then(saysReady).then(give).then(offered(1))
       .expect(not(nothingStartsUnwanted))
 
+  // Codex took it in all the same.
+  action failed(without: Set[Rule]): bool =
+    begun(without).then(errsUnclearly(text(1))).then(saves).then(turnEnds)
+  action comesAgain: bool = prompts.then(offered(2)).then(promptBegins)
+  run codexFailsUnclearlyTest = failed(Set()).then(isAsked(text(1))).then(comesAgain).expect(text(2).marked == Set(1) and safety)
+  run withoutUnclearIsUnknownTest = failed(Set(UnclearIsUnknown)).then(comesAgain).expect(not(repeatsAreMarked))
+
   // The last look couldn't read the file, or the server wasn't ended and saves after it.
   run withoutAbsentOnlyForSureTest =
     begun(Set(AbsentOnlyForSure)).then(saves).then(dies(false)).then(opens(1)).then(connects).then(prompts).then(offered(2))

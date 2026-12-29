@@ -113,7 +113,10 @@ export const register: Register = (on) => {
 		if (chat === undefined || !PERSONS.includes(e.origin.kind)) return next(e);
 		chat.wrote();
 		const offer = await chat.prompt(await $.session.id());
-		return next(offer === undefined ? e : { ...e, context: [...(e.context ?? []), lineOf(offer)] });
+		const entered = await next(offer === undefined ? e : { ...e, context: [...(e.context ?? []), lineOf(offer)] });
+		// A hook refused it, and it wasn't sent during a turn.
+		if (entered.drop !== undefined && e.turnId === undefined) chat.waits();
+		return entered;
 	});
 
 	on("session.append", async ($, e, next) => {

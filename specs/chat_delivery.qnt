@@ -12,7 +12,7 @@ module chat_delivery {
     | WatchedItEnd | ForgetUnwanted | CheckWhenItComes | SavedIsArrived | NotFoundIsUnknown | LooksAfresh
     // Of Codex alone: of its server, of its client, and of the daemon towards that.
     | StartsOnlyAlone | EndIsInTheFile | NoReplyIsNoProof | TakenInOpens | AsksAboutAllOfItsOwn
-    | OldPromptOpensNothing | AbsentOnlyForSure
+    | OldPromptOpensNothing | AbsentOnlyForSure | UnclearIsUnknown
   // Claude: a row that isn't found may have been hidden by a compaction. Pi: it was never there. Codex: Meridian's client
   // isn't in the CLI but in a program of its own, and the CLI's server answers, shows and saves in steps of their own.
   type Cli = Claude | Pi | Codex
@@ -32,8 +32,10 @@ module chat_delivery {
     // along with, by an Esc or a hook. `ended`: the end of that turn is in the file.
     sent: Set[Text], dropped: Set[Text], ended: Set[Text] }
   // The memory of one copy of the client. `held`: the texts that no conversation has yet.
-  // Of Codex alone: `isThere` though the CLI runs, the items that it `saw`, and the requests whose reply it `missed`.
-  type Client = { mayStart: bool, held: Set[Text], put: Set[Text], isThere: bool, saw: Set[Text], missed: Set[Text] }
+  // Of Codex alone: `isThere` though the CLI runs, the items that it `saw`, and the requests whose reply it `missed`,
+  // or got as an `unclear` error.
+  type Client = { mayStart: bool, held: Set[Text], put: Set[Text], isThere: bool, saw: Set[Text], missed: Set[Text],
+    unclear: Set[Text] }
   // What nobody in here knows. `back`: said not to have arrived. `quiet`: nothing of ours may start a turn.
   type Seen = { rows: Set[(Text, int)], hidden: Set[int], back: Set[int], given: Set[Text], quiet: bool, wronged: bool,
     hasty: bool, // given again while the client could still say that it had arrived
@@ -52,7 +54,7 @@ module chat_delivery {
   pure def withClient(t: State, f: Client => Client): State = { ...t, client: f(t.client) }
   pure def withChat(t: State, f: Chat => Chat): State = { ...t, chat: f(t.chat) }
   pure def note(t: State, f: Seen => Seen): State = { ...t, seen: f(t.seen) }
-  pure val newCopy: Client = { mayStart: false, held: Set(), put: Set(), isThere: true, saw: Set(), missed: Set() }
+  pure val newCopy: Client = { mayStart: false, held: Set(), put: Set(), isThere: true, saw: Set(), missed: Set(), unclear: Set() }
 
   // ---- the daemon ----
 
@@ -185,7 +187,9 @@ module chat_delivery {
     val isFound = isInView and t.seen.rows.contains((it, t.chat.shown)) and not(t.seen.hidden.contains(it.n))
     // Of what Codex's own client was never given it knows that. Another one's may have been shown, and not saved.
     val isSure = t.cli == Pi or (t.cli == Codex and it.proc == t.chat.proc)
-    say(t, it.n, if (isFound) Arrived else if (isSure or not(keeps(t, NotFoundIsUnknown))) NotArrived else Lost)
+    // What it has said once it says again.
+    if (t.client.unclear.contains(it)) say(t, it.n, Lost)
+    else say(t, it.n, if (isFound) Arrived else if (isSure or not(keeps(t, NotFoundIsUnknown))) NotArrived else Lost)
   }
   action isAsked(it: Text): bool = all {
     s.up, s.connected, asked(s).contains(it), s' = look({ ...s, said: s.said.union(Set(it.n)) }, it)
@@ -253,6 +257,13 @@ module chat_delivery {
     s.cli == Codex, s.client.put.contains(it), s.chat.sent.contains(it), not(s.client.missed.contains(it)),
     s' = withClient(s, c => { ...c, missed: c.missed.union(Set(it)), mayStart: false })
   }
+  // An error that doesn't say whether it was taken in, and it still may be. The client looks once and leaves it at that.
+  action errsUnclearly(it: Text): bool = all {
+    s.cli == Codex, s.up, s.connected, s.client.put.contains(it), not(s.client.missed.contains(it)),
+    val fate = if (isSaved(s, it)) Arrived else if (keeps(s, UnclearIsUnknown)) Lost else NotArrived
+    val unclear = if (fate == Lost) Set(it) else Set()
+    s' = say(withClient(s, c => { ...c, put: c.put.exclude(Set(it)), mayStart: false, unclear: c.unclear.union(unclear) }), it.n, fate)
+  }
   action showsItem(it: Text): bool = all {
     s.cli == Codex, s.chat.fresh.exists(r => r._1 == it), not(s.seen.shown.contains(it)),
     s' = note(withClient(s, c => { ...c, saw: if (c.isThere) c.saw.union(Set(it)) else c.saw }), x =>
@@ -273,7 +284,7 @@ module chat_delivery {
     s' = say(withClient(s, c => { ...c, put: c.put.exclude(Set(it)) }), it.n, NotArrived)
   }
   // The server is gone, and what it hadn't saved. Its shim, if there is one, looks into the file a last time, and may not be
-  // able to read it.
+  // able to read or to find it.
   pure def lastLook(t: State, isRead: bool): State = {
     val isSure = isRead or not(keeps(t, AbsentOnlyForSure))
     if (not(t.client.isThere)) t
@@ -315,8 +326,9 @@ module chat_delivery {
   action turnEnds = all {
     // Codex ends a turn also when its file couldn't be written.
     s.chat.turn != NoTurn, s.cli == Codex or s.chat.fresh == Set(),
-    // One that began by itself opens nothing that waits for the person.
-    s' = withClient(withChat(s, c => { ...c, turn: NoTurn }), c => { ...c, mayStart: s.chat.turn != ByItself or c.mayStart })
+    // One that began by itself opens nothing that waits for the person, and neither does one of ours in Codex.
+    val opens = s.chat.turn == Theirs or (s.chat.turn == Ours and s.cli != Codex)
+    s' = withClient(withChat(s, c => { ...c, turn: NoTurn }), c => { ...c, mayStart: opens or c.mayStart })
   }
   // From here on nothing of ours may start a turn, until the person's next prompt.
   pure def hush(t: State): State =
@@ -383,7 +395,8 @@ module chat_delivery {
   action goesWrong = any {
     killDaemon, losesConnection, waitsNoLonger, pullsBack, runFails, isStopped, switches, reloads, compacts, killChat, dies(false),
     isDropped, beginsByItself, shimDies, otherOpens, otherCloses,
-    all { s.chat.sent != Set(), nondet it = s.chat.sent.oneOf() missesReply(it) }
+    all { s.chat.sent != Set(), nondet it = s.chat.sent.oneOf() missesReply(it) },
+    all { s.client.put != Set(), nondet it = s.client.put.oneOf() errsUnclearly(it) }
   }
   action step = { nondet rare = 1.to(8).oneOf() any { goesOn, all { rare == 1, goesWrong } } }
   action stepSmall = any { goesOn, goesWrong }

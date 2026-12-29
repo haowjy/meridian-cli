@@ -93,7 +93,7 @@ impl Server {
         while !is_so(self) {
             assert!(Instant::now() < limit, "{what}: {:#?}", self.heard);
             if let Ok(line) = self.lines.recv_timeout(Duration::from_millis(50)) {
-                match self.link.from_server(&line, &mut self.talk, 0).instead {
+                match self.link.from_server(&line, &mut self.talk).instead {
                     None => self.heard.push(serde_json::from_str(&line).unwrap()),
                     Some(Instead::ToServer(request)) => self.send(&request),
                     Some(Instead::Nothing | Instead::Instruct { .. } | Instead::ToTui(_)) => {}

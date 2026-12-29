@@ -269,10 +269,7 @@ impl Daemon {
             those.map(Awaited::from).collect()
         };
         Ok(Some(ChatReports {
-            come_by_themselves: matches!(
-                held_up,
-                None | Some(HeldUp::WaitsForPerson | HeldUp::OnlyWithPrompt)
-            ),
+            come_by_themselves: matches!(held_up, None | Some(HeldUp::WaitsForPerson)),
             held_up,
             ready: those(&|it| {
                 receipts.is_free(it) && receipts.keeps_open(it) && !in_question.contains(it)

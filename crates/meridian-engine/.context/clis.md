@@ -50,6 +50,8 @@ What `clients/claude/register.ts` rests on, 2.1.358:
   box. Without a button it takes no key. It is redrawn only after `$.ui.invalidate("ui.render")`. A menu and the transcript view hide it
   meanwhile, and once the person has folded it (`ctrl+x ctrl+a`) Claude says only that something is hidden there. A toast goes
   away by itself, and a status is one line.
+- **A prompt that a hook refuses begins no turn**, and only what `next` returns in `prompt.submit` says so (`drop`, also for a
+  `UserPromptSubmit` hook of the settings). The session's status is still `busy` at that moment. `turnId` in the event says whether a turn ran.
 - **A prompt sent during a turn joins it at the next step** as a `queued_command` row, and what a hook added to it is stored
   beside it.
 

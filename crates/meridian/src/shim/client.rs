@@ -7,8 +7,7 @@
 use super::chat::{Act, Chat, Given};
 use crate::transport::Home;
 use crate::wire::{
-    AsksPerson, ChatAnswer, ChatWord, ClientResponse, Fate, HeldUp, Opening, ShimOf, duration,
-    now_ms, utc,
+    AsksPerson, ChatAnswer, ChatWord, ClientResponse, Fate, Opening, ShimOf, duration, now_ms, utc,
 };
 use meridian_engine::ExitOutcome;
 use meridian_engine::adapter::codex_tui::{Gift, Look, News, Prompt, Seen, Talk};
@@ -143,7 +142,6 @@ impl Client {
         let state = &mut *self.state.borrow_mut();
         let now_ms = now_ms();
         state.chat.tick(now_ms);
-        state.talk.tick(now_ms);
         let before = state.next();
         let done = step(state);
         loop {
@@ -183,18 +181,7 @@ impl Client {
             News::Waits => chat.waits(),
             News::Look => self.look.notify_one(),
             News::Settled { offer, fate } => chat.settle(offer, fate),
-            News::StartsNoTurn => chat.lacks(HeldUp::OnlyWithPrompt),
-            News::TakesNothing => chat.lacks(HeldUp::NotWithThisCli),
-            News::ToServer(message) => {
-                if let Some(link) = &state.link {
-                    let _ = link.server.send(message);
-                }
-            }
-            News::ToTui(message) => {
-                if let Some(link) = &state.link {
-                    let _ = link.tui.send(message);
-                }
-            }
+            News::TakesNothing => chat.takes_nothing(),
         }
     }
 
@@ -374,7 +361,7 @@ impl State {
     }
 
     fn next(&self) -> Option<u64> {
-        self.chat.next().into_iter().chain(self.talk.next()).min()
+        self.chat.next()
     }
 }
 

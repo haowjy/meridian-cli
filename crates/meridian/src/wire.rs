@@ -874,7 +874,7 @@ pub enum ChatWord {
         since_ms: Option<u64>,
         #[serde(default)]
         context_tokens: Option<u64>,
-        /// What this client can't do with this CLI, until the chat is closed: `OnlyWithPrompt` or `NotWithThisCli`.
+        /// What this client can't do with this CLI, until the chat is closed: `NotWithThisCli`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         why: Option<HeldUp>,
     },
@@ -1348,18 +1348,9 @@ pub enum HeldUp {
     /// It is idle, and what is there for it goes along with the person's next prompt: they stopped its last turn or refused
     /// it something, it failed, or it has had none since it was opened.
     WaitsForPerson,
-    /// This version of its CLI starts no turn for it, until the chat is closed. What is there goes along with the person's next prompt.
-    OnlyWithPrompt,
     /// This version of its CLI, or how it is set up, takes nothing of ours, or it failed with a prompt that had something of ours.
     /// So until the chat is closed.
     NotWithThisCli,
-}
-
-impl HeldUp {
-    /// The person's next prompt is all that brings it something.
-    pub fn needs_a_prompt(self) -> bool {
-        matches!(self, Self::WaitsForPerson | Self::OnlyWithPrompt)
-    }
 }
 
 /// The reports of its spawns that a chat's agent hasn't had.

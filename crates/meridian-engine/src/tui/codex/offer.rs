@@ -4,7 +4,6 @@
 //! **Codex cuts a long entry in the middle, in silence**, by a limit that depends on the model and the person's
 //! configuration. So an offer goes in as short parts, each with a mark of its own at its end.
 
-use crate::ExitOutcome;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::{Map, Value, json};
@@ -156,37 +155,37 @@ struct Payload {
 #[derive(Debug)]
 pub struct Look {
     watch: Watch,
-    /// It began after the end of the server, and nobody else writes there.
-    is_last: bool,
+    last: Option<Last>,
 }
 
-/// What a look has shown. **Without the end of the offer's turn, only the last look can tell that it isn't there**, and only
-/// if it read the file to its end.
+/// Why there is no other look after one, as of its beginning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Last {
+    /// Nobody else writes there.
+    ServerEnded,
+    /// What isn't there by now may still come, and nothing would ever tell.
+    AfterUnclearError,
+}
+
+/// What a look has shown. **Without the end of the offer's turn, only one after the server's end can tell that it isn't there**,
+/// and only if it read the file to its end. A file that isn't found proves nothing: Codex moves one that is archived.
 #[derive(Debug)]
 pub struct Seen {
     pub(super) watch: Watch,
-    pub(super) is_last: bool,
+    last: Option<Last>,
     /// Whether nothing was left, half a line included.
     end: io::Result<bool>,
 }
 
 impl Look {
-    /// The last one needs the server's end, as whoever has waited for it knows it.
-    pub(super) fn new(watch: Watch, ended: Option<&ExitOutcome>) -> Self {
-        Self {
-            watch,
-            is_last: ended.is_some(),
-        }
+    pub(super) fn new(watch: Watch, last: Option<Last>) -> Self {
+        Self { watch, last }
     }
 
     pub fn read(self) -> Seen {
-        let Self { mut watch, is_last } = self;
+        let Self { mut watch, last } = self;
         let end = watch.look();
-        Seen {
-            watch,
-            is_last,
-            end,
-        }
+        Seen { watch, last, end }
     }
 }
 
@@ -200,9 +199,15 @@ impl Seen {
         self.end.as_ref().err()
     }
 
+    pub(super) fn is_last(&self) -> bool {
+        self.last.is_some()
+    }
+
     /// Nothing of it is in the file, nor will be.
     pub(super) fn has_none_for_good(&self) -> bool {
-        self.is_last && matches!(self.end, Ok(true)) && self.watch.has_none()
+        self.last == Some(Last::ServerEnded)
+            && matches!(self.end, Ok(true))
+            && self.watch.has_none()
     }
 }
 
@@ -239,14 +244,9 @@ impl Watch {
         (&self.path, self.at)
     }
 
-    /// Reads what is new, and says whether that was all. A thread has no file before its first turn.
+    /// Reads what is new, and says whether that was all.
     fn look(&mut self) -> io::Result<bool> {
-        let file = match File::open(&self.path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound && self.at == 0 => {
-                return Ok(true);
-            }
-            file => file?,
-        };
+        let file = File::open(&self.path)?;
         if file.metadata()?.len() < self.at {
             self.at = 0;
         }
@@ -307,9 +307,9 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("rollout.jsonl");
         let mut watch = Watch::new("c1.abc".to_owned(), path.clone(), 0);
+        let mut file = File::create(&path).unwrap();
         assert!(watch.look().unwrap());
         assert!(watch.has_none() && !watch.is_whole());
-        let mut file = File::create(&path).unwrap();
         let (last, others) = values.split_last().unwrap();
         writeln!(file, "{}", json!({ "payload": { "texts": others } })).unwrap();
         let last = json!({ "payload": { "text": last } }).to_string();

@@ -18,7 +18,7 @@ use super::client::{Client, Ends};
 use super::server::Record;
 use crate::limits::{Claim, Origin};
 use crate::transport::{Home, error, hash};
-use crate::wire::{ClientRequest, ClientResponse, LogEvent, Opening, now_ms, refusal};
+use crate::wire::{ClientRequest, ClientResponse, LogEvent, Opening, refusal};
 use futures_util::stream::FuturesUnordered;
 use futures_util::{SinkExt, StreamExt};
 use meridian_engine::adapter::codex_tui::{FromTui, Instead, Telling, TuiLink};
@@ -267,7 +267,7 @@ impl Link {
                 };
                 if let Message::Text(text) = &message {
                     let instead = present.client.with(|talk| {
-                        let told = link.borrow_mut().from_server(text, talk, now_ms());
+                        let told = link.borrow_mut().from_server(text, talk);
                         let events = told.events.into_iter().map(LogEvent::Harness);
                         self.record.borrow_mut().write(events.collect());
                         told.instead

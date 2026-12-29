@@ -17,6 +17,11 @@
 			"is": [[0, "prompt", 1, "A"], [0, "goes"], [2000, "waits", 2, "A", 0, 10], [3000, "prompt", 3, "A"], [3000, "goes"], [5000, "waits", 4, "A", 3000, 10]]
 		},
 		{
+			"name": "a refused prompt leaves it waiting, and that is said again, as the daemon takes it for a working one since the prompt",
+			"do": [["connected"], ["pass", 3000], ["prompt"], ["nothing"], ["waits"], ["pass", 5000], ["prompt"], ["nothing"], ["wrote"], ["waits"], ["pass", 5000]],
+			"is": [[2000, "waits", 1, "A"], [3000, "prompt", 2, "A"], [3000, "goes"], [5000, "waits", 3, "A"], [8000, "prompt", 4, "A"], [8000, "goes"], [10000, "waits", 5, "A"]]
+		},
+		{
 			"name": "an offer starts a turn, and the next word comes once it is settled and that turn has ended",
 			"do": [["connected"], ["wrote"], ["turn_ended", true, 10], ["pass", 2000], ["offer", "last", "one"], ["turn_began"], ["settle", "one", "arrived"], ["settled", "one"], ["turn_ended", true, 20], ["pass", 5000]],
 			"is": [[0, "rests", "A", 0, 10], [2000, "ready", 1, "A", 0, 10], [2000, "starts", "one"], [2000, "arrived", "one"], [2000, "rests", "A", 2000, 20], [4000, "ready", 2, "A", 2000, 20]]

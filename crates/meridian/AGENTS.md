@@ -324,7 +324,12 @@ What it doesn't hold, and a person has to be told:
   goes on with. The client looks once that is open: "unknown" at once would give a report twice that is in the file.
 - **In a turn that Meridian began in Codex the shim declines what needs approval** (`DECLINES_IN_OUR_TURN` in the engine's
   `tui/codex/talk.rs`), as a key that was meant for the person's draft could approve it. Once Codex has taken in a prompt of theirs, they
-  are asked. After a new connection Codex is asked whose turn it is, and what needs approval waits for that. The agent is told so with the offer, since Codex calls it the user's "no".
+  are asked. The agent is told so with the offer, since Codex calls it the user's "no".
+- **Limit: after the connection between Codex's TUI and its shim broke, the person is asked in every turn that runs**, also in one that a
+  report began. Whose turn it is is known only from what the connection has carried. Don't work it out from Codex's history or the
+  thread's file: each way to do that had an order of events in which it declined for a person who was there.
+- **Limit: a message that goes along with the first prompt of a new Codex conversation comes twice, the second time marked, if the server
+  is killed before the thread has a file.** A file that isn't found proves nothing, wherever it is looked for.
 - **What a client shows of permissions fits the conversation on the screen**: the daemon's answer names it, and may come after the
   person has gone to another one.
 - **What a plugin shows the person** (`Cli.show`) **is in no conversation, stays until it is taken away, and takes no key.** It gets

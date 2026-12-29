@@ -322,7 +322,7 @@ impl TuiLink {
 
     /// A message of the app-server's. What comes of it goes on record before the TUI hears the message, or a
     /// conversation could act before anyone knows of it.
-    pub fn from_server(&mut self, message: &str, talk: &mut Talk, now_ms: u64) -> Told {
+    pub fn from_server(&mut self, message: &str, talk: &mut Talk) -> Told {
         let Ok(envelope) = serde_json::from_str::<Envelope>(message) else {
             return Told::default();
         };
@@ -345,7 +345,7 @@ impl TuiLink {
                 }
                 Told {
                     events: Vec::new(),
-                    instead: talk.on_answer(&id, message, now_ms),
+                    instead: talk.on_answer(&id, message),
                 }
             }
             (None, Some(method)) if Talk::is_event(&method) => {

@@ -208,6 +208,14 @@ export class Chat {
 		this.lookSoon(AFTER_TURN);
 	}
 
+	/** The person's prompt was refused, and no turn runs whose end would say so. */
+	waits(): void {
+		this.takeAllBack();
+		// Said again, as the daemon may have been told of a prompt since.
+		this.turn = { is: "waits", rest: this.turn.is === "busy" ? undefined : this.turn.rest };
+		this.lookSoon(LOOK_AGAIN);
+	}
+
 	/** The person did something to the box. */
 	touched(): void {
 		this.touched_ms = Date.now();

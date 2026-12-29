@@ -111,8 +111,8 @@ pub struct Chat {
     look_at: Option<u64>,
     waiting: Option<Waiting>,
     offers: BTreeMap<String, Offer>,
-    /// What this CLI doesn't do for us.
-    lacks: Option<HeldUp>,
+    /// This CLI takes nothing of ours. Then no prompt waits for an offer, whatever the daemon knows of that.
+    is_refused: bool,
     asks: Option<Asks>,
     acts: Vec<Act>,
 }
@@ -134,7 +134,7 @@ impl Chat {
             look_at: None,
             waiting: None,
             offers: BTreeMap::new(),
-            lacks: None,
+            is_refused: false,
             asks: None,
             acts: Vec::new(),
         }
@@ -230,10 +230,11 @@ impl Chat {
     /// The person stopped something, or their prompt was refused, and no turn runs whose end would say so.
     pub fn waits(&mut self) {
         let rest = match &self.turn {
-            Turn::Waits { .. } => return,
+            Turn::Waits { rest, .. } => rest.clone(),
             Turn::Busy => None,
             Turn::Resting { rest, .. } => Some(rest.clone()),
         };
+        // Said again, as the daemon may have been told of a prompt since.
         self.turn = Turn::Waits { rest, word: None };
         self.look_soon(LOOK_AGAIN);
     }
@@ -262,7 +263,7 @@ impl Chat {
             return self.acts.push(Act::LetGo(None));
         }
         let id = self.word();
-        if self.takes_nothing() {
+        if self.is_refused {
             self.let_go(None);
         } else {
             self.waiting = Some(Waiting {
@@ -356,21 +357,15 @@ impl Chat {
     }
 
     /// From now on, for as long as the chat is there.
-    pub fn lacks(&mut self, what: HeldUp) {
-        if self.lacks == Some(HeldUp::NotWithThisCli) || self.lacks == Some(what) {
+    pub fn takes_nothing(&mut self) {
+        if std::mem::replace(&mut self.is_refused, true) {
             return;
         }
-        self.lacks = Some(what);
-        if self.takes_nothing() && self.waiting.is_some() {
+        if self.waiting.is_some() {
             self.let_go(None);
         }
         self.unsay();
         self.look_soon(LOOK_AGAIN);
-    }
-
-    /// Then no prompt waits for an offer, whatever the daemon knows of that.
-    fn takes_nothing(&self) -> bool {
-        self.lacks == Some(HeldUp::NotWithThisCli)
     }
 
     /// The daemon may not have heard yet which conversation came on the screen.
@@ -482,7 +477,7 @@ impl Chat {
                 if self.now_ms < rest.since_ms + AFTER_TURN {
                     return self.look_soon(LOOK_AGAIN);
                 }
-                (Some(rest.clone()), self.lacks.is_none())
+                (Some(rest.clone()), !self.is_refused)
             }
         };
         if may_start && self.offers.values().any(|it| *it == Offer::Inserted) {
@@ -515,7 +510,7 @@ impl Chat {
                 native_id,
                 since_ms,
                 context_tokens,
-                why: self.lacks,
+                why: self.is_refused.then_some(HeldUp::NotWithThisCli),
             },
         });
     }

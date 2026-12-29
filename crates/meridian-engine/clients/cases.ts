@@ -86,6 +86,9 @@ async function playNow(steps: Step[]): Promise<any[][]> {
 			case "wrote":
 				chat.wrote();
 				break;
+			case "waits":
+				chat.waits();
+				break;
 			case "turn_ended":
 				chat.turnEnded(shown, more[0], more[1]);
 				break;
@@ -169,6 +172,8 @@ export function madeUp(number: number): Step[] {
 					if (isConnected) steps.push(below(2) ? ["nothing"] : ["pass", 450]);
 					steps.push(["wrote"]);
 					isRunning = true;
+				} else if (!isRunning) {
+					steps.push(["waits"]);
 				}
 				break;
 			case 5:

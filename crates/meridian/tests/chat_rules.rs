@@ -2,7 +2,7 @@
 //! that file, and with those that `cargo xtask check-clients` makes up.
 
 use meridian::shim::chat::{Act, Chat};
-use meridian::wire::{AsksPerson, ChatAnswer, ChatWord, Fate, HeldUp};
+use meridian::wire::{AsksPerson, ChatAnswer, ChatWord, Fate};
 use serde_json::{Value, json};
 
 const CASES: &str = include_str!("../../meridian-engine/clients/cases.json");
@@ -30,6 +30,7 @@ impl Played {
             "disconnected" => chat.disconnected(),
             "turn_began" => chat.turn_began(),
             "wrote" => chat.wrote(),
+            "waits" => chat.waits(),
             "turn_ended" => {
                 let is_by_itself = step[1].as_bool().unwrap();
                 chat.turn_ended(self.shown.clone(), is_by_itself, step[2].as_u64());
@@ -169,7 +170,7 @@ fn once_the_cli_takes_nothing_no_prompt_waits_for_an_offer() {
     chat.connected();
     chat.prompt("A".to_owned());
     chat.acts();
-    chat.lacks(HeldUp::NotWithThisCli);
+    chat.takes_nothing();
     assert!(matches!(chat.acts()[..], [Act::LetGo(None)]));
     chat.prompt("A".to_owned());
     let acts = chat.acts();

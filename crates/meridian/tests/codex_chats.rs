@@ -154,10 +154,9 @@ fn a_codex_that_takes_less_is_given_less() {
     let home = Home::new();
     let mut lead = Lead::new(&home);
     let refuse = |it: &str| json!({ "is": { "refuse": it } });
-    // No turn is there that could be the reason.
     lead.done("next", refuse("failed to submit turn input: EmptyInput"));
     lead.spawn("one");
-    wait_for(|| lead.held_up() == Some(HeldUp::OnlyWithPrompt));
+    wait_for(|| lead.held_up() == Some(HeldUp::WaitsForPerson));
     assert_eq!(lead.given().len(), 0);
     lead.turn();
     lead.wait_given(1);

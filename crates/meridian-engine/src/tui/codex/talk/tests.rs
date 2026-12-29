@@ -51,19 +51,11 @@ impl World {
         assert_eq!(self.hear(answer), None);
     }
 
-    /// The TUI's connection drops while a turn runs, and the next one opens the conversation again. Returns the ID of what Codex
-    /// is asked.
-    fn reconnect(&mut self) -> Value {
+    /// The TUI's connection breaks off, and the next one opens the conversation again.
+    fn reconnect(&mut self, status: &str) {
         self.talk.disconnected();
+        self.open(HERE, status, json!({}));
         self.news();
-        self.open(HERE, "active", json!({}));
-        let news = self.news();
-        let [News::Shown { .. }, News::ToServer(question)] = &news[..] else {
-            panic!("{news:?}")
-        };
-        let question: Value = serde_json::from_str(question).unwrap();
-        assert_eq!(question["method"], "thread/turns/list");
-        question["id"].clone()
     }
 
     fn path(&self) -> PathBuf {
@@ -78,7 +70,7 @@ impl World {
 
     fn hear(&mut self, message: Value) -> Option<Instead> {
         let message = message.to_string();
-        self.link.from_server(&message, &mut self.talk, 0).instead
+        self.link.from_server(&message, &mut self.talk).instead
     }
 
     /// Returns what goes to the server.
@@ -246,16 +238,25 @@ fn nobody_is_asked_in_a_turn_of_ours_until_the_person_joins_it() {
     assert!(world.start("a"));
     world.answer("a", "t1");
     world.begin("t1");
+    world.show("t1", "a");
     let child = json!({ "turn": { "id": "t2", "rootTurnId": "t1" }, "threadId": "a-subagent" });
     world.hear(json!({ "method": "turn/started", "params": child }));
     for (id, method) in (0..).zip(APPROVALS) {
         assert!(!world.asks_person(id, method, json!({ "threadId": HERE, "turnId": "t1" })));
-        // It may lack the turn.
-        assert!(!world.asks_person(10 + id, method, json!({ "threadId": HERE })));
         let of_child = json!({ "threadId": "a-subagent", "turnId": "t2" });
         assert!(!world.asks_person(20 + id, method, of_child));
     }
+    // What a subagent is told is no prompt of the person's.
+    let item = json!({ "type": "userMessage" });
+    let params = json!({ "threadId": "a-subagent", "turnId": "t2", "item": item });
+    world.hear(json!({ "method": "item/completed", "params": params }));
     let other = json!({ "threadId": HERE, "turnId": "t1" });
+    // Codex names no turn only where none runs.
+    assert!(world.asks_person(42, APPROVALS[4], json!({ "threadId": HERE })));
+    // The person looks at another conversation meanwhile.
+    world.open("another", "idle", json!({}));
+    world.open(HERE, "active", json!({}));
+    assert!(!world.asks_person(43, APPROVALS[0], other.clone()));
     assert!(world.asks_person(40, "item/tool/call", other.clone()));
 
     // Codex has yet to take it in.
@@ -344,57 +345,43 @@ fn a_prompt_opens_only_the_conversation_that_was_there_when_it_was_sent() {
     }
 }
 
-/// What the TUI missed while it had no connection, Codex tells. Until then a request waits.
+/// Who joined the turn meanwhile nobody can tell, so its approvals are the person's from then on, and at once.
 #[test]
-fn after_a_new_connection_codex_says_whose_turn_it_is() {
-    let asks = |world: &mut World, id: u32| {
-        let params = json!({ "threadId": HERE, "turnId": "t1" });
-        let request = json!({ "id": id, "method": APPROVALS[0], "params": params });
-        let instead = world.hear(request.clone());
-        (request.to_string(), instead)
-    };
-    let mine = json!({ "type": "userMessage", "clientId": "mine" });
-    let turn = |items: Value| {
-        let turn =
-            json!({ "id": "t1", "status": "inProgress", "itemsView": "full", "items": items });
-        json!({ "result": { "data": [turn] } })
-    };
-    let answers = [
-        (turn(json!([shown_item("a")])), false),
-        (turn(json!([shown_item("a"), mine])), true),
-        (error("unknown method"), true),
-    ];
-    for (mut answer, is_persons) in answers {
-        let mut world = World::new();
-        assert!(world.start("a"));
-        world.answer("a", "t1");
-        world.begin("t1");
-        let turn = json!({ "threadId": HERE, "turnId": "t1" });
-        assert!(!world.asks_person(1, APPROVALS[0], turn.clone()));
-        answer["id"] = world.reconnect();
-        // It keeps the answer that it had.
-        assert!(!world.asks_person(1, APPROVALS[0], turn.clone()));
-        let (request, instead) = asks(&mut world, 2);
-        assert_eq!(instead, Some(Instead::Nothing));
-        assert_eq!(world.news(), []);
-        assert_eq!(world.hear(answer), Some(Instead::Nothing));
-        let news = world.news();
-        match &news[..] {
-            [News::ToTui(message)] if is_persons => assert_eq!(*message, request),
-            [News::ToServer(_)] if !is_persons => {}
-            other => panic!("{other:?}"),
-        }
-        assert_eq!(world.asks_person(3, APPROVALS[0], turn), is_persons);
-    }
-
-    // Our request's answer and its item were lost with the connection.
+fn after_a_new_connection_the_person_is_asked() {
     let mut world = World::new();
     assert!(world.start("a"));
-    let mut answer = turn(json!([shown_item("a")]));
-    answer["id"] = world.reconnect();
-    world.hear(answer);
-    let turn = json!({ "threadId": HERE, "turnId": "t1" });
-    assert!(!world.asks_person(1, APPROVALS[0], turn));
+    world.begin("t1");
+    world.show("t1", "a");
+    let of_ours = json!({ "threadId": HERE, "turnId": "t1" });
+    assert!(!world.asks_person(1, APPROVALS[0], of_ours.clone()));
+    world.reconnect("active");
+    assert!(world.asks_person(2, APPROVALS[0], of_ours.clone()));
+    let elsewhere = json!({ "threadId": "another", "turnId": "t7" });
+    assert!(world.asks_person(3, APPROVALS[0], elsewhere));
+    // It keeps the answer that it had.
+    assert!(!world.asks_person(1, APPROVALS[0], of_ours));
+}
+
+/// Codex may have said that a turn runs before it said that it ended, and be heard the other way round.
+#[test]
+fn after_a_new_connection_reports_come_again_once_the_person_had_a_turn() {
+    for status in ["idle", "active"] {
+        let mut world = World::new();
+        world.begin("t1");
+        world.talk.disconnected();
+        world.end("t1", "completed");
+        world.reconnect(status);
+        assert!(!world.start("a"), "nobody is back");
+        world.prompt("mine", None);
+        let id = json!(100 + world.ids);
+        world.hear(json!({ "id": id, "result": { "turn": { "id": "t2" } } }));
+        world.begin("t2");
+        world.take_prompt("t2", "mine");
+        assert!(!world.start("a"), "a turn runs");
+        world.end("t2", "completed");
+        assert_eq!(world.news(), [News::Began, News::Wrote, ended(true)]);
+        assert!(world.start("a"), "{status}");
+    }
 }
 
 #[test]
@@ -445,10 +432,7 @@ fn it_has_arrived_once_the_file_has_it() {
     world.show("t1", "a");
     world.end("t1", "completed");
     world.save_end("t1");
-    assert_eq!(
-        world.look(),
-        [News::StartsNoTurn, settled("a", Fate::Unknown)]
-    );
+    assert_eq!(world.look(), [News::Waits, settled("a", Fate::Unknown)]);
 
     // Codex took it for something else.
     let mut world = World::new();
@@ -457,7 +441,7 @@ fn it_has_arrived_once_the_file_has_it() {
     world.begin("t1");
     world.end("t1", "completed");
     world.save_end("t1");
-    let news = [News::StartsNoTurn, settled("a", Fate::NotArrived)];
+    let news = [News::Waits, settled("a", Fate::NotArrived)];
     assert_eq!(world.look(), news);
 }
 
@@ -482,28 +466,24 @@ fn what_codex_never_answered_stays_open_until_the_server_ends() {
 }
 
 #[test]
-fn a_refused_turn_of_ours_didnt_arrive_and_needs_a_reason() {
-    let refused = |world: &mut World| {
+fn a_refused_turn_of_ours_didnt_arrive() {
+    for runs in [true, false] {
+        let mut world = World::new();
         assert!(world.start("a"));
+        if runs {
+            world.begin("t1");
+        }
         world.news();
         let mut answer = error(RUNS);
         answer["id"] = json!("meridian:a");
         assert_eq!(world.hear(answer), Some(Instead::Nothing));
-        assert_eq!(world.news(), [settled("a", Fate::NotArrived)]);
-    };
-    let mut world = World::new();
-    refused(&mut world);
-    // The turn that was in its way is heard of a little later.
-    world.begin("t1");
-    world.talk.tick(REASON_LIMIT_MS);
-    assert_eq!(world.news(), [News::Began]);
-
-    let mut world = World::new();
-    refused(&mut world);
-    world.talk.tick(REASON_LIMIT_MS - 1);
-    assert_eq!(world.news(), []);
-    world.talk.tick(REASON_LIMIT_MS);
-    assert_eq!(world.news(), [News::StartsNoTurn]);
+        let refused = settled("a", Fate::NotArrived);
+        match runs {
+            true => assert_eq!(world.news(), [refused]),
+            // Nothing is known that would end, so it goes along with the person's next prompt.
+            false => assert_eq!(world.news(), [refused, News::Waits]),
+        }
+    }
 }
 
 #[test]
@@ -535,11 +515,13 @@ fn a_prompt_is_answered_as_if_nothing_went_along() {
 }
 
 #[test]
-fn after_an_error_that_isnt_known_only_a_later_turns_end_proves_that_nothing_comes() {
-    let fails = || {
+fn after_an_error_that_isnt_known_one_look_decides() {
+    for is_there in [true, false] {
         let mut world = World::new();
         let id = world.prompt("mine", Some("a"))["id"].take();
-        // Somebody looks before Codex has answered.
+        let next = world.prompt("next", None)["id"].take();
+        world.save_end("t0");
+        // Somebody looks before Codex has answered, and can't know of the error.
         let looks = world.talk.to_look(None);
         let seen: Vec<_> = looks.into_iter().map(Look::read).collect();
         let mut answer = error(BROKEN);
@@ -549,20 +531,21 @@ fn after_an_error_that_isnt_known_only_a_later_turns_end_proves_that_nothing_com
         for seen in seen {
             world.talk.looked(seen);
         }
-        assert_eq!(world.look(), []);
-        world
-    };
-    let mut world = fails();
-    world.save_offer("a");
-    assert_eq!(world.look(), [settled("a", Fate::Arrived)]);
-
-    // The turn that it may have begun or joined is over before the next one, or is that one.
-    let mut world = fails();
-    let id = world.prompt("next", None)["id"].take();
-    world.hear(json!({ "id": id, "result": { "turn": { "id": "t2" } } }));
-    assert_eq!(world.look(), []);
-    world.save_end("t2");
-    assert_eq!(world.look(), [settled("a", Fate::NotArrived)]);
+        assert_eq!(world.news(), []);
+        let fate = match is_there {
+            true => Fate::Arrived,
+            false => Fate::Unknown,
+        };
+        if is_there {
+            world.save_offer("a");
+        }
+        assert_eq!(world.look(), [settled("a", fate)]);
+        world.hear(json!({ "id": next, "result": { "turn": { "id": "t2" } } }));
+        world.begin("t2");
+        world.take_prompt("t2", "next");
+        world.end("t2", "completed");
+        assert!(world.start("b"), "nothing is left open");
+    }
 }
 
 #[test]
@@ -572,7 +555,11 @@ fn only_a_whole_file_after_the_servers_end_has_nothing_in_it() {
         assert!(world.start("a"));
         world
     };
-    assert_eq!(sent().last_look(), [settled("a", Fate::NotArrived)]);
+    let mut world = sent();
+    std::fs::write(world.path(), "").unwrap();
+    assert_eq!(world.last_look(), [settled("a", Fate::NotArrived)]);
+    // Codex moves the file of a conversation that is archived.
+    assert_eq!(sent().last_look(), [settled("a", Fate::Unknown)]);
     // Nobody could end it for certain.
     assert_eq!(sent().look(), []);
     // It can't be read.
