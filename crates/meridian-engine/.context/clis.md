@@ -146,6 +146,9 @@ What `clients/pi/meridian-next.ts` rests on, 1.12.0:
 - **A prompt during a run is queued into it** and raises no `before_agent_start`, so nothing can go along with it.
 - **`/new`, `/resume`, `/fork` and `/reload` end each extension and load it again.** Its `ctx` throws from then on.
 - **An extension that can't be loaded keeps Pi from starting.** What one throws later is shown in one line, and Pi goes on.
+- **Each request to the model has the instructions of `--append-system-prompt <file>` once**, also after `--session` and in a
+  headless fork. They belong to the program and not to the session. Pi lists the file by its path under `[Context]` as it starts, and
+  that list pushes what stood in the terminal before out of sight.
 - **A menu of Pi's own is invisible to an extension**: the box reads as empty, and a turn can start behind it.
 
 ## Antigravity (`agy`)
