@@ -67,6 +67,9 @@ _BYPASS_FLAG = "--dangerously-skip-permissions"
 _ALLOW_BYPASS_FLAG = "--allow-dangerously-skip-permissions"
 _MODE_FLAG = "--permission-mode"
 _SETTINGS_FLAG = "--settings"
+# First Claude that applies an MCP rule with a parameter from ``--settings``; an older one
+# ignores it without a word.
+_MCP_PARAMETER_MIN_VERSION = (2, 1, 352)
 _PASSTHROUGH_ALLOW_ELEMENT = "source: passthrough --allowedTools"
 
 
@@ -170,6 +173,12 @@ def _is_agent_tool(name: str) -> bool:
 
 def _builtin_agent_tool(name: str) -> bool:
     return name in {f"Agent({pattern})" for pattern in _BUILTIN_AGENT_PATTERNS}
+
+
+def _is_mcp_parameter_rule(rule: ToolRule) -> bool:
+    return any(
+        native.startswith("mcp__") and split_native(native)[1] is not None for native in rule.native
+    )
 
 
 def _platform_rule(policy: PermissionPolicy, kind: PlatformRuleKind) -> PlatformRule | None:
@@ -520,6 +529,7 @@ def _tool_rule_line(
     channels: _Channels,
     *,
     interactive: bool,
+    version: tuple[int, int, int] | None,
 ) -> ReportLine | None:
     if rule.native_status != "known":
         return None
@@ -542,9 +552,25 @@ def _tool_rule_line(
 
     placed: list[tuple[str, str]] = []
     notes: list[str] = []
+    unconfirmed = False
+    if _is_mcp_parameter_rule(rule):
+        minimum = ".".join(map(str, _MCP_PARAMETER_MIN_VERSION))
+        if version is None:
+            notes.append(
+                f"not confirmed: Claude Code applies a parameter rule from {minimum}, and "
+                "this launch's version is unknown"
+            )
+            unconfirmed = True
+        elif version < _MCP_PARAMETER_MIN_VERSION:
+            return ReportLine(
+                element,
+                "unsupported",
+                f"not enforced: Claude Code applies a parameter rule from {minimum}, and this "
+                f"launch runs {'.'.join(map(str, version))}",
+            )
     gates = {gate.base: gate for gate in channels.gates}
     gated = [native for native in rule.native if rule.action != "allow" and native in gates]
-    partial = not all(
+    partial = unconfirmed or not all(
         _gate_is_exact(gates[native], permissions, interactive=interactive) for native in gated
     )
     if gated:
@@ -577,6 +603,8 @@ def _tool_rule_line(
         if rule.action == "ask" and permissions.permission_mode == "dontAsk" and interactive:
             notes.append("dontAsk refuses it instead of asking the human")
             partial = True
+    if rule.action == "ask" and placed and not interactive and not unconfirmed:
+        notes.append("a spawn has no one to ask, so Claude refuses it")
     if rule.capability is None:
         notes.append("emitted as an older build wrote it")
         partial = True
@@ -838,7 +866,16 @@ def compile_claude_permissions(
     lines = [
         line
         for rule in policy.rules
-        if (line := _tool_rule_line(policy, rule, permissions, channels, interactive=interactive))
+        if (
+            line := _tool_rule_line(
+                policy,
+                rule,
+                permissions,
+                channels,
+                interactive=interactive,
+                version=spec.claude_runtime.version,
+            )
+        )
         is not None
     ]
     lines.extend(_platform_lines(policy, permissions))

@@ -39,7 +39,8 @@ class ToolRule(BaseModel):
     - ``native_tools``: the unscoped harness tools the rule concerns. A compile reads these
       to decide which tools a rule leaves callable or removes (``--tools``, exclusions,
       gating). They differ where the harness scopes a tool through another's permission:
-      Claude's ``write(src/*)`` is ``Edit(src/*)`` but concerns ``Write``.
+      Claude's ``write(src/*)`` is ``Edit(src/*)`` but concerns ``Write``. Empty for an MCP
+      parameter rule, which restricts some calls and makes no tool available.
 
     ``native_status``: ``known`` means ``native`` names the rule; ``absent`` means the
     harness has no such tool; ``unknown`` means Mars has no name for it (a gap to report);
