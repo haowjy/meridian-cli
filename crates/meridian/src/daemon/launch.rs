@@ -21,7 +21,8 @@ use crate::mars::{
 };
 use crate::places::Places;
 use crate::transport::error;
-use meridian_engine::adapter::{HarnessKind, tui_takes_instructions};
+use mars_schema::network::{self, NetworkHost};
+use meridian_engine::adapter::{HarnessKind, NetworkPolicy, tui_takes_instructions};
 use meridian_engine::{LaunchMode, plain_path};
 use serde_json::json;
 use std::io;
@@ -53,10 +54,45 @@ pub struct Wanted {
 }
 
 impl Profile {
+    /// Of its sandbox. Without a word of it there is none.
+    fn network(&self) -> NetworkPolicy {
+        let network = &self.bundle.execution_policy.network;
+        // The two that Mars writes as `**.x`.
+        let hosts = |all: &[NetworkHost]| {
+            let all = all.iter().map(NetworkHost::as_str);
+            let each = all.flat_map(|it| match it.strip_prefix("**.") {
+                Some(domain) => vec![domain.to_owned(), format!("*.{domain}")],
+                None => vec![it.to_owned()],
+            });
+            each.collect()
+        };
+        match network.mode {
+            Some(network::NetworkPolicy::Allow) => NetworkPolicy::Open,
+            Some(network::NetworkPolicy::Allowlist) => NetworkPolicy::Filtered {
+                allow_hosts: hosts(&network.allow),
+                deny_hosts: hosts(&network.deny),
+            },
+            Some(network::NetworkPolicy::Deny) => NetworkPolicy::Off,
+            None => self.sandbox.network(),
+        }
+    }
+
+    /// Whether it says something of the network that nothing holds it to: without a sandbox there is nothing that could, and in one
+    /// everything can be open or some hosts, but not all but some.
+    fn has_loose_network(&self) -> bool {
+        let rules = &self.bundle.execution_policy.network;
+        match rules.mode {
+            None => false,
+            Some(network::NetworkPolicy::Allow) if !rules.deny.is_empty() => true,
+            Some(_) => !self.sandbox.is_limited(),
+        }
+    }
+
     /// Into the recipe, whose limits it narrows, with its texts kept for as long as recipes name them.
     pub fn apply(&self, recipe: &mut Recipe, keep: Keep) -> io::Result<()> {
         // Also what is continued later has these.
-        recipe.limits = recipe.limits.clone().capped(self.sandbox);
+        let limits = recipe.limits.clone();
+        recipe.limits = limits.capped_with(self.sandbox, self.network());
         let bundle = &self.bundle;
         let policy = json!({ "execution": bundle.execution_policy, "tools": bundle.tools });
         let name = |text: &String| Some(text.clone()).filter(|it| !it.is_empty());
@@ -83,7 +119,7 @@ impl Profile {
             ("effort", is_set(&policy.effort)),
             ("approval mode", is_set(&policy.approval)),
             ("tool rules", has_tool_rules),
-            ("network rules", policy.network.mode.is_some()),
+            ("network rules", self.has_loose_network()),
             (
                 "compaction limit",
                 policy.autocompact.is_some() || policy.autocompact_pct.is_some(),

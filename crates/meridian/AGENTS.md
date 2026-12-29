@@ -278,6 +278,10 @@ and its CLI's own sandbox holds it to that.
 - **Two policies that are right can be wrong together.** On Linux a Codex writes wherever a link leads that another agent
   put in the place of one of its roots. `Confinement::can_lead_astray` says so for two of them: ask it both ways before a launch,
   against every agent that runs.
+- **What works in a linked worktree may also read the main checkout** (`grants_around` in `limits.rs`): git's own files are there, and
+  without that grant nobody could commit, nor give its child what it needs to.
+- **A sandbox without a word about the network has none**, also under a caller that has one (`Profile::network`). What a profile names
+  only narrows what the caller has.
 - **An agent may be given less than its caller has, never more**: `Grants::and` narrows, and `covers` is defined by it.
   `Limits::new` makes every grant one to read where the sandbox only reads, so nothing else has to.
 - **A new file in the home is closed to agents by itself.** To open one, name it in `OPEN` in `sandbox.rs`, with the

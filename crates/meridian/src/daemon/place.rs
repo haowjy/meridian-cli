@@ -9,6 +9,7 @@ use crate::grants::{Grant, Grants};
 use crate::limits::refused;
 use crate::wire::{PortableGrant, refused_as};
 use meridian_engine::plain_path;
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
@@ -76,13 +77,18 @@ pub fn directory_at(root: &Path, place: &str) -> io::Result<PathBuf> {
     }
 }
 
-/// What an agent was given in the project of this root. A linked worktree is the main checkout there.
+/// What an agent was given in the project of this root. A linked worktree is the main checkout there, and what can be written in
+/// one of the two can be in that, whatever the other says.
 pub fn places_of(grants: &Grants, root: &Path) -> io::Result<Vec<PortableGrant>> {
-    let all = grants.iter().map(|(path, mode)| {
-        let place = place_of(path, root)?;
-        Ok(PortableGrant { place, mode })
-    });
-    all.collect()
+    let mut all = BTreeMap::new();
+    for (path, mode) in grants.iter() {
+        let widest = all.entry(place_of(path, root)?).or_insert(mode);
+        *widest = mode.max(*widest);
+    }
+    let all = all.into_iter();
+    Ok(all
+        .map(|(place, mode)| PortableGrant { place, mode })
+        .collect())
 }
 
 /// The same in the project here.

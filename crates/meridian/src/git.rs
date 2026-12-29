@@ -146,6 +146,15 @@ impl Linked {
         })
     }
 
+    /// The main checkout, or the bare repository in its place.
+    pub fn main(&self) -> &Path {
+        let checkout = self
+            .common
+            .parent()
+            .filter(|_| self.common.ends_with(".git"));
+        checkout.unwrap_or(&self.common)
+    }
+
     /// Whether the repository has it at this place, and not at another or at one that is gone.
     pub fn is_registered_at(&self, checkout: &Path) -> bool {
         self.registered.is_some() && self.registered == fs::canonicalize(checkout.join(".git")).ok()

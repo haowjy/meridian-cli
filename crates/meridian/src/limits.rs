@@ -5,12 +5,12 @@
 //! This keeps agents inside what they were given. It is no defence against a program that means to get out:
 //! one that sheds its environment and detaches itself is taken for the owner.
 
-use crate::git::root_around;
-use crate::grants::Grants;
+use crate::git::{Linked, root_around};
+use crate::grants::{Grant, Grants};
 use crate::places::{Place, Places};
 use crate::platform;
 use crate::transport::{HOME_VARIABLE, error};
-use meridian_engine::adapter::{HarnessKind, NetworkPolicy, ToolCaller};
+use meridian_engine::adapter::{HarnessKind, NetworkPolicy, RootMode, ToolCaller};
 use meridian_engine::plain_path;
 use serde::{Deserialize, Serialize};
 use std::ffi::{OsStr, OsString};
@@ -165,10 +165,22 @@ impl Limits {
 
     /// Also kept to this sandbox.
     pub fn capped(self, sandbox: Sandbox) -> Self {
-        let sandbox = self.sandbox.min(sandbox);
         let network = match self.sandbox.is_limited() {
-            true => self.network,
+            true => self.network.clone(),
             false => sandbox.network(),
+        };
+        self.capped_with(sandbox, network)
+    }
+
+    /// Also kept to this sandbox, with that network where the sandbox is what limits it. An agent without limits isn't held to a
+    /// network either.
+    pub fn capped_with(self, sandbox: Sandbox, network: NetworkPolicy) -> Self {
+        let was_limited = self.sandbox.is_limited();
+        let sandbox = self.sandbox.min(sandbox);
+        let network = match (was_limited, sandbox.is_limited()) {
+            (true, _) => self.network.and(&network),
+            (false, true) => network,
+            (false, false) => sandbox.network(),
         };
         Self::new(
             self.may_spawn,
@@ -637,8 +649,7 @@ impl Caller {
                 "{task_dir} is outside of where this session may work: {grants}"
             )));
         }
-        let project = root_around(task_dir).unwrap_or(task_dir);
-        let project = Grants::to_write_in(project.to_owned()).map_err(refused)?;
+        let project = grants_around(task_dir)?;
         let levels = own.map_or(max_depth, |it| it.remaining_depth.min(max_depth));
         let none = || refused("`spawn.max_depth` is 0 here, so there are no spawns");
         let sandbox = match own {
@@ -709,6 +720,20 @@ impl Caller {
     }
 }
 
+/// What an agent gets that works here: the checkout to write in, and of a linked worktree the main one to read. Without that
+/// its policy opens nothing of the repository, and it can't commit.
+fn grants_around(task_dir: &Path) -> io::Result<Grants> {
+    let root = root_around(task_dir).unwrap_or(task_dir);
+    let own = |path: &Path, mode| Grant {
+        path: path.to_owned(),
+        mode,
+    };
+    let linked = Linked::read(root).filter(|it| it.is_registered_at(root));
+    let main = linked.as_ref().map(|it| own(it.main(), RootMode::Ro));
+    let all = [own(root, RootMode::Rw)].into_iter().chain(main);
+    Grants::new(all).map_err(refused)
+}
+
 /// Whether an environment's variable is this one. On Windows it is in any case.
 pub fn is_variable(name: &str, wanted: &str) -> bool {
     name == wanted || cfg!(windows) && name.eq_ignore_ascii_case(wanted)
@@ -756,6 +781,11 @@ pub fn child_environment(
     env.push((name, utf8(path)?));
     env.push((HOME_VARIABLE.to_owned(), utf8(home.into())?));
     env.push((TOKEN_VARIABLE.to_owned(), token));
+    // As a terminal does. Without it bash 3.2, which macOS has, takes a command of an agent's for one over a network and reads
+    // `.bashrc`, but not in a sandbox.
+    if cfg!(unix) && !env.iter().any(|(name, _)| name == "SHLVL") {
+        env.push(("SHLVL".to_owned(), "1".to_owned()));
+    }
     env.extend(platform::pid_namespace());
     Ok(env)
 }

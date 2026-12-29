@@ -1,17 +1,33 @@
-//! What an agent that is held to a sandbox can't do through Meridian: decide how something is run, or what it is told. None
-//! can be started yet, so here a session of Python Meridian's stands for one.
+//! What an agent that is held to a sandbox can't do through Meridian: decide how something is run, or what it is told. A session of
+//! Python Meridian's stands for one here, and in `live_limited.rs` it is a real one.
 
 #[allow(dead_code, reason = "these tests need little of it")]
 #[path = "support/home.rs"]
 mod home;
+#[cfg(unix)]
+#[path = "support/person.rs"]
+mod person;
+#[path = "support/spawning.rs"]
+mod spawning;
 
 use home::Home;
 use meridian::ShimLock;
 use meridian::wire::Status;
+#[cfg(unix)]
+use person::Person;
+#[cfg(unix)]
+use serde_json::{Value, json};
+use spawning::AGENT;
+#[cfg(unix)]
+use spawning::ShimByHand;
+#[cfg(unix)]
+use std::ffi::OsStr;
 use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 use std::time::Duration;
-
-const AGENT: &str = env!("CARGO_BIN_EXE_fake_agent");
+#[cfg(unix)]
+use std::time::Instant;
 
 #[test]
 fn it_names_neither_a_program_nor_an_argument() {
@@ -31,134 +47,439 @@ fn it_names_neither_a_program_nor_an_argument() {
     assert_eq!(journal.matches("process.started").count(), 1);
 }
 
-/// A program of this name that a shell runs.
+/// A person with a stand-in for Codex, which leaves in `seen` what of its environment these tests ask for. It holds nothing: whether
+/// the real one does is for `live_limited.rs`.
 #[cfg(unix)]
-fn script(directory: &Path, name: &str, lines: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::create_dir_all(directory).unwrap();
-    let file = directory.join(name);
-    std::fs::write(&file, format!("#!/bin/sh\n{lines}\n")).unwrap();
-    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o755)).unwrap();
+struct WithCodex {
+    person: Person,
+    seen: PathBuf,
 }
 
-/// What Mars says of an agent that runs in the fake harness.
 #[cfg(unix)]
-fn bundle() -> serde_json::Value {
-    let network = serde_json::json!({ "mode": null, "allow": [], "deny": [] });
-    serde_json::json!({
-        "version": mars_schema::launch_bundle::LAUNCH_BUNDLE_VERSION,
-        "root": { "kind": "project", "path": "/" },
-        "agent": "helper",
-        "subagents": [],
-        "append_instructions": [],
-        "routing": {
-            "model": "", "model_token": "", "provider_constraint": "", "harness": "fake", "selection_kind": "alias",
-            "match_evidence": "exact", "harness_model": "", "harness_model_source": "", "harness_model_confidence": "", "candidate_slugs": [],
-            "route_trace": {
-                "version": 3,
-                "scope": {
-                    "mode": "unrestricted", "enabled_harnesses": [], "excluded_harnesses": [],
-                    "target_source": { "field": "none", "origin": "unset", "path": null },
-                },
-                "model_attempts": [], "selected": null, "outcome": "selected",
-            },
-        },
-        "execution_policy": {
-            "effort": null, "approval": null, "sandbox": null, "network": network, "autocompact": null,
-            "autocompact_pct": null, "timeout": null,
-        },
-        "prompt_surface": { "system_instruction": "Help.", "supplemental_documents": [] },
-        "scaffold_slots": {
-            "completion_contract": "", "context_prompt": "", "user_prompt_file": "", "context_files": "",
-            "prior_session_context": "", "spawn_metadata": "",
-        },
-        "tools": {
-            "rules": [], "set_aside": [], "capability_natives": {}, "allowed": [], "disallowed": [], "mcp": [],
-        },
-        "skills": { "loaded": [], "available": [], "missing": [] },
-        "provenance": { "agent": "project" },
-        "warnings": [],
-        "diagnostics": [],
-    })
+impl WithCodex {
+    fn new() -> Self {
+        let mut person = Person::new();
+        let seen = person.directory.join("seen");
+        person.log_in_with(&[]);
+        let script = format!(
+            "[ \"$1\" = --version ] && {{ echo codex-cli 0.180.0; exit; }}\n\
+             for it; do case $it in shell_environment_policy.set.TMPDIR=*) given=${{it#*=}};; esac; done\n\
+             echo \"[$OWN] $given\" >> '{}'\n\
+             while [ -e '{}/wait' ]; do sleep 0.02; done\n\
+             exec '{AGENT}' \"$@\"",
+            seen.display(),
+            person.directory.display()
+        );
+        person.install("codex", &script);
+        person.home.define_agent(person.home.work.path(), "Help.");
+        person.start_daemon();
+        Self { person, seen }
+    }
+
+    /// What the profile of its agents allows.
+    fn allow(&self, policy: &serde_json::Value) {
+        let file = self.person.home.work.path().join("policy.json");
+        std::fs::write(file, policy.to_string()).unwrap();
+    }
+
+    fn by_owner(&self, args: &[&str]) -> (bool, String) {
+        let mut command = self.person.command(args);
+        command.env("OWN", "of the owner");
+        person::said(command)
+    }
+
+    /// Its environment has programs of its own.
+    fn by_limited(&self, args: &[&str]) -> String {
+        let own = self.person.directory.with_file_name("own");
+        let path = format!("{}:{}", own.display(), std::env::var("PATH").unwrap());
+        let its = [
+            ("OWN", OsStr::new("of the limited")),
+            ("PATH", OsStr::new(&path)),
+        ];
+        self.person.home.as_limited(args, &its)
+    }
+
+    fn starts(&self, handle: &str) -> Vec<Value> {
+        let journal = std::fs::read_to_string(self.person.home.journal(handle)).unwrap();
+        let lines = journal.lines().map(|it| serde_json::from_str(it).unwrap());
+        let facts = lines.flat_map(|it: Value| it["facts"].as_array().unwrap().clone());
+        facts.filter(|it| it["type"] == "process.started").collect()
+    }
+
+    /// The policy of its newest process, which is the one of this number, once that has ended.
+    #[track_caller]
+    fn policy(&self, handle: &str, number: usize) -> Value {
+        let home = &self.person.home;
+        home.wait_until(handle, |it| it.ended && self.starts(handle).len() == number);
+        let state = home.show(handle);
+        assert_eq!(state.status, Status::Ok, "{handle}: {state:?}");
+        let confinement = self.starts(handle).pop().unwrap()["confinement"].take();
+        assert_eq!(
+            confinement["policy"]["approvals"], "deny",
+            "{handle}: {confinement}"
+        );
+        confinement
+    }
+
+    fn seen(&self) -> Vec<String> {
+        let seen = std::fs::read_to_string(&self.seen).unwrap_or_default();
+        seen.lines().map(str::to_owned).collect()
+    }
 }
 
-/// A note from it wakes a thread that ended, which may do more than it. That runs in the environment of the login shell.
+#[cfg(unix)]
+const HELPER: [&str; 7] = [
+    "spawn",
+    "--agent",
+    "helper",
+    "--harness",
+    "codex",
+    "--prompt",
+    "one",
+];
+
+/// New, continued, forked, woken by a message or by a held one, with other instructions, and by another daemon than began it:
+/// each has a policy, and neither its environment nor its Mars is of the limited agent that asks.
 #[cfg(unix)]
 #[test]
-fn nothing_that_it_wakes_gets_its_environment() {
-    use home::text;
-    use std::ffi::OsStr;
-    let home = Home::new();
-    // The daemon makes the directory for what agents find first.
-    home.run(&["live"]);
-    let seen = home.root.path().join("seen");
-    let program = format!(
-        "echo \"[$OWN]\" > '{}'\nexec '{AGENT}' \"$@\"",
-        seen.display()
-    );
-    script(&home.root.path().join("bin"), "fake_agent", &program);
-    let config = "[idle]\nttl_seconds = 1\n";
-    std::fs::write(home.work.path().join("meridian.toml"), config).unwrap();
-    let programs = home.root.path().join("programs");
-    let ran = home.root.path().join("ran");
-    let with = |name: &str| {
-        let path = std::env::var("PATH").unwrap();
-        format!("{}:{path}", programs.join(name).display())
-    };
-    let bundle = format!("cat <<'END'\n{}\nEND", bundle());
-    script(&programs.join("owner"), "mars", &bundle);
-    let marked = format!("touch '{}'\n{bundle}", ran.display());
-    script(&programs.join("limited"), "mars", &marked);
-
-    let start = ["spawn", "--agent", "helper", "--prompt", "one"];
-    let by_owner = |args: &[&str]| {
-        let mut command = home.command(args);
-        command
-            .env("PATH", with("owner"))
-            .env("OWN", "of the owner");
-        let output = command.output().unwrap();
-        text(&output.stdout) + &text(&output.stderr)
-    };
-    let started = by_owner(&start);
-    assert!(started.contains("echo: one"), "{started}");
-    home.end("p1");
-    let own = || std::fs::read_to_string(&seen).unwrap().trim().to_owned();
-    assert_eq!(own(), "[of the owner]");
-
-    let path = with("limited");
-    let its = [
-        ("OWN", OsStr::new("of the limited")),
-        ("PATH", OsStr::new(&path)),
-    ];
-    let limited = |args: &[&str]| home.as_limited(args, &its);
-    let last = |count: usize| {
-        let state = home.wait_until("p1", |it| it.ended && home.starts("p1") == count);
-        state.report
-    };
-    assert_eq!(home.starts("p1"), 1);
-    limited(&["message", "p1", "two", "--wake"]);
-    let report = last(2);
-    assert!(report.contains("two") && own() == "[]", "{report}");
-    std::thread::sleep(Duration::from_millis(1100));
-    let held = limited(&["message", "p1", "three"]);
-    assert!(held.contains("h1"), "{held}");
-    limited(&["message", "p1", "--wake", "--held", "h1"]);
-    let report = last(3);
-    assert!(report.contains("three") && own() == "[]", "{report}");
-
-    // Mars, too, which works the agent out anew here.
-    home.run(&["config", "reload", "--force"]);
-    limited(&["message", "p1", "four", "--wake"]);
-    assert!(!ran.exists(), "its own Mars ran");
-    let woken = by_owner(&["message", "p1", "five", "--wake"]);
-    assert!(!woken.contains("error"), "{woken}");
+fn nothing_starts_for_a_limited_agent_but_under_a_policy_and_in_its_users_environment() {
+    for is_limited in [true, false] {
+        let mut its = WithCodex::new();
+        let home = its.person.home.work.path().to_owned();
+        std::fs::write(home.join("meridian.toml"), "[idle]\nttl_seconds = 1\n").unwrap();
+        let ran = its.person.around.path().join("ran");
+        for name in ["codex", "mars", "sh"] {
+            let own = format!("touch '{}'", ran.display());
+            its.person.install(&format!("../../own/{name}"), &own);
+        }
+        // An owner's agent is held by its profile alone.
+        if !is_limited {
+            its.allow(&json!({ "sandbox": "workspace-write" }));
+        }
+        let ask = |its: &WithCodex, args: &[&str]| {
+            let said = match is_limited {
+                true => its.by_limited(args),
+                false => its.by_owner(args).1,
+            };
+            println!("{args:?}: {said}");
+            said
+        };
+        let mut starts = 0;
+        let mut started = |its: &WithCodex, handle: &str, number: usize| {
+            let confinement = its.policy(handle, number);
+            let must_hold = confinement["must_hold"].as_array().unwrap();
+            assert_eq!(!must_hold.is_empty(), is_limited);
+            starts += 1;
+            let seen = its.seen();
+            assert_eq!(seen.len(), starts, "{seen:?}");
+            let whose = if is_limited { "[] " } else { "[of the owner] " };
+            let directory = seen[starts - 1].strip_prefix(whose);
+            let directory: PathBuf =
+                serde_json::from_str(directory.expect(&seen[starts - 1])).unwrap();
+            assert!(directory.to_str().unwrap().contains("/tmp/mn"), "{seen:?}");
+            assert!(!directory.exists(), "{directory:?} is left");
+        };
+        let again = |how, handle, words| ["spawn", how, handle, "--prompt", words];
+        let said = ask(&its, &HELPER);
+        assert!(said.contains("Help."), "{said}");
+        started(&its, "p1", 1);
+        ask(&its, &again("--continue", "p1", "two"));
+        started(&its, "p1", 2);
+        ask(&its, &again("--fork", "p1", "three"));
+        started(&its, "p2", 1);
+        ask(&its, &["message", "p1", "four", "--wake"]);
+        started(&its, "p1", 3);
+        std::thread::sleep(Duration::from_millis(1100));
+        let held = ask(&its, &["message", "p1", "five"]);
+        assert!(held.contains("h1"), "{held}");
+        ask(&its, &["message", "p1", "--wake", "--held", "h1"]);
+        started(&its, "p1", 4);
+        its.person.home.define_agent(&home, "Help better.");
+        its.person.run(&["config", "reload", "--force"]);
+        ask(&its, &["message", "p1", "six", "--wake"]);
+        started(&its, "p1", 5);
+        its.person.kill_daemon();
+        its.person.start_daemon();
+        ask(&its, &["message", "p1", "seven", "--wake"]);
+        started(&its, "p1", 6);
+        assert!(!ran.exists(), "a program of the limited agent ran");
+    }
 }
 
-impl Home {
-    #[cfg(unix)]
-    fn starts(&self, handle: &str) -> usize {
-        let journal = std::fs::read_to_string(self.journal(handle)).unwrap();
-        journal.matches("process.started").count()
+#[cfg(unix)]
+impl WithCodex {
+    /// Whatever starts from now on stands still once it runs, and what stands still goes on.
+    fn stand_still(&self, does: bool) {
+        let wait = self.person.directory.join("wait");
+        match does {
+            true => std::fs::write(wait, "").unwrap(),
+            false => std::fs::remove_file(wait).unwrap(),
+        }
+    }
+
+    /// Returns its handle once its CLI runs.
+    fn begin(&self, more: &[&str]) -> String {
+        let before = self.seen().len();
+        let (done, said) = self.by_owner(&[&HELPER[..], &["--bg", "--json"], more].concat());
+        assert!(done, "{said}");
+        let limit = Instant::now() + home::LIMIT;
+        while self.seen().len() == before {
+            assert!(Instant::now() < limit);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let accepted: Value = serde_json::from_str(said.lines().next().unwrap()).unwrap();
+        accepted["handle"].as_str().unwrap().to_owned()
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn what_no_cli_can_be_held_to_is_refused_by_name() {
+    let its = WithCodex::new();
+    let agy = format!("[ \"$1\" = --version ] && {{ echo 1.6.5; exit; }}\nexec '{AGENT}' \"$@\"");
+    its.person.install("agy", &agy);
+    its.allow(&json!({ "sandbox": "workspace-write" }));
+    // Antigravity's server would run outside of it, and more.
+    let start = ["spawn", "--harness", "agy", "--prompt", "one"];
+    let refused = its.by_limited(&start);
+    assert!(
+        refused.contains("agy can't be held to this agent's limits"),
+        "{refused}"
+    );
+    let refused = its.by_limited(&["spawn", "--harness", "fake", "--prompt", "one"]);
+    assert!(refused.contains("fake"), "{refused}");
+    let (_, refused) = its.by_owner(&[&HELPER[..], &["--arg", "--search"]].concat());
+    assert!(refused.contains("(--arg) could undo that"), "{refused}");
+    let (_, refused) = its.by_owner(&[
+        "--harness",
+        "claude",
+        "--program",
+        AGENT,
+        "--agent",
+        "helper",
+    ]);
+    assert!(
+        refused.contains("a chat can't be held to the \"workspace-write\" sandbox"),
+        "{refused}"
+    );
+    assert!(its.person.home.every_thread().is_empty());
+
+    // Its owner decides, and hears what it isn't held to.
+    let start = [&start[..], &["--agent", "helper", "--json"]].concat();
+    let (_, said) = its.by_owner(&start);
+    assert!(
+        said.contains("Antigravity") || said.contains("agy"),
+        "{said}"
+    );
+    let started = its.starts("p1").pop().expect(&said);
+    assert_eq!(started["confinement"]["must_hold"], json!([]), "{started}");
+}
+
+/// Which hosts a profile names, also of an agent that a limited one starts, and what a project's own files would open.
+#[cfg(unix)]
+#[test]
+fn a_policy_has_the_network_and_the_places_of_the_profile_alone() {
+    let its = WithCodex::new();
+    let work = its.person.home.work.path().canonicalize().unwrap();
+    let network = json!({ "mode": "allowlist", "allow": ["example.com", "**.example.org"], "deny": ["x.example.org"] });
+    its.allow(&json!({ "sandbox": "workspace-write", "network": network }));
+    let elsewhere = its
+        .person
+        .around
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    let opened = format!("[workspace.more]\npath = '{}'\n", elsewhere.display());
+    std::fs::write(work.join("meridian.toml"), opened).unwrap();
+    let (_, said) = its.by_owner(&HELPER);
+    assert!(said.contains("Help."), "{said}");
+    let policy = its.policy("p1", 1)["policy"].take();
+    let hosts = json!({ "allow_hosts": ["example.com", "example.org", "*.example.org"], "deny_hosts": ["x.example.org"] });
+    assert_eq!(policy["network"]["filtered"], hosts, "{policy}");
+    let roots = policy["extra_roots"].as_array().unwrap();
+    let roots = roots.iter().map(|it| it["real_path"].as_str().unwrap());
+    assert!(roots.clone().count() > 0 && roots.clone().all(|it| Path::new(it).starts_with(&work)));
+
+    // Whoever asks has no network, so what it starts has none.
+    its.by_limited(&HELPER);
+    let policy = its.policy("p2", 1)["policy"].take();
+    assert_eq!(policy["network"], "off", "{policy}");
+
+    // In a linked worktree it commits, so it has to read the main checkout.
+    let tree = elsewhere.with_file_name("tree");
+    person::git(&work, &["worktree", "add", "-q", tree.to_str().unwrap()]);
+    its.by_owner(&[&HELPER[..], &["--task-dir", tree.to_str().unwrap()]].concat());
+    let mut roots = its.policy("p3", 1)["policy"]["extra_roots"].take();
+    let roots = roots.as_array_mut().unwrap();
+    let mode = |of: &Path| {
+        roots
+            .iter()
+            .find(|it| it["real_path"] == json!(of))
+            .map(|it| &it["mode"])
+    };
+    assert_eq!(
+        (mode(&tree), mode(&work)),
+        (Some(&json!("rw")), Some(&json!("ro"))),
+        "{roots:?}"
+    );
+}
+
+/// Nothing there is held to all of an agent's limits.
+#[cfg(windows)]
+#[test]
+fn on_windows_none_starts_and_it_is_said_why() {
+    let home = Home::new();
+    home.run(&["live"]);
+    for cli in ["claude", "codex"] {
+        let program = home.root.path().join("bin").join(format!("{cli}.exe"));
+        std::fs::copy(AGENT, program).unwrap();
+        let refused = home.as_limited(&["spawn", "--harness", cli, "--prompt", "one"], &[]);
+        let why = format!("{cli} can't be held to this agent's limits. Not enforced");
+        assert!(refused.contains(&why), "{refused}");
+        assert!(refused.contains("on Linux and on macOS"), "{refused}");
+    }
+    assert!(home.every_thread().is_empty());
+}
+
+/// Each is harmless alone. On macOS, Codex doesn't follow what is put in the place of its root.
+#[cfg(target_os = "linux")]
+#[test]
+fn two_that_could_lead_each_other_astray_do_not_run_together() {
+    let its = WithCodex::new();
+    its.allow(&json!({ "sandbox": "workspace-write" }));
+    let inside = its.person.home.work.path().join("inside/tree");
+    let inside = inside.to_str().unwrap();
+    person::git(
+        its.person.home.work.path(),
+        &["worktree", "add", "-q", inside],
+    );
+    its.stand_still(true);
+    let first = its.begin(&["--task-dir", inside]);
+    let astray = format!("either it or {first}, which runs now, could put a link in the place of");
+    // An owner is told.
+    let (_, said) = its.by_owner(&[&HELPER[..], &["--bg"]].concat());
+    assert!(said.contains(&astray), "{said}");
+    its.stand_still(false);
+    its.policy(&first, 1);
+    its.policy("p2", 1);
+
+    // Asked for at the same moment, each is checked while the other isn't there yet.
+    its.stand_still(true);
+    let there = [&HELPER[..], &["--bg", "--task-dir", inside]].concat();
+    let here = [&HELPER[..], &["--bg"]].concat();
+    let told = std::thread::scope(|scope| {
+        let both = [&there, &here].map(|it| scope.spawn(|| its.by_owner(it).1));
+        both.map(|it| it.join().unwrap())
+    });
+    let one = |said: &&String| said.contains("could put a link in the place of");
+    assert_eq!(told.iter().filter(one).count(), 1, "{told:?}");
+    its.stand_still(false);
+    its.policy("p3", 1);
+    its.policy("p4", 1);
+
+    its.stand_still(true);
+    let first = its.begin(&["--task-dir", inside]);
+    let said = its.by_limited(&HELPER);
+    assert!(
+        said.contains(&astray.replace("p1", &first)) && said.contains("Wait until p5 has ended"),
+        "{said}"
+    );
+    its.stand_still(false);
+    its.policy(&first, 1);
+    assert!(its.by_limited(&HELPER).contains("Help."));
+}
+
+/// A daemon and a shim that are killed leave the directory of an agent's temporary files, and the next daemon takes it away.
+#[cfg(unix)]
+#[test]
+fn nothing_temporary_is_left_by_whoever_is_killed() {
+    let mut its = WithCodex::new();
+    its.allow(&json!({ "sandbox": "workspace-write" }));
+    its.stand_still(true);
+    let directory = |seen: String| -> PathBuf {
+        serde_json::from_str(seen.rsplit_once(' ').unwrap().1).unwrap()
+    };
+    let killed = its.begin(&[]);
+    let left = directory(its.seen().pop().unwrap());
+    let runs = its.begin(&[]);
+    let kept = directory(its.seen().pop().unwrap());
+    let shims = [&killed, &runs].map(|it| its.person.home.shim(it));
+    // The other one would start a daemon without what these tests give it.
+    stop(shims[1], true);
+    its.person.kill_daemon();
+    home::kill(shims[0]);
+    assert!(left.exists() && kept.exists());
+    // As a daemon has one while it asks what a launch is held to. Only the home says whose it is.
+    let name = left.file_name().unwrap().to_str().unwrap();
+    let borrowed = left.with_file_name(format!("{}00000000", &name[..name.len() - 8]));
+    std::fs::create_dir(&borrowed).unwrap();
+    its.person.start_daemon();
+    stop(shims[1], false);
+    its.person.home.end(&killed);
+    let limit = Instant::now() + home::LIMIT;
+    while left.exists() || borrowed.exists() {
+        assert!(Instant::now() < limit, "{left:?} or {borrowed:?} is left");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(kept.exists(), "a running agent's was deleted");
+    its.stand_still(false);
+    its.policy(&runs, 1);
+    assert!(!kept.exists());
+}
+
+#[cfg(unix)]
+fn stop(pid: u32, does: bool) {
+    let signal = if does { libc::SIGSTOP } else { libc::SIGCONT };
+    let done = unsafe { libc::kill(pid.cast_signed(), signal) };
+    assert_eq!(done, 0);
+}
+
+/// An earlier build skips the policy, which it doesn't know, and would start the CLI without one.
+#[cfg(unix)]
+#[test]
+fn a_shim_that_does_not_say_that_it_confines_starts_nothing() {
+    for confines in [false, true] {
+        let mut its = WithCodex::new();
+        its.allow(&json!({ "sandbox": "workspace-write" }));
+        its.stand_still(true);
+        let handle = its.begin(&[]);
+        let commands = meridian::wire::COMMANDS
+            .iter()
+            .filter(|it| confines || **it != "confine");
+        let commands: Vec<_> = commands.copied().collect();
+        // As if the daemon had been killed before the shim that it started had answered.
+        let shim = its.person.home.shim(&handle);
+        stop(shim, true);
+        its.person.kill_daemon();
+        let journal = its.person.home.journal(&handle);
+        let written = std::fs::read_to_string(&journal).unwrap();
+        let (before, _) = written.split_once("cli.authorized").unwrap();
+        let (before, _) = before.rsplit_once('\n').unwrap();
+        std::fs::write(&journal, format!("{before}\n")).unwrap();
+        home::kill(shim);
+        let log = its.person.home.log(&handle);
+        std::fs::remove_file(log.with_extension("pid")).unwrap();
+        let written = std::fs::read_to_string(&log).unwrap();
+        std::fs::write(&log, written.split_inclusive('\n').next().unwrap()).unwrap();
+        let mut shim = ShimByHand::of(&its.person.home, &handle, "0.0.0-older", &commands);
+        its.person.start_daemon();
+        assert_eq!(shim.introduce(), confines);
+        if confines {
+            let start = shim.receive();
+            assert_eq!(start["kind"]["type"], "start");
+        }
+        drop(shim);
+        its.stand_still(false);
+        let state = its.person.home.end(&handle);
+        assert_eq!(state.status, Status::Failed);
+        let reason = state.reason.unwrap();
+        assert_ne!(
+            reason.contains("another build of Meridian"),
+            confines,
+            "{reason}"
+        );
     }
 }
 
