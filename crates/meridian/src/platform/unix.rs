@@ -233,26 +233,24 @@ pub fn open_without_waiting(path: &Path) -> io::Result<File> {
     OpenOptions::new().read(true).custom_flags(flags).open(path)
 }
 
-/// Where an open file really is.
+/// Where an open file really is. `None` once another one has its name, or none has.
 #[cfg(target_os = "linux")]
-pub fn path_of(file: &File) -> io::Result<PathBuf> {
+pub fn path_of(file: &File) -> io::Result<Option<PathBuf>> {
     use std::os::unix::ffi::OsStrExt;
     let path = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
-    // The system adds this once it has no such name any more, and then it is nowhere.
-    match path.as_os_str().as_bytes().ends_with(b" (deleted)") {
-        true => Err(io::ErrorKind::NotFound.into()),
-        false => Ok(path),
-    }
+    // The system adds this then.
+    let is_gone = path.as_os_str().as_bytes().ends_with(b" (deleted)");
+    Ok((!is_gone).then_some(path))
 }
 
 #[cfg(target_os = "macos")]
-pub fn path_of(file: &File) -> io::Result<PathBuf> {
+pub fn path_of(file: &File) -> io::Result<Option<PathBuf>> {
     use std::os::unix::ffi::OsStringExt;
     let mut path = vec![0_u8; libc::PATH_MAX as usize];
     // SAFETY: it writes at most `PATH_MAX` bytes to `path`, and the descriptor is open.
     check(unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, path.as_mut_ptr()) })?;
     path.truncate(path.iter().position(|it| *it == 0).unwrap_or(path.len()));
-    Ok(OsString::from_vec(path).into())
+    Ok(Some(OsString::from_vec(path).into()))
 }
 
 /// Make a rename in it last through a power cut.

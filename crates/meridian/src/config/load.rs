@@ -288,7 +288,7 @@ pub(super) fn load_with_files(
 
 /// The project's are an agent's to write.
 fn read(path: &Path, must_exist: bool) -> Result<Option<Table>, String> {
-    let text = match files::read(path, |_| Ok(())) {
+    let text = match files::read(path) {
         Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound && !must_exist => return Ok(None),
         Err(error) => return Err(error.to_string()),

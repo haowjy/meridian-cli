@@ -13,6 +13,8 @@ use std::path::Path;
 
 /// As long as a line of the protocol. Nothing that is longer could be passed on.
 const LONGEST: u64 = 4 << 20;
+/// Each takes as long as opening a file. Only somebody who replaces it without a pause uses up all of them.
+const TRIES: usize = 100;
 
 /// Never a pipe, for which this would wait until somebody writes.
 pub fn open(path: &Path) -> io::Result<File> {
@@ -23,10 +25,25 @@ pub fn open(path: &Path) -> io::Result<File> {
     }
 }
 
-/// `may_be_at` is asked with its real path, after every link.
-pub fn read(path: &Path, may_be_at: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<String> {
-    let file = open(path)?;
-    may_be_at(&platform::path_of(&file)?)?;
+pub fn read(path: &Path) -> io::Result<String> {
+    text_of(open(path)?)
+}
+
+/// `may_be_at` is asked with its real path, after every link. One that is replaced before that can be asked is nowhere any
+/// more, and what is there now is another file: that is no reason to say that there is none.
+pub fn read_where(path: &Path, may_be_at: impl Fn(&Path) -> io::Result<()>) -> io::Result<String> {
+    for _ in 0..TRIES {
+        let file = open(path)?;
+        if let Some(real) = platform::path_of(&file)? {
+            may_be_at(&real)?;
+            return text_of(file);
+        }
+    }
+    let problem = "it was replaced each time that it was opened";
+    Err(error(io::ErrorKind::ResourceBusy, problem))
+}
+
+fn text_of(file: File) -> io::Result<String> {
     let mut text = String::new();
     file.take(LONGEST + 1).read_to_string(&mut text)?;
     match text.len() as u64 > LONGEST {
@@ -37,7 +54,7 @@ pub fn read(path: &Path, may_be_at: impl FnOnce(&Path) -> io::Result<()>) -> io:
 
 /// Only what is in this directory, whose path is a real one.
 pub fn read_in(directory: &Path, path: &Path) -> io::Result<String> {
-    read(path, |real| match real.starts_with(directory) {
+    read_where(path, |real| match real.starts_with(directory) {
         true => Ok(()),
         false => {
             let directory = plain_path(directory);

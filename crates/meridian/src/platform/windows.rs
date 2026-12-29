@@ -70,8 +70,9 @@ pub fn open_without_waiting(path: &Path) -> io::Result<File> {
     File::open(path)
 }
 
-/// Where an open file really is, as `canonicalize` has it.
-pub fn path_of(file: &File) -> io::Result<PathBuf> {
+/// Where an open file really is, as `canonicalize` has it. `None` once another one has its name, or none has: until it is
+/// closed the system keeps it in a directory of its own, `$Extend\$Deleted`.
+pub fn path_of(file: &File) -> io::Result<Option<PathBuf>> {
     let mut path = vec![0_u16; 32 << 10];
     let (handle, room) = (file.as_raw_handle(), path.len() as u32);
     // SAFETY: it writes at most as much as there is room for, and the handle is open.
@@ -79,7 +80,14 @@ pub fn path_of(file: &File) -> io::Result<PathBuf> {
     match length {
         0 => Err(io::Error::last_os_error()),
         length if length >= path.len() => Err(io::ErrorKind::InvalidFilename.into()),
-        length => Ok(OsString::from_wide(&path[..length]).into()),
+        length => {
+            let path = PathBuf::from(OsString::from_wide(&path[..length]));
+            let is_gone = path
+                .components()
+                .nth(2)
+                .is_some_and(|it| it.as_os_str() == "$Extend");
+            Ok((!is_gone).then_some(path))
+        }
     }
 }
 

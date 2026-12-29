@@ -321,7 +321,7 @@ pub fn read_for_agent(path: &Path) -> io::Result<String> {
     })?;
     let password_file = config.user_config.notify.smtp_password_file.as_deref();
     let closed = closed_to_agents(&home, &other_homes(), password_file)?;
-    files::read(path, |real| {
+    files::read_where(path, |real| {
         match closed.iter().any(|it| real.starts_with(it)) {
             false => Ok(()),
             true => Err(refused(
