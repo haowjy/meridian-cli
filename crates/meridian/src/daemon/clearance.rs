@@ -1,21 +1,26 @@
 //! What a CLI is started with, and what it is asked before.
 //!
 //! **Nothing starts a CLI but by a [`Cleared`], and only [`Daemon::clear`] makes one**, so what has to be known of a launch is
-//! known of the very one that starts: its recipe and its environment. To ask takes a while ([`Daemon::check`]), and both
-//! may be others by then. So whoever starts something asks [`Checked::is_needed`] once more after its last `await`, and asks again
-//! until it isn't.
+//! known of the very one that starts: its recipe and its environment. To ask takes a while, and both may be others by then.
+//! So whoever starts something says how to look at what is asked for, and that is done again after each question, until nothing is
+//! left to ask.
+//!
+//! **Nothing of a launch is on disk before it is cleared**, its instructions among them ([`Texts`]).
 //!
 //! **A limited agent's launch is planned here as its shim will plan it** ([`Confinement::plan`]), with all that its CLI reads by then,
-//! and whoever asked hears what doesn't hold before anything is on disk. The policy goes into the journal, so that a daemon that
-//! starts later knows it too.
+//! and whoever asked hears what doesn't hold. The policy goes into the journal, so that a daemon that starts later knows it too.
 
+use super::Daemon;
+use super::instructions::Renewal;
+use super::launch::Texts;
+use super::requests::Asked;
 use super::settings::Project;
-use super::state::Recipe;
-use super::{Daemon, Shared};
+use super::state::{Recipe, State};
+use super::thread::Thread;
 use crate::limits::{Caller, child_environment, refused, with_configured};
 use crate::sandbox::{Bounds, Confinement, temporary, version};
 use crate::transport::other_homes;
-use crate::wire::{NOT_NOW, refused_as};
+use crate::wire::ClientResponse;
 use meridian_engine::LaunchMode;
 use meridian_engine::adapter::{Axis, HarnessKind, NewInstructions, capabilities};
 use meridian_engine::plain_path;
@@ -26,18 +31,43 @@ use tokio::task::spawn_blocking;
 /// A launch that is asked for.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Launching {
-    pub recipe: Recipe,
+    recipe: Recipe,
+    texts: Texts,
     /// Of whoever asks, with the `[env]` that counts for them.
     env: Vec<(String, String)>,
     /// Of its project. A CLI finds there what the project gives it to run.
     root: Option<PathBuf>,
     /// Its limits aren't its owner's wish: a limited agent asks for it, or it was started by one.
     must_hold: bool,
+    /// It goes on with a conversation that may not go by its instructions.
+    may_lack: bool,
+}
+
+/// What a launch goes on from.
+pub enum Before<'a> {
+    Nothing,
+    /// A copy of a conversation that goes by these instructions.
+    Copy(Option<&'a str>),
+    /// The last process of this thread. What a limited agent has started stays held to its limits when its owner sends it something.
+    /// Once they take it over themselves, these are their wish.
+    Thread {
+        state: &'a State,
+        is_taken_over: bool,
+    },
+}
+
+/// What has come of looking at a request.
+#[allow(clippy::large_enum_variant, reason = "there is one of them at a time")]
+pub enum Seen<L, T> {
+    /// There is nothing to start.
+    Answer(ClientResponse),
+    /// With what else was found.
+    Launch(L, T),
 }
 
 /// What was learned of one launch. **Of any other it says nothing.**
 #[derive(Default)]
-pub struct Checked {
+struct Checked {
     about: Option<Launching>,
     /// What its CLI says of its version. **Nobody asked is no answer**, and counts as one that is too old.
     version: Option<String>,
@@ -45,7 +75,8 @@ pub struct Checked {
     confined: Option<(Confinement, Vec<String>)>,
 }
 
-/// A launch that may start now. Don't keep it across an `await`.
+/// A launch that may start now. **Nothing may be awaited between this and its line in the journal**: of two launches that may not run
+/// together the second has to find the first.
 pub struct Cleared {
     pub launch: Launch,
     /// For whoever starts it.
@@ -55,34 +86,45 @@ pub struct Cleared {
 /// All of it but what its thread adds.
 pub struct Launch {
     recipe: Recipe,
+    texts: Texts,
     env: Vec<(String, String)>,
     confinement: Option<Confinement>,
+    /// Its conversation is given its instructions anew.
+    pub instructions_changed: bool,
 }
+
+type Parts = (Recipe, Vec<(String, String)>, Option<Confinement>);
 
 impl Launching {
     pub fn new(
-        recipe: Recipe,
+        (recipe, texts): (Recipe, Texts),
+        before: &Before,
         project: &Project,
         caller: &Caller,
         env: &[(String, String)],
     ) -> Self {
+        let (held, was_held) = match before {
+            Before::Nothing => (None, false),
+            Before::Copy(held) => (*held, false),
+            Before::Thread {
+                state,
+                is_taken_over,
+            } => {
+                let last = state.process.confinement.as_ref();
+                let was_held = last.is_some_and(|it| it.must_hold());
+                (
+                    state.instructions_held.as_deref(),
+                    was_held && !is_taken_over,
+                )
+            }
+        };
         Self {
+            may_lack: recipe.may_miss_in(held),
             recipe,
+            texts,
             env: with_configured(env.to_vec(), project.env_for(caller)),
             root: project.root.clone(),
-            must_hold: caller.is_limited(),
-        }
-    }
-
-    /// The next process of a thread. What a limited agent has started stays held to its limits when its owner sends it something. Once
-    /// they take it over themselves (`adopts`), these are their wish.
-    pub fn again(self, thread: &Shared, adopts: bool) -> Self {
-        let thread = thread.borrow();
-        let before = thread.state.process.confinement.as_ref();
-        let was_held = before.is_some_and(|it| it.must_hold());
-        Self {
-            must_hold: self.must_hold || was_held && !adopts,
-            ..self
+            must_hold: caller.is_limited() || was_held,
         }
     }
 
@@ -125,12 +167,8 @@ impl Launching {
 impl Checked {
     /// Whether the CLI has to be asked before this launch: for an agent with limits, or where its instructions may not be held. For
     /// any other it isn't, as some have to be run for that.
-    pub fn is_needed(&self, may_lack: bool, launching: &Launching) -> bool {
-        (may_lack || launching.is_limited()) && self.about.as_ref() != Some(launching)
-    }
-
-    pub fn version(&self) -> Option<&str> {
-        self.version.as_deref()
+    fn is_needed(&self, launching: &Launching) -> bool {
+        (launching.may_lack || launching.is_limited()) && self.about.as_ref() != Some(launching)
     }
 }
 
@@ -139,14 +177,37 @@ impl Launch {
         &self.recipe
     }
 
-    pub fn into_parts(self) -> (Recipe, Vec<(String, String)>, Option<Confinement>) {
-        (self.recipe, self.env, self.confinement)
+    /// Once its thread is known. What its recipe names is on disk from then on.
+    pub fn into_parts(self, thread: &Thread) -> io::Result<Parts> {
+        self.texts.keep(thread)?;
+        Ok((self.recipe, self.env, self.confinement))
     }
 }
 
 impl Daemon {
+    /// What is asked for, once all is known that has to be. `look` says what that is as things stand, and is called again after each
+    /// wait here, with whoever asks identified again. After a wait of its own it does that itself.
+    pub async fn clear<T>(
+        &self,
+        asked: &mut Asked,
+        mut look: impl AsyncFnMut(&mut Asked) -> io::Result<Seen<Launching, T>>,
+    ) -> io::Result<Seen<Cleared, T>> {
+        let mut checked = Checked::default();
+        loop {
+            self.identify_again(asked)?;
+            let (launching, found) = match look(asked).await? {
+                Seen::Answer(answer) => return Ok(Seen::Answer(answer)),
+                Seen::Launch(launching, found) => (launching, found),
+            };
+            if !checked.is_needed(&launching) {
+                return Ok(Seen::Launch(self.let_through(launching, checked)?, found));
+            }
+            checked = self.check(launching).await?;
+        }
+    }
+
     /// What takes a while and leaves no trace. A limited agent is refused here where its CLI can't be held to its limits.
-    pub async fn check(&self, launching: Launching) -> io::Result<Checked> {
+    async fn check(&self, launching: Launching) -> io::Result<Checked> {
         launching.must_fit()?;
         if launching.is_limited() {
             return self.confine(launching).await;
@@ -212,30 +273,32 @@ impl Daemon {
         spawn_blocking(plan).await?
     }
 
-    /// `checked` is about this launch, or it needed no check. Nothing may be awaited between this and its line in the journal: of
-    /// two launches that may not run together the second has to find the first.
-    pub fn clear(&self, launching: Launching, checked: Checked) -> io::Result<Cleared> {
-        launching.must_fit()?;
+    /// `checked` is about this launch, or it needed no check.
+    fn let_through(&self, launching: Launching, checked: Checked) -> io::Result<Cleared> {
         let mut warnings = Vec::new();
         let mut confinement = None;
         if launching.is_limited() {
-            let confined = checked.confined;
-            let confined = confined.filter(|_| checked.about.as_ref() == Some(&launching));
-            let (policy, unheld) = confined.ok_or_else(|| {
-                let why =
-                    "what this agent may do, or how it is started, has changed just now. Ask again";
-                refused_as(NOT_NOW, why)
-            })?;
+            let (policy, unheld) = checked.confined.expect("a limited launch is checked");
             warnings = unheld;
             warnings.extend(self.led_astray(launching.recipe.harness, &policy)?);
             confinement = Some(policy);
         }
-        let Launching { recipe, env, .. } = launching;
+        let Launching {
+            recipe,
+            texts,
+            env,
+            may_lack,
+            ..
+        } = launching;
+        let renewal = Renewal::new(may_lack, &recipe, checked.version.as_deref());
+        warnings.splice(..0, renewal.warning);
         Ok(Cleared {
             launch: Launch {
                 recipe,
+                texts,
                 env,
                 confinement,
+                instructions_changed: renewal.is_due,
             },
             warnings,
         })

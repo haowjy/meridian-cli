@@ -5,9 +5,8 @@
 //! the provider's cache is hit only while that stays the same. What is the fork's own goes into its first message.
 
 use super::Daemon;
-use super::clearance::{Checked, Launching};
+use super::clearance::Seen;
 use super::environment::Environment;
-use super::instructions::Renewal;
 use super::requests::{Asked, Prepared, Source, invalid};
 use super::run_there::name_there;
 use super::settings::Project;
@@ -26,7 +25,6 @@ pub struct Copied {
     pub recipe: Recipe,
     /// What the parent's conversation goes by.
     pub instructions_held: Option<String>,
-    pub instructions_changed: bool,
     calling: Calling,
 }
 
@@ -58,10 +56,6 @@ impl Copied {
             limits,
             ..self.recipe.clone()
         })
-    }
-
-    fn lacks_instructions(&self) -> bool {
-        self.recipe.may_miss_in(self.instructions_held.as_deref())
     }
 
     pub fn warning(&self) -> Option<String> {
@@ -124,39 +118,28 @@ impl Daemon {
         let (_, limits) = self.may_begin(&asked.caller, &project, &place, &task, harness)?;
         copied.recipe_within(limits)?;
         let env = env.read().await?;
-        let mut checked = Checked::default();
-        let (mut copied, project, place) = loop {
-            self.identify_again(asked)?;
+        let task = &task;
+        let look = async |asked: &mut Asked| {
             if let Some(answer) = self.repeated(asked)? {
-                return Ok(answer);
+                return Ok(Seen::Answer(answer));
             }
             let (copied, project, place) = self.to_copy(asked, parent)?;
-            let project = project.with_variables(&asked.caller, &env)?;
-            let (_, limits) = self.may_begin(&asked.caller, &project, &place, &task, harness)?;
-            let recipe = copied.recipe_within(limits)?;
-            let launching = Launching::new(recipe, &project, &asked.caller, &env);
-            if !checked.is_needed(copied.lacks_instructions(), &launching) {
-                break (copied, project, place);
-            }
-            // The parent may go on by another recipe while this one's CLI is asked.
-            checked = self.check(launching).await?;
+            let prepared = Prepared {
+                project: project.with_variables(&asked.caller, &env)?,
+                warnings: copied.warning().into_iter().collect(),
+                place,
+                source: Source::Copy(Box::new(copied)),
+                env: env.clone(),
+            };
+            Ok(Seen::Launch(
+                self.launching(&asked.caller, &prepared, task)?,
+                prepared,
+            ))
         };
-        let renewal = Renewal::new(
-            copied.lacks_instructions(),
-            &copied.recipe,
-            checked.version(),
-        );
-        copied.instructions_changed = renewal.is_due;
-        let warnings = copied.warning().into_iter().chain(renewal.warning);
-        let prepared = Prepared {
-            project,
-            warnings: warnings.collect(),
-            place,
-            source: Source::Copy(Box::new(copied)),
-            env,
-            checked,
-        };
-        self.begin(asked, task, prepared, None)
+        match self.clear(asked, look).await? {
+            Seen::Answer(answer) => Ok(answer),
+            Seen::Launch(cleared, prepared) => self.begin(asked, task, prepared, cleared, None),
+        }
     }
 
     fn to_copy(&self, asked: &Asked, parent: &str) -> io::Result<(Copied, Project, Place)> {
@@ -220,7 +203,6 @@ impl Daemon {
             parent: handle.clone(),
             recipe,
             instructions_held: state.instructions_held.clone(),
-            instructions_changed: false,
             calling,
         })
     }

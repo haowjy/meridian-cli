@@ -169,13 +169,14 @@ is said at its head: read that before you change it.
 - **How a CLI is given them is the adapter's** (`NewInstructions`). The daemon names no CLI for it, and sets
   `LaunchRequest::instructions_changed` only where they are lacking: a session that changed nothing starts as ever and keeps
   its cache. So a text that is made for a launch must be the same each time: no date, number or path that changes.
-- **A CLI is asked for its version only where the option for it may be needed** (`Checked::is_needed`).
+- **A CLI is asked for its version only where the option for it may be needed** (`Launching::may_lack`).
   One that is too old, or doesn't say, starts without it, and whoever asked is told that the old ones may stay. Decide and
   ask about the recipe that is started, never the one before it.
 
 - **Nothing starts a CLI but by a `Cleared`, and `Daemon::clear` alone makes one** (`daemon/clearance.rs`), so what was asked
   of a CLI is about the recipe and the environment that start. What decides about a launch goes there, and not into one
-  of the ways to begin one.
+  of the ways to begin one. Each of them only says how to look at what is asked for, and what it goes on from (`Before`), and writes nothing
+  before it has a `Cleared`: a recipe's texts come with it (`Texts`).
 
 ## Forks
 
@@ -262,7 +263,7 @@ is said at its head: read that before you change it.
 An agent in `workspace-write` or `read-only` is a limited one. `sandbox.rs` and `git.rs` make a policy of its grants (`Limits`),
 and its CLI's own sandbox holds it to that.
 
-- **Its launch is planned twice, by the same `Confinement::plan`**: by the daemon before anything is on disk (`Daemon::check`), so that whoever
+- **Its launch is planned twice, by the same `Confinement::plan`**: by the daemon before anything is on disk (`Daemon::clear`), so that whoever
   asks hears what doesn't hold, and by the shim for the CLI that starts (`shim.rs`, `plan`), which refuses by itself if things have changed.
   The policy in between is journaled and sent, and **what signs the user in never is**: `UserSetup` stays in the program that read it.
 - **A limited caller's agent starts only where the policy is shown to hold, and an owner's in any case, with what doesn't said in

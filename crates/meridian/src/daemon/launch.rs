@@ -12,6 +12,7 @@
 use super::requests::{Asked, invalid};
 use super::settings::Project;
 use super::state::{CallerRecord, Recipe};
+use super::thread::Thread;
 use super::{Daemon, Shared};
 use crate::config::schema::{MeridianConfig, SkillDelivery};
 use crate::limits::{Claim, Sandbox, is_meridians, refused};
@@ -20,7 +21,7 @@ use crate::mars::{
     models_equivalent, run_launch_bundle,
 };
 use crate::places::Places;
-use crate::transport::error;
+use crate::transport::{error, hash};
 use mars_schema::network::{self, NetworkHost};
 use meridian_engine::adapter::{HarnessKind, NetworkPolicy, tui_takes_instructions};
 use meridian_engine::{LaunchMode, plain_path};
@@ -41,9 +42,21 @@ pub struct Profile {
     system_prompt: String,
 }
 
-/// Puts a large text where a recipe finds it, and returns its name there. That is its hash, so a launch that is only looked at
-/// has the same one with nothing kept.
-pub type Keep<'a> = &'a dyn Fn(&str) -> io::Result<String>;
+/// The large texts that a recipe names by their hash. They go to `inputs/` once a launch by it is let through.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Texts(Vec<String>);
+
+impl Texts {
+    fn add(&mut self, text: String) -> String {
+        let name = hash(&text);
+        self.0.push(text);
+        name
+    }
+
+    pub fn keep(&self, thread: &Thread) -> io::Result<()> {
+        self.0.iter().try_for_each(|it| thread.keep_input(it))
+    }
+}
 
 /// What to ask Mars for.
 pub struct Wanted {
@@ -88,22 +101,21 @@ impl Profile {
         }
     }
 
-    /// Into the recipe, whose limits it narrows, with its texts kept for as long as recipes name them.
-    pub fn apply(&self, recipe: &mut Recipe, keep: Keep) -> io::Result<()> {
+    /// Into the recipe, whose limits it narrows.
+    pub fn apply(&self, recipe: &mut Recipe, texts: &mut Texts) {
         // Also what is continued later has these.
         let limits = recipe.limits.clone();
         recipe.limits = limits.capped_with(self.sandbox, self.network());
         let bundle = &self.bundle;
         let policy = json!({ "execution": bundle.execution_policy, "tools": bundle.tools });
         let name = |text: &String| Some(text.clone()).filter(|it| !it.is_empty());
-        recipe.policy_hash = Some(keep(&policy.to_string())?);
-        keep_instructions(recipe, keep, name(&self.system_prompt))?;
+        recipe.policy_hash = Some(texts.add(policy.to_string()));
+        give_instructions(recipe, texts, name(&self.system_prompt));
         recipe.agent = Some(self.agent.clone());
         recipe.model = name(&bundle.routing.model);
         recipe.harness_model = name(&bundle.routing.harness_model);
         recipe.model_override = self.model_override.clone();
         recipe.effort = bundle.execution_policy.effort.clone();
-        Ok(())
     }
 
     /// What Mars had to say, and what of the profile the agent isn't held to.
@@ -184,14 +196,13 @@ fn denies_headless(config: &MeridianConfig, harness: &str) -> bool {
 
 /// What the agent is told ahead of everything: its own instructions, and where it works. It stays in `inputs/`, so that a
 /// process that goes on and a fork get the same bytes.
-pub fn keep_instructions(recipe: &mut Recipe, keep: Keep, own: Option<String>) -> io::Result<()> {
+pub fn give_instructions(recipe: &mut Recipe, texts: &mut Texts, own: Option<String>) {
     let is_tui = recipe.mode == LaunchMode::NativeTui;
     let places = recipe.places.instructions();
     let places = places.filter(|_| !is_tui || tui_takes_instructions(recipe.harness));
     let all: Vec<_> = own.into_iter().chain(places).collect();
     let all = Some(all.join("\n\n")).filter(|it| !it.is_empty());
-    recipe.system_prompt_hash = all.map(|it| keep(&it)).transpose()?;
-    Ok(())
+    recipe.system_prompt_hash = all.map(|it| texts.add(it));
 }
 
 /// For a chat's person, before it starts, when its CLI starts elsewhere than it works.

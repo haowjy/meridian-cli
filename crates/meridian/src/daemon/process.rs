@@ -102,7 +102,6 @@ pub struct Start {
     /// Journaled in the same entry, before the start.
     pub facts: Vec<Fact>,
     pub launch: Launch,
-    pub instructions_changed: bool,
     pub message: Message,
     pub request: Option<RequestRecord>,
 }
@@ -124,11 +123,12 @@ impl Daemon {
         (proc_num, attempt_id, _): (u32, String, String),
         start: Start,
     ) -> io::Result<()> {
+        let instructions_changed = start.launch.instructions_changed;
         let (launch, mut recipe) =
             self.shim_launch(&thread.borrow(), proc_num, &attempt_id, start.launch)?;
         recipe.cache_ttl_seconds = cache_lifetime(recipe.harness, &launch.env);
         let launch = ShimLaunch {
-            instructions_changed: start.instructions_changed,
+            instructions_changed,
             ..launch
         };
         let mut facts = start.facts;
@@ -136,7 +136,7 @@ impl Daemon {
             proc_num,
             attempt_id,
             recipe: Box::new(recipe),
-            instructions_changed: start.instructions_changed,
+            instructions_changed,
             confinement: launch.confinement.clone(),
         });
         facts.push(Fact::Message(start.message));
@@ -154,7 +154,7 @@ impl Daemon {
         attempt_id: &str,
         launch: Launch,
     ) -> io::Result<(ShimLaunch, Recipe)> {
-        let (recipe, env, confinement) = launch.into_parts();
+        let (recipe, env, confinement) = launch.into_parts(thread)?;
         let token = self.key.token(&thread.handle, proc_num);
         let tui_server = recipe.mode == LaunchMode::NativeTui;
         let prompt = recipe.system_prompt_hash.as_ref();

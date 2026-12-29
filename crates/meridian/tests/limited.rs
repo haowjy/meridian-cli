@@ -263,6 +263,13 @@ fn what_no_cli_can_be_held_to_is_refused_by_name() {
         "{refused}"
     );
     assert!(its.person.home.every_thread().is_empty());
+    // Not even its instructions, or what a chat's CLI would load.
+    for left in [
+        its.person.home.project().join("inputs"),
+        its.person.home.root.path().join("clients"),
+    ] {
+        assert!(!left.exists(), "{left:?}");
+    }
 
     // Its owner decides, and hears what it isn't held to.
     let start = [&start[..], &["--agent", "helper", "--json"]].concat();

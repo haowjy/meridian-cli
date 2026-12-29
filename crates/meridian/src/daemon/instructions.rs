@@ -41,24 +41,25 @@ impl Renewal {
             warning,
         }
     }
+}
 
-    /// For the next process of a thread, by this recipe.
-    pub fn of_next(state: &State, recipe: &Recipe, project: &Project, said: Option<&str>) -> Self {
-        let mut renewal = Self::new(state.may_lack(recipe), recipe, said);
-        let last = state.process.recipe();
-        let is_other = last.is_some_and(|it| it.system_prompt_hash != recipe.system_prompt_hash);
-        let harness = recipe.harness;
-        let ttl_ms = cache_ttl_ms(Some(&project.config.effective_config), harness.name());
-        let reads_again = capabilities(harness).new_instructions != NewInstructions::Added
-            && recipe.resume.is_some()
-            && state.cold_at(ttl_ms) > now_ms();
-        if is_other && reads_again && renewal.warning.is_none() {
-            renewal.warning = Some(
-                "this session's instructions have changed, so its first turn reads the whole conversation again at \
-                 full price"
-                    .to_owned(),
-            );
-        }
-        renewal
-    }
+/// What a thread's next process costs whoever starts it by this recipe, where that has other instructions. `is_renewed` when it
+/// gives them anew. One whose CLI can't do that keeps its old ones, and the prompt cache.
+pub fn price(
+    state: &State,
+    recipe: &Recipe,
+    project: &Project,
+    is_renewed: bool,
+) -> Option<String> {
+    let last = state.process.recipe()?;
+    let harness = recipe.harness;
+    let ttl_ms = cache_ttl_ms(Some(&project.config.effective_config), harness.name());
+    let reads_again = last.system_prompt_hash != recipe.system_prompt_hash
+        && (is_renewed || !state.may_lack(recipe))
+        && capabilities(harness).new_instructions != NewInstructions::Added
+        && recipe.resume.is_some()
+        && state.cold_at(ttl_ms) > now_ms();
+    reads_again.then(|| {
+        "this session's instructions have changed, so its first turn reads the whole conversation again at full price".to_owned()
+    })
 }

@@ -6,12 +6,12 @@
 //! the client asks the next one again, environment included, and nothing is lost. One whose client leaves first is
 //! dropped, with nothing journaled.
 
-use super::clearance::{Checked, Launching};
+use super::clearance::{Before, Cleared, Launching, Seen};
 use super::deliver::{LONGEST, MOST_IN_CHAT};
 use super::environment::Environment;
 use super::held::HeldMessage;
-use super::instructions::Renewal;
-use super::launch::{Profile, check_headless};
+use super::instructions::price;
+use super::launch::{Profile, Texts, check_headless};
 use super::openings::Opening;
 use super::process::Start;
 use super::requests::{Asked, Reader, change_model, invalid, may_control, must_be_takeable};
@@ -54,19 +54,12 @@ struct Readied {
     leftovers: ProcessEnd,
     project: Project,
     profile: Option<Profile>,
-    checked: Checked,
     env: Vec<(String, String)>,
 }
 
 impl Delivery {
     /// `notice` is what the agent is told before it.
-    fn into_message(
-        self,
-        id: String,
-        asked: &Asked,
-        is_note: bool,
-        notice: Option<String>,
-    ) -> Message {
+    fn message(&self, id: String, asked: &Asked, is_note: bool, notice: Option<String>) -> Message {
         let caller = &asked.caller;
         let mut notices = Vec::from_iter(notice);
         notices.extend(is_note.then(|| caller.introduction()));
@@ -78,12 +71,12 @@ impl Delivery {
                 false => Purpose::Request,
             },
             !is_note && !caller.is_owner(),
-            self.text,
+            self.text.clone(),
             (!notices.is_empty()).then(|| notices.join("\n\n")),
             self.may_join,
         );
         message.text_is_held = self.held.is_some();
-        message.carries.extend(self.held);
+        message.carries.extend(self.held.clone());
         message
     }
 }
@@ -118,79 +111,94 @@ impl Daemon {
         let thread = self.thread(handle)?;
         self.stays_there(&thread.borrow())?;
         let changed = thread.borrow().changed.clone();
-        let mut readied: Option<Readied> = None;
-        loop {
-            let change = changed.notified();
-            // A spawn's conversation may be opened in one meanwhile.
-            if self.shown_in(handle).is_some() {
-                return self.tell_chat(asked, &thread, delivery);
-            }
-            if thread.borrow().state.is_chat() {
-                return Err(invalid(format!(
-                    "{handle} is a person's chat, and isn't open now. They continue it with `{} --continue {handle}`",
-                    Audience::Person.program()
-                )));
-            }
-            if let Some(id) = &delivery.held {
-                delivery.text = held_for(&asked.caller, &thread.borrow().state, id)?;
-            }
-            if let Some(recipe) = thread.borrow().state.process.recipe() {
-                must_be_takeable(recipe.harness, &delivery.text)?;
-            }
-            let (last, is_over, is_closing) = {
-                let state = &thread.borrow().state;
-                let process = &state.process;
-                if process.cancelling || state.cancel.is_some() {
-                    return Err(invalid(format!("{handle} is being cancelled")));
+        let answered = |answer: io::Result<_>| answer.map(Seen::Answer);
+        let mut readied: Option<Rc<Readied>> = None;
+        let look = async |asked: &mut Asked| {
+            loop {
+                let change = changed.notified();
+                // A spawn's conversation may be opened in one meanwhile.
+                if self.shown_in(handle).is_some() {
+                    return answered(self.tell_chat(asked, &thread, &delivery));
                 }
-                let is_over = process.ended.is_some();
-                (process.proc_num, is_over, state.is_closing(process))
-            };
-            if is_over {
-                may_wake(asked, &thread.borrow().state, &delivery)?;
-            }
-            if is_over && self.is_out_of_reach(&asked.caller, &thread.borrow())? {
-                if let Some(id) = &delivery.held {
-                    return Err(refused(format!(
-                        "{handle} may do more than this session, which is held to a sandbox, so only its user can wake it. {id} \
-                         stays as it is"
+                if thread.borrow().state.is_chat() {
+                    return Err(invalid(format!(
+                        "{handle} is a person's chat, and isn't open now. They continue it with `{} --continue {handle}`",
+                        Audience::Person.program()
                     )));
                 }
-                return self.hold(asked, &thread, delivery, HeldBecause::WiderLimits);
-            }
-            let opening = Opening::of_spawn(&thread.borrow().state);
-            if !delivery.wake
-                && (is_over || opening.is_some())
-                && let Some(because) = self.holds_back(&thread, opening.as_ref())?
-            {
-                return self.hold(asked, &thread, delivery, because);
-            }
-            if !is_over && !is_closing {
-                return self.join_open(asked, &thread, delivery);
-            }
-            if !is_over {
-                change.await;
-            } else if let Some(mut ready) = readied.take().filter(|it| it.after == last) {
-                let (takeover, project) = (delivery.takeover.as_ref(), &ready.project);
-                let profile = ready.profile.as_ref();
-                let (recipe, note) = self.woken(asked, &thread, takeover, project, profile)?;
-                let may_lack = thread.borrow().state.may_lack(&recipe);
-                let launching = Launching::new(recipe, project, &asked.caller, &ready.env);
-                let launching = launching.again(&thread, takeover.is_some());
-                if !ready.checked.is_needed(may_lack, &launching) {
-                    return self.wake(asked, thread, delivery, ready, launching, note);
+                if let Some(id) = &delivery.held {
+                    delivery.text = held_for(&asked.caller, &thread.borrow().state, id)?;
                 }
-                ready.checked = self.check(launching).await?;
-                readied = Some(ready);
-            } else {
-                // A login shell and Mars run only for what isn't refused already. A variable only ever narrows what it goes by.
-                let project = self.project_of(&thread)?;
-                self.woken(asked, &thread, delivery.takeover.as_ref(), &project, None)?;
-                readied = Some(self.ready(asked, &thread, &delivery, project).await?);
+                if let Some(recipe) = thread.borrow().state.process.recipe() {
+                    must_be_takeable(recipe.harness, &delivery.text)?;
+                }
+                let (last, is_over, is_closing) = {
+                    let state = &thread.borrow().state;
+                    let process = &state.process;
+                    if process.cancelling || state.cancel.is_some() {
+                        return Err(invalid(format!("{handle} is being cancelled")));
+                    }
+                    let is_over = process.ended.is_some();
+                    (process.proc_num, is_over, state.is_closing(process))
+                };
+                if is_over {
+                    may_wake(asked, &thread.borrow().state, &delivery)?;
+                }
+                if is_over && self.is_out_of_reach(&asked.caller, &thread.borrow())? {
+                    if let Some(id) = &delivery.held {
+                        return Err(refused(format!(
+                            "{handle} may do more than this session, which is held to a sandbox, so only its user can wake it. {id} \
+                         stays as it is"
+                        )));
+                    }
+                    return answered(self.hold(
+                        asked,
+                        &thread,
+                        &delivery,
+                        HeldBecause::WiderLimits,
+                    ));
+                }
+                let opening = Opening::of_spawn(&thread.borrow().state);
+                if !delivery.wake
+                    && (is_over || opening.is_some())
+                    && let Some(because) = self.holds_back(&thread, opening.as_ref())?
+                {
+                    return answered(self.hold(asked, &thread, &delivery, because));
+                }
+                if !is_over && !is_closing {
+                    return answered(self.join_open(asked, &thread, &delivery));
+                }
+                if !is_over {
+                    change.await;
+                } else if let Some(ready) = readied.as_ref().filter(|it| it.after == last) {
+                    let (takeover, project) = (delivery.takeover.as_ref(), &ready.project);
+                    let profile = ready.profile.as_ref();
+                    let (recipe, note) = self.woken(asked, &thread, takeover, project, profile)?;
+                    let before = Before::Thread {
+                        state: &thread.borrow().state,
+                        is_taken_over: takeover.is_some(),
+                    };
+                    let launching =
+                        Launching::new(recipe, &before, project, &asked.caller, &ready.env);
+                    return Ok(Seen::Launch(launching, (ready.clone(), note)));
+                } else {
+                    // A login shell and Mars run only for what isn't refused already. A variable only ever narrows what it goes by.
+                    let project = self.project_of(&thread)?;
+                    self.woken(asked, &thread, delivery.takeover.as_ref(), &project, None)?;
+                    readied = Some(Rc::new(
+                        self.ready(asked, &thread, &delivery, project).await?,
+                    ));
+                }
+                self.identify_again(asked)?;
+                if let Some(answer) = self.repeated(asked)? {
+                    return Ok(Seen::Answer(answer));
+                }
             }
-            self.identify_again(asked)?;
-            if let Some(answer) = self.repeated(asked)? {
-                return Ok(answer);
+        };
+        match self.clear(asked, look).await? {
+            Seen::Answer(answer) => Ok(answer),
+            Seen::Launch(cleared, (ready, note)) => {
+                self.wake(asked, thread, delivery, &ready, cleared, note)
             }
         }
     }
@@ -216,7 +224,7 @@ impl Daemon {
         &self,
         asked: &Asked,
         thread: &Shared,
-        delivery: Delivery,
+        delivery: &Delivery,
         because: HeldBecause,
     ) -> io::Result<ClientResponse> {
         let introduction = self.introduction(asked, thread)?;
@@ -232,7 +240,13 @@ impl Daemon {
             expires_at: None,
             context_tokens: state.context_tokens(),
         });
-        let message = HeldMessage::new(held, caller.key(), introduction, delivery.text, false);
+        let message = HeldMessage::new(
+            held,
+            caller.key(),
+            introduction,
+            delivery.text.clone(),
+            false,
+        );
         thread.record_request(vec![Fact::MessageHeld(message)], asked.record(&response)?)?;
         Ok(response)
     }
@@ -252,7 +266,7 @@ impl Daemon {
         &self,
         asked: &Asked,
         thread: &Shared,
-        delivery: Delivery,
+        delivery: &Delivery,
     ) -> io::Result<ClientResponse> {
         let handle = &thread.borrow().handle.clone();
         if delivery.takeover.is_some() {
@@ -284,10 +298,16 @@ impl Daemon {
             None => {
                 let introduction = self.introduction(asked, thread)?;
                 let id = thread.borrow().state.held.next_id();
-                HeldMessage::new(id, asked.caller.key(), introduction, delivery.text, true)
+                HeldMessage::new(
+                    id,
+                    asked.caller.key(),
+                    introduction,
+                    delivery.text.clone(),
+                    true,
+                )
             }
         };
-        (message.at_once, message.instead_of) = (delivery.wake, delivery.held);
+        (message.at_once, message.instead_of) = (delivery.wake, delivery.held.clone());
         if message.shown().len() > MOST_IN_CHAT {
             return Err(invalid(format!(
                 "too long for a chat ({} of {} KiB). Write it to a file and send the path",
@@ -342,7 +362,7 @@ impl Daemon {
         &self,
         asked: &Asked,
         thread: &Shared,
-        delivery: Delivery,
+        delivery: &Delivery,
     ) -> io::Result<ClientResponse> {
         let handle = &thread.borrow().handle.clone();
         if delivery.takeover.is_some() {
@@ -360,7 +380,7 @@ impl Daemon {
             note,
             warnings: Vec::new(),
         });
-        let message = delivery.into_message(id, asked, note, None);
+        let message = delivery.message(id, asked, note, None);
         thread.record_request(vec![Fact::Message(message)], asked.record(&response)?)?;
         Ok(response)
     }
@@ -383,7 +403,6 @@ impl Daemon {
         Ok(Readied {
             after,
             leftovers,
-            checked: Checked::default(),
             profile,
             project,
             env,
@@ -398,7 +417,7 @@ impl Daemon {
         takeover: Option<&Takeover>,
         project: &Project,
         profile: Option<&Profile>,
-    ) -> io::Result<(Recipe, bool)> {
+    ) -> io::Result<((Recipe, Texts), bool)> {
         let is_takeover = takeover.is_some();
         self.takes_new_work()?;
         let caller = &asked.caller;
@@ -406,6 +425,7 @@ impl Daemon {
         self.must_be_free(handle)?;
         let note = !is_takeover && !self.is_own(caller, handle)?;
         let config = &project.config.effective_config;
+        let mut texts = Texts::default();
         let recipe = {
             let thread = thread.borrow();
             let state = &thread.state;
@@ -434,10 +454,10 @@ impl Daemon {
                 }
             }
             let model = takeover.and_then(|it| it.model.as_deref());
-            change_model(&mut recipe, model, profile, &thread)?;
+            change_model(&mut recipe, model, profile, &mut texts);
             recipe
         };
-        Ok((recipe, note))
+        Ok(((recipe, texts), note))
     }
 
     /// Start an ended thread's CLI again.
@@ -446,14 +466,11 @@ impl Daemon {
         asked: &Asked,
         thread: Shared,
         mut delivery: Delivery,
-        Readied {
-            leftovers,
-            project,
-            profile,
-            checked,
-            ..
-        }: Readied,
-        launching: Launching,
+        ready: &Readied,
+        Cleared {
+            launch,
+            warnings: more,
+        }: Cleared,
         note: bool,
     ) -> io::Result<ClientResponse> {
         let takeover = delivery.takeover.take();
@@ -468,12 +485,19 @@ impl Daemon {
                 facts.push(Fact::WorkChanged { work });
             }
         }
-        let mut warnings = profile.as_ref().map(Profile::warnings).unwrap_or_default();
-        let recipe = &launching.recipe;
-        let renewal = Renewal::of_next(&thread.borrow().state, recipe, &project, checked.version());
-        warnings.extend(renewal.warning);
-        let cleared = self.clear(launching, checked)?;
-        warnings.extend(cleared.warnings);
+        let mut warnings = ready
+            .profile
+            .as_ref()
+            .map(Profile::warnings)
+            .unwrap_or_default();
+        let is_renewed = launch.instructions_changed;
+        warnings.extend(price(
+            &thread.borrow().state,
+            launch.recipe(),
+            &ready.project,
+            is_renewed,
+        ));
+        warnings.extend(more);
         let attempt = self.next_attempt(&thread);
         let response = ClientResponse::Accepted(Accepted {
             handle: handle.to_owned(),
@@ -483,12 +507,11 @@ impl Daemon {
             note,
             warnings,
         });
-        let notice = thread.borrow().notice(&leftovers)?;
+        let notice = thread.borrow().notice(&ready.leftovers)?;
         let start = Start {
             facts,
-            launch: cleared.launch,
-            instructions_changed: renewal.is_due,
-            message: delivery.into_message(attempt.2.clone(), asked, note, notice),
+            launch,
+            message: delivery.message(attempt.2.clone(), asked, note, notice),
             request: asked.record(&response)?,
         };
         let over = {

@@ -2,14 +2,14 @@
 //! have come meanwhile. Each request then checks what it needs of its caller, and nothing may `await`
 //! between those checks and the journal.
 
-use super::clearance::{Checked, Launching};
+use super::clearance::{Before, Cleared, Launching, Seen};
 use super::converse::{Delivery, Takeover, first_message};
 use super::environment::Environment;
 use super::fork::Copied;
-use super::instructions::Renewal;
+use super::instructions::price;
 use super::launch::{
-    Keep, Profile, Wanted as WantedProfile, check_description, check_headless, is_model_of,
-    keep_instructions, where_a_chat_works,
+    Profile, Texts, Wanted as WantedProfile, check_description, check_headless, give_instructions,
+    is_model_of, where_a_chat_works,
 };
 use super::live::Look;
 use super::permissions::Decision;
@@ -125,7 +125,6 @@ pub struct Prepared {
     pub source: Source,
     pub env: Vec<(String, String)>,
     pub warnings: Vec<String>,
-    pub checked: Checked,
 }
 
 /// Where its recipe comes from.
@@ -860,12 +859,20 @@ impl Daemon {
     ) -> io::Result<ClientResponse> {
         let (project, place) = self.placed(asked, new.caller_dir.take(), new.task_dir.take())?;
         let prepared = self.prepare(&asked.caller, project, place, &task, new, env);
-        let prepared = self.checked(&asked.caller, &task, prepared.await?).await?;
-        self.identify_again(asked)?;
-        if let Some(answer) = self.repeated(asked)? {
-            return Ok(answer);
+        let prepared = prepared.await?;
+        let look = async |asked: &mut Asked| {
+            if let Some(answer) = self.repeated(asked)? {
+                return Ok(Seen::Answer(answer));
+            }
+            Ok(Seen::Launch(
+                self.launching(&asked.caller, &prepared, &task)?,
+                (),
+            ))
+        };
+        match self.clear(asked, look).await? {
+            Seen::Answer(answer) => Ok(answer),
+            Seen::Launch(cleared, ()) => self.begin(asked, &task, prepared, cleared, None),
         }
-        self.begin(asked, task, prepared, None)
     }
 
     /// What takes a while and leaves no trace: everything that a new spawn needs from its project and Mars.
@@ -889,7 +896,6 @@ impl Daemon {
                 place,
                 source: Source::New(Box::new(new), None),
                 warnings: Vec::new(),
-                checked: Checked::default(),
             });
         };
         if new.system_prompt.is_some() {
@@ -908,33 +914,6 @@ impl Daemon {
             project,
             place,
             source: Source::New(Box::new(new), Some(Box::new(profile))),
-            checked: Checked::default(),
-        })
-    }
-
-    /// Learn what has to be known of this launch, if anything.
-    pub async fn checked(
-        &self,
-        caller: &Caller,
-        task: &Task,
-        prepared: Prepared,
-    ) -> io::Result<Prepared> {
-        let Prepared {
-            project,
-            place,
-            source,
-            ..
-        } = &prepared;
-        // Nothing of it is on disk yet.
-        let keep = |text: &str| Ok(hash(text));
-        let recipe = self.new_recipe(caller, project, place, source, task, &keep)?;
-        let launching = Launching::new(recipe, project, caller, &prepared.env);
-        if !prepared.checked.is_needed(false, &launching) {
-            return Ok(prepared);
-        }
-        Ok(Prepared {
-            checked: self.check(launching).await?,
-            ..prepared
         })
     }
 
@@ -960,15 +939,19 @@ impl Daemon {
     }
 
     /// What a new spawn is started by, as things stand now.
-    fn new_recipe(
+    pub fn launching(
         &self,
         caller: &Caller,
-        project: &Project,
-        place: &Place,
-        source: &Source,
+        prepared: &Prepared,
         task: &Task,
-        keep: Keep,
-    ) -> io::Result<Recipe> {
+    ) -> io::Result<Launching> {
+        let Prepared {
+            project,
+            place,
+            source,
+            env,
+            ..
+        } = prepared;
         let harness = match source {
             Source::New(new, profile) => {
                 let harness = profile.as_ref().map(|it| it.harness).or(new.harness);
@@ -977,53 +960,59 @@ impl Daemon {
             Source::Copy(copied) => copied.recipe.harness,
         };
         let (task_dir, limits) = self.may_begin(caller, project, place, task, Some(harness))?;
-        let (new, profile) = match source {
-            Source::Copy(copied) => return copied.recipe_within(limits),
-            Source::New(new, profile) => (new, profile),
+        let mut texts = Texts::default();
+        let (recipe, before) = match source {
+            Source::Copy(copied) => {
+                let held = copied.instructions_held.as_deref();
+                (copied.recipe_within(limits)?, Before::Copy(held))
+            }
+            Source::New(new, profile) => {
+                let places = Places::new(project.root.as_deref(), task_dir)?;
+                let mut recipe = Recipe {
+                    program: new.program.clone(),
+                    args: new.args.clone(),
+                    model: new.model.clone(),
+                    ..Recipe::new(harness, LaunchMode::Contained, places, limits)
+                };
+                match profile {
+                    Some(profile) => profile.apply(&mut recipe, &mut texts),
+                    None => give_instructions(&mut recipe, &mut texts, new.system_prompt.clone()),
+                }
+                (recipe, Before::Nothing)
+            }
         };
-        let places = Places::new(project.root.as_deref(), task_dir)?;
-        let mut recipe = Recipe {
-            program: new.program.clone(),
-            args: new.args.clone(),
-            model: new.model.clone(),
-            ..Recipe::new(harness, LaunchMode::Contained, places, limits)
-        };
-        match profile {
-            Some(profile) => profile.apply(&mut recipe, keep)?,
-            None => keep_instructions(&mut recipe, keep, new.system_prompt.clone())?,
-        }
-        Ok(recipe)
+        Ok(Launching::new(
+            (recipe, texts),
+            &before,
+            project,
+            caller,
+            env,
+        ))
     }
 
-    /// Check all of it as it stands now, and have the spawn on disk before anything of it runs. `report_to` when it is
-    /// another machine's, which gets its report.
+    /// Have the spawn on disk before anything of it runs. `report_to` when it is another machine's, which gets its report.
     pub fn begin(
         self: &Rc<Self>,
         asked: &Asked,
-        task: Task,
+        task: &Task,
         Prepared {
             project,
-            place,
             source,
-            env,
             mut warnings,
-            checked,
+            ..
         }: Prepared,
+        cleared: Cleared,
         report_to: Option<ReportTo>,
     ) -> io::Result<ClientResponse> {
         let caller = &asked.caller;
-        let thread = self.next_thread(&project.id, 'p')?;
-        let keep = |text: &str| thread.keep_input(text);
-        let recipe = self.new_recipe(caller, &project, &place, &source, &task, &keep)?;
-        let launching = Launching::new(recipe, &project, caller, &env);
-        let cleared = self.clear(launching, checked)?;
+        let work = self.work_of(asked, task.work.clone())?;
         warnings.extend(cleared.warnings);
         let launch = cleared.launch;
         let recipe = launch.recipe();
-        let work = self.work_of(asked, task.work)?;
         if !caller.is_limited() {
             self.remember_projects(&project, &recipe.limits)?;
         }
+        let thread = self.next_thread(&project.id, 'p')?;
         let copied = match source {
             Source::Copy(copied) => Some(copied),
             Source::New(..) => None,
@@ -1046,21 +1035,23 @@ impl Daemon {
             cwd: Some(recipe.places.cwd.clone()),
             agent: recipe.agent.clone(),
             work,
-            description: task.description.filter(|it| !it.is_empty()),
+            description: task.description.clone().filter(|it| !it.is_empty()),
             forked_from: copied.as_ref().map(|it| it.parent.clone()),
             instructions_held: copied.as_ref().and_then(|it| it.instructions_held.clone()),
             asked_by: Some(self.caller_record(asked)),
             ..project.created(handle.clone(), recipe.limits.clone())
         };
-        let instructions_changed = copied.as_ref().is_some_and(|it| it.instructions_changed);
         let introduction = copied.map(|it| it.introduction(&handle, &asked.caller));
-        let mut message =
-            first_message(attempt.2.clone(), &asked.caller, task.prompt, introduction);
+        let mut message = first_message(
+            attempt.2.clone(),
+            &asked.caller,
+            task.prompt.clone(),
+            introduction,
+        );
         message.report_to = report_to;
         let start = Start {
             facts: vec![Fact::ThreadCreated(Box::new(created))],
             launch,
-            instructions_changed,
             message,
             request: asked.record(&response)?,
         };
@@ -1105,35 +1096,73 @@ impl Daemon {
                 Some(profile.await?)
             }
         };
-        let mut checked = Checked::default();
-        let begins = loop {
-            if thread.is_some() {
+        let (is_new, project) = (thread.is_none(), &project);
+        let look = async |asked: &mut Asked| {
+            if !is_new {
                 self.catch_up_chats().await?;
-            }
-            if profile.is_some() || thread.is_some() {
                 self.identify_again(asked)?;
-                match self.repeated(asked)? {
-                    Some(ClientResponse::ChatLaunch(launch)) => {
-                        return self.complete(asked, launch, &project).await;
-                    }
-                    Some(answer) => return Ok(answer),
-                    None => {}
+            }
+            if let Some(answer) = self.repeated(asked)? {
+                return Ok(Seen::Answer(answer));
+            }
+            self.takes_new_work()?;
+            let profile = profile.as_ref();
+            let (native_id, recipe, before) = match (&thread, &place) {
+                (Some(thread), _) => {
+                    let (native_id, recipe) =
+                        self.continued_chat(asked, thread, &request, project, profile)?;
+                    (native_id, recipe, Some(thread.borrow()))
                 }
-            }
-            let Some(thread) = &thread else {
-                break ChatBegins::New(place.expect("a new chat has one"));
+                (None, place) => {
+                    let place = place.as_ref().expect("a new chat has one");
+                    let (native_id, recipe) =
+                        self.new_chat(asked, place, &request, project, profile)?;
+                    (native_id, recipe, None)
+                }
             };
-            let (native_id, recipe) =
-                self.continued_chat(asked, thread, &request, &project, profile.as_ref())?;
-            let may_lack = thread.borrow().state.may_lack(&recipe);
-            let launching = Launching::new(recipe, &project, &asked.caller, &request.env);
-            if !checked.is_needed(may_lack, &launching) {
-                break ChatBegins::Again(native_id, Box::new(launching.recipe));
-            }
-            checked = self.check(launching).await?;
+            let before = before
+                .as_ref()
+                .map_or(Before::Nothing, |thread| Before::Thread {
+                    state: &thread.state,
+                    is_taken_over: false,
+                });
+            let launching = Launching::new(recipe, &before, project, &asked.caller, &request.env);
+            Ok(Seen::Launch(launching, native_id))
         };
-        let launch = self.start_chat(asked, request, &project, begins, profile, checked)?;
-        self.complete(asked, launch, &project).await
+        let launch = match self.clear(asked, look).await? {
+            Seen::Answer(ClientResponse::ChatLaunch(launch)) => launch,
+            Seen::Answer(answer) => return Ok(answer),
+            Seen::Launch(cleared, native_id) => {
+                self.start_chat(asked, thread, project, profile, native_id, cleared)?
+            }
+        };
+        self.complete(asked, launch, project).await
+    }
+
+    /// The native session of a new chat, where its harness takes a name for it, and what it is started by.
+    fn new_chat(
+        &self,
+        asked: &Asked,
+        place: &Place,
+        request: &ChatStartRequest,
+        project: &Project,
+        profile: Option<&Profile>,
+    ) -> io::Result<(Option<String>, (Recipe, Texts))> {
+        let max_depth = project.config.effective_config.spawn.max_depth;
+        let (task_dir, limits) = asked.caller.chat_limits(place, max_depth)?;
+        let harness = profile.map(|it| it.harness).or(request.harness);
+        let harness = harness.ok_or_else(|| invalid("name an --agent or a --harness"))?;
+        let places = Places::new(project.root.as_deref(), task_dir)?;
+        let mut recipe = Recipe::new(harness, LaunchMode::NativeTui, places, limits);
+        let mut texts = Texts::default();
+        change_by(&mut recipe, request, profile, &mut texts);
+        if recipe.agent.is_none() {
+            give_instructions(&mut recipe, &mut texts, None);
+        }
+        let native_id = takes_new_session_id(harness)
+            .then(random_uuid)
+            .transpose()?;
+        Ok((native_id, (recipe, texts)))
     }
 
     /// Journal a process that the client then starts, as nobody but it can: the CLI needs its terminal. The
@@ -1141,52 +1170,38 @@ impl Daemon {
     fn start_chat(
         self: &Rc<Self>,
         asked: &Asked,
-        request: ChatStartRequest,
+        continued: Option<Shared>,
         project: &Project,
-        begins: ChatBegins,
         profile: Option<Profile>,
-        checked: Checked,
+        native_id: Option<String>,
+        Cleared {
+            launch,
+            warnings: more,
+        }: Cleared,
     ) -> io::Result<ChatLaunch> {
-        self.takes_new_work()?;
-        let max_depth = project.config.effective_config.spawn.max_depth;
-        let (native_id, mut recipe) = match begins {
-            ChatBegins::Again(native_id, recipe) => (native_id, *recipe),
-            ChatBegins::New(place) => {
-                let (task_dir, limits) = asked.caller.chat_limits(&place, max_depth)?;
-                let harness = profile.as_ref().map(|it| it.harness).or(request.harness);
-                let harness = harness.ok_or_else(|| invalid("name an --agent or a --harness"))?;
-                let places = Places::new(project.root.as_deref(), task_dir)?;
-                let recipe = Recipe::new(harness, LaunchMode::NativeTui, places, limits);
-                let is_named_here = takes_new_session_id(harness);
-                (is_named_here.then(random_uuid).transpose()?, recipe)
-            }
+        let is_new = continued.is_none();
+        let thread = match continued {
+            Some(thread) => thread,
+            None => Rc::new(RefCell::new(self.next_thread(&project.id, 'c')?)),
         };
-        let thread = match &request.resume {
-            Some(handle) => self.thread(handle)?,
-            None => {
-                let thread = self.next_thread(&project.id, 'c')?;
-                change_by(&mut recipe, &request, profile.as_ref(), &thread)?;
-                Rc::new(RefCell::new(thread))
-            }
-        };
+        let recipe = launch.recipe();
+        let instructions_changed = launch.instructions_changed;
         let mut warnings = profile.as_ref().map(Profile::warnings).unwrap_or_default();
-        if request.resume.is_none() && recipe.agent.is_none() {
-            keep_instructions(&mut recipe, &|text| thread.borrow().keep_input(text), None)?;
-        }
-        warnings.extend(where_a_chat_works(&recipe));
-        let renewal = Renewal::of_next(&thread.borrow().state, &recipe, project, checked.version());
-        warnings.extend(renewal.warning);
+        warnings.extend(where_a_chat_works(recipe));
+        warnings.extend(price(
+            &thread.borrow().state,
+            recipe,
+            project,
+            instructions_changed,
+        ));
+        warnings.extend(more);
         let plan = self.plan_chat(
             &thread.borrow(),
-            &recipe,
+            recipe,
             native_id.as_deref(),
-            renewal.is_due,
+            instructions_changed,
             None,
         )?;
-        let launching = Launching::new(recipe, project, &asked.caller, &request.env);
-        let cleared = self.clear(launching, checked)?;
-        warnings.extend(cleared.warnings);
-        let recipe = cleared.launch.recipe();
         let handle = thread.borrow().handle.clone();
         let (proc_num, attempt_id, _) = self.next_attempt(&thread);
         let process = ProcessState::new(
@@ -1196,7 +1211,7 @@ impl Daemon {
         );
         let has_server = process.has_server();
         let (tui_attempt_id, record_path) = tui_attempt(&thread.borrow(), &process);
-        let launch = ChatLaunch {
+        let answer = ChatLaunch {
             handle: handle.clone(),
             proc_num,
             attempt_id: tui_attempt_id,
@@ -1213,18 +1228,18 @@ impl Daemon {
         // The client starts the TUI, and this machine at most the server behind it.
         let (server, recipe) = match has_server {
             true => {
-                let (thread, launch) = (thread.borrow(), cleared.launch);
-                let (server, recipe) = self.shim_launch(&thread, proc_num, &attempt_id, launch)?;
+                let thread = &thread.borrow();
+                let (server, recipe) = self.shim_launch(thread, proc_num, &attempt_id, launch)?;
                 (Some(server), recipe)
             }
-            false => (None, cleared.launch.into_parts().0),
+            false => (None, launch.into_parts(&thread.borrow())?.0),
         };
         if !asked.caller.is_limited() {
             self.remember_projects(project, &recipe.limits)?;
         }
-        let kept = asked.record(&ClientResponse::ChatLaunch(launch.clone()))?;
+        let kept = asked.record(&ClientResponse::ChatLaunch(answer.clone()))?;
         let mut facts = Vec::new();
-        if request.resume.is_none() {
+        if is_new {
             let created = Created {
                 task_dir: Some(recipe.places.task_dir.clone()),
                 cwd: Some(recipe.places.cwd.clone()),
@@ -1241,7 +1256,7 @@ impl Daemon {
             proc_num,
             attempt_id,
             recipe: Box::new(recipe),
-            instructions_changed: renewal.is_due,
+            instructions_changed,
             // `must_fit` lets no chat have one.
             confinement: None,
         });
@@ -1255,7 +1270,7 @@ impl Daemon {
             self.starting.update(|count| count + 1);
         }
         spawn_local(self.clone().supervise_chat(thread, proc_num, server));
-        Ok(launch)
+        Ok(answer)
     }
 
     fn plan_chat(
@@ -1353,7 +1368,7 @@ impl Daemon {
         request: &ChatStartRequest,
         project: &Project,
         profile: Option<&Profile>,
-    ) -> io::Result<(Option<String>, Recipe)> {
+    ) -> io::Result<(Option<String>, (Recipe, Texts))> {
         let thread = thread.borrow();
         let (handle, state) = (&thread.handle, &thread.state);
         let (Some(recipe), Some(granted), true) =
@@ -1374,8 +1389,9 @@ impl Daemon {
             .waking_limits(granted, &recipe.places, false, max_depth)?;
         recipe.resume = native_id.clone().filter(|_| !request.begin_again);
         recipe.follow_model(state.model.clone());
-        change_by(&mut recipe, request, profile, &thread)?;
-        Ok((native_id, recipe))
+        let mut texts = Texts::default();
+        change_by(&mut recipe, request, profile, &mut texts);
+        Ok((native_id, (recipe, texts)))
     }
 
     async fn chat_exited(
@@ -1600,27 +1616,19 @@ impl Daemon {
     }
 }
 
-/// What a chat is started from.
-enum ChatBegins {
-    /// Nothing but where it works.
-    New(Place),
-    /// A thread's native ID, if it has one, and its next recipe.
-    Again(Option<String>, Box<Recipe>),
-}
-
 /// What the person asks for a chat, new or not.
 fn change_by(
     recipe: &mut Recipe,
     request: &ChatStartRequest,
     profile: Option<&Profile>,
-    thread: &Thread,
-) -> io::Result<()> {
+    texts: &mut Texts,
+) {
     recipe.program = request.program.clone().or(recipe.program.take());
     if !request.args.is_empty() {
         recipe.args = request.args.clone();
     }
     recipe.terminal = Some(request.terminal.clone());
-    change_model(recipe, request.model.as_deref(), profile, thread)
+    change_model(recipe, request.model.as_deref(), profile, texts);
 }
 
 /// Go on by a new profile, or with another model where the thread has none. A model by another of its names
@@ -1629,16 +1637,15 @@ pub fn change_model(
     recipe: &mut Recipe,
     model: Option<&str>,
     profile: Option<&Profile>,
-    thread: &Thread,
-) -> io::Result<()> {
+    texts: &mut Texts,
+) {
     if let Some(profile) = profile {
-        return profile.apply(recipe, &|text| thread.keep_input(text));
+        return profile.apply(recipe, texts);
     }
     if let Some(model) = model.filter(|it| !is_model_of(recipe, it)) {
         recipe.model = Some(model.to_owned());
         recipe.harness_model = None;
     }
-    Ok(())
 }
 
 fn schemas(name: Option<&str>) -> io::Result<OperationSchemas> {

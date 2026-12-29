@@ -20,6 +20,7 @@
 //! its caller's or the daemon's. The shell has 10 seconds and is ended with all it started; what else it prints is
 //! skipped.
 
+use super::clearance::Seen;
 use super::courier::{Turns, until};
 use super::environment::Environment;
 use super::place::{directory_at, grants_at};
@@ -160,32 +161,37 @@ impl Daemon {
         let prepare = async {
             let place = Place::Named(task_dir);
             let env = Environment::Login;
-            let prepared = self
+            let mut prepared = self
                 .prepare(&caller, project, place, &start.task, new, env)
                 .await?;
             self.must_have_program(&caller, &prepared, &about_path)?;
-            let mut prepared = self.checked(&caller, &start.task, prepared).await?;
             prepared.warnings.extend(elsewhere);
-            Ok::<_, io::Error>(prepared)
+            let look = async |asked: &mut Asked| {
+                if let Some(answer) = self.known_start(asked, id)? {
+                    return Ok(Seen::Answer(answer));
+                }
+                asked.caller = self.starter(asked, &start)?;
+                Ok(Seen::Launch(
+                    self.launching(&asked.caller, &prepared, &start.task)?,
+                    (),
+                ))
+            };
+            let cleared = self.clear(asked, look).await?;
+            Ok::<_, io::Error>((prepared, cleared))
         };
-        let prepared = self
-            .guests
-            .in_turn(&self.guests.get(&id.0), prepare)
-            .await?;
-        // From here to the line in the journal nothing is awaited.
-        self.identify_again(asked)?;
-        if let Some(answer) = self.known_start(asked, id)? {
-            return Ok(answer);
-        }
-        asked.caller = self.starter(asked, &start)?;
-        let kind = kind_of(asked)?;
+        let guest = self.guests.get(&id.0);
+        let (prepared, cleared) = self.guests.in_turn(&guest, prepare).await?;
+        let cleared = match cleared {
+            Seen::Answer(answer) => return Ok(answer),
+            Seen::Launch(cleared, ()) => cleared,
+        };
         let report_to = ReportTo {
             machine: id.0.clone(),
-            kind,
+            kind: kind_of(asked)?,
             key: id.1.clone(),
             handle: start.handle,
         };
-        let answer = self.begin(asked, start.task, prepared, Some(report_to))?;
+        let answer = self.begin(asked, &start.task, prepared, cleared, Some(report_to))?;
         if let ClientResponse::Accepted(accepted) = &answer {
             let thread = self.thread(&accepted.handle)?;
             spawn_local(
