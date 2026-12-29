@@ -153,6 +153,7 @@ def build_launch_policy_snapshot(
     harness = (request.harness or "").strip()
     if not harness:
         raise ValueError("Resolved request is missing harness for launch policy snapshot.")
+    replayed = request.launch_policy_snapshot
     return LaunchPolicySnapshot(
         model=model,
         harness=harness,
@@ -188,6 +189,9 @@ def build_launch_policy_snapshot(
         append_instructions=append_instructions,
         held_append_instructions=request.session.held_append_instructions,
         held_instructions_digest=request.session.held_instructions_digest,
+        forked_session=(
+            request.session.continue_fork or (replayed is not None and replayed.forked_session)
+        ),
     )
 
 

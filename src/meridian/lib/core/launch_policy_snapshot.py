@@ -78,6 +78,9 @@ class LaunchPolicySnapshot(BaseModel):
     # launch set out to change them and has not recorded that it did.
     instructions_digest: str | None = None
     held_instructions_digest: str | None = None
+    # The native session began as a copy of another one. It stays true on every continue: the
+    # copy may hold its source's system prompt for good (Claude's does until a compaction).
+    forked_session: bool = False
 
     @model_validator(mode="before")
     @classmethod

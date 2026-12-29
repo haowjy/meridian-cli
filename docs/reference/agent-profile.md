@@ -310,8 +310,9 @@ skill stays on that list, where any agent can load it, while an agent there list
 An exact `--continue` recomposes the system prompt from the launch snapshot, so edits to a profile
 or skill apply on the next fresh launch, not mid-conversation. `--fork` keeps that identity too,
 except the experimental skill delivery mode, which every fork takes from the current setting;
-`--fork-fresh` is the branching form that picks up edits. Claude's default
-`--system-prompt-snapshot on` keeps the prompt it recorded until the conversation compacts.
+`--fork-fresh` is the branching form that picks up edits. Claude also
+[keeps its own copy of the prompt](../harnesses.md#claude-keeps-its-own-copy-of-the-system-prompt),
+which a fork does not reuse.
 
 **Bundled skills.** Meridian's own guidance ships with the binary, and a launch reads it in
 place. Every launch gets a compact `# Meridian skills` trigger list; the agent reads a skill with
