@@ -599,7 +599,7 @@ impl World {
             for debt in debts {
                 prop_assert!(!is_open || !state.receipts.is_free(debt));
                 prop_assert!(!has_arrived || state.receipts.is_over(debt));
-                let is_unsure = said.first() == Some(&Fate::Unknown);
+                let is_unsure = said.last() == Some(&Fate::Unknown);
                 let is_over = state.receipts.is_over(debt);
                 prop_assert!(!is_unsure || is_over || state.receipts.may_have_arrived(debt));
             }

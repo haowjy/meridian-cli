@@ -306,7 +306,9 @@ fn a_chat_has_meridians_plugin_which_is_written_out_whole_and_without_secrets() 
         .iter()
         .find(|(path, _)| path.ends_with(".claude-plugin/plugin.json"));
     let plugin = manifest.unwrap().0.ancestors().nth(2).unwrap();
-    let plugin = serde_json::to_string(plugin).unwrap();
+    // macOS' temporary directory is behind a link.
+    let plugin = plugin.canonicalize().unwrap();
+    let plugin = serde_json::to_string(&plugin).unwrap();
     assert!(
         journal.contains(&format!("\"--plugin-dir\",{plugin}")),
         "{journal}"
