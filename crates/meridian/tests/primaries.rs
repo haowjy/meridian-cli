@@ -7,6 +7,7 @@ mod home;
 use home::{Home, kill, output_of, text};
 use meridian::limits::{Claim, Origin};
 use meridian::wire::{ClientRequest, ClientResponse, Status};
+use meridian_engine::plain_path;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Lines, Write};
 use std::path::Path;
@@ -660,7 +661,7 @@ fn a_codex_conversation_keeps_its_directory_in_another_ones_tui() {
     let goes_by = |codex: &mut Codex, id: &str, place: &Path| {
         let asked = codex.ask("", "told", json!({ "threadId": id }));
         let (told, _) = codex.said(&asked);
-        let line = format!("Your task directory is {}\n", place.display());
+        let line = format!("Your task directory is {}\n", plain_path(place).display());
         assert_eq!(told.matches("Your task directory is ").count(), 1, "{told}");
         assert!(told.contains(&line), "{place:?}: {told}");
         let (spawn, done) = codex.meridian("tool", id, &SPAWN);
@@ -688,7 +689,8 @@ fn a_codex_conversation_keeps_its_directory_in_another_ones_tui() {
     // The limits are still those of the process.
     codex.resume(&of_outside);
     let (refused, done) = codex.meridian("tool", &of_outside, &SPAWN);
-    let why = format!("{} is outside this session's workspace", outside.display());
+    let shown = plain_path(&outside);
+    let why = format!("{} is outside this session's workspace", shown.display());
     assert!(!done && refused.contains(&why), "{refused}");
     codex.chat.exit();
 
