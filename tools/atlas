@@ -1,0 +1,5 @@
+#!/bin/sh
+# Runs the atlas engine: tools/atlas check|layout|serve <config> [options]
+command=$1
+shift
+exec pnpm --package="github:haowjy/meridian-base#v0.35.29&path:/skills/atlas/assets/atlas" dlx "atlas-md-$command" "$@"

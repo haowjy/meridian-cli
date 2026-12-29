@@ -224,6 +224,8 @@ enum Stop {
 struct Execution {
     /// The last assistant message.
     last: Value,
+    /// The message that Pi is about to write down.
+    unsaved: Vec<String>,
 }
 
 struct Question {
@@ -258,11 +260,16 @@ impl PiAdapter {
             "message_start" => self.on_message_start(line, out),
             "message_update" => self.on_message_update(line, out),
             "message_end" => {
-                if let Some(execution) = &mut self.execution
-                    && text(line, "/message/role") == Some("assistant")
-                {
-                    execution.last = line["message"].clone();
-                    self.count(&line["message"]["usage"], out);
+                let role = text(line, "/message/role");
+                if let Some(execution) = &mut self.execution {
+                    match role {
+                        Some("user") => out.saved(std::mem::take(&mut execution.unsaved)),
+                        Some("assistant") => {
+                            execution.last = line["message"].clone();
+                            self.count(&line["message"]["usage"], out);
+                        }
+                        _ => {}
+                    }
                 }
             }
             "tool_execution_start" => {
@@ -442,7 +449,10 @@ impl PiAdapter {
         });
         let message_ids: Vec<_> = carried.into_iter().map(|it| it.id).collect();
         let Some(execution) = &mut self.execution else {
-            self.execution = Some(Execution::default());
+            self.execution = Some(Execution {
+                unsaved: message_ids.clone(),
+                ..Execution::default()
+            });
             out.events
                 .push(HarnessEvent::ExecutionStarted { message_ids });
             return;
@@ -450,6 +460,7 @@ impl PiAdapter {
         if !message_ids.is_empty() {
             // What came before isn't the answer to this one.
             execution.last = Value::Null;
+            execution.unsaved = message_ids.clone();
             out.events
                 .push(HarnessEvent::ExecutionJoined { message_ids });
         }

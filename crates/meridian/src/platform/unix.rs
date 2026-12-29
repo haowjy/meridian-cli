@@ -58,6 +58,10 @@ pub fn detach(
     if let Some(unit) = linux::start_service(image, args, env, log) {
         return Ok(Detached::Unit(unit));
     }
+    #[cfg(target_os = "linux")]
+    if linux::is_walled_in() {
+        return Ok(Detached::Nothing);
+    }
     let (stdin, held) = io::pipe()?;
     let mut command = Command::new(image);
     command
@@ -90,6 +94,9 @@ pub fn detach(
 pub enum Detached {
     #[cfg(target_os = "linux")]
     Unit(String),
+    /// It isn't to run where this program is. The spawn's shim, which is outside, starts one.
+    #[cfg(target_os = "linux")]
+    Nothing,
     /// The other end of its stdin, on which nothing ever comes.
     Process(io::PipeWriter),
 }
@@ -99,6 +106,8 @@ impl Detached {
         match self {
             #[cfg(target_os = "linux")]
             Self::Unit(name) => service::has_process(name),
+            #[cfg(target_os = "linux")]
+            Self::Nothing => Ok(false),
             Self::Process(held) => {
                 let mut ask = libc::pollfd {
                     fd: held.as_raw_fd(),
@@ -189,6 +198,15 @@ pub fn private_directory(path: &Path, whole: &Path) -> io::Result<()> {
         path.display()
     );
     Err(io::Error::new(io::ErrorKind::PermissionDenied, problem))
+}
+
+/// A variable for a CLI's environment, by which what it runs can tell whether it still sees the CLI's processes. macOS
+/// hides none.
+pub fn pid_namespace() -> Option<(String, String)> {
+    #[cfg(target_os = "linux")]
+    return linux::pid_namespace().map(|it| (linux::PID_NAMESPACE_VARIABLE.to_owned(), it));
+    #[cfg(not(target_os = "linux"))]
+    None
 }
 
 /// Why agents that the daemon started end when the person logs out, and how to prevent it. `None` when they don't.

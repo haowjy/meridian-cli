@@ -1,9 +1,11 @@
 //! Who is asking, and what they may do. A caller is known by the token of the process it runs in, by
-//! the limits Python Meridian gave its session, or by presenting neither: then it is the owner.
+//! the limits Python Meridian gave its session, or by presenting neither: then it is the owner, unless the
+//! daemon sees that an agent runs it (`Daemon::must_show_token`).
 //!
-//! This keeps agents inside what they were given. It is no defence against a program that sheds its
-//! own environment.
+//! This keeps agents inside what they were given. It is no defence against a program that means to get out:
+//! one that sheds its environment and detaches itself is taken for the owner.
 
+use crate::platform;
 use crate::transport::{HOME_VARIABLE, error};
 use meridian_engine::adapter::{HarnessKind, ToolCaller};
 use meridian_engine::plain_path;
@@ -110,6 +112,27 @@ impl Limits {
     }
 }
 
+/// Who reads a text with commands in it, and so gives them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Audience {
+    /// One that this build started.
+    Agent,
+    /// The person, or a session that Python Meridian started.
+    Person,
+}
+
+impl Audience {
+    /// What this program is called where they are. The `PATH` of an agent of ours has it as `meridian`
+    /// (`Home::launchers`), and as `meridian-next` only where the person installed that. For everyone else `meridian` is
+    /// the Python one.
+    pub const fn program(self) -> &'static str {
+        match self {
+            Self::Agent => "meridian",
+            Self::Person => "meridian-next",
+        }
+    }
+}
+
 /// What a client says of itself. Presenting something invalid never makes it the owner.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -207,6 +230,14 @@ struct PythonBoundary {
 }
 
 impl Claim {
+    pub fn audience(&self) -> Audience {
+        match self {
+            Self::Token(_) => Audience::Agent,
+            Self::Owner | Self::Python(_) | Self::PythonWithin { .. } => Audience::Person,
+            Self::Elsewhere(who) => who.audience(),
+        }
+    }
+
     pub fn from_environment() -> io::Result<Self> {
         Self::read(|name| std::env::var_os(name), &std::env::current_dir()?)
     }
@@ -307,6 +338,13 @@ pub enum Who {
 }
 
 impl Who {
+    pub fn audience(&self) -> Audience {
+        match self {
+            Self::Thread(_) => Audience::Agent,
+            Self::Owner | Self::Python(_) => Audience::Person,
+        }
+    }
+
     /// `owner`, a thread's handle, or `python/<id>`. Request keys and parents go by it.
     pub fn key(&self) -> String {
         match self {
@@ -465,9 +503,15 @@ impl Caller {
         }
         // One of Python Meridian's can't be reached from here.
         if !matches!(self.who, Who::Python(_)) {
-            text += &format!(" To answer it: meridian message {name} <text>");
+            let program = Audience::Agent.program();
+            text += &format!(" To answer it: {program} message {name} <text>");
         }
         text
+    }
+
+    /// What this program is called where the caller is.
+    pub fn program(&self) -> &'static str {
+        self.who.audience().program()
     }
 
     pub fn is_owner(&self) -> bool {
@@ -632,5 +676,6 @@ pub fn child_environment(
     env.push((name, utf8(path)?));
     env.push((HOME_VARIABLE.to_owned(), utf8(home.into())?));
     env.push((TOKEN_VARIABLE.to_owned(), token));
+    env.extend(platform::pid_namespace());
     Ok(env)
 }

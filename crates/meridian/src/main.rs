@@ -10,7 +10,7 @@ mod listing;
 mod mcp;
 mod plain;
 
-use client::{Client, Preferences, code_of};
+use client::{Client, Preferences, code_of, program, usage_here};
 use command::{
     Args, Command, JSON_USAGE, absolute, asks_for_help, asks_for_json, environment, error_json,
     parse_harness, parse_program,
@@ -19,9 +19,9 @@ use meridian::transport::{FAILED, Home};
 use meridian::wire::ChatStartRequest;
 use meridian::{daemon, service, shim};
 use meridian_engine::adapter::HarnessKind;
-use plain::plain;
+use plain::{aside, plain};
 use serde_json::json;
-use std::io;
+use std::io::{self, Write};
 use std::process::ExitCode;
 
 const CHAT_USAGE: &str = "\
@@ -49,15 +49,13 @@ Exit codes: 0 done, 1 failed, cancelled or refused, 2 wrong usage, 3 not finishe
 State is kept in $MERIDIAN_NEXT_HOME, or ~/.meridian-next without it.";
 
 fn usage() -> String {
-    format!(
-        "{CHAT_USAGE}{}\n{}\n{JSON_USAGE}\n{END_OF_USAGE}",
-        command::USAGE,
-        hub_commands::usage()
-    )
+    let commands = format!("{CHAT_USAGE}{}\n{}", command::USAGE, hub_commands::usage());
+    // The end names the directory of the state, which is called the same for everyone.
+    format!("{}\n{JSON_USAGE}\n{END_OF_USAGE}", usage_here(&commands))
 }
 
 fn hub_usage() -> String {
-    format!("{}\n{JSON_USAGE}", hub_commands::usage())
+    format!("{}\n{JSON_USAGE}", usage_here(&hub_commands::usage()))
 }
 
 fn main() -> ExitCode {
@@ -109,7 +107,7 @@ fn main() -> ExitCode {
     result.unwrap_or_else(|error| {
         match json {
             true => println!("{}", error_json(code_of(&error), &error.to_string())),
-            false => eprintln!("{FAILED}{}", plain(&error.to_string())),
+            false => aside(&format!("{FAILED}{}", plain(&error.to_string()))),
         }
         ExitCode::FAILURE
     })
@@ -120,7 +118,10 @@ fn misuse(problem: &str, json: bool, of: &str) -> ExitCode {
     match json {
         true => println!("{}", error_json("usage", problem)),
         // Not all of the usage, which would push this off the screen.
-        false => eprintln!("{FAILED}{problem}\n`meridian-next {of}-h` shows how it is used."),
+        false => aside(&format!(
+            "{FAILED}{problem}\n`{} {of}-h` shows how it is used.",
+            program()
+        )),
     }
     ExitCode::from(2)
 }
@@ -178,10 +179,14 @@ impl Program {
             Self::StopDaemon { json } => stop_daemon(&client, json).await,
             Self::Command(command) => {
                 let reply = command.perform(client).await?;
+                let code = reply.code;
                 if !reply.text.is_empty() {
-                    println!("{}", reply.text);
+                    let mut out = io::stdout().lock();
+                    writeln!(out, "{}", reply.text)?;
+                    out.flush()?;
                 }
-                Ok(reply.code.into())
+                reply.confirm().await;
+                Ok(code.into())
             }
         }
     }

@@ -298,16 +298,27 @@ pub enum ClientRequest {
         /// Absent for the latest.
         assignment: Option<String>,
     },
-    /// Answered once this assignment has its report, or a permission request is open. It takes nothing.
+    /// Answered once these assignments have their reports, or a permission request is open.
     #[serde(alias = "spawn.wait")]
     Wait {
         handle: String,
         assignment: String,
+        /// To wait for besides that one.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        also: Vec<Awaited>,
+        /// The time that is left. A repeated request may have another.
         timeout_ms: Option<u64>,
         /// Go on waiting while permission requests are open.
         #[serde(default)]
         through_permissions: bool,
+        /// Those reports in the answer that the caller is owed don't come to it by themselves any more. Needs a key, and
+        /// the caller says [`Printed`] on the same connection once the agent has them, or they do come.
+        #[serde(default)]
+        takes: bool,
     },
+    /// The reports that the caller is owed and can wait for.
+    #[serde(rename = "spawn.owed")]
+    Owed,
     /// The thread as it stands, then every log line after that.
     #[serde(alias = "thread.attach")]
     Attach {
@@ -320,6 +331,12 @@ pub enum ClientRequest {
         handle: String,
         text: String,
         may_join: bool,
+        /// Send it also where it would be held, or to a spawn that was cancelled.
+        #[serde(default)]
+        wake: bool,
+        /// Send the message that was held under this ID, and not `text`.
+        #[serde(default)]
+        held: Option<String>,
         /// In case it starts the CLI.
         env: Vec<(String, String)>,
     },
@@ -560,6 +577,7 @@ impl ClientRequest {
             Self::ReportConversation { .. } => "report_conversation",
             Self::Show { .. } => "show",
             Self::Wait { .. } => "wait",
+            Self::Owed => "spawn.owed",
             Self::Attach { .. } => "attach",
             Self::Message { .. } => "message",
             Self::Answer { .. } => "answer",
@@ -755,6 +773,7 @@ pub enum ClientResponse {
         supervised: bool,
     },
     Accepted(Accepted),
+    Held(HeldBack),
     ChatLaunch(ChatLaunch),
     ChatExited {
         /// The chat that was on the screen last.
@@ -766,9 +785,23 @@ pub enum ClientResponse {
     Waited {
         reason: WaitEnd,
         thread: Box<ThreadState>,
+        /// Those asked for besides that one.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        also: Vec<ThreadState>,
+        /// For which one answer had no room. They can be waited for again.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        left: Vec<Awaited>,
+        /// The spawns in it whose reports are being given to the caller by themselves too.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        on_their_way: Vec<String>,
         /// The caller's TUI went on in another conversation, which may be given this instead.
         #[serde(default)]
         caller_moved: bool,
+    },
+    Owed {
+        reports: Vec<Awaited>,
+        /// The spawns whose reports are being given to the caller already.
+        on_their_way: Vec<String>,
     },
     ConversationReported {
         handle: String,
@@ -816,7 +849,12 @@ impl ClientResponse {
     pub fn names_mut(&mut self) -> Vec<&mut String> {
         match self {
             Self::Accepted(accepted) => vec![&mut accepted.handle],
-            Self::Thread(thread) | Self::Waited { thread, .. } => thread.names_mut().collect(),
+            Self::Held(held) => vec![&mut held.handle],
+            Self::Thread(thread) => thread.names_mut().collect(),
+            Self::Waited { thread, also, .. } => {
+                let threads = std::iter::once(&mut **thread).chain(also);
+                threads.flat_map(ThreadState::names_mut).collect()
+            }
             Self::Threads(list) => {
                 let threads = list.threads.iter_mut();
                 threads.flat_map(ThreadSummary::names_mut).collect()
@@ -840,6 +878,42 @@ pub struct Accepted {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
 }
+
+/// A message that was kept and not given to the CLI, which it would have woken.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HeldBack {
+    pub handle: String,
+    /// With `held`, it sends the message after all.
+    pub held: String,
+    /// The spawn has ended, so nothing may ever begin another turn of it: the message goes only when it is asked for by
+    /// its ID.
+    pub refused: bool,
+    pub because: HeldBecause,
+    /// How long its conversation is, if that is known.
+    pub context_tokens: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HeldBecause {
+    /// Its prompt cache is gone, and its conversation isn't short.
+    Cold,
+    /// `idle.wake` is `never` for it.
+    NeverWoken,
+}
+
+/// One assignment of a spawn, whose report somebody waits for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Awaited {
+    pub handle: String,
+    pub assignment: String,
+}
+
+/// What a client says once it has printed the answer to a wait that takes reports. When the connection ends without it,
+/// nobody can tell whether the agent has them.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "notify", rename = "printed")]
+pub struct Printed {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -885,8 +959,17 @@ pub struct ThreadState {
     /// The latest that was taken for it, whether or not the CLI has it yet.
     #[serde(default)]
     pub last_message: Option<LastMessage>,
-    /// Messages the CLI never got, or may not have.
+    /// Messages the CLI never got, or may not have. One whose text was held is among those instead.
     pub undelivered: Vec<Undelivered>,
+    /// Messages that didn't wake it, whatever its assignment.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<Held>,
+    /// Whoever asks was given this report before, and nobody can tell whether it arrived.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_not_have_arrived: bool,
+    /// Reports that it was sent twice, and nobody can tell whether it has them. They aren't sent again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uncertain_reports: Vec<Awaited>,
     /// Commands that outlived the CLI and may still change files.
     pub leftovers: Vec<LeftoverProcess>,
     pub leftovers_may_be_incomplete: bool,
@@ -934,10 +1017,16 @@ impl ThreadState {
         let one = [&mut self.parent, &mut self.moved_to, &mut self.forked_from];
         let last = self.last_message.as_mut().map(|it| &mut it.from);
         let there = self.runs_on.as_mut().and_then(|it| it.handle.as_mut());
+        let uncertain = self.uncertain_reports.iter_mut();
+        let held = self.held.iter_mut().map(|it| &mut it.from);
+        let undelivered = self.undelivered.iter_mut().map(|it| &mut it.from);
         std::iter::once(&mut self.handle)
             .chain(one.into_iter().flatten())
             .chain(last)
             .chain(there)
+            .chain(uncertain.map(|it| &mut it.handle))
+            .chain(held)
+            .chain(undelivered)
             .chain(&mut self.waiting_for)
             .chain(&mut self.conflicted_with)
     }
@@ -959,7 +1048,11 @@ pub struct RunsOn {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Permission {
+    /// `<process>.<line>`: where in the logs of the thread it was opened.
     pub id: String,
+    /// The CLI's own, which it may give again.
+    #[serde(skip)]
+    pub harness_id: String,
     pub tool: String,
     pub detail: Value,
     pub opened_ms: u64,
@@ -977,9 +1070,31 @@ pub struct LastMessage {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Undelivered {
     pub message: String,
+    /// As in [`LastMessage`].
+    #[serde(default)]
+    pub from: String,
     pub text: String,
     /// It may have been read. When false it certainly wasn't, and can be sent again.
     pub unknown: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Held {
+    pub id: String,
+    /// As in [`LastMessage`].
+    pub from: String,
+    pub at: String,
+    pub text: String,
+    /// With the next turn that something else begins. Otherwise only when it is asked for by its ID.
+    pub goes_along: bool,
+    /// Nobody can tell whether it was read. It isn't sent again by itself.
+    pub may_have_arrived: bool,
+    /// Why the CLI wouldn't take it. It isn't sent again by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
+    /// Whoever this is said to may have it sent now, by its ID.
+    #[serde(default)]
+    pub may_wake: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

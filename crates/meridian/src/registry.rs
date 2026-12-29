@@ -144,6 +144,7 @@ pub static OPERATIONS: &[OperationSpec] = &[
         .remotely(RemoteScope::Read)
         .repeatable()
         .by_the_log(),
+    asked_for_by("spawn wait", "spawn.owed", "spawn.owed", &["owed"]).repeatable(),
     asked_for_by("spawn list", "spawn.list", "spawn.list", &["threads"])
         .remotely(RemoteScope::Read)
         .repeatable(),
@@ -156,16 +157,21 @@ pub static OPERATIONS: &[OperationSpec] = &[
         .remotely(RemoteScope::Control)
         .by_the_log(),
     // To one of the caller's own spawns it is more than a note, which needs `Control`.
-    asked_for_by("message", "thread.message", "message", &["accepted"])
-        .remotely(RemoteScope::Note)
-        .by_the_log(),
+    asked_for_by(
+        "message",
+        "thread.message",
+        "message",
+        &["accepted", "held"],
+    )
+    .remotely(RemoteScope::Note)
+    .by_the_log(),
     // It only looks, like `spawn show`. What is typed there are requests of their own.
     asked_for_by("attach", "thread.attach", "attach", &["thread", "line"])
         .by(CallerPolicy::OwnSpawns)
         .remotely(RemoteScope::Read)
         .repeatable()
         .by_the_log(),
-    asked_for_by("attach", "thread.answer", "answer", &["done"])
+    asked_for_by("spawn answer", "thread.answer", "answer", &["done"])
         .by(CallerPolicy::OwnSpawns)
         .remotely(RemoteScope::Control)
         .by_the_log(),
@@ -312,14 +318,14 @@ pub fn describe(name: Option<&str>) -> Option<OperationSchemas> {
 
 impl OperationSpec {
     /// The connection with whoever was to do it was lost, and doing it twice would be something else.
-    pub fn unknown_outcome(&self, handle: Option<&str>) -> io::Error {
+    pub fn unknown_outcome(&self, handle: Option<&str>, program: &str) -> io::Error {
         let what = self.cli_command.unwrap_or("this");
         let mut message = format!(
             "the connection was lost before the answer came, so it isn't known whether `{what}` was done. It isn't sent \
              again."
         );
         if let Some(handle) = handle {
-            message += &format!(" To see how it stands: meridian-next spawn show {handle}");
+            message += &format!(" To see how it stands: {program} spawn show {handle}");
         }
         refusal(message, Some("outcome_unknown".to_owned()))
     }
@@ -470,6 +476,7 @@ mod tests {
             {"op": "report_conversation", "native_id": "x", "shown": true},
             {"op": "show", "handle": "p1"},
             {"op": "wait", "handle": "p1", "assignment": "x"},
+            {"op": "spawn.owed"},
             {"op": "attach", "handle": "p1"},
             {"op": "message", "handle": "p1", "text": "x", "may_join": true, "env": []},
             {"op": "answer", "handle": "p1", "request_id": "x", "allow": true},

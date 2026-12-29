@@ -8,7 +8,7 @@ mod machines;
 #[path = "support/hub.rs"]
 mod serving;
 
-use home::{Home, LIMIT};
+use home::{Home, LIMIT, output_of};
 use machines::{Relay, call_it, machine};
 use meridian::hub::frame::{HubFrame, MachineFrame, Named, Names, Peer, Status, Tombstone};
 use meridian::hub::keys::{Identity, Kind, Nonce, Session, SigningKey, Token};
@@ -73,7 +73,7 @@ fn a_join_killed_at_any_moment_is_finished_by_the_same_command() {
         }
         join.kill().unwrap();
         home::kill(daemon);
-        join.wait().unwrap();
+        output_of(join);
 
         let key = std::fs::read(home.file("hub/device.key")).ok();
         let config = std::fs::read_to_string(home.file("config.toml")).unwrap();
@@ -361,7 +361,7 @@ fn a_token_is_read_from_standard_input() {
         .unwrap()
         .write_all(line.as_bytes())
         .unwrap();
-    let joined = join.wait_with_output().unwrap();
+    let joined = output_of(join);
     assert!(joined.status.success(), "{joined:?}");
     assert_eq!(home.status()["connection"], "connected");
 }
@@ -839,8 +839,8 @@ fn nothing_connects_a_machine_that_is_leaving() {
     let came = late.came.recv_timeout(Duration::from_millis(500));
     assert_eq!(came, Err(RecvTimeoutError::Timeout));
     late.may_answer.add_permits(1);
-    assert!(!leave.wait_with_output().unwrap().status.success());
-    assert!(!reconnect.wait_with_output().unwrap().status.success());
+    assert!(!output_of(leave).status.success());
+    assert!(!output_of(reconnect).status.success());
 
     // It goes by the configuration again, though not as another machine than the key's.
     let status = home.until(&["status"], |it| it["connection"] == "waiting");
@@ -934,7 +934,7 @@ fn joining_and_leaving_wait_for_each_other() {
     assert!(said.contains("someone"), "{said}");
     assert!(leave.try_wait().unwrap().is_none());
     drop(turn);
-    assert!(leave.wait().unwrap().success());
+    assert!(output_of(leave).status.success());
 }
 
 #[test]
