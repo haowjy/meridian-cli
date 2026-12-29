@@ -404,7 +404,8 @@ Meridian package, so a launch builds nothing.
   ([notifications.md](notifications.md)).
 - **meridian-message**, interactive primaries only: serves the primary's control socket from
   inside Pi, so `meridian message` reaches it. A message becomes a steering user turn; an idle
-  Pi starts a turn. Pi returns nothing for it, so the sender sees `posted`, not `acknowledged`.
+  Pi starts a turn. One that arrives just after you press Enter waits for your turn to start and
+  joins it, for up to 30 seconds. Pi returns nothing for it, so the sender sees `posted`, not `acknowledged`.
   During a manual `/compact` the extension refuses the message (kind `refused`: nothing was
   sent, so send it again once compaction ends). If the socket cannot be set
   up, Pi shows a "Meridian messaging is off" notice.

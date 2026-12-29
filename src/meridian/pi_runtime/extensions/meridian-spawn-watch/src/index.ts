@@ -8,6 +8,7 @@ import type { ExtensionAPI, ExtensionContext, InputEvent, Theme } from "@earendi
 import { readBashRecords } from "../../shared/bash_records";
 import { readPrivateJson, writeJsonAtomic } from "../../shared/json_file";
 import { runMeridianCommand } from "../../shared/meridian_cli";
+import { PromptInFlight } from "../../shared/prompt_in_flight";
 import { admitDelivery, admittedWorkIds, readCurrentObservations, readDeliveryReceipts, readLegacyDeliveryReceipts, readLegacyObservations, reservedLaunchKeys, type WaitReservation } from "../../shared/delivery_receipts";
 import {
   currentSpawnIdFromEnv,
@@ -68,7 +69,7 @@ type LegacyClearedSpawnsFile = { v: 1; spawn_id: string; updated_at_ms: number; 
 type Host = Pick<ExtensionContext, "isIdle" | "sessionManager">;
 /**
  * Which deliveries the chat's last run allows.
- * - `fresh`: no run has ended in this session yet. Tool boundaries only.
+ * - `fresh`: a session just opened, and nothing says its last run was stopped. Tool boundaries only.
  * - `open`: the last run ended normally. Tool boundaries and idle.
  * - `stopped`: a run was interrupted or failed. Nothing.
  * - `prompted`: stopped, and the person has sent a prompt since. Nothing until a run ends normally.
@@ -85,8 +86,6 @@ const MAX_REPORT_BYTES = 64 * 1024;
 const MAX_NOTIFICATION_BYTES = 64 * 1024;
 const MAX_NOTIFICATION_MEMBERS = 32;
 const DELIVERY_TYPE = "meridian-spawn-watch";
-/** An input handler can swallow a prompt, and then no run follows it. */
-const SENDING_LIMIT_MS = 30_000;
 const NOTIFICATION_SEPARATOR = "\n\n";
 
 /** One session's deliveries: durable rows are obligations; the outstanding claim is only mechanics. */
@@ -101,8 +100,7 @@ export class SpawnWatchRuntime {
   private readonly spawnDir = path.join(this.spawnsDir, this.currentSpawnId);
   private gate: Gate = "fresh";
   private host: Host | null = null;
-  /** Until when a sent prompt that has not started its run yet holds off idle delivery. */
-  private sendingUntil = 0;
+  private readonly prompt = new PromptInFlight();
   private endedNormally = false;
   /** Handed to Pi, and not yet known to be in the session or dropped. */
   private outstanding: Delivery | null = null;
@@ -122,23 +120,33 @@ export class SpawnWatchRuntime {
 
   constructor(private readonly pi: ExtensionAPI) {}
 
-  /** The person, or another extension, sent a prompt. Pi still says idle until its run starts. */
-  inputReceived({ source, streamingBehavior }: InputEvent): void {
-    // A prompt sent during a run joins that run, so no gap follows it.
-    if (streamingBehavior === undefined) this.sendingUntil = Date.now() + SENDING_LIMIT_MS;
-    if (source !== "extension" && this.gate === "stopped") this.gate = "prompted";
+  /**
+   * A session opened, or this extension was reloaded in it. How its last run ended is in the
+   * session: Pi saves an assistant message that says so when a run is interrupted or fails.
+   */
+  sessionOpened(host: Host): void {
+    const last = host.sessionManager.getBranch().findLast((entry) => entry.type === "message" && entry.message.role === "assistant");
+    const reply = last?.type === "message" && last.message.role === "assistant" ? last.message : undefined;
+    this.gate = reply && wasStopped(reply) ? "stopped" : "fresh";
+    this.start();
+  }
+
+  /** The person, or another extension, sent a prompt. */
+  inputReceived(event: InputEvent): void {
+    this.prompt.inputReceived(event);
+    if (event.source !== "extension" && this.gate === "stopped") this.gate = "prompted";
   }
 
   runStarted(): void {
     this.generation++;
-    this.sendingUntil = 0;
+    this.prompt.runStarted();
     this.endedNormally = false;
   }
 
   /** A retry or compaction can follow, so this only notes how the attempt ended. */
   attemptEnded(messages: readonly { role: string; stopReason?: string }[]): void {
     const reply = messages.findLast((message) => message.role === "assistant");
-    this.endedNormally = reply !== undefined && reply.stopReason !== "error" && reply.stopReason !== "aborted";
+    this.endedNormally = reply !== undefined && !wasStopped(reply);
   }
 
   /** The run is over: Pi will not retry, compact or continue it. */
@@ -292,7 +300,7 @@ export class SpawnWatchRuntime {
   private mayDeliver(deliverAs: "steer" | "followUp"): boolean {
     if (!this.host || this.outstanding) return false;
     if (deliverAs === "steer") return this.gate === "fresh" || this.gate === "open";
-    return this.gate === "open" && Date.now() >= this.sendingUntil && this.host.isIdle();
+    return this.gate === "open" && this.prompt.msLeft() === 0 && this.host.isIdle();
   }
 
   /**
@@ -687,6 +695,10 @@ export class SpawnWatchRuntime {
   }
 }
 
+function wasStopped(reply: { stopReason?: string }): boolean {
+  return reply.stopReason === "error" || reply.stopReason === "aborted";
+}
+
 /** Every delivery the session holds, on any branch. */
 function arrivedDeliveries(host: Host): Delivery[] {
   return host.sessionManager.getEntries().flatMap((entry) => {
@@ -865,7 +877,7 @@ export default function meridianSpawnWatchExtension(pi: ExtensionAPI): void {
   // A session start never makes idle delivery possible: a resumed or reloaded lead's prompt
   // cache is cold, so a turn the user did not ask for re-bills the whole context for a status
   // ping. Watchers and polling may run.
-  pi.on?.("session_start", () => runtime.start());
+  pi.on?.("session_start", (_event, ctx) => runtime.sessionOpened(ctx));
   // Never await here: Pi says idle until the prompt's run starts, and a run started meanwhile
   // makes Pi refuse the prompt.
   pi.on?.("input", (event) => runtime.inputReceived(event));

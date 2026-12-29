@@ -122,7 +122,7 @@ function host(idle = true) {
     entries: [] as unknown[], ctx: {} as ExtensionContext
   };
   h.ctx = {
-    isIdle: () => h.idle, sessionManager: { getEntries: () => h.entries }
+    isIdle: () => h.idle, sessionManager: { getEntries: () => h.entries, getBranch: () => h.entries }
   } as unknown as ExtensionContext;
   h.pi = {
     on: (name: string, callback: Function) => h.handlers.set(name, callback),
@@ -325,7 +325,7 @@ describe('durable result delivery', () => {
     await bash(root, record('b1', { notification_consumed_at_ms: Date.now() }), record('b2'));
     const h = host(false);
     extension(h.pi);
-    h.handlers.get('session_start')!({}, { isIdle: () => false });
+    h.handlers.get('session_start')!({}, h.ctx);
 
     await h.handlers.get('turn_end')!({ outcome: 'completed', toolResults: [{}] }, { ...h.ctx, signal: new AbortController().signal });
 
@@ -377,7 +377,7 @@ describe('durable result delivery', () => {
     await bash(root, record('b1'));
     const h = host(false);
     extension(h.pi);
-    h.handlers.get('session_start')!({}, { isIdle: () => false });
+    h.handlers.get('session_start')!({}, h.ctx);
     const controller = new AbortController();
     const ctx = { ...h.ctx, signal: controller.signal };
 
@@ -419,14 +419,14 @@ describe('durable result delivery', () => {
     const held = holdReport(root, 'p1');
     const first = host(false);
     extension(first.pi);
-    first.handlers.get('session_start')!({}, { isIdle: () => false });
+    first.handlers.get('session_start')!({}, first.ctx);
     const oldBoundary = first.handlers.get('turn_end')!({ outcome: 'completed', toolResults: [{}] }, { ...first.ctx, signal: new AbortController().signal });
     await until(() => exists(held.enteredPath));
 
     first.handlers.get('session_shutdown')!({ reason: 'reload' });
     const next = host(false);
     extension(next.pi);
-    next.handlers.get('session_start')!({}, { isIdle: () => false });
+    next.handlers.get('session_start')!({}, next.ctx);
     await rm(held.reportPath);
     writeFileSync(held.reportPath, 'report after reload');
     writeFileSync(held.releasePath, 'release');
@@ -791,7 +791,7 @@ describe('durable result delivery', () => {
     // would re-bill the whole context for a status ping.
     const h = host();
     extension(h.pi);
-    h.handlers.get('session_start')!({ reason: 'resume' }, { isIdle: () => h.idle });
+    h.handlers.get('session_start')!({ reason: 'resume' }, h.ctx);
     await pause(800);
     expect(h.notices).toHaveLength(0);
 
@@ -810,7 +810,7 @@ describe('durable result delivery', () => {
     writeFileSync(path.join(root, 'spawns', 'p1', 'report.md'), 'result from the crashed generation');
     const h = host();
     extension(h.pi);
-    h.handlers.get('session_start')!({ reason: 'resume' }, { isIdle: () => h.idle });
+    h.handlers.get('session_start')!({ reason: 'resume' }, h.ctx);
     await pause(800);
     expect(h.notices).toHaveLength(0);
 
@@ -904,12 +904,12 @@ describe('durable result delivery', () => {
     await child(root, 'p1', null, { parent_id: 'p-crashed' });
     const first = host(false);
     extension(first.pi);
-    first.handlers.get('session_start')!({ reason: 'startup' }, { isIdle: () => false });
+    first.handlers.get('session_start')!({ reason: 'startup' }, first.ctx);
     first.handlers.get('session_shutdown')!({ reason: 'reload' });
 
     const next = host(false);
     extension(next.pi);
-    next.handlers.get('session_start')!({ reason: 'reload' }, { isIdle: () => false });
+    next.handlers.get('session_start')!({ reason: 'reload' }, next.ctx);
     await next.handlers.get('turn_end')!({ outcome: 'completed', toolResults: [{}] }, { ...next.ctx, signal: new AbortController().signal });
 
     expect(next.notices[0]!.details.work_ids).toEqual(['p1:1']);

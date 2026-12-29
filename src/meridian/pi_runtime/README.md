@@ -12,7 +12,7 @@ Meridian does not bundle or control Pi itself.
 | `meridian-spawn-watch` | Canonical child-spawn observation, result notifications, `/spawn*` |
 | `session-boundary` | Bounded launch-correlated native entry/exit observations |
 | `meridian-idle` | Primary TUI idle sensing and push/warn notification timers |
-| `meridian-message` | Primary TUI control socket: `meridian message` becomes a user turn |
+| `meridian-message` | Primary TUI control socket: `meridian message` becomes a user turn, or joins the run of a prompt the person just sent |
 | `user-append-prompt` | The user's or project's `APPEND_SYSTEM.md`, which Pi skips when Meridian passes `--append-system-prompt` |
 | `tool-rules` | The `promptGuidelines` of tools that extensions add, which Pi drops when Meridian passes `--system-prompt` |
 | `meridian-permissions` | Scoped tool rules, allowlist backstops, and interactive/headless `ask` |

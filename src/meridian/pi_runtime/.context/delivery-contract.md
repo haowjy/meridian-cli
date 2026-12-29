@@ -31,7 +31,7 @@ an error.
 
 | Last run | At a tool boundary | While idle |
 |---|---|---|
-| none yet in this session (start, resume, reload, new, fork) | yes | no |
+| none yet since the session opened (start, resume, reload, new, fork) | yes | no |
 | ended normally | yes | yes |
 | interrupted or failed | no | no |
 | interrupted or failed, and the person has prompted since | no | no |
@@ -39,10 +39,15 @@ an error.
 - After an interrupt or an error, only a run that ends normally *after a prompt from the
   person* reopens delivery. A run another extension starts, such as an incoming
   `meridian message`, does not.
+- A session that opens, or an extension that reloads, starts from what the session holds: when its
+  last assistant message has `stopReason` `aborted` or `error`, the last run was interrupted or
+  failed. Pi saves that message even when Esc comes before the first token or during a tool.
 - Idle delivery also waits from a prompt's `input` event to its `agent_start`. Pi says it is
   idle there, and a delivery that takes the run makes Pi refuse and drop the typed prompt. The
   `input` handler must never await. Another extension can swallow a prompt, and then no run
-  follows, so the wait ends by itself after 30 seconds.
+  follows, so the wait ends by itself after 30 seconds. `shared/prompt_in_flight.ts` keeps this
+  fact for `meridian-message` too: a message that arrives there is held, unanswered, and joins the
+  prompt's run.
 - One delivery is outstanding at a time.
 - A session start opens nothing while idle because a resumed lead's prompt cache is cold: a turn
   the user did not ask for re-bills the whole context for a status ping.
