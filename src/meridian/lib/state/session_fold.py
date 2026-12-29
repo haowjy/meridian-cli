@@ -21,13 +21,17 @@ from meridian.lib.state.native_identity import BindSource, NativeKey, NativeKeyF
 from meridian.lib.state.paths import rebase_path
 
 SUPPORTED_SESSION_EVENT_VERSIONS = frozenset({1})
-# Lineage belongs to the chat, not a generation: the first start event that sets a pair
-# keeps it across continuations. Each pair moves together.
-_CHAT_LINEAGE_FIELDS: tuple[tuple[str, str], ...] = (
+# How a chat came from another: a copy of its transcript, a new session given it as context,
+# or the same process moving on (``/clear``).
+LineageKind = Literal["fork", "from", "moved"]
+# Lineage belongs to the chat, not a generation: the first start event that sets a group
+# keeps it across continuations. Each group moves together.
+_CHAT_LINEAGE_FIELDS: tuple[tuple[str, ...], ...] = (
     ("forked_from_chat_id", "forked_from_history_id"),
-    ("context_from_chat_id", "context_from_history_id"),
+    ("context_from_chat_id", "context_from_history_id", "context_from_chat_ids"),
+    ("moved_from_chat_id",),
 )
-_CHAT_OWNED_FIELDS = ("created_at", *(field for pair in _CHAT_LINEAGE_FIELDS for field in pair))
+_CHAT_OWNED_FIELDS = ("created_at", *(field for group in _CHAT_LINEAGE_FIELDS for field in group))
 logger = logging.getLogger(__name__)
 
 
@@ -149,7 +153,25 @@ class SessionRecord(SessionSettings, MuxTerminalFields):
     forked_from_history_id: uuid.UUID | None = None
     context_from_chat_id: OptionalPersistedChatId = None
     context_from_history_id: uuid.UUID | None = None
+    context_from_chat_ids: tuple[PersistedChatId, ...] = ()
+    moved_from_chat_id: OptionalPersistedChatId = None
     spawn_id: str | None = None
+
+    @property
+    def lineage(self) -> tuple[tuple[LineageKind, str], ...]:
+        """The chats this one came from, each with how."""
+
+        edges: list[tuple[LineageKind, str | None]] = [
+            ("fork", self.forked_from_chat_id),
+            ("from", self.context_from_chat_id),
+            *(("from", parent) for parent in self.context_from_chat_ids),
+            ("moved", self.moved_from_chat_id),
+        ]
+        return tuple(
+            dict.fromkeys(
+                (kind, parent) for kind, parent in edges if parent and parent != self.chat_id
+            )
+        )
 
     def key_fields(self) -> NativeKeyFields:
         return NativeKeyFields(self.harness, self.native_store, self.harness_session_id)
@@ -180,6 +202,10 @@ class SessionStartEvent(SessionSettings, MuxTerminalFields):
     forked_from_history_id: uuid.UUID | None = None
     context_from_chat_id: OptionalPersistedChatId = None
     context_from_history_id: uuid.UUID | None = None
+    # Every local ``--from`` source when there are several; the pair above is the first.
+    context_from_chat_ids: tuple[PersistedChatId, ...] = ()
+    # The chat this process left for this one, as Claude's ``/clear`` does.
+    moved_from_chat_id: OptionalPersistedChatId = None
     # The spawn that executed this generation, written at its start. Only the entry
     # generation shares that spawn's history_id; a generation an observation created
     # keeps its own, so readers matching generations to a spawn must check both.
@@ -426,6 +452,8 @@ def _record_from_start_event(event: SessionStartEvent) -> SessionRecord:
         forked_from_history_id=event.forked_from_history_id,
         context_from_chat_id=event.context_from_chat_id,
         context_from_history_id=event.context_from_history_id,
+        context_from_chat_ids=event.context_from_chat_ids,
+        moved_from_chat_id=event.moved_from_chat_id,
         mux_terminal=event.mux_terminal,
         spawn_id=event.spawn_id,
     )
@@ -485,7 +513,7 @@ def project_session_event(records: dict[str, SessionRecord], event: SessionEvent
             )
             record = with_key(record, outcome.key)
             for parent_fields in _CHAT_LINEAGE_FIELDS:
-                if any(getattr(existing, field) is not None for field in parent_fields):
+                if any(getattr(existing, field) for field in parent_fields):
                     record = record.model_copy(
                         update={field: getattr(existing, field) for field in parent_fields}
                     )

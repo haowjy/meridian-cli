@@ -1,5 +1,6 @@
+from collections.abc import Sequence
 from enum import StrEnum
-from typing import Literal
+from typing import Literal, Self
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -13,6 +14,7 @@ from meridian.lib.core.tools import ToolRule
 from meridian.lib.harness.launch_types import OutgoingRequest
 from meridian.lib.launch.composition import PromptDocument
 from meridian.lib.launch.launch_types import TerminalSurfaceMode
+from meridian.lib.state.machine_ids import claim_root
 from meridian.lib.state.session_store import ConversationModelSelection, SessionModelSelectionEvent
 
 
@@ -100,6 +102,7 @@ class SessionRequest(BaseModel):
     forked_from_history_id: UUID | None = None
     context_from_chat_id: str | None = None
     context_from_history_id: UUID | None = None
+    context_from_chat_ids: tuple[str, ...] = ()
     continue_harness: str | None = None
     continue_source_tracked: bool = False
     continue_source_ref: str | None = None
@@ -112,6 +115,29 @@ class SessionRequest(BaseModel):
     @property
     def source_ref(self) -> str:
         return self.continue_source_ref or self.requested_harness_session_id or "source"
+
+    def given_context(self, refs: Sequence[ContextRef]) -> Self:
+        """This request with the ``--from`` sources its session starts from recorded.
+
+        Another machine's chat isn't in this machine's records. A chat in another project is
+        named only by a machine-wide ID: an older one may also name a chat of this project.
+        """
+
+        local = [
+            ref
+            for ref in refs
+            if ref.machine is None
+            and ref.chat_id is not None
+            and (ref.same_project or claim_root(ref.chat_id) is not None)
+        ]
+        chats = tuple(dict.fromkeys(ref.chat_id for ref in local))
+        return self.model_copy(
+            update={
+                "context_from_chat_id": local[0].chat_id if local else None,
+                "context_from_history_id": local[0].history_id if local else None,
+                "context_from_chat_ids": chats if len(chats) > 1 else (),
+            }
+        )
 
 
 def is_exact_continue_session(session: SessionRequest) -> bool:

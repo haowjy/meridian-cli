@@ -157,6 +157,12 @@ or refusing for discovery (`no_route`) save the unsent text. For `no_route`, the
 and `--continue` (after ending the session so it keeps its address); for a running row
 that moved chats (`not_running`) or is `cold`, the alternative is `--from`, never `--continue`, which refuses
 a running spawn. During discovery, after 2 s, the CLI prints one wait line on stderr.
+`_send_to_session` then asks `lib/message/successors.py` which sessions carried the work on, once,
+from the outcome: for `not_running` the live ones or else where the work ended, for `cold` and a
+woken spawn the live ones only. It is never asked before a delivery or for `no_route`.
+A `/clear` is one of these successors; `retry.moved_to` repeats it for older machines, which read
+nothing else.
+
 The sending side keeps the text and renders the commands. A remote receiver only describes
 the retry. The session-address handler buffers that JSON answer before printing it; inbox
 and person addresses still use ordinary forwarding. A chat whose owner moved to another

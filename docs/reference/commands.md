@@ -287,7 +287,10 @@ Teaching: [Messaging](../messaging.md).
 ```
 
 `woken` appears only when this message woke a finished spawn. `wait_command` appears then, and
-when another message was waking the same spawn at that moment.
+when another message was waking the same spawn at that moment. `error.successors` lists the
+sessions that continued the work of the one addressed, and a message that woke a spawn has
+`successors` beside `woken` when its work is also running elsewhere
+([fields](../messaging.md#--json)).
 
 `error.kind` is one of `usage`, `not_found`, `ambiguous`, `cold`, `not_running`, `no_route`,
 `too_large`, `sandboxed`, `refused`, `version`, `unreachable`, `auth`, `host_key`,

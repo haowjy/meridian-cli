@@ -125,7 +125,8 @@ only the merged list.
 
 `sessions.jsonl`: one append-only file per runtime root with every chat's start, stop, update
 and binding events. A primary's start event records its `mux_terminal`, the tmux pane or herdr
-terminal it ran in. A chat has no file of its own, which is why a chat ID needs its claim to be
+terminal it ran in. A start event also names the chats this one came from (`--fork`, `--from`, `/clear`);
+nothing is written into those. A chat has no file of its own, which is why a chat ID needs its claim to be
 found from outside its project.
 
 - Kind: store

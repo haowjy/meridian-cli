@@ -226,6 +226,7 @@ def session_scope(
         forked_from_history_id=request.forked_from_history_id,
         context_from_chat_id=request.context_from_chat_id,
         context_from_history_id=request.context_from_history_id,
+        context_from_chat_ids=request.context_from_chat_ids,
         mux_terminal=with_name(current_mux_terminal(os.environ)) if kind == "primary" else None,
         control_root=control_root,
         task_cwd=task_cwd,

@@ -54,9 +54,10 @@ def is_reply_address(value: str) -> bool:
 
 
 def _is_control(char: str) -> bool:
-    """C0 and C1 controls (Cc) and format characters (Cf: bidi overrides, zero-width)."""
+    """C0 and C1 controls (Cc), format characters (Cf: bidi overrides, zero-width), and
+    Unicode line/paragraph separators (Zl, Zp)."""
 
-    return unicodedata.category(char) in ("Cc", "Cf")
+    return unicodedata.category(char) in ("Cc", "Cf", "Zl", "Zp")
 
 
 def _without_controls(text: str) -> str:
