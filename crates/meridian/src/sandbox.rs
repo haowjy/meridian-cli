@@ -19,13 +19,13 @@ use crate::config::load::{UNTRACKED, load};
 use crate::files;
 use crate::git::{Kind, Linked, Signs};
 use crate::grants::Grants;
-use crate::limits::{Sandbox, refused};
+use crate::limits::{Limits, refused};
 use crate::platform::{private_directory, socket_directory};
 use crate::transport::{Home, error, other_homes};
 use meridian_engine::adapter::{
     Approvals, Axis, Enforcement, EnforcementReport, ExtraRoot, HarnessKind, LaunchPlan,
-    LaunchRequest, NetworkPolicy, RootMode, SandboxPolicy, System, follows_replaced_roots,
-    plan_launch, project_files,
+    LaunchRequest, RootMode, SandboxPolicy, System, follows_replaced_roots, plan_launch,
+    project_files,
 };
 use meridian_engine::plain_path;
 use meridian_engine::setup::{read_user_setup, users_places};
@@ -84,14 +84,12 @@ const SHARED: [&str; 4] = [
 /// What decides how far an agent's CLI is let. Every path is a real one.
 #[derive(Debug, Clone)]
 pub struct Bounds<'a> {
-    pub grants: &'a Grants,
-    pub sandbox: Sandbox,
+    pub limits: &'a Limits,
     /// The main checkout. `None` outside of a project.
     pub project_root: Option<&'a Path>,
     pub task_dir: &'a Path,
     /// Where the CLI starts.
     pub cwd: &'a Path,
-    pub network: NetworkPolicy,
     pub home: &'a Home,
     /// [`crate::transport::other_homes`].
     pub other_homes: &'a [PathBuf],
@@ -124,12 +122,8 @@ pub struct Confinement {
 impl Confinement {
     /// `None` for an agent that isn't sandboxed. It reads the disk as it is now, so it is made for each launch.
     pub fn new(bounds: &Bounds) -> io::Result<Option<Self>> {
-        if bounds.sandbox > Sandbox::WorkspaceWrite {
+        let Some(grants) = bounds.limits.held_to().cloned() else {
             return Ok(None);
-        }
-        let grants = match bounds.sandbox {
-            Sandbox::ReadOnly => bounds.grants.read_only(),
-            _ => bounds.grants.clone(),
         };
         let is_start = |it: &Path| bounds.project_root == Some(it) || bounds.cwd == it;
         let places = bounds.project_root.into_iter();
@@ -557,7 +551,7 @@ impl Making {
             allowed_symlink_patterns: Vec::new(),
             deny_read: self.closed.iter().cloned().collect(),
             deny_write: self.kept.union(&self.closed).cloned().collect(),
-            network: bounds.network.clone(),
+            network: bounds.limits.network.clone(),
         };
         Confinement {
             policy,

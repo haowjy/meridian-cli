@@ -26,7 +26,7 @@ impl Rest {
 
     /// An agent that is told something by itself, about this assignment.
     pub fn told(agent: &ProcessState, about: &Debt) -> Self {
-        match agent.limits().is_some_and(|it| it.sandbox.is_limited()) {
+        match agent.limits().is_some_and(|it| it.sandbox().is_limited()) {
             true => Self::By(about.show_command()),
             false => Self::InFiles,
         }
@@ -35,6 +35,7 @@ impl Rest {
 
 /// What is left for the texts of one reply, counted as the JSON they become.
 pub struct Room {
+    size: usize,
     left: usize,
     rest: Rest,
 }
@@ -48,7 +49,11 @@ impl Room {
     pub const NOTICE: usize = 64 << 10;
 
     pub fn new(bytes: usize, rest: Rest) -> Self {
-        Self { left: bytes, rest }
+        Self {
+            size: bytes,
+            left: bytes,
+            rest,
+        }
     }
 
     pub fn rest(&self) -> &Rest {
@@ -105,8 +110,11 @@ impl Room {
                 let whole = whole.display();
                 format!("[Cut here. All {length} bytes are in {whole}]")
             }
-            Rest::By(command) => format!("[Cut here, of {length} bytes. To read on: {command}]"),
-            Rest::Nowhere => format!(
+            // Its own answer has no more room than a reply.
+            Rest::By(command) if self.size < Self::REPLY => {
+                format!("[Cut here, of {length} bytes. To read on: {command}]")
+            }
+            Rest::By(_) | Rest::Nowhere => format!(
                 "[Cut here, of {length} bytes. The rest is in a file that this session can't read]"
             ),
         }

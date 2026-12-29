@@ -600,13 +600,13 @@ fn other_debt() -> Debt {
 }
 
 fn recipe() -> Recipe {
-    let limits = Limits {
-        may_spawn: true,
-        remaining_depth: 1,
-        grants: Grants::to_write_in("/work".into()).unwrap(),
-        sandbox: Sandbox::Default,
-        network: Sandbox::Default.network(),
-    };
+    let limits = Limits::new(
+        true,
+        1,
+        Sandbox::Default,
+        Grants::to_write_in("/work".into()).unwrap(),
+        Sandbox::Default.network(),
+    );
     let mode = LaunchMode::Contained;
     Recipe::new(
         HarnessKind::Fake,

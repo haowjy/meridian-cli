@@ -122,6 +122,9 @@ impl Grants {
 
 impl fmt::Display for Grants {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.is_empty() {
+            return f.write_str("nowhere");
+        }
         for (at, (path, mode)) in self.iter().enumerate() {
             let separator = if at == 0 { "" } else { ", " };
             let only = if mode == RootMode::Ro {

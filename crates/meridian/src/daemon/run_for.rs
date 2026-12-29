@@ -255,14 +255,14 @@ impl Daemon {
                 let project = project
                     .ok_or_else(|| refused("an agent starts spawns only in its own project"))?;
                 Authority::Agent(
-                    Limits {
-                        may_spawn: limits.may_spawn,
+                    Limits::new(
+                        limits.may_spawn,
                         // They are the spawn's own, and a caller has one level more.
-                        remaining_depth: limits.remaining_depth.saturating_add(1),
-                        grants: grants_at(&self.project_called(project)?.1, &limits.grants)?,
-                        sandbox: limits.sandbox,
-                        network: limits.network.clone(),
-                    }
+                        limits.remaining_depth.saturating_add(1),
+                        limits.sandbox,
+                        grants_at(&self.project_called(project)?.1, &limits.grants)?,
+                        limits.network.clone(),
+                    )
                     .capped(ceiling.unwrap_or(limits.sandbox)),
                 )
             }
@@ -276,7 +276,8 @@ impl Daemon {
             authority,
             ..asked.caller.clone()
         };
-        caller.may_say_how(start.spawn.program.as_deref(), &start.spawn.args)?;
+        let (program, args) = start.spawn.how();
+        caller.may_say_how(program, args)?;
         Ok(caller)
     }
 

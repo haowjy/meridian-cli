@@ -66,7 +66,7 @@ fn may_allow(parent: &Recipe, spawn: &Thread) -> bool {
     let own = &parent.limits;
     let its = spawn.state.process.limits();
     // What is allowed may leave the spawn's sandbox, and with it one that the parent is kept in.
-    let is_within = its.is_some_and(|its| !own.sandbox.is_limited() && own.cover(its));
+    let is_within = its.is_some_and(|its| !own.sandbox().is_limited() && own.cover(its));
     is_within && !may_hold_back(parent.harness, &parent.args)
 }
 

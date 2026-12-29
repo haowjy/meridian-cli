@@ -499,7 +499,7 @@ fn a_grant_is_the_root_of_the_project() {
             .unwrap();
         let found = resolve_project_root(&at).unwrap();
         assert_eq!(found, project.join(root), "{at:?}");
-        assert_eq!(limits.grants, Grants::to_write_in(found).unwrap());
+        assert_eq!(*limits.grants(), Grants::to_write_in(found).unwrap());
     }
 }
 

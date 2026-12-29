@@ -37,8 +37,8 @@ impl Copied {
     /// For a process of the fork's own, held to what its parent was given as well.
     pub fn recipe_within(&self, limits: Limits) -> io::Result<Recipe> {
         let parent = &self.recipe.limits;
-        if limits.sandbox < parent.sandbox {
-            let (own, wanted) = (&limits.sandbox, &parent.sandbox);
+        if limits.sandbox() < parent.sandbox() {
+            let (own, wanted) = (limits.sandbox(), parent.sandbox());
             let (own, wanted) = (serde_json::json!(own), serde_json::json!(wanted));
             return Err(refused(format!(
                 "{} runs in the {wanted} sandbox, and what this session starts may only have {own}. A fork runs as its \
@@ -46,7 +46,7 @@ impl Copied {
                 self.parent
             )));
         }
-        let limits = parent.and(&limits).in_sandbox(parent.sandbox)?;
+        let limits = parent.and(&limits).in_sandbox(parent.sandbox())?;
         Ok(Recipe {
             limits,
             ..self.recipe.clone()

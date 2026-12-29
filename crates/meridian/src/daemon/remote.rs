@@ -233,7 +233,7 @@ impl Policy {
     /// Whether what was accepted from such a machine, with these limits, may still begin.
     pub fn may_begin(&self, kind: Kind, limits: &Limits) -> io::Result<()> {
         self.lets(RemoteScope::Spawn, kind)?;
-        if self.ceiling.is_some_and(|it| it < limits.sandbox) {
+        if self.ceiling.is_some_and(|it| it < limits.sandbox()) {
             return Err(denied(
                 "this machine holds what others start to a narrower sandbox by now (`hub.remote_sandbox_ceiling`)",
             ));
@@ -428,13 +428,13 @@ mod tests {
             );
         }
         // And again right before what was accepted begins.
-        let limits = Limits {
-            may_spawn: true,
-            remaining_depth: 1,
-            grants: Grants::to_write_in("/".into()).unwrap(),
-            sandbox: Sandbox::WorkspaceWrite,
-            network: Sandbox::WorkspaceWrite.network(),
-        };
+        let limits = Limits::new(
+            true,
+            1,
+            Sandbox::WorkspaceWrite,
+            Grants::to_write_in("/".into()).unwrap(),
+            Sandbox::WorkspaceWrite.network(),
+        );
         for (access, ceiling, sandbox_may_spawn, expected) in [
             (Full, None, false, [true, false]),
             (Full, writes, true, [true, true]),

@@ -586,14 +586,14 @@ impl ClientRequest {
         matches!(self, Self::ConfigReload { force: true, .. })
     }
 
-    /// The program and the arguments that it wants a CLI to be started with.
+    /// The program and the arguments that it wants a CLI to be started with. What another machine sends says it by
+    /// [`NewSpawn::how`] alone.
     pub fn how(&self) -> (Option<&Path>, &[String]) {
         let (program, args) = match self {
             Self::Spawn(SpawnRequest {
                 from: SpawnFrom::New(new),
                 ..
-            }) => (&new.program, &new.args),
-            Self::RemoteStart(start) => (&start.spawn.program, &start.spawn.args),
+            }) => return new.how(),
             Self::Spawn(SpawnRequest {
                 from: SpawnFrom::Continued(it),
                 ..
@@ -724,6 +724,13 @@ pub struct NewSpawn {
     /// there what the task directory is to it here.
     #[serde(rename = "cwd_there")]
     pub task_dir_there: Option<String>,
+}
+
+impl NewSpawn {
+    /// See [`ClientRequest::how`].
+    pub fn how(&self) -> (Option<&Path>, &[String]) {
+        (self.program.as_deref(), &self.args)
+    }
 }
 
 /// An ended spawn to go on with, which then becomes the caller's. What is absent stays as it was.

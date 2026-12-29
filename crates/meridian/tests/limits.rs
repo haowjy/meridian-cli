@@ -17,13 +17,7 @@ fn grants(all: &[(&str, RootMode)]) -> Grants {
 }
 
 fn limits(sandbox: Sandbox, given: &[(&str, RootMode)]) -> Limits {
-    Limits {
-        may_spawn: true,
-        remaining_depth: 2,
-        grants: grants(given),
-        sandbox,
-        network: sandbox.network(),
-    }
+    Limits::new(true, 2, sandbox, grants(given), sandbox.network())
 }
 
 #[test]
@@ -48,13 +42,38 @@ fn only_a_limited_agent_is_held_to_its_grants() {
     }
     assert!(!limits(DangerFullAccess, &root).cover(&free));
     assert!(held.cover(&limits(ReadOnly, &part)));
-    assert!(!held.cover(&limits(ReadOnly, &root)));
+    assert!(held.cover(&limits(ReadOnly, &root)));
+    assert!(!held.cover(&limits(ReadOnly, &other)));
     let nowhere = held.and(&limits(WorkspaceWrite, &other));
-    assert_eq!(nowhere.grants, Grants::default());
+    assert_eq!(*nowhere.grants(), Grants::default());
     let mut online = held.clone();
     online.network = Open;
     assert!(online.cover(&held) && !held.cover(&online));
     assert_eq!(online.and(&held), held);
+}
+
+/// So that what one is held to compares with what it can do.
+#[test]
+fn in_a_sandbox_that_only_reads_no_grant_is_to_write() {
+    use Sandbox::{DangerFullAccess, ReadOnly, WorkspaceWrite};
+    let (written, read) = ([("/w/root", Rw)], [("/w/root", Ro)]);
+    let reader = limits(ReadOnly, &read);
+    let writer = limits(WorkspaceWrite, &written);
+    let free = limits(DangerFullAccess, &written);
+    let recorded =
+        r#"{"may_spawn":true,"remaining_depth":2,"workspace":"/w/root","sandbox":"read-only"}"#;
+    for made in [
+        limits(ReadOnly, &written),
+        writer.clone().capped(ReadOnly),
+        free.clone().capped(ReadOnly),
+        limits(ReadOnly, &written).and(&writer),
+        free.and(&limits(ReadOnly, &written)),
+        serde_json::from_str(recorded).unwrap(),
+    ] {
+        assert_eq!(made, reader);
+        assert!(limits(WorkspaceWrite, &read).cover(&made));
+    }
+    assert!(!limits(WorkspaceWrite, &read).cover(&writer));
 }
 
 /// Their homes are read as they are.
@@ -70,9 +89,10 @@ fn a_journal_of_an_earlier_build_gives_one_grant_on_its_workspace() {
         for entry in [entry, serde_json::from_str(&again).unwrap()] {
             let mut state = State::default();
             state.apply(entry);
-            let expected = |depth| Limits {
-                remaining_depth: depth,
-                ..limits(Sandbox::Default, &[("/w/root", Rw)])
+            let expected = |depth| {
+                let mut limits = limits(Sandbox::Default, &[("/w/root", Rw)]);
+                limits.remaining_depth = depth;
+                limits
             };
             let process = &state.process;
             let depth = if process.remote().is_some() { 1 } else { 2 };
@@ -103,7 +123,7 @@ fn a_sandbox_of_which_nothing_else_is_known_has_no_network() {
     };
     assert_eq!(read("workspace-write").network, Off);
     assert_eq!(read("danger-full-access").network, Open);
-    let written = serde_json::to_string(&read("default").grants).unwrap();
+    let written = serde_json::to_string(&read("default").grants()).unwrap();
     let written = written.replace(r"\\", "/");
     assert_eq!(written, r#"[{"path":"/w/root","mode":"rw"}]"#);
     for path in ["", "w", "/w/../x"] {

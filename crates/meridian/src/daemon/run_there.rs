@@ -123,8 +123,8 @@ fn portable_limits(limits: &Limits, root: &Path) -> io::Result<PortableLimits> {
     Ok(PortableLimits {
         may_spawn: limits.may_spawn,
         remaining_depth: limits.remaining_depth,
-        sandbox: limits.sandbox,
-        grants: places_of(&limits.grants, root)?,
+        sandbox: limits.sandbox(),
+        grants: places_of(limits.grants(), root)?,
         network: limits.network.clone(),
     })
 }

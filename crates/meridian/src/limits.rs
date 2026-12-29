@@ -64,9 +64,10 @@ pub struct Limits {
     pub may_spawn: bool,
     /// How many more levels of spawns fit below it.
     pub remaining_depth: u32,
-    /// Where it may work, and what is below it. Only a limited agent is held to them.
-    pub grants: Grants,
-    pub sandbox: Sandbox,
+    /// Where it may work, and what is below it. Only a limited agent is held to them. None is to write in a sandbox that
+    /// only reads.
+    grants: Grants,
+    sandbox: Sandbox,
     pub network: NetworkPolicy,
 }
 
@@ -83,19 +84,46 @@ struct Recorded {
 
 impl From<Recorded> for Limits {
     fn from(recorded: Recorded) -> Self {
-        Self {
-            may_spawn: recorded.may_spawn,
-            remaining_depth: recorded.remaining_depth,
-            grants: recorded.grants,
-            network: recorded
-                .network
-                .unwrap_or_else(|| recorded.sandbox.network()),
-            sandbox: recorded.sandbox,
-        }
+        let network = recorded.network;
+        Self::new(
+            recorded.may_spawn,
+            recorded.remaining_depth,
+            recorded.sandbox,
+            recorded.grants,
+            network.unwrap_or_else(|| recorded.sandbox.network()),
+        )
     }
 }
 
 impl Limits {
+    pub fn new(
+        may_spawn: bool,
+        remaining_depth: u32,
+        sandbox: Sandbox,
+        grants: Grants,
+        network: NetworkPolicy,
+    ) -> Self {
+        let grants = match sandbox {
+            Sandbox::ReadOnly => grants.read_only(),
+            _ => grants,
+        };
+        Self {
+            may_spawn,
+            remaining_depth,
+            grants,
+            sandbox,
+            network,
+        }
+    }
+
+    pub fn grants(&self) -> &Grants {
+        &self.grants
+    }
+
+    pub fn sandbox(&self) -> Sandbox {
+        self.sandbox
+    }
+
     pub fn may_start(&self) -> io::Result<()> {
         if !self.may_spawn {
             return Err(refused("this session may not spawn"));
@@ -118,13 +146,13 @@ impl Limits {
             (None, Some(others)) => others.clone(),
             (_, None) => self.grants.clone(),
         };
-        Self {
-            may_spawn: self.may_spawn && other.may_spawn,
-            remaining_depth: self.remaining_depth.min(other.remaining_depth),
+        Self::new(
+            self.may_spawn && other.may_spawn,
+            self.remaining_depth.min(other.remaining_depth),
+            self.sandbox.min(other.sandbox),
             grants,
-            sandbox: self.sandbox.min(other.sandbox),
-            network: self.network.and(&other.network),
-        }
+            self.network.and(&other.network),
+        )
     }
 
     /// Whether an agent with these can reach all that one with the others can.
@@ -140,12 +168,19 @@ impl Limits {
         self.capped(sandbox).enforceable()
     }
 
-    pub fn capped(mut self, sandbox: Sandbox) -> Self {
+    pub fn capped(self, sandbox: Sandbox) -> Self {
         let sandbox = self.sandbox.min(sandbox);
-        if !self.sandbox.is_limited() {
-            self.network = sandbox.network();
-        }
-        Self { sandbox, ..self }
+        let network = match self.sandbox.is_limited() {
+            true => self.network,
+            false => sandbox.network(),
+        };
+        Self::new(
+            self.may_spawn,
+            self.remaining_depth,
+            sandbox,
+            self.grants,
+            network,
+        )
     }
 
     /// No adapter can yet be shown to hold its CLI to a sandbox.
@@ -364,14 +399,14 @@ impl PythonCaller {
         let id = text("MERIDIAN_SPAWN_ID").or_else(|| text("MERIDIAN_CHAT_ID"));
         Ok(Some(Self {
             id: id.ok_or_else(|| unreadable("identity"))?,
-            limits: Limits {
-                may_spawn: !refuses,
-                remaining_depth: deepest.min(PYTHON_MAX_DEPTH).saturating_sub(depth),
-                grants: Grants::to_write_in(workspace).map_err(refused)?,
-                sandbox: boundary.sandbox,
+            limits: Limits::new(
+                !refuses,
+                deepest.min(PYTHON_MAX_DEPTH).saturating_sub(depth),
+                boundary.sandbox,
+                Grants::to_write_in(workspace).map_err(refused)?,
                 // The record doesn't say what its sandbox leaves open.
-                network: boundary.sandbox.network(),
-            },
+                boundary.sandbox.network(),
+            ),
             project_dir,
             task_dir,
         }))
@@ -570,13 +605,19 @@ impl Caller {
     /// A limited one says what is to be done and never what does it: its own program, or an argument such as Claude's
     /// `--dangerously-skip-permissions`, would do as it likes outside of any sandbox.
     pub fn may_say_how(&self, program: Option<&Path>, args: &[String]) -> io::Result<()> {
-        if self.is_limited() && (program.is_some() || !args.is_empty()) {
-            return Err(refused(
-                "this session is held to a sandbox, so it names no program and no arguments for what it starts: leave out \
-                 --program and --arg",
-            ));
+        if !self.is_limited() || (program.is_none() && args.is_empty()) {
+            return Ok(());
         }
-        Ok(())
+        let why = match self.ceiling() {
+            Some(ceiling) if self.is_owner() => format!(
+                "what another machine starts here is held to a sandbox (`hub.remote_sandbox_ceiling` is {})",
+                serde_json::json!(ceiling)
+            ),
+            _ => "this session is held to a sandbox".to_owned(),
+        };
+        Err(refused(format!(
+            "{why}, so it names no program and no arguments for what it starts: leave out --program and --arg"
+        )))
     }
 
     pub fn is_owner(&self) -> bool {
@@ -619,13 +660,13 @@ impl Caller {
             Some(limits) => limits.sandbox,
             None => self.ceiling().unwrap_or(Sandbox::Default),
         };
-        Limits {
-            may_spawn: true,
-            remaining_depth: levels.checked_sub(1).ok_or_else(none)?,
-            grants: held_to.map_or_else(|| project.clone(), |it| it.and(&project)),
+        Limits::new(
+            true,
+            levels.checked_sub(1).ok_or_else(none)?,
             sandbox,
-            network: own.map_or_else(|| sandbox.network(), |it| it.network.clone()),
-        }
+            held_to.map_or_else(|| project.clone(), |it| it.and(&project)),
+            own.map_or_else(|| sandbox.network(), |it| it.network.clone()),
+        )
         .enforceable()
     }
 

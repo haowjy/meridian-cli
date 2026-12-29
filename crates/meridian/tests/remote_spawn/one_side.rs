@@ -723,7 +723,7 @@ fn what_an_agent_may_give_its_spawn_goes_along() {
     // And an owner's to what this one's owner allows.
     desk.configure("remote_sandbox_ceiling = \"workspace-write\"");
     let names_a_program = laptop.ask(Some(K), started(&[]));
-    says(names_a_program, "no program and no arguments");
+    says(names_a_program, "`hub.remote_sandbox_ceiling` is");
     let answer = asked(23, all, &no_argument);
     says(answer, "can't prove that its harness enforces one");
 }
