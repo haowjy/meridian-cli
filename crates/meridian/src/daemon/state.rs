@@ -574,7 +574,7 @@ pub enum Purpose {
     Reports,
     /// What its spawns ask permission for. Nobody owes it these.
     Permissions,
-    /// Messages that were held for it.
+    /// Messages that were held for it. Only in journals from when a spawn was sent them by itself.
     Held,
 }
 
@@ -633,14 +633,6 @@ impl Message {
         Self {
             asks,
             ..Self::new(id, from, Purpose::Permissions, false, text, None, true)
-        }
-    }
-
-    pub fn of_held(id: String, carries: Vec<String>, text: String) -> Self {
-        let from = "meridian".to_owned();
-        Self {
-            carries,
-            ..Self::new(id, from, Purpose::Held, false, text, None, true)
         }
     }
 
@@ -1656,13 +1648,6 @@ impl State {
         let settled = assignment.messages.iter().all(|it| it.state.is_settled());
         let is_idle = is_there && settled && process.execution.is_none();
         process.rested_ms.filter(|_| is_idle)
-    }
-
-    /// Whether its CLI has for good all that it was sent for the open assignment, so that nothing is on its way.
-    pub fn has_all(&self) -> bool {
-        let has_it = |it: &Message| it.is_saved || it.state.is_settled();
-        let open = self.open_assignment();
-        open.is_some_and(|it| it.messages.iter().all(has_it))
     }
 
     /// How the open assignment ends now, if it does. `holds` are the reports that it waits for.

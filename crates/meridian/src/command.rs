@@ -86,10 +86,10 @@ pub const USAGE: &str = "\
       --may-join=false. An ended one starts again, but one that ran on another machine does so only by a
       command there. While it runs there, a message from here reaches it, by either of its names.
       One with nothing to do whose prompt cache has expired would read its whole conversation again at full
-      price. Unless that is short (`idle.min_warm_tokens`) the message is held, and goes along with its next turn,
-      whatever begins that. For an ended spawn it is only kept, with exit code 1. --wake sends it all the
-      same, and wakes a cancelled spawn too. --held sends one that is held, by the ID that the answer and
-      `spawn show` give. `idle.wake` says when a message wakes a spawn by itself.
+      price. Unless that is short (`idle.min_warm_tokens`) the message is refused with exit code 1, also while the
+      spawn waits for its own, and only its text is kept. --wake sends it all the same, and wakes a cancelled
+      spawn too. --held sends one that was kept, by the ID that the answer and `spawn show` give. `idle.wake` says
+      when a message wakes a spawn by itself.
   meridian-next spawn cancel <handle> [--give-up]
       End it and every spawn below it, and wait until they are gone. One on a machine that is away is cancelled
       once that is back. --give-up ends it here now. It may run on there: `spawn show` says until when.
@@ -1116,14 +1116,10 @@ fn held_text(held: &HeldBack, json: bool) -> String {
     let HeldBack {
         handle,
         held: id,
-        refused,
         because,
         context_tokens,
+        ..
     } = held;
-    let how = match refused {
-        true => format!("Not sent: {handle} has ended"),
-        false => format!("Held for {handle}, not sent: it has nothing to do now"),
-    };
     let why = match (because, context_tokens) {
         (HeldBecause::NeverWoken, _) => {
             "`idle.wake` says that no message wakes it by itself".to_owned()
@@ -1137,14 +1133,8 @@ fn held_text(held: &HeldBack, json: bool) -> String {
             )
         }
     };
-    let when = match refused {
-        true => "The text is kept",
-        false => {
-            "It gets the message with its next turn, whatever begins that. No report comes for it"
-        }
-    };
     format!(
-        "{how}, and {why}. {when}.\nTo wake it with the message now: {} message {handle} --wake --held {id}",
+        "Not sent: {handle} has nothing to do now, and {why}. The text is kept.\nTo wake it with the message now: {} message {handle} --wake --held {id}",
         program()
     )
 }

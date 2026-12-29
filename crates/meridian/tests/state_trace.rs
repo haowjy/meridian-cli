@@ -20,6 +20,7 @@ use meridian_engine::adapter::Readiness;
 use meridian_engine::core::{EngineCore, Input, MessageState as Told, ProcessState};
 use meridian_engine::events::HarnessEvent as Event;
 use proptest::prelude::*;
+use serde_json::json;
 use simulated_cli::{Cli, Move, moment};
 use std::collections::BTreeSet;
 
@@ -325,7 +326,7 @@ impl World {
                 };
                 let debts = reports.map(|both| self.owed(both, is_ready));
                 let debts = debts.unwrap_or_default();
-                let (held, _) = self.state.held.fitting(usize::MAX, None);
+                let (held, _) = self.state.held.for_chat();
                 let id = format!("{THREAD}.offer{}", self.offers.len());
                 let ask = Ask {
                     spawn: "t2".to_owned(),
@@ -871,6 +872,24 @@ fn what_a_wait_gave_is_read_from_an_older_journal() {
         assert_eq!(state.receipts.is_on_its_way(&debt()), at == 0);
     }
     assert!(state.receipts.may_have_arrived(&debt()) && state.offers.open().next().is_none());
+}
+
+/// As they were written when a cold spawn was sent what was held for it by itself.
+#[test]
+fn what_a_spawn_was_sent_by_itself_is_read_from_an_older_journal() {
+    let mut world = World::new();
+    world.run(Op::Start { owed: true }, true);
+    let id = world.state.next_id();
+    let held = json!({"type": "message.held", "id": "h1", "from": "t0", "introduction": "from t0", "text": "kept",
+        "goes_along": true});
+    let sent = json!({"type": "message.accepted", "id": id, "from": "meridian", "purpose": "held", "owed": false,
+        "text": "kept", "may_join": true, "carries": ["h1"]});
+    let saved = json!({"type": "log", "event": {"type": "message.saved", "ids": [id]}});
+    for (fact, is_listed) in [(held, true), (sent, false), (saved, false)] {
+        world.record(vec![serde_json::from_value(fact).unwrap()]);
+        assert_eq!(world.state.held.listed().next().is_some(), is_listed);
+    }
+    assert!(world.state.held.named("h1").is_none());
 }
 
 proptest! {

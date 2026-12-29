@@ -929,14 +929,13 @@ pub struct Accepted {
     pub warnings: Vec<String>,
 }
 
-/// A message that was kept and not given to the CLI, which it would have woken.
+/// A message that the CLI wasn't given, as that would have woken it. Its text is kept.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct HeldBack {
     pub handle: String,
     /// With `held`, it sends the message after all.
     pub held: String,
-    /// The spawn has ended, so nothing may ever begin another turn of it: the message goes only when it is asked for by
-    /// its ID.
+    /// It goes only when it is asked for by its ID, whatever else wakes the spawn. So it is for every spawn.
     pub refused: bool,
     pub because: HeldBecause,
     /// How long its conversation is, if that is known.

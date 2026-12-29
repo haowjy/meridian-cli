@@ -69,9 +69,9 @@ at that moment, and the report shows as one that may not have arrived until a wa
 A cancelled report becomes ready only after final log reconciliation; physical cancellation can complete first.
 
 Coarser than the code: one wait at a time, no limit to a batch's size, and no other thread that goes on with a child.
-Permission requests and held messages (`permissions.rs`, `held.rs`) aren't in it: neither is sent again when its fate is
-unknown. They put off the end of an assignment only while there is one to send (`Daemon::next_step`), which is once for
-each, or again when it is proved not to have arrived.
+Permission requests (`permissions.rs`) aren't in it: none is sent again when its fate is unknown. They put off the end of
+an assignment only while there is one to send (`Daemon::next_step`), which is once for each, or again when it is proved
+not to have arrived.
 
 Simulations check safety for bounded histories, not liveness or the
 OS/filesystem implementation.

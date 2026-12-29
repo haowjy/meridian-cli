@@ -1,16 +1,13 @@
-//! Messages to a thread whose prompt cache has gone cold: reading a long conversation again is expensive, so none of
-//! them wakes it.
+//! Messages that a thread wasn't given when they were sent, but kept: reading a long conversation again is expensive once
+//! its prompt cache is gone, so none of them wakes it ([`Daemon::holds_back`]).
 //!
-//! **A message is held for as long as [`Daemon::holds_back`] says so, and that alone decides when it goes**: the thread has
-//! nothing to do, is cold, and its conversation is long. A prompt that wakes it carries what is held in its own text
-//! ([`HeldMessages::fitting`]). Whatever else woke it, what is held follows as a message of its own
-//! ([`Daemon::next_held`]), into the running execution or as the next one, and the assignment doesn't end before. Never
-//! with reports: those may be sent twice.
+//! **A spawn refuses such a message**, also while its assignment is open. Nothing sends it but its sender, with `--wake
+//! --held`. Only for a chat are messages held, and go along by themselves ([`Daemon::next_held`]).
 //!
 //! What became of each is folded from the thread's journal, as `receipts.rs` does it for reports. One that was never
 //! handed over is held again. One that may have arrived isn't sent again, nor is one that the CLI refused; both are listed.
 
-use super::deliver::{LONGEST, MOST_IN_CHAT};
+use super::deliver::MOST_IN_CHAT;
 use super::openings::{Opening, OpeningKind};
 use super::receipts::Fate;
 use super::settings::cache_ttl_ms;
@@ -28,8 +25,7 @@ pub struct HeldMessage {
     /// Who that is, as the agent is told.
     pub introduction: String,
     pub text: String,
-    /// It goes along with the next prompt, whoever sends that. One that was refused goes only when its sender asks
-    /// for it by its ID.
+    /// A chat gets it as soon as it can. One that was refused goes only when its sender asks for it by its ID.
     pub goes_along: bool,
     /// When it was journaled.
     #[serde(skip)]
@@ -146,31 +142,10 @@ impl HeldMessages {
         self.all.iter().find(is_it)
     }
 
-    /// The oldest that fit into this many bytes together, and their text. Without the one that is sent by itself.
-    pub fn fitting(&self, mut room: usize, but: Option<&str>) -> (Vec<String>, Vec<String>) {
-        let is_other = |it: &&HeldMessage| but != Some(it.id.as_str());
-        let along = self.waiting().filter(is_other);
-        let fitting = along.map_while(|it| {
-            let text = it.shown();
-            room = room.checked_sub(text.len() + 2)?;
-            Some((it.id.clone(), text))
-        });
-        fitting.unzip()
-    }
-
     /// Those that one offer to a chat has room for by themselves. One that no offer could take holds up none.
-    fn for_chat(&self) -> (Vec<String>, Vec<String>) {
+    pub fn for_chat(&self) -> (Vec<String>, Vec<String>) {
         let texts = self.waiting().map(|it| (it.id.clone(), it.shown()));
         texts.filter(|(_, it)| it.len() <= MOST_IN_CHAT).unzip()
-    }
-
-    /// For a message of their own, in which a longer one goes alone.
-    fn next(&self) -> (Vec<String>, Vec<String>) {
-        let (ids, texts) = self.fitting(LONGEST, None);
-        match self.waiting().next().filter(|_| ids.is_empty()) {
-            Some(it) => (vec![it.id.clone()], vec![it.shown()]),
-            None => (ids, texts),
-        }
     }
 }
 
@@ -209,21 +184,16 @@ impl Daemon {
         })
     }
 
-    /// The IDs and the texts of those that go now. To a spawn only once the CLI has all that it was sent before, so that a thread
-    /// that couldn't be woken still has them held.
+    /// The IDs and the texts of those that go to a chat now.
     pub fn next_held(
         &self,
         thread: &Shared,
         opening: &Opening,
     ) -> io::Result<(Vec<String>, Vec<String>)> {
-        let next = {
-            let state = &thread.borrow().state;
-            match opening.word {
-                Some(_) => state.held.for_chat(),
-                None if state.has_all() => state.held.next(),
-                None => return Ok(Default::default()),
-            }
-        };
+        if opening.word.is_none() {
+            return Ok(Default::default());
+        }
+        let next = thread.borrow().state.held.for_chat();
         if next.0.is_empty() || self.holds_back(thread, Some(opening))?.is_some() {
             return Ok(Default::default());
         }

@@ -1,4 +1,4 @@
-//! What a spawn is given besides its task: its spawns' reports and permission requests, and what was held for it.
+//! What a spawn is given besides its task: its spawns' reports and permission requests, and what it refuses while it is cold.
 
 #[path = "support/chats.rs"]
 mod chats;
@@ -149,9 +149,15 @@ impl Home {
         handle
     }
 
-    fn hold(&self, handle: &str, words: &str) {
-        let held = self.run(&["message", handle, words, "--json"]);
-        assert!(held.contains("\"held\":\"h"), "{held}");
+    /// It is too cold to be woken by a message, and only keeps the text.
+    fn is_refused(&self, handle: &str, words: &str) {
+        let output = self.output(&["message", handle, words, "--json"]);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let held: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(
+            held["refused"] == true && held["held"].is_string(),
+            "{held}"
+        );
     }
 }
 
@@ -181,9 +187,7 @@ fn a_busy_spawn_is_told_what_its_spawns_ask_and_has_their_reports_once_it_rests(
     home.release();
     home.wait_until(&lead, |it| it.status == Status::Waiting);
     std::thread::sleep(Duration::from_millis(1100));
-    home.hold(&lead, "kept words");
     home.allow("p2");
-    // Once the report has woken it, what is held for it joins that.
     let mut story = vec![
         "request",
         "permissions",
@@ -191,35 +195,46 @@ fn a_busy_spawn_is_told_what_its_spawns_ask_and_has_their_reports_once_it_rests(
         "reports",
         "rest",
         "reports",
-        "held",
     ];
     home.wait_for_story(&lead, &story);
     home.release();
     let ended = home.end(&lead);
     story.push("rest");
     assert_eq!(home.story(&lead), story);
-    assert!(ended.report.contains("kept words"), "{}", ended.report);
-    assert!(
-        ended.status == Status::Ok && ended.held.is_empty(),
-        "{ended:?}"
-    );
+    assert_eq!(ended.status, Status::Ok, "{ended:?}");
 }
 
+/// While it waits for its own spawns too. Its report wakes it, and brings none of what was refused.
 #[test]
-fn what_is_held_is_given_before_an_assignment_ends_well() {
+fn a_cold_spawn_refuses_a_message_and_only_its_sender_sends_it_after_all() {
     let home = Home::new();
-    // Until an execution of its ends nobody knows that it has what it was given, so nothing follows into that.
-    let agent = ["--save-nothing", "--hold-ms", "300"];
-    let lead = home.cold("3000", &agent);
-    home.hold(&lead, "kept words");
-    let ended = home.end(&lead);
-    let story = ["request", "rest", "reports", "rest", "held", "rest"];
-    assert_eq!(home.story(&lead), story);
+    let lead = home.cold("6000", &[]);
+    home.is_refused(&lead, "kept words");
+    home.is_refused(&lead, "other words");
+    let told = home.output(&["message", &lead, "more words"]).stdout;
+    let told = home::text(&told);
     assert!(
-        ended.status == Status::Ok && ended.held.is_empty(),
-        "{ended:?}"
+        told.contains(&format!("message {lead} --wake --held h3")),
+        "{told}"
     );
-    assert!(ended.report.contains("kept words"), "{}", ended.report);
+    // Still open, it waits as before.
+    assert_eq!(home.show(&lead).status, Status::Waiting);
+    home.kill_daemon();
+    home.run(&["message", &lead, "--wake", "--held", "h2"]);
+    let ended = home.end(&lead);
+    assert_eq!(
+        home.story(&lead),
+        ["request", "rest", "request", "rest", "reports", "rest"]
+    );
+    let log = std::fs::read_to_string(home.log(&lead)).unwrap();
+    assert!(log.contains("echo: other words") && !log.contains("kept words"));
+    assert_eq!(ended.status, Status::Ok, "{ended:?}");
+    let kept: Vec<_> = ended
+        .held
+        .iter()
+        .map(|it| (&*it.id, it.goes_along))
+        .collect();
+    assert_eq!(kept, [("h1", false), ("h3", false)]);
 }
 
 #[test]
@@ -367,35 +382,11 @@ fn a_report_that_is_found_after_nobody_could_tell_has_arrived() {
 }
 
 #[test]
-fn a_held_message_goes_along_once_though_the_daemon_is_killed_around_it() {
-    let home = Home::new();
-    let handle = home.cold("4000", &[]);
-    home.hold(&handle, "kept words");
-    home.kill_daemon();
-    let texts = |it: &ThreadState| it.held.iter().map(|it| it.text.clone()).collect::<Vec<_>>();
-    assert_eq!(texts(&home.show(&handle)), ["kept words"]);
-    let carried = || {
-        let log = std::fs::read_to_string(home.log(&handle)).unwrap();
-        let ends = log.lines().filter(|it| it.contains("execution.completed"));
-        ends.filter(|it| it.contains("kept words")).count()
-    };
-    // Its next execution is for the report.
-    wait_for(|| carried() == 1);
-    home.kill_daemon();
-    let ended = home.end(&handle);
-    assert_eq!((ended.status, carried()), (Status::Ok, 1), "{ended:?}");
-    assert!(
-        ended.held.is_empty() && ended.undelivered.is_empty(),
-        "{ended:?}"
-    );
-}
-
-#[test]
 fn no_unrelated_agent_sees_what_has_not_reached_another() {
     let home = Home::new();
     let holding = home.cold("60000", &[]);
-    home.hold(&holding, "for its eyes");
-    // Held, and then sent to one that can't be started any more.
+    home.is_refused(&holding, "for its eyes");
+    // Kept, and then sent to one that can't be started any more.
     let gone = tempfile::tempdir().unwrap();
     let program = gone.path().join(Path::new(AGENT).file_name().unwrap());
     std::fs::copy(AGENT, &program).unwrap();
@@ -436,7 +427,7 @@ fn no_unrelated_agent_sees_what_has_not_reached_another() {
     ]);
     let looks = looks.iter().flat_map(|it| ["--run-meridian", it.as_str()]);
     let seen = home.report("look", &looks.collect::<Vec<_>>());
-    // Of the two that are held it sees its own.
+    // Of the two that are kept it sees its own.
     assert!(seen.contains("of my own"), "{seen}");
     assert!(!seen.contains("for its eyes"), "{seen}");
     let texts = |handle: &str| {

@@ -527,6 +527,20 @@ impl Daemon {
         open_in
     }
 
+    /// The chat that has this conversation on its screen, by its thread and process.
+    fn shown_in(&self, handle: &str) -> Option<(String, u32)> {
+        let threads = self.threads.borrow();
+        threads.values().find_map(|thread| {
+            let thread = thread.borrow();
+            let shows = |it: &&ProcessState| {
+                let shown = it.shown.as_ref().map(|it| &it.thread);
+                it.is_tui() && shown.unwrap_or(&thread.handle) == handle
+            };
+            let process = thread.state.running().find(shows)?;
+            Some((thread.handle.clone(), process.proc_num))
+        })
+    }
+
     /// Whether two programs have it open, which then write over each other.
     fn is_shared(&self, handle: &str) -> bool {
         self.open_in(handle).len() > 1

@@ -1,11 +1,10 @@
 //! A message to a thread: into the open assignment of a running one, else as a new assignment that starts its CLI
-//! again, or kept (`held.rs`). Every prompt is put together here, a new spawn's first one too.
+//! again, or refused and kept (`held.rs`). Every prompt is put together here, a new spawn's first one too.
 //!
 //! **A message to a closing CLI isn't accepted until the old CLI is gone.** So when the daemon is replaced meanwhile,
 //! the client asks the next one again, environment included, and nothing is lost. One whose client leaves first is
 //! dropped, with nothing journaled.
 
-use super::deliver::LONGEST;
 use super::held::HeldMessage;
 use super::launch::{Profile, check_headless};
 use super::openings::Opening;
@@ -52,34 +51,17 @@ struct Readied {
 }
 
 impl Delivery {
-    /// `notice` is what the agent is told before it. If it begins a turn, it brings the held messages too.
+    /// `notice` is what the agent is told before it.
     fn into_message(
         self,
-        state: &State,
         id: String,
         asked: &Asked,
         is_note: bool,
         notice: Option<String>,
     ) -> Message {
         let caller = &asked.caller;
-        let begins_turn = state.process.ended.is_some() || state.idle_since().is_some();
-        let (mut carries, texts) = match begins_turn {
-            true => {
-                let room = LONGEST.saturating_sub(self.text.len());
-                state.held.fitting(room, self.held.as_deref())
-            }
-            false => Default::default(),
-        };
-        let is_first = texts.is_empty();
-        let text_is_held = self.held.is_some();
-        carries.extend(self.held);
-        let mut notices: Vec<_> = notice.into_iter().chain(texts).collect();
-        match is_note {
-            true => notices.push(caller.introduction()),
-            // Or it would read as part of the last one.
-            false if !is_first => notices.push("[Meridian] And now, to you:".to_owned()),
-            false => {}
-        }
+        let mut notices = Vec::from_iter(notice);
+        notices.extend(is_note.then(|| caller.introduction()));
         let mut message = Message::new(
             id,
             caller.key(),
@@ -92,7 +74,8 @@ impl Delivery {
             (!notices.is_empty()).then(|| notices.join("\n\n")),
             self.may_join,
         );
-        (message.carries, message.text_is_held) = (carries, text_is_held);
+        message.text_is_held = self.held.is_some();
+        message.carries.extend(self.held);
         message
     }
 }
@@ -205,16 +188,15 @@ impl Daemon {
             key => format!("[Meridian] Message from {key}, whose spawn you are."),
         };
         let state = &thread.state;
-        let refused = state.process.ended.is_some();
         let held = state.held.next_id();
         let response = ClientResponse::Held(HeldBack {
             handle: thread.handle.clone(),
             held: held.clone(),
-            refused,
+            refused: true,
             because,
             context_tokens: state.context_tokens(),
         });
-        let message = HeldMessage::new(held, caller.key(), introduction, delivery.text, !refused);
+        let message = HeldMessage::new(held, caller.key(), introduction, delivery.text, false);
         thread.record_request(vec![Fact::MessageHeld(message)], asked.record(&response)?)?;
         Ok(response)
     }
@@ -248,7 +230,7 @@ impl Daemon {
             note,
             warnings: Vec::new(),
         });
-        let message = delivery.into_message(&thread.state, id, asked, note, None);
+        let message = delivery.into_message(id, asked, note, None);
         thread.record_request(vec![Fact::Message(message)], asked.record(&response)?)?;
         Ok(response)
     }
@@ -349,13 +331,7 @@ impl Daemon {
         let start = Start {
             facts,
             recipe,
-            message: delivery.into_message(
-                &thread.borrow().state,
-                attempt.2.clone(),
-                asked,
-                note,
-                notice,
-            ),
+            message: delivery.into_message(attempt.2.clone(), asked, note, notice),
             request: asked.record(&response)?,
             env: with_configured(env, project.env_for(caller)),
         };
@@ -367,7 +343,7 @@ impl Daemon {
         };
         if let Some(over) = over {
             let mut state = self.describe(&thread, Some(&over), Reader::Asker)?;
-            // The others go with what comes now.
+            // The others are still kept, and shown with what comes now.
             state.held.retain(|it| it.may_have_arrived);
             thread.borrow().leave_behind(&state)?;
         }

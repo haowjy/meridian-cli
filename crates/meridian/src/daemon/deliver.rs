@@ -58,7 +58,7 @@ enum Step {
 struct Given {
     /// What its spawns ask permission for.
     asks: Vec<(String, Permission)>,
-    /// The messages that were held for it: their IDs and texts.
+    /// The messages that were held for it: their IDs and texts. Only a chat has any.
     held: (Vec<String>, Vec<String>),
     reports: Vec<Debt>,
     /// Those that it is still owed when it has these, as they aren't ready.
@@ -584,14 +584,12 @@ impl Daemon {
         let id = thread.state.next_id();
         let Given {
             asks,
-            held: (ids, texts),
             reports,
             open,
+            ..
         } = given;
         if !asks.is_empty() {
             Message::of_permissions(id, asks_of(&asks), permissions::text_of(&asks))
-        } else if !ids.is_empty() {
-            Message::of_held(id, ids, texts.join("\n\n"))
         } else {
             let text = self.reports_text(&thread.state.receipts, &reports, &open);
             Message::of_reports(id, reports, text)

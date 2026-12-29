@@ -725,6 +725,10 @@ impl Daemon {
         let handle = &thread.handle;
         let mut state = thread.describe(assignment, &self.holds(&thread.state)?)?;
         state.conflicted_with = self.conflicts(handle);
+        let is_in_chat = self.shown_in(handle).is_some();
+        for it in &mut state.held {
+            it.goes_along &= is_in_chat;
+        }
         if let Some(covers) = &thread.state.cancel {
             // Its own may be gone, while it still waits for one below it, perhaps one on a machine that is away.
             let left = covers.iter().filter(|it| it.0 != *handle);
