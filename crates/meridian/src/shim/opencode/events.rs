@@ -117,7 +117,7 @@ impl Link {
         Ok(())
     }
 
-    async fn open(&self) -> io::Result<Stream> {
+    async fn open(self: &Rc<Self>) -> io::Result<Stream> {
         let opened = async {
             let mut stream = Stream::new(self.server.events().await?);
             // From its first event on the server leaves nothing out.
@@ -130,10 +130,12 @@ impl Link {
         timeout(ASK_LIMIT, opened).await.map_err(other)?
     }
 
-    fn hear(&self, events: &[u8]) {
+    fn hear(self: &Rc<Self>, events: &[u8]) {
         let events = String::from_utf8_lossy(events);
-        let events = events.lines().filter_map(|it| it.strip_prefix("data:"));
-        self.log_what_runs(events.filter_map(|it| self.client.on_event(it)));
+        for event in events.lines().filter_map(|it| it.strip_prefix("data:")) {
+            self.allow_our_tool(event);
+            self.log_what_runs(self.client.on_event(event));
+        }
     }
 }
 

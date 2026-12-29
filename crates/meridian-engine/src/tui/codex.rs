@@ -10,6 +10,7 @@ pub use talk::{Gift, News, Prompt, Talk};
 use super::{
     Instructions, Telling, Tui, TuiConnection, TuiRequest, TuiServerPlan, TuiServerRequest,
 };
+use crate::ATTEMPT_VARIABLE;
 use crate::codex::{
     ADD_TO_HISTORY, Approval, Codex, INSTRUCTIONS, NO_LOGIN_SHELL, add_instructions, config_params,
     new_instructions,
@@ -45,8 +46,9 @@ impl Tui for Codex {
 
 /// `codex app-server` for a TUI. Its token isn't among these: every user of the machine can read them.
 pub(super) fn server_plan(request: &TuiServerRequest) -> TuiServerPlan {
-    let variables = request.variables.iter();
-    let variables = variables.filter(|name| **name != NESTED_VARIABLE);
+    let variables = request.env.iter().map(|(name, _)| name.as_str());
+    let variables = variables.filter(|name| *name != NESTED_VARIABLE);
+    let variables = variables.chain([ATTEMPT_VARIABLE]);
     let variables: Vec<_> = variables.collect();
     // A JSON string or list of them is TOML too. Codex gives an MCP server next to nothing of its own
     // environment, unless it is named here. Only the call itself is approved: what a spawn then does is

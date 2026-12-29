@@ -37,7 +37,7 @@ use hyper_util::rt::TokioIo;
 use meridian_engine::adapter::Telling;
 use meridian_engine::adapter::opencode_tui::{
     Asks, FromTui, REST_LIMIT_MS, Rest, Said, ask_for_session, choose_model, conversation,
-    directory, from_tui, has_ticket, instruct, is_event_stream, read_session, refusal,
+    directory, from_tui, grant, has_ticket, instruct, is_event_stream, read_session, refusal,
 };
 use meridian_engine::events::HarnessEvent;
 use serde_json::Value;
@@ -188,10 +188,11 @@ impl Link {
         })?;
         let native_id = &session.native_id;
         let add = || async {
-            if !session.is_subagent {
-                self.add(native_id, telling, is_new).await?;
+            match &session.parent {
+                Some(parent) => self.log_subagent(native_id, parent),
+                None => self.add(native_id, telling, is_new).await?,
             }
-            Ok::<_, io::Error>(session.is_subagent)
+            Ok::<_, io::Error>(session.parent.is_some())
         };
         self.session(native_id).get_or_try_init(add).await?;
         Ok(Response::from_parts(head, whole(body)))
@@ -246,11 +247,14 @@ impl Link {
             let (status, body) = answer;
             let session = read_session(&body)
                 .ok_or_else(|| io::Error::other(describe("say what it is", status, &body)))?;
-            if !session.is_subagent {
-                let telling = self.daemon.telling(native_id).await?;
-                self.add(native_id, telling, false).await?;
+            match &session.parent {
+                Some(parent) => self.log_subagent(native_id, parent),
+                None => {
+                    let telling = self.daemon.telling(native_id).await?;
+                    self.add(native_id, telling, false).await?;
+                }
             }
-            Ok(session.is_subagent)
+            Ok(session.parent.is_some())
         };
         match self.session(native_id).get_or_try_init(add).await {
             Ok(_) => Ok(true),
@@ -290,15 +294,51 @@ impl Link {
         }
     }
 
-    /// Only of those that are Meridian's, so of no subagent's.
-    fn log_what_runs(&self, events: impl IntoIterator<Item = HarnessEvent>) {
+    /// Only of those that are Meridian's, so of no subagent's. One that begins to work here is known by its parent from then on.
+    fn log_what_runs(self: &Rc<Self>, events: impl IntoIterator<Item = HarnessEvent>) {
         for event in events {
-            if let HarnessEvent::ConversationActive { native_id, .. } = &event
-                && self.session(native_id).get() != Some(&false)
-            {
-                continue;
+            if let HarnessEvent::ConversationActive { native_id, .. } = &event {
+                match self.session(native_id).get() {
+                    Some(false) => {}
+                    Some(true) => continue,
+                    None => {
+                        let (link, native_id) = (self.clone(), native_id.clone());
+                        spawn_local(async move { link.meet(&native_id).await });
+                        continue;
+                    }
+                }
             }
             self.log(event);
+        }
+    }
+
+    /// An agent works in a session that no TUI has used. If it isn't a subagent, OpenCode has begun it by itself, as for an
+    /// automation, and it stays none of Meridian's.
+    async fn meet(&self, native_id: &str) {
+        let answer = self.server.ask(ask_for_session(native_id)).await;
+        let session = answer.ok().and_then(|(_, body)| read_session(&body));
+        if let Some(parent) = session.and_then(|it| it.parent) {
+            let cell = self.session(native_id);
+            let log = || async {
+                self.log_subagent(native_id, &parent);
+                true
+            };
+            cell.get_or_init(log).await;
+        }
+    }
+
+    fn log_subagent(&self, native_id: &str, parent: &str) {
+        self.log(HarnessEvent::SubagentHeld {
+            native_id: native_id.to_owned(),
+            parent: parent.to_owned(),
+        });
+    }
+
+    /// Its answer is of no use: OpenCode asks the person all the same if this comes to nothing.
+    fn allow_our_tool(self: &Rc<Self>, event: &str) {
+        if let Some(grant) = grant(event) {
+            let link = self.clone();
+            spawn_local(async move { link.server.ask(grant).await });
         }
     }
 

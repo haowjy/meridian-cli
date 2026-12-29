@@ -10,7 +10,7 @@ use crate::grants::Grants;
 use crate::places::{Place, Places};
 use crate::platform;
 use crate::transport::{HOME_VARIABLE, error};
-use meridian_engine::adapter::{HarnessKind, NetworkPolicy, ToolCaller};
+use meridian_engine::adapter::{HarnessKind, NetworkPolicy, ToolCaller, opencode_tui};
 use meridian_engine::plain_path;
 use serde::{Deserialize, Serialize};
 use std::ffi::{OsStr, OsString};
@@ -758,6 +758,11 @@ pub fn child_environment(
     token: String,
 ) -> io::Result<Vec<(String, String)>> {
     env.retain(|(name, _)| !is_meridians(name));
+    let theirs = env.into_iter().filter_map(|(name, value)| {
+        let value = opencode_tui::passed_on(&name, value)?;
+        Some((name, value))
+    });
+    let mut env: Vec<_> = theirs.collect();
     let utf8 = |path: OsString| {
         let problem = |_| error(io::ErrorKind::InvalidData, "a path isn't UTF-8");
         path.into_string().map_err(problem)

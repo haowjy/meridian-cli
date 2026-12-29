@@ -904,7 +904,7 @@ pub struct ProcessState {
     /// Until the execution that answers it has ended.
     pub background: bool,
     pub permissions: Vec<Permission>,
-    /// Of a TUI: every conversation it was in, and the one on its screen.
+    /// Of a TUI: every conversation it was in, and the one on its screen. A subagent's is held for the thread that it works for.
     pub held: Vec<Conversation>,
     pub shown: Option<Conversation>,
     /// Native IDs of those with an execution running in it. Known only where the TUI has a server.
@@ -997,6 +997,15 @@ impl ProcessState {
         if !self.held.contains(&conversation) {
             self.held.push(conversation);
         }
+    }
+
+    /// A subagent that a conversation here began. None if that isn't one of ours.
+    pub fn subagent(&self, native_id: String, parent: &str) -> Option<Conversation> {
+        let parent = self.held.iter().find(|it| it.native_id == parent)?;
+        Some(Conversation {
+            thread: parent.thread.clone(),
+            native_id,
+        })
     }
 
     fn command_id(&self, seq: u64) -> String {
@@ -1531,6 +1540,7 @@ impl State {
             // The daemon finds their threads, and the facts name those.
             HarnessEvent::ConversationHeld { .. }
             | HarnessEvent::ConversationShown { .. }
+            | HarnessEvent::SubagentHeld { .. }
             | HarnessEvent::InstructionsHeld { .. }
             | HarnessEvent::Phase { .. }
             | HarnessEvent::Stream { .. }

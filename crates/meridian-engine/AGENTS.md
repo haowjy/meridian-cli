@@ -192,7 +192,8 @@ Codex documents nowhere, and `tests/live_codex_chat.rs` asks it of the real serv
 
 An OpenCode chat gets them the same way, by requests of the shim's own beside the TUI's (`tui/opencode/`): `gate.rs` says when one may be
 sent and what its answer proves, `talk.rs` where the person is and whether they have stopped it, by the TUI's requests and a stream of events that is
-the shim's own. `tests/live_opencode_chat.rs` in `crates/meridian` asks the real server for
+the shim's own. `tool.rs` has the `meridian` tool of its agent, which goes by the variable of OpenCode's configuration, and why no
+permission rule goes with it. `tests/live_opencode_chat.rs` in `crates/meridian` asks the real server for
 what that rests on, in a home of its own and with a scripted model. Run it after each update of OpenCode.
 
 ## Starting and cleaning up

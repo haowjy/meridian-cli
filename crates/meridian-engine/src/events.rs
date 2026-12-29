@@ -100,6 +100,9 @@ pub enum HarnessEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         told_by: Option<String>,
     },
+    /// Of a TUI's server: a subagent works here, for the conversation that began it. What it asks for is for that one.
+    #[serde(rename = "subagent.held")]
+    SubagentHeld { native_id: String, parent: String },
     /// What this conversation's agent is told is in it now, for good, even if that is nothing. In a TUI with a server, `told_by`
     /// is as above.
     #[serde(rename = "instructions.held")]

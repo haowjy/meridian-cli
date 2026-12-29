@@ -307,17 +307,21 @@ fn run_shell(line: &str) -> String {
     String::from_utf8_lossy(&text).trim().to_owned()
 }
 
-/// One call at an MCP server of its own, which ends with its stdin.
 fn call_meridian_tool(args: &str) -> String {
     let args: Value = serde_json::from_str(args).expect("JSON");
-    let params = json!({ "name": "meridian", "arguments": { "args": args } });
+    let mut server = Command::new("meridian");
+    call_tool(server.arg("mcp"), &json!({ "args": args }), &Value::Null)
+}
+
+/// One call at an MCP server of its own, which ends with its stdin. `meta` says whose it is, where the CLI says it.
+fn call_tool(server: &mut Command, arguments: &Value, meta: &Value) -> String {
+    let mut params = json!({ "name": "meridian", "arguments": arguments });
+    if !meta.is_null() {
+        params["_meta"] = meta.clone();
+    }
     let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params });
-    let mut command = Command::new("meridian");
-    command
-        .arg("mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped());
-    let mut server = command.spawn().expect("meridian is on its PATH");
+    let server = server.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut server = server.spawn().expect("the MCP server");
     let mut stdin = server.stdin.take().expect("it is piped");
     writeln!(stdin, "{call}").expect("the MCP server reads this");
     let stdout = server.stdout.take().expect("it is piped");

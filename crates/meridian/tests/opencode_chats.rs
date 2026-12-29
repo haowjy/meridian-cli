@@ -122,6 +122,12 @@ impl OpenCode {
         said.as_str().unwrap().to_owned()
     }
 
+    /// The same, by the tool.
+    fn tool(&mut self, session: &str, args: &[&str]) -> String {
+        let said = self.test("tool", session, json!({ "args": args }));
+        said.as_str().unwrap().to_owned()
+    }
+
     fn exit(self) {
         self.chat.exit();
     }
@@ -156,13 +162,13 @@ fn an_opencode_conversation_is_on_record_before_its_agent_does_anything() {
     let parents = ["p1", "p2"].map(|it| home.show(it).parent.unwrap());
     assert_eq!(parents, ["c1", "c2"]);
 
-    let of_an_agent = chat.begin(json!({ "parentID": a }));
-    let why = chat.meridian(&of_an_agent, spawn.clone());
-    assert!(why.contains("a subagent's"), "{why}");
     let mut of_the_person = spawn.clone();
     of_the_person["is_persons"] = json!(true);
     let why = chat.meridian(&a, of_the_person);
-    assert!(why.contains("one that a person runs in this chat"), "{why}");
+    assert!(
+        why.contains("a command that a person runs in this chat"),
+        "{why}"
+    );
     chat.exit();
 
     let mut again = OpenCode::start(&home, &["--continue", "c1", "--program", agent]);
@@ -170,6 +176,55 @@ fn an_opencode_conversation_is_on_record_before_its_agent_does_anything() {
     assert_eq!(again.meridian(&a, spawn), "p3");
     assert_eq!(home.show("p3").parent.as_deref(), Some("c1"));
     again.exit();
+}
+
+#[test]
+fn the_tool_acts_for_the_opencode_conversation_that_calls_it() {
+    let home = Home::new();
+    let mut chat = OpenCode::start(&home, &OPENCODE);
+    let a = chat.begin(json!({}));
+    assert_eq!(chat.tool(&a, &SPAWN), "p1");
+    let forked = chat.done(&format!("/api/session/{a}/fork"), json!({}));
+    let b = forked["id"].as_str().unwrap().to_owned();
+    assert_eq!(chat.tool(&b, &SPAWN), "p2");
+
+    // OpenCode names the subagent's own session. That one works for the conversation that began it, and so does its own.
+    let mut session = b;
+    for spawn in ["p3", "p4"] {
+        let began = chat.test("subagent", &session, json!({}));
+        session = began.as_str().unwrap().to_owned();
+        wait_for(|| {
+            let said = chat.tool(&session, &SPAWN);
+            assert!(said == spawn || said.contains("try again"), "{said}");
+            said == spawn
+        });
+    }
+    let said = chat.meridian(&session, json!({ "args": SPAWN }));
+    assert_eq!(said, "p5", "a command of its shell does the same");
+
+    // One that OpenCode began by itself is none of the chat's.
+    keep(&home, "ses_automation", false);
+    let why = chat.tool("ses_automation", &SPAWN);
+    assert!(
+        why.contains("does not hold conversation ses_automation"),
+        "{why}"
+    );
+    chat.exit();
+    let parents = ["p1", "p2", "p3", "p4", "p5"].map(|it| home.show(it).parent.unwrap());
+    assert_eq!(parents, ["c1", "c2", "c2", "c2", "c2"]);
+}
+
+#[test]
+fn opencode_waits_for_no_person_before_the_tool() {
+    let home = Home::new();
+    let mut chat = OpenCode::start(&home, &OPENCODE);
+    let a = chat.begin(json!({}));
+    let asks = json!({ "args": SPAWN, "asks": true });
+    assert_eq!(chat.test("tool", &a, asks), "p1");
+    // What else it asks is the person's to answer.
+    chat.test("ask", &a, json!({}));
+    chat.event("permission.asked");
+    chat.exit();
 }
 
 /// One that a bare OpenCode began.

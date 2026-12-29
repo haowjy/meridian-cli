@@ -511,6 +511,19 @@ What each CLI does with another text for a conversation that is there, by `crate
   error of OpenCode's takes its place.
 - **For an unknown `--session` the TUI begins a new session by that ID**, without an error. So the shim asks for the session first.
 - **`!command` and the built-in terminal get no `OPENCODE_SESSION_ID`**, though what the agent runs does.
+- **An OpenCode MCP server says of each call which session it is from** (`_meta`, `ai.opencode/sessionID`): after `/new` and in a fork too.
+  A subagent's is its own, which `parentID` ties to the one that began it. So the shim asks OpenCode about each session that begins to work and that
+  no TUI has used (`Link::meet`). In 38 tries, with a model that answers at once, that was on record before the subagent's first call.
+- **An MCP server in `OPENCODE_CONFIG_CONTENT` is there for one process**, in every directory, beside those of the person's files. One of the same name
+  replaces theirs. The variable may mix OpenCode's old and new forms, so ours goes under `mcp.servers` whatever else is in it. What
+  the agent's shell runs gets the variable too.
+- **OpenCode's rules can't say "allow, unless the person denies it"**: the last one that matches counts, an agent's own come after all others, and a policy can
+  only forbid. So there is no rule for our tool, and the shim answers `permission.asked` for it. In 1,370 looks at the TUI
+  the question never showed. A tool that is denied isn't offered to the model at all.
+- **OpenCode gives a tool call twelve hours**, and `mcp.*.timeout.execution` changes that. A server that isn't there within two seconds of the first prompt is
+  left out of that turn. One that dies in a call gives the model the reason, and is started again for the next.
+- **OpenCode keeps what tools a server has** for a month, in its database (`kv`, `mcp/tools/<hash>`): their names and descriptions, under a hash of the
+  configuration. Ours is always the same for one build, so it is one server's worth of rows, and OpenCode does nothing by them unless it is given that server.
 - **OpenCode keeps the open tabs by the server's address**, and ours has another port each time. So they aren't there the next time, and
   each start leaves two small files in OpenCode's state directory.
 - **A fork takes the instruction entry with it**, so only one that began elsewhere is given a new one. OpenCode then says in the
@@ -620,7 +633,7 @@ project's files, and it is there in a new, a resumed and a forked conversation (
 - **Codex in its code mode lets a call go after 30 seconds**, and the agent asks for it again with its `wait` tool.
 - **`agy` in strict mode (`Confirm`) refuses every call, whatever is allowed.** So the server isn't there, and the report's `notes` say so.
 - **OpenCode, Pi and an ACP agent get none** (`takes_server`): they have no sandbox, so their shell reaches the host. Pi has no MCP.
-  OpenCode would take one in `OPENCODE_CONFIG_CONTENT`.
+  A person's OpenCode chat gets one ([OpenCode](#opencode)).
 
 ### Temporary files
 

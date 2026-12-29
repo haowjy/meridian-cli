@@ -190,7 +190,10 @@ impl Daemon {
         };
         let not_held = |id: &str| {
             let why = match process.has_server() {
-                true => "it is a side conversation or a subagent's, or another program's inside it",
+                true => {
+                    "it is a side conversation or a subagent's, or another program's inside it. If it has only \
+                     just begun, try again"
+                }
                 false => {
                     "the call comes from another program inside it, or the conversation has only just \
                      begun; then try again"
@@ -209,8 +212,8 @@ impl Daemon {
             (LaunchMode::NativeTui, None) => {
                 return Err(refused(match process.has_server() {
                     true => {
-                        "nothing says which conversation this call comes from: only a command of its agent \
-                         does, not one that a person runs in this chat. Run it in a terminal outside of it"
+                        "nothing says which conversation this call comes from: only what its agent runs or calls \
+                         does, not a command that a person runs in this chat. Run it in a terminal outside of it"
                     }
                     false => {
                         "nothing says which conversation this call comes from: Meridian's hook did not \

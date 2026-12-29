@@ -257,9 +257,11 @@ pub fn caller_of_tool(params: &Value) -> ToolCaller {
     let agy = text(params, "/_meta/antigravity.google~1root_conversation_id");
     let agy = agy.or_else(|| text(params, "/_meta/antigravity.google~1conversation_id"));
     let agy = agy.map(|id| (HarnessKind::Agy, id.to_owned()));
+    let opencode = text(params, "/_meta/ai.opencode~1sessionID");
+    let opencode = opencode.map(|id| (HarnessKind::OpenCode, id.to_owned()));
     let tool_use_id = text(params, "/_meta/claudecode~1toolUseId");
     ToolCaller {
-        conversations: codex.into_iter().chain(agy).collect(),
+        conversations: codex.into_iter().chain(agy).chain(opencode).collect(),
         tool_use_id: tool_use_id.map(str::to_owned),
     }
 }
@@ -352,16 +354,16 @@ pub struct Telling {
     pub is_changed: bool,
 }
 
-/// What the server behind a TUI is started with.
-#[derive(Debug, Clone, Copy)]
+/// What the server behind a TUI is started with. It has secrets, so it is never printed.
+#[derive(Clone, Copy)]
 pub struct TuiServerRequest<'a> {
     pub kind: HarnessKind,
     /// Of the secret that lets a TUI in.
     pub secret_sha256: &'a str,
     /// The program that its MCP server runs.
     pub meridian: &'a str,
-    /// The names of all in the server's environment, which Meridian's MCP server gets too: what it starts runs in that.
-    pub variables: &'a [&'a str],
+    /// What the server is given. Meridian's MCP server gets it too, as what that starts runs in it.
+    pub env: &'a [(String, String)],
     /// Of a conversation that begins there, where only the server can say it.
     pub model: Option<&'a str>,
 }

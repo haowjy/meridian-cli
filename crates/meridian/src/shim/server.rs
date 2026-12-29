@@ -25,8 +25,7 @@ use meridian_engine::adapter::{
     Telling, TuiConnection, TuiServerRequest, plan_tui_server, tui_server_port,
 };
 use meridian_engine::{
-    ATTEMPT_VARIABLE, AttemptSpec, DEFAULT_GRACE, EngineError, ExitOutcome, LaunchMode, RunningCli,
-    start_cli,
+    AttemptSpec, DEFAULT_GRACE, EngineError, ExitOutcome, LaunchMode, RunningCli, start_cli,
 };
 use std::cell::RefCell;
 use std::ffi::OsString;
@@ -199,8 +198,6 @@ impl Server {
         let meridian = self.launch.daemon_image.to_str();
         let meridian = meridian.ok_or_else(|| io::Error::other("a path isn't UTF-8"))?;
         let harness = self.launch.harness;
-        let variables = self.launch.env.iter().map(|(name, _)| name.as_str());
-        let variables: Vec<_> = variables.chain([ATTEMPT_VARIABLE]).collect();
         let file = self.launch.system_prompt_file.as_ref();
         let telling = Telling {
             instructions: file.map(fs::read_to_string).transpose()?,
@@ -220,12 +217,13 @@ impl Server {
             kind: harness,
             secret_sha256: &secret_hash,
             meridian,
-            variables: &variables,
+            env: &self.launch.env,
             model: self.launch.model.as_deref(),
         });
         let plan = plan.map_err(io::Error::other)?;
         let mut env = environment(std::mem::take(&mut self.launch.env), |name| {
-            plan.env_remove.iter().any(|it| *name == **it)
+            let mut out = plan.env_remove.iter();
+            out.any(|it| *name == **it) || plan.env.iter().any(|(set, _)| *name == **set)
         });
         let own = plan.env.into_iter();
         env.extend(own.map(|(name, value)| (name.into(), value.into())));
