@@ -1,10 +1,19 @@
-//! What git's own files say of a linked worktree, read without git. Agents write in worktrees, so nothing here follows
+//! What a directory is to git, and what git's own files say of a linked worktree, read without git. Agents write in worktrees, so nothing here follows
 //! what a file says without a second one that says the same.
 
 use crate::platform::can_enter;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+
+/// Meridian's own file at the root of a project.
+pub const PROJECT_FILE: &str = "meridian.toml";
+
+/// The nearest directory around this one that is a checkout or has a `meridian.toml`. A linked worktree is one by itself.
+pub fn root_around(directory: &Path) -> Option<&Path> {
+    let is_root = |at: &&Path| Kind::of(at).is_checkout() || at.join(PROJECT_FILE).is_file();
+    directory.ancestors().find(is_root)
+}
 
 /// What git takes a directory for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,9 +75,8 @@ pub struct Signs {
 
 impl Signs {
     pub fn of(directory: &Path) -> Self {
-        let common = text(&directory.join("commondir"));
-        let common = common.filter(|it| !it.is_empty());
-        let common = common.map(|it| directory.join(it.trim_end_matches(['\n', '\r'])));
+        let common = path_in(&directory.join("commondir"), "");
+        let common = common.map(|it| directory.join(it));
         let is_here = |it: &PathBuf| match (fs::canonicalize(it), fs::canonicalize(directory)) {
             (Ok(common), Ok(here)) => common == here,
             _ => false,
@@ -96,11 +104,12 @@ fn is_head(path: &Path) -> bool {
     if let Ok(target) = fs::read_link(path) {
         return target.starts_with("refs");
     }
-    let Some(text) = text(path) else { return false };
-    let is_hash = |it: &str| it.len() >= 40 && it.bytes().take(40).all(|it| it.is_ascii_hexdigit());
-    match text.strip_prefix("ref:") {
-        Some(name) => name.trim_start().starts_with("refs/"),
-        None => is_hash(&text),
+    let Some(text) = bytes(path) else {
+        return false;
+    };
+    match text.strip_prefix(b"ref:") {
+        Some(name) => name.trim_ascii_start().starts_with(b"refs/"),
+        None => text.len() >= 40 && text[..40].iter().all(u8::is_ascii_hexdigit),
     }
 }
 
@@ -120,15 +129,15 @@ pub struct Linked {
 impl Linked {
     /// `None` for any other checkout, a submodule too.
     pub fn read(checkout: &Path) -> Option<Self> {
-        let link = text(&checkout.join(".git"))?;
-        let git_dir = fs::canonicalize(checkout.join(link.strip_prefix("gitdir:")?.trim())).ok()?;
-        let common = text(&git_dir.join("commondir"))?;
-        let common = fs::canonicalize(git_dir.join(common.trim())).ok()?;
+        let git_dir = path_in(&checkout.join(".git"), "gitdir: ")?;
+        let git_dir = fs::canonicalize(checkout.join(git_dir)).ok()?;
+        let common = path_in(&git_dir.join("commondir"), "")?;
+        let common = fs::canonicalize(git_dir.join(common)).ok()?;
         if git_dir.parent()? != common.join("worktrees") {
             return None;
         }
-        let registered = text(&git_dir.join("gitdir"));
-        let registered = registered.and_then(|it| fs::canonicalize(git_dir.join(it.trim())).ok());
+        let registered = path_in(&git_dir.join("gitdir"), "");
+        let registered = registered.and_then(|it| fs::canonicalize(git_dir.join(it)).ok());
         Some(Self {
             registered: registered.filter(|it| it.is_file()),
             git_dir,
@@ -142,14 +151,36 @@ impl Linked {
     }
 }
 
-/// Of a file that holds one path. A pipe in its place would never end.
-fn text(path: &Path) -> Option<String> {
+/// The path in a file, after what stands before it. Like git, up to the end of the line and with every space in it.
+fn path_in(file: &Path, prefix: &str) -> Option<PathBuf> {
+    let text = bytes(file)?;
+    let mut path = text.strip_prefix(prefix.as_bytes())?;
+    while let [rest @ .., b'\n' | b'\r'] = path {
+        path = rest;
+    }
+    (!path.is_empty()).then(|| path_of(path))
+}
+
+#[cfg(unix)]
+fn path_of(bytes: &[u8]) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::OsStr::from_bytes(bytes).into()
+}
+
+/// Git writes UTF-8 there. Anything else is a path to nothing, and still one.
+#[cfg(not(unix))]
+fn path_of(bytes: &[u8]) -> PathBuf {
+    String::from_utf8_lossy(bytes).into_owned().into()
+}
+
+/// Of a short file, as git reads it: nothing says that it is UTF-8. A pipe in its place would never end.
+fn bytes(path: &Path) -> Option<Vec<u8>> {
     const LONGEST: u64 = 64 << 10;
     if !fs::metadata(path).ok()?.is_file() {
         return None;
     }
-    let mut text = String::new();
+    let mut bytes = Vec::new();
     let file = fs::File::open(path).ok()?;
-    file.take(LONGEST).read_to_string(&mut text).ok()?;
-    Some(text)
+    file.take(LONGEST).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
 }

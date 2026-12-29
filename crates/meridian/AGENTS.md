@@ -195,6 +195,9 @@ What it doesn't hold, and a person has to be told:
 - A protected name deeper down, or a repository that the agent makes there (`../meridian-engine/.context/clis.md`).
 - What the user runs from elsewhere: a directory on their `PATH`, or a file that their `.bashrc` or a CLI's settings name. A
   link in the place of such a file is followed, one inside `~/.claude` isn't.
+- **`git clean` in a checkout where a sandboxed agent works**, on Linux: what holds the place of a missing file is on the disk, and is
+  deleted. A command that runs then can make what was kept, such as a repository at the root (`-fdx`) or `.codex` (`-fd`). The next
+  command finds it closed again.
 - What the CLIs give their model to read, such as `AGENTS.md`: another agent's instructions can be written.
 - A file that first appears in Python Meridian's home, or in this one's beside `OPEN`, while an agent runs: it can be read
   until the next launch.

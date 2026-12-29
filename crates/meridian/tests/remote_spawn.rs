@@ -257,7 +257,7 @@ impl Home {
     /// Another project of this machine's, which it has worked in.
     fn project_of(&self, id: &str) -> PathBuf {
         let directory = self.file(id).canonicalize().unwrap_or_else(|_| {
-            std::fs::create_dir_all(self.file(id).join(".git")).unwrap();
+            std::fs::create_dir_all(self.file(id)).unwrap();
             self.file(id).canonicalize().unwrap()
         });
         std::fs::write(

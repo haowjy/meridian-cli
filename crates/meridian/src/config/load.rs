@@ -15,11 +15,10 @@ use super::schema::{
     ApplyTier, ConfigProblem, ConfigWarning, FileSource, Layer, LayerInput, Merged, MeridianConfig,
     Places, ProjectIdentity, ReadBy, key_meta, merge, with_variables,
 };
-use crate::git::{Kind, Linked};
+use crate::git::{Kind, Linked, PROJECT_FILE, root_around};
 use crate::platform::{Identity, identity};
 use crate::transport::hash;
 
-const PROJECT_FILE: &str = "meridian.toml";
 const LOCAL_FILE: &str = "meridian.local.toml";
 /// What decides about later launches here and that nobody commits, so no diff would show a change: Meridian's own file, Mars's,
 /// and the agents that Mars wrote.
@@ -36,10 +35,8 @@ pub fn resolve_project_root(cwd: &Path) -> Option<PathBuf> {
 /// That root, and where the directory is below it. One in a linked worktree is where it would be in the main checkout.
 pub fn place_in_project(cwd: &Path) -> Option<(PathBuf, PathBuf)> {
     let cwd = fs::canonicalize(cwd).ok()?;
-    let checkout = cwd.ancestors().find(|at| Kind::of(at).is_checkout());
-    let configured = cwd.ancestors().find(|at| at.join(PROJECT_FILE).is_file());
-    // The longer of two ancestors is the nearer one.
-    let nearest = checkout.max(configured)?;
+    let nearest = root_around(&cwd)?;
+    let checkout = nearest.ancestors().find(|at| Kind::of(at).is_checkout());
     let Some((worktree, main)) = checkout.and_then(|at| Some((at, main_checkout(at)?))) else {
         return Some((
             nearest.to_owned(),
@@ -64,7 +61,9 @@ fn main_checkout(checkout: &Path) -> Option<PathBuf> {
         return None;
     }
     let common = linked.common;
-    let settings = fs::read_to_string(common.join("config")).unwrap_or_default();
+    // A name in it may be in any encoding.
+    let settings = fs::read(common.join("config")).unwrap_or_default();
+    let settings = String::from_utf8_lossy(&settings);
     let is_bare = settings.lines().any(|line| {
         let setting = line.split_once('=');
         setting.is_some_and(|(name, value)| name.trim() == "bare" && value.trim() == "true")

@@ -177,7 +177,8 @@ fn a_fork_never_gets_a_workspace_that_its_parent_had_not() {
     let home = Home::new();
     let [own, outside] = ["own", "outside"].map(|name| home.work.path().join(name));
     for project in [&own, &outside] {
-        std::fs::create_dir_all(project.join(".git")).unwrap();
+        std::fs::create_dir(project).unwrap();
+        std::fs::write(project.join("meridian.toml"), "").unwrap();
     }
     let there = ["--cwd", own.to_str().unwrap()];
     let parent = home.run(&[&spawn("fake", "one", &[])[..], &there].concat());

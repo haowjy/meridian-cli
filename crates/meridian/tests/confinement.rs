@@ -648,6 +648,8 @@ mod root {
         Program,
         /// Of `HEAD`.
         Ref,
+        /// Of a branch that isn't named in UTF-8.
+        RefInBytes,
         Commit,
         LinkToRef,
         /// Of `commondir`.
@@ -667,7 +669,7 @@ mod root {
 
     const ALL: [&[What]; 6] = [
         &[Directory, Repository, Spoiled],
-        &[Missing, Directory, File, Ref, Commit, LinkToRef],
+        &[Missing, Directory, File, Ref, RefInBytes, Commit, LinkToRef],
         &[Missing, Here, Elsewhere],
         &[Missing, File, Program, Directory],
         &[Missing, File, Program, Directory],
@@ -732,6 +734,7 @@ mod root {
                         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
                     }
                     Ref => write("ref: refs/heads/main\n"),
+                    RefInBytes => fs::write(&path, b"ref: refs/heads/caf\xe9\n").unwrap(),
                     Commit => write(&format!("{}\n", "a".repeat(40))),
                     LinkToRef => symlink("refs/heads/main", &path).unwrap(),
                     Here => write(".\n"),
@@ -763,6 +766,19 @@ mod root {
                 let is_open =
                     |name: &str| is_writable(made.policy(), &self.disk.at(Self::AT).join(name));
                 assert!(!is_open(".git/config"), "{state:?}");
+                // The rest of what git obeys in a repository goes with its `config`.
+                if [Ref, RefInBytes, Commit, LinkToRef].contains(&state[1]) {
+                    for name in [
+                        "hooks",
+                        "config",
+                        "config.worktree",
+                        "commondir",
+                        "modules",
+                        "worktrees",
+                    ] {
+                        assert!(!is_open(name), "{name} is open: {state:?}");
+                    }
+                }
                 NAMES.map(is_open)
             });
             self.opened.insert(*state, opened);
@@ -862,6 +878,39 @@ mod root {
         assert_eq!(started, None);
         println!("{} roots, of which {asked} are reached", root.obeyed.len());
     }
+}
+
+/// Git reads paths as bytes. macOS and Windows have no such names.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_repository_whose_name_is_not_unicode_is_seen() {
+    use meridian::config::load::resolve_project_root;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let disk = Disk::new();
+    let main = disk.root.join(OsStr::from_bytes(b"caf\xe9"));
+    fs::rename(disk.at("other"), &main).unwrap();
+    fs::create_dir(disk.at("other")).unwrap();
+    let name = Path::new(main.file_name().unwrap()).join("in");
+    fs::create_dir(main.join("in")).unwrap();
+    let git = |args: &[&OsStr]| {
+        let mut git = Command::new("git");
+        git.args(["-c", "user.name=x", "-c", "user.email=x@example.invalid"]);
+        let output = git.args(args).current_dir(&main).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    git(&["init", "-q"].map(OsStr::new));
+    git(&["commit", "-q", "--allow-empty", "-m", "x"].map(OsStr::new));
+    git(&["worktree", "add", "-q", "../linked"].map(OsStr::new));
+    assert_eq!(resolve_project_root(&disk.at("linked")), Some(main.clone()));
+    // At the root of something that is given, it leads elsewhere.
+    fs::write(
+        disk.at("other/commondir"),
+        [b"../", name.as_os_str().as_bytes()].concat(),
+    )
+    .unwrap();
+    let refused = disk.refusal(&[("other", Rw)], "all/main");
+    assert!(refused.contains("commondir"), "{refused}");
 }
 
 /// Between the policy and the start another agent may have put a link in the place of a root.
