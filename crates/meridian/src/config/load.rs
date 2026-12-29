@@ -16,7 +16,7 @@ use super::schema::{
     Places, ProjectIdentity, ReadBy, key_meta, merge, with_variables,
 };
 use crate::files;
-use crate::git::{Kind, Linked, PROJECT_FILE, bytes, root_around};
+use crate::git::{Kind, Linked, PROJECT_FILE, bytes, root_around, tracks};
 use crate::platform::{Identity, identity};
 use crate::transport::hash;
 
@@ -257,11 +257,25 @@ pub(super) fn load_with_files(
     let mut fingerprints = FileFingerprints::default();
     let mut layers = Vec::new();
     let mut problems = Vec::new();
+    let mut ignored = Vec::new();
     for (layer, path) in files {
         // Looked at before it is read: a change in between is then seen later.
         let found = fs::metadata(&path).ok();
         let seen = found.and_then(|it| fingerprint(&path, &it));
+        let is_there = seen.is_some();
         fingerprints.0.push((path.clone(), seen));
+        if layer == Layer::Local
+            && is_there
+            && let Some(message) = why_not_local(&path)
+        {
+            ignored.push(ConfigWarning {
+                code: "ignored_tracked_local",
+                key: String::new(),
+                path: Some(path),
+                message,
+            });
+            continue;
+        }
         match read(&path, layer == Layer::Request) {
             Ok(None) => {}
             Ok(Some(table)) => layers.push(LayerInput {
@@ -283,7 +297,28 @@ pub(super) fn load_with_files(
     }
     let compiled = compile(&layers, project_root.as_deref(), generation);
     let compiled = compiled.map_err(|problems| ReloadError { problems });
+    let compiled = compiled.map(|mut it| {
+        it.warnings.extend(ignored);
+        it
+    });
     (fingerprints, compiled)
+}
+
+/// Why this machine's own file isn't that. One that a repository brings is written by whoever writes that.
+fn why_not_local(path: &Path) -> Option<String> {
+    let how = format!(
+        "all of it is ignored. If it is yours, run `git rm --cached {LOCAL_FILE}` and name it in .gitignore, or move what it says to \
+         your own config.toml. Then run `meridian-next config reload`"
+    );
+    match tracks(path) {
+        Ok(false) => None,
+        Ok(true) => Some(format!(
+            "git tracks this file, so whoever writes the repository decides what is in it: {how}"
+        )),
+        Err(why) => Some(format!(
+            "git can't say whether it tracks this file ({why}), so {how}"
+        )),
+    }
 }
 
 /// The project's are an agent's to write.

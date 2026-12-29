@@ -170,9 +170,14 @@ is said at its head: read that before you change it.
 - **How a CLI is given them is the adapter's** (`NewInstructions`). The daemon names no CLI for it, and sets
   `LaunchRequest::instructions_changed` only where they are lacking: a session that changed nothing starts as ever and keeps
   its cache. So a text that is made for a launch must be the same each time: no date, number or path that changes.
-- **A CLI is asked for its version only where the option for it may be needed** (`Version`).
+- **A CLI is asked for its version only where the option for it may be needed** (`Launching::may_lack`).
   One that is too old, or doesn't say, starts without it, and whoever asked is told that the old ones may stay. Decide and
   ask about the recipe that is started, never the one before it.
+
+- **Nothing starts a CLI but by a `Cleared`, and `Daemon::clear` alone makes one** (`daemon/clearance.rs`), so what was asked
+  of a CLI is about the recipe and the environment that start. What decides about a launch goes there, and not into one
+  of the ways to begin one. Each of them only says how to look at what is asked for, and what it goes on from (`Before`), and writes nothing
+  before it has a `Cleared`: a recipe's texts come with it (`Texts`).
 
 ## Forks
 
@@ -217,12 +222,16 @@ is said at its head: read that before you change it.
   `Environment::of`, never from the request. Each of the three would run what it likes outside of its sandbox. A new field
   that decides how something runs goes into `NewSpawn::how`, or `ClientRequest::how` for what isn't a new spawn: this
   machine's requests and another one's (`Daemon::starter`) are both held to these.
+- **A limited agent's note wakes no thread of others that may do more than it** (`Caller::may_rouse`): that would work by its words and with
+  all of its own rights. It is held for the user, `--wake` or not. One that runs gets it, since a spawn has to answer its parent.
 - **A login shell and Mars run only for what isn't refused already** (`Daemon::may_begin`, `Daemon::woken`). Both are asked
   again after them, since an answer from before an `await` is old.
 - **What an agent can write decides nothing about its rights.** Its project is the one its thread was started in
   (`Daemon::base`), never what the files around its directory say. What only narrows (`[spawn]`) counts from
-  the project's files for everyone, and so do `[timeouts]`; an agent's `[env]` comes from the user's
-  alone, and so does the `[context]` of a limited one.
+  the project's files for everyone, and so do `[timeouts]`; the `[context]` of a limited one comes from the user's
+  alone. What the owner's own next launch would obey (`[env]`, `[workspace.*]`) is never
+  read from `meridian.toml` (`UserAndLocal` in `config/schema.rs`): a sandboxed agent can write that, and no list of harmless
+  variables is ever complete.
 - **Configuration comes from `Daemon::project_for`, or `Daemon::project_of` for a thread.** Take it once for each
   request, and never keep it across one: that is how a setting applies live. The caller's `MERIDIAN_*` variables go on
   top for that request alone (`Project::with_variables`).
@@ -254,9 +263,20 @@ is said at its head: read that before you change it.
 
 ## What a sandboxed agent may touch
 
-Nothing starts one yet: `Limits::enforceable` still refuses. The daemon already goes by an agent's grants
-(`Limits`), and `sandbox.rs` and `git.rs` make a policy of them, which no launch asks for so far.
+An agent in `workspace-write` or `read-only` is a limited one. `sandbox.rs` and `git.rs` make a policy of its grants (`Limits`),
+and its CLI's own sandbox holds it to that.
 
+- **Its launch is planned twice, by the same `Confinement::plan`**: by the daemon before anything is on disk (`Daemon::clear`), so that whoever
+  asks hears what doesn't hold, and by the shim for the CLI that starts (`shim.rs`, `plan`), which refuses by itself if things have changed.
+  The policy in between is journaled and sent, and **what signs the user in never is**: `UserSetup` stays in the program that read it.
+- **A limited caller's agent starts only where the policy is shown to hold, and an owner's in any case, with what doesn't said in
+  `warnings`** (`Confinement::must_hold`). That stays so when the owner sends the thread a message, until they take it over with `--continue`.
+- **A shim that doesn't say `CONFINES` in its hello never gets a limited CLI started** (`serve_shim`): a build that doesn't know the policy
+  skips the field.
+- **Its shell can't open the daemon's socket**, since a caller without a token is the owner. It asks through the MCP server that the policy
+  names, which its CLI starts outside of the sandbox. So what that server or the daemon does for it is up to `limits.rs`, and no sandbox.
+- **Its temporary directory is named by its launch's key** (`sandbox/temporary.rs`), so a daemon that starts knows which were left and deletes
+  them. Nothing else may be made in `/tmp` for an agent, or it has to be found again the same way.
 - **Grants say where an agent may work, and the policy what its CLI's sandbox is told** (`Confinement::new`). Whoever
   starts a CLI calls `Confinement::plan` with the request that it runs, and takes the plan from there: a report from
   `plan_launch` with a policy of your own would be about another launch. It refuses where the CLI doesn't hold what
@@ -264,6 +284,10 @@ Nothing starts one yet: `Limits::enforceable` still refuses. The daemon already 
 - **Two policies that are right can be wrong together.** On Linux a Codex writes wherever a link leads that another agent
   put in the place of one of its roots. `Confinement::can_lead_astray` says so for two of them: ask it both ways before a launch,
   against every agent that runs.
+- **What works in a linked worktree may also read the main checkout** (`grants_around` in `limits.rs`): git's own files are there, and
+  without that grant nobody could commit, nor give its child what it needs to.
+- **A sandbox without a word about the network has none**, also under a caller that has one (`Profile::network`). What a profile names
+  only narrows what the caller has.
 - **An agent may be given less than its caller has, never more**: `Grants::and` narrows, and `covers` is defined by it.
   `Limits::new` makes every grant one to read where the sandbox only reads, so nothing else has to.
 - **A new file in the home is closed to agents by itself.** To open one, name it in `OPEN` in `sandbox.rs`, with the
@@ -271,7 +295,16 @@ Nothing starts one yet: `Limits::enforceable` still refuses. The daemon already 
 - **A secret that is a file by itself isn't safe on Linux**, `config.toml` among them: once it is replaced, a command
   that already runs can read the new one. In `secrets/` it is.
 - **What a CLI runs or obeys is named by its adapter** (`Harness::project_files`), and Meridian's own files by `UNTRACKED` in
-  `config/load.rs`. Never list one here. `meridian.toml` and `mars.toml` stay open, since a diff shows a change to them.
+  `config/load.rs`. Never list one here. `meridian.toml` and `mars.toml` stay open, since agents work on them for their owner. What
+  counts of them at a launch is therefore held otherwise.
+- **Whatever a launch takes from a place that an agent can write is held by something, or has a reason not to be**:
+  [.context/launch-inputs.md](.context/launch-inputs.md) lists all of it. Read it before a launch reads something new, or a project may set
+  something new. `whatever_a_project_sets_is_judged_by_what_an_agent_could_do_with_it` in `tests/config.rs` fails for a key nobody has judged.
+- **Mars is asked by `Daemon::ask_mars` alone** (`daemon/launch.rs`), which compares what Mars reads with what the owner has
+  confirmed. `ONLY_AT_A_SYNC` in `mars_settings.rs` names what asks nobody. When Mars reads something else at a launch, change that file.
+- **A `meridian.local.toml` that git tracks is ignored whole** (`git::tracks`, asked by `config/load.rs`): a clone brought it. That is the one
+  place where git is run, without what the repository's settings would have it run. Git's answer isn't among what is watched
+  for changes, so a new one counts from the next `config reload`.
 - **Ask `git::Kind` what a directory is to git, never whether there is a `.git`**: an empty one is what holds the place for an
   agent, or what a killed launch left. `git::Signs` has git's whole rule.
 - **No agent, nor several together, may make a repository of a root** (`Making::keep_from_becoming_a_repository`): git would run what
@@ -284,13 +317,16 @@ Nothing starts one yet: `Limits::enforceable` still refuses. The daemon already 
   is a checkout like any other, if its repository has it (`is_inside`): Codex's app makes them in `~/.codex`.
 - **What an agent can write is never proof.** A `.git` file opens a repository only if that repository has the worktree
   at this place, and the agent was given it (`Making::open_worktree`).
-- **After a change to a policy, or an update of a CLI, run `tests/live_confinement.rs`** on Linux and macOS. It runs the real
-  CLIs on a scripted model.
+- **After a change to a policy, or an update of a CLI, run `tests/live_confinement.rs` and `tests/live_limited.rs`** on Linux
+  and macOS. They run the real CLIs on a scripted model: the first by the policy alone, the second through `meridian-next`. The second
+  asks the real `mars` too: the one on `PATH`, or the one that `LIVE_MARS` names.
 
-What it doesn't hold, and a person has to be told:
+What it doesn't hold, and a person has to be told (`docs/sandboxing.md` does, with what is refused and what to do then, so a change
+to either belongs there too):
 
-- **Claude writes nothing in a linked worktree inside the main checkout** (`trees/x`, `.claude/worktrees/x`) while that can only be
-  read, and so commits nothing. The report says `Partial`: a limited agent is refused, and an owner's starts and can do nothing.
+- **Claude commits nothing in any linked worktree**, since the main checkout with its `.git` can only be read, and in one inside the main
+  checkout (`trees/x`, `.claude/worktrees/x`) it writes nothing at all. The report says `Partial`: a limited agent's is refused, and an
+  owner's starts with a warning.
 - Hooks in the tree, by `core.hooksPath`: git runs them at the owner's next commit, and they are files like any other.
 - A launcher that goes by a file in the project, as asdf does by `.tool-versions`: whoever writes that file chooses which program
   is run for `claude` or `git`, outside of the sandbox too.
@@ -464,6 +500,12 @@ What it doesn't hold, and a person has to be told:
   `remote_scope`. Before you give it one, take out in `make_portable` what means something on one machine only, such
   as a directory, or an environment, which is also secret. An agent's grants cross as places in the project
   (`PortableLimits`), and every part of its limits is required: a build that doesn't know one would let it do more.
+- **The ID that a project has is its owner's word, not its file's**, since an agent can write `meridian.toml`, and grants mean a
+  place in whichever project has the ID. It is in the same record as what Mars goes by (`daemon/confirmed.rs`): what a project
+  had when a limited agent that may write there was first started, also that it had none. Before that nothing is kept, compared or
+  refused, since an agent without limits does all that its user can (`Daemon::remember_projects`). Later another ID counts for a
+  limited agent, and for a machine that asks, once the owner has run `config reload` there. What turns an ID into a root asks
+  `Daemon::may_be`.
 - **Whom a request is from is settled by the connection** (`Via`). What such a caller may do is said by `Policy` in
   `daemon/remote.rs` and nowhere else. **What makes an agent run here for another machine asks it in the scope `Spawn`**,
   and once more right before the CLI begins (`may_run_for`): by default a sandbox's agents start nothing here
@@ -534,6 +576,9 @@ What it doesn't hold, and a person has to be told:
   `tests/support/machines.rs`), and fails when no kill fell on a step. With fixed times, every kill on
   a slow machine comes before anything has happened. Nor may a test depend on the login session it runs in: `status`
   lists `ends_at_logout` in some and not in others.
+- **A daemon that starts something for a limited caller has `tests/support/person.rs` around it** (`Person::start_daemon`). Such a
+  spawn gets the environment of the user's login shell, and without that it is the real one, with the accounts of whoever
+  runs the tests.
 - **A test that joins a hub passes `--no-service`**, or it makes a real service of whoever runs it, as
   `tests/service.rs` does on purpose. When a run of that was killed before it cleaned up, look for `meridian-daemon-*`
   in `systemctl --user list-unit-files`, `~/Library/LaunchAgents` or `schtasks /query`.

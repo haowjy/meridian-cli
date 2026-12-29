@@ -234,6 +234,7 @@ impl World {
                     attempt_id,
                     recipe: Box::new(recipe()),
                     instructions_changed: false,
+                    confinement: None,
                 };
                 self.record(vec![started, message]);
                 self.sent = 0;

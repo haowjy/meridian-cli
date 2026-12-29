@@ -13,7 +13,6 @@ use crate::wire::{
     ClientResponse, ConfigNotice, ConfigReloaded, ConfigSetting, ConfigShown, ForcedRebuild, now_ms,
 };
 use meridian_engine::adapter::{HarnessKind, capabilities};
-use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -57,13 +56,9 @@ impl Project {
         Ok(Self { config, ..self })
     }
 
-    /// Its `[env]`, for what the caller starts. An agent can edit the project's files, so for one only the
-    /// user's own counts.
-    pub fn env_for(&self, caller: &Caller) -> &BTreeMap<String, String> {
-        match caller.is_owner() {
-            true => &self.config.effective_config.env,
-            false => &self.config.user_config.env,
-        }
+    /// The one that it has on every machine.
+    pub fn shared_id(&self) -> Option<&str> {
+        self.shared.then_some(&self.id)
     }
 
     /// A thread that begins in it.
@@ -213,6 +208,14 @@ impl Daemon {
             })?;
             (report.generation, report.diff, report.warnings)
         };
+        let (mut confirmed, mut unconfirmed) = (Vec::new(), Vec::new());
+        if let Some(directory) = directory.and_then(|it| it.canonicalize().ok()) {
+            let project = self.project_at(&directory)?;
+            match dry_run || !asked.caller.is_owner() {
+                true => unconfirmed = self.unconfirmed(&project, &directory)?,
+                false => confirmed = self.confirm_project(&project, &directory)?,
+            }
+        }
         let forced = match force {
             true => Some(self.rebuild_warm(user_before, dry_run).await?),
             false => None,
@@ -232,6 +235,8 @@ impl Daemon {
                 .map(|it| notice(it, &asked.caller))
                 .collect(),
             forced,
+            confirmed,
+            unconfirmed,
         }))
     }
 

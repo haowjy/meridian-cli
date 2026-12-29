@@ -3,6 +3,8 @@
 
 mod callers;
 mod chats;
+mod clearance;
+mod confirmed;
 mod context;
 mod converse;
 mod courier;
@@ -47,6 +49,7 @@ use crate::config::snapshot::ConfigStore;
 use crate::image::Image;
 use crate::limits::Origin;
 use crate::platform::{self, ServerStream, client_pid, private_directory};
+use crate::sandbox::{ledger, temporary, version};
 use crate::service;
 use crate::transport::{
     Connection, DaemonKey, HOME_VARIABLE, Home, Listener, error, replace_private,
@@ -63,7 +66,7 @@ use remote::Via;
 use silence::Unmet;
 use state::ProcessState;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -72,7 +75,7 @@ use std::rc::Rc;
 use std::time::Duration;
 use thread::{GoesBy, Thread, Visit};
 use tokio::sync::{Mutex, Notify};
-use tokio::task::{LocalSet, spawn_local, yield_now};
+use tokio::task::{LocalSet, spawn_blocking, spawn_local, yield_now};
 use tokio::time::{Instant, interval, sleep};
 use waits::Waits;
 
@@ -83,7 +86,8 @@ type Shared = Rc<RefCell<Thread>>;
 /// was given, and a build of then takes one that does for damaged. In 3 a CLI started where its agent worked, and a
 /// build of then knows nothing of a task directory. In 4 no chat was offered anything, and a build of then would never
 /// settle an offer. In 5 a process had one `workspace` and no grants, and a build of then takes these for damaged.
-const STATE_VERSION: u32 = 6;
+/// In 6 no limited agent was started, and a build of then would skip its policy.
+const STATE_VERSION: u32 = 7;
 
 /// Of a thread outside of any project.
 const PROJECT: &str = "default";
@@ -458,10 +462,11 @@ impl Daemon {
     /// Reads only the journals of threads that a killed or stopped daemon left open. What their logs
     /// have gained since is read once clients are answered.
     fn recover(self: &Rc<Self>) -> io::Result<()> {
-        let mut may_have_chats = false;
+        let mut all_are_read = true;
+        let mut has_chats = false;
         for found in self.index.open_threads()? {
             if let Err(error) = self.load(&found) {
-                may_have_chats = true;
+                all_are_read = false;
                 daemon_log!("{error}");
             }
         }
@@ -496,7 +501,7 @@ impl Daemon {
                 spawn_local(self.clone().deliver_report(thread.clone(), assignment));
             }
             for (proc_num, is_tui, has_server) in running {
-                may_have_chats |= is_tui;
+                has_chats |= is_tui;
                 if is_tui {
                     thread.borrow_mut().behind |= has_server;
                     spawn_local(self.clone().supervise_chat(thread.clone(), proc_num, None));
@@ -506,11 +511,42 @@ impl Daemon {
                 }
             }
         }
-        if !may_have_chats && let Err(error) = plugins::delete_all(&self.home) {
+        // What can't be read may still run.
+        if all_are_read
+            && !has_chats
+            && let Err(error) = plugins::delete_all(&self.home)
+        {
             daemon_log!("can't delete the plugins of chats that have ended: {error}");
+        }
+        if all_are_read && let Err(error) = self.clean_up_sandboxes() {
+            daemon_log!("can't look for what killed programs have left: {error}");
         }
         self.follow_up();
         self.forget_closed();
+        Ok(())
+    }
+
+    /// Before anything is started, whose directories would be taken for left ones.
+    fn clean_up_sandboxes(&self) -> io::Result<()> {
+        let mut running = HashSet::new();
+        for thread in self.in_memory() {
+            let thread = thread.borrow();
+            let processes = thread.state.running();
+            running.extend(processes.filter_map(|it| self.temp_dir(&thread, it)));
+        }
+        let directories = temporary::left_over(&self.home, &running)?;
+        let records = [self.home.root.join("run"), ledger(&self.home)];
+        spawn_blocking(move || {
+            for directory in directories {
+                // Another user's can have such a name.
+                let _ = temporary::remove(&directory);
+            }
+            for records in records.iter().filter(|it| it.exists()) {
+                if let Err(error) = version::clean_up(records) {
+                    daemon_log!("can't clean up in {}: {error}", records.display());
+                }
+            }
+        });
         Ok(())
     }
 

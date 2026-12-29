@@ -15,21 +15,25 @@ use super::state::{CallerRecord, Recipe};
 use super::thread::Thread;
 use super::{Daemon, Shared};
 use crate::config::schema::{MeridianConfig, SkillDelivery};
-use crate::limits::{Claim, Limits, Sandbox, is_meridians, refused};
+use crate::limits::{Claim, Sandbox, is_meridians, refused};
 use crate::mars::{
     LaunchBundle, LaunchBundleArgs, MarsError, compose_system_prompt, harnesses_that,
     models_equivalent, run_launch_bundle,
 };
 use crate::places::Places;
-use crate::transport::error;
-use meridian_engine::adapter::{HarnessKind, tui_takes_instructions};
+use crate::transport::{error, hash};
+use mars_schema::network::{self, NetworkHost};
+use meridian_engine::adapter::{HarnessKind, NetworkPolicy, tui_takes_instructions};
 use meridian_engine::{LaunchMode, plain_path};
 use serde_json::json;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tokio::task::spawn_blocking;
 
 const LONGEST_NAME: usize = 200;
+/// Of asking Mars, when its files change meanwhile.
+const TRIES: usize = 3;
 
 /// An agent by its profile, as Mars resolved it for one launch.
 pub struct Profile {
@@ -41,6 +45,22 @@ pub struct Profile {
     system_prompt: String,
 }
 
+/// The large texts that a recipe names by their hash. They go to `inputs/` once a launch by it is let through.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Texts(Vec<String>);
+
+impl Texts {
+    fn add(&mut self, text: String) -> String {
+        let name = hash(&text);
+        self.0.push(text);
+        name
+    }
+
+    pub fn keep(&self, thread: &Thread) -> io::Result<()> {
+        self.0.iter().try_for_each(|it| thread.keep_input(it))
+    }
+}
+
 /// What to ask Mars for.
 pub struct Wanted {
     pub agent: String,
@@ -50,24 +70,65 @@ pub struct Wanted {
 }
 
 impl Profile {
-    /// The limits it is to have, also of what is continued later.
-    pub fn narrow(&self, limits: Limits) -> io::Result<Limits> {
-        limits.in_sandbox(self.sandbox)
+    /// Of its sandbox. Without a word of it there is none.
+    fn network(&self) -> NetworkPolicy {
+        let network = &self.bundle.execution_policy.network;
+        // The two that Mars writes as `**.x`.
+        let hosts = |all: &[NetworkHost]| {
+            let all = all.iter().map(NetworkHost::as_str);
+            let each = all.flat_map(|it| match it.strip_prefix("**.") {
+                Some(domain) => vec![domain.to_owned(), format!("*.{domain}")],
+                None => vec![it.to_owned()],
+            });
+            each.collect()
+        };
+        match network.mode {
+            Some(network::NetworkPolicy::Allow) => NetworkPolicy::Open,
+            Some(network::NetworkPolicy::Allowlist) => NetworkPolicy::Filtered {
+                allow_hosts: hosts(&network.allow),
+                deny_hosts: hosts(&network.deny),
+            },
+            Some(network::NetworkPolicy::Deny) => NetworkPolicy::Off,
+            None => self.sandbox.network(),
+        }
     }
 
-    /// Into the recipe, with its texts kept for as long as recipes name them.
-    pub fn apply(&self, recipe: &mut Recipe, thread: &Thread) -> io::Result<()> {
+    /// Whether it says something of the network that nothing holds it to, as there is no sandbox.
+    fn has_loose_network(&self) -> bool {
+        self.bundle.execution_policy.network.mode.is_some() && !self.sandbox.is_limited()
+    }
+
+    /// A sandbox opens everything or some hosts, but not all but some.
+    fn open_though_denied(&self) -> Option<String> {
+        let rules = &self.bundle.execution_policy.network;
+        let is_open = rules.mode == Some(network::NetworkPolicy::Allow);
+        if !is_open || rules.deny.is_empty() || !self.sandbox.is_limited() {
+            return None;
+        }
+        let hosts: Vec<_> = rules.deny.iter().map(NetworkHost::as_str).collect();
+        Some(format!(
+            "{} can reach every host, also what its `network-deny` names ({}): beside `network: allow` that isn't held. Set \
+             `network: allowlist` and name the hosts that it needs in `network-allow`",
+            self.agent,
+            hosts.join(", ")
+        ))
+    }
+
+    /// Into the recipe, whose limits it narrows.
+    pub fn apply(&self, recipe: &mut Recipe, texts: &mut Texts) {
+        // Also what is continued later has these.
+        let limits = recipe.limits.clone();
+        recipe.limits = limits.capped_with(self.sandbox, self.network());
         let bundle = &self.bundle;
         let policy = json!({ "execution": bundle.execution_policy, "tools": bundle.tools });
         let name = |text: &String| Some(text.clone()).filter(|it| !it.is_empty());
-        recipe.policy_hash = Some(thread.keep_input(&policy.to_string())?);
-        keep_instructions(recipe, thread, name(&self.system_prompt))?;
+        recipe.policy_hash = Some(texts.add(policy.to_string()));
+        give_instructions(recipe, texts, name(&self.system_prompt));
         recipe.agent = Some(self.agent.clone());
         recipe.model = name(&bundle.routing.model);
         recipe.harness_model = name(&bundle.routing.harness_model);
         recipe.model_override = self.model_override.clone();
         recipe.effort = bundle.execution_policy.effort.clone();
-        Ok(())
     }
 
     /// What Mars had to say, and what of the profile the agent isn't held to.
@@ -83,7 +144,7 @@ impl Profile {
             ("effort", is_set(&policy.effort)),
             ("approval mode", is_set(&policy.approval)),
             ("tool rules", has_tool_rules),
-            ("network rules", policy.network.mode.is_some()),
+            ("network rules", self.has_loose_network()),
             (
                 "compaction limit",
                 policy.autocompact.is_some() || policy.autocompact_pct.is_some(),
@@ -94,6 +155,7 @@ impl Profile {
         let mut warnings = self.bundle.warnings.clone();
         let notices = self.bundle.diagnostics.iter();
         warnings.extend(notices.map(|it| it.message.clone()));
+        warnings.extend(self.open_though_denied());
         if !ignored.is_empty() {
             warnings.push(format!(
                 "this build doesn't apply {}'s {} yet",
@@ -148,18 +210,13 @@ fn denies_headless(config: &MeridianConfig, harness: &str) -> bool {
 
 /// What the agent is told ahead of everything: its own instructions, and where it works. It stays in `inputs/`, so that a
 /// process that goes on and a fork get the same bytes.
-pub fn keep_instructions(
-    recipe: &mut Recipe,
-    thread: &Thread,
-    own: Option<String>,
-) -> io::Result<()> {
+pub fn give_instructions(recipe: &mut Recipe, texts: &mut Texts, own: Option<String>) {
     let is_tui = recipe.mode == LaunchMode::NativeTui;
     let places = recipe.places.instructions();
     let places = places.filter(|_| !is_tui || tui_takes_instructions(recipe.harness));
     let all: Vec<_> = own.into_iter().chain(places).collect();
     let all = Some(all.join("\n\n")).filter(|it| !it.is_empty());
-    recipe.system_prompt_hash = all.map(|it| thread.keep_input(&it)).transpose()?;
-    Ok(())
+    recipe.system_prompt_hash = all.map(|it| texts.add(it));
 }
 
 /// For a chat's person, before it starts, when its CLI starts elsewhere than it works.
@@ -232,8 +289,7 @@ impl Daemon {
         env.push(("MERIDIAN_MANAGED".to_owned(), "1".to_owned()));
         let root = project.root.clone();
         let root = root.unwrap_or_else(|| directory.to_owned());
-        let ask = move || run_launch_bundle(Path::new("mars"), &root, &args, &env);
-        let bundle = spawn_blocking(ask).await?.map_err(mars_failed)?;
+        let bundle = self.ask_mars(root, args, env).await?;
         let has_skills_inline = config.spawn.skill_delivery == SkillDelivery::Inline;
         let system_prompt = compose_system_prompt(&bundle, has_skills_inline);
         let routed = HarnessKind::named(&bundle.routing.harness);
@@ -267,6 +323,32 @@ impl Daemon {
             bundle,
             system_prompt,
         })
+    }
+
+    /// **What it goes by has to be what the owner has confirmed, also at the moment when it reads that** (`confirmed.rs`).
+    async fn ask_mars(
+        &self,
+        root: PathBuf,
+        args: LaunchBundleArgs,
+        env: Vec<(String, String)>,
+    ) -> io::Result<LaunchBundle> {
+        let mut before = self.confirmed_for_mars(&root)?;
+        let ask = Arc::new(move || {
+            let answer = run_launch_bundle(Path::new("mars"), &root, &args, &env);
+            (answer, root.clone())
+        });
+        for _ in 0..TRIES {
+            let ask = ask.clone();
+            let (answer, root) = spawn_blocking(move || ask()).await?;
+            let after = self.confirmed_for_mars(&root)?;
+            if after == before {
+                return answer.map_err(mars_failed);
+            }
+            before = after;
+        }
+        Err(refused(
+            "the files that say what this agent is held to change while Mars reads them. Wait until whoever writes them is done",
+        ))
     }
 
     /// The profile that an ended thread's next process needs anew: after `config reload --force`, or for
