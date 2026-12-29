@@ -50,12 +50,13 @@ flowchart LR
 ## person
 
 Whoever changes the project's packages, usually through `meridian mars sync`, `add` or
-`upgrade`. In a project, a launch a person makes at a terminal first asks Mars what an upgrade would
+`upgrade`. In a project, a launch a person makes at a terminal leaves packages alone by default
+(`primary.auto_update = "off"`). When set to `upgrade`, it first asks Mars what an upgrade would
 change, then runs `meridian mars upgrade` if they agree to the newer versions it lists,
-`meridian mars sync` if there is anything else to install, or neither (`primary.auto_update` sets how
-far this goes). Any other launch reads what the last sync left, and runs `meridian mars sync` once
-before reading Mars only when `<project>/.mars/machine.lock` is missing or its
-`[dependencies._provided-meridian]` row disagrees with the current bundle path, version, or
+`meridian mars sync` if there is anything else to install, or neither; when set to `sync`, it runs
+`meridian mars sync` every time. Any launch reads what the last sync left, and runs
+`meridian mars sync` once before reading Mars only when `<project>/.mars/machine.lock` is missing
+or its `[dependencies._provided-meridian]` row disagrees with the current bundle path, version, or
 exclusions. A primary launch that no flag, setting or source session gives an agent then asks
 `mars list --json` for `primary`, the default agent the last sync worked out from the packages.
 

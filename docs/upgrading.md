@@ -2,6 +2,27 @@
 
 One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one.
 
+## 0.46.0
+
+### Launching a session no longer updates packages by default
+
+- **What changed.** `primary.auto_update` now defaults to `"off"` instead of `"upgrade"`. Starting
+  or continuing a session by hand no longer checks for newer Mars package releases or runs
+  `meridian mars sync` for edits to `mars.toml` or `.mars-src/`. Rewriting installed skill or agent
+  files under sessions already open in the same checkout breaks the prompt cache in harnesses such
+  as Antigravity and OpenCode. Any launch still runs a sync once when a project has not been synced
+  yet, or when the last sync used another Meridian version or another `spawn.builtin_agents`.
+- **What to do.**
+  - Run `meridian mars sync` or `meridian mars upgrade` when you want package changes applied.
+  - To restore the previous behavior for one project, run
+    `meridian config set primary.auto_update upgrade` (or `sync`). To set it for all projects, add
+    `auto_update = "upgrade"` under `[primary]` in `~/.meridian/config.toml`.
+- **Nothing to do** if you already set `primary.auto_update` explicitly.
+- **Going back.** Older builds read the same config files and default `primary.auto_update` to
+  `"upgrade"` when unset.
+
+See [Keep packages up to date](getting-started.md#keep-packages-up-to-date).
+
 ## 0.45.1
 
 ### A refused message names who continued the work

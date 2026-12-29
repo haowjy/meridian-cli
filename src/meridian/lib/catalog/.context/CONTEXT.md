@@ -97,6 +97,11 @@ An item that sync left out for another of the same name shows as `mars_sync_left
 only when it changes, so the next `meridian mars sync` would not repeat it.
 A launch a person makes at a terminal first runs `update_packages` (`cli/package_update.py`), as
 `primary.auto_update` says in the config of the Mars root it changes, with Mars's output on stderr.
+The default is `off`: rewriting installed skill or agent files under sessions already open in the
+same checkout breaks the prompt cache in harnesses such as Antigravity and OpenCode, so launches
+only sync or upgrade packages when opted in (`sync` or `upgrade`). The host-row check above still
+runs in every mode so fresh clones, Meridian upgrades, and `spawn.builtin_agents` changes stay
+synced.
 In `upgrade` mode one `mars upgrade --diff --json` decides: an upgrade they agree to, a sync when
 only other changes show, nothing when `has_changes` is false or the preview fails. "No" must keep the
 locked versions, so it asks only about the moves Mars marks `optional`, the ones a sync would not

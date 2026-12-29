@@ -113,8 +113,38 @@ meridian mars add ../my-package
 
 ### Keep packages up to date
 
-When you launch a session in a project and a package has a newer release that its constraint in
-`mars.toml` allows, Meridian asks first:
+By default, launching a session does not sync or upgrade your project's Mars packages
+(`primary.auto_update = "off"`). Rewriting installed skill or agent files affects every session
+open in the same checkout and breaks the prompt cache in harnesses such as Antigravity and
+OpenCode, so Meridian leaves package updates to you unless you turn them on. Run
+`meridian mars sync` to apply edits to `mars.toml` or `.mars-src/`, and `meridian mars upgrade` to
+move packages to newer releases.
+
+To have a launch by hand check for updates or sync automatically, set `primary.auto_update` in a
+`meridian.toml` beside the project's `mars.toml` (or run
+`meridian config set primary.auto_update upgrade`):
+
+```toml
+[primary]
+auto_update = "upgrade"    # or "sync", "off"
+```
+
+- `off` (the default) leaves installed files alone at launch, protecting the prompt cache of other
+  sessions open in the same checkout and skipping network checks on a slow connection. Run
+  `meridian mars sync` or `meridian mars upgrade` when you want them.
+- `upgrade` suits a project where you want new releases as they come out without running
+  `meridian mars upgrade` yourself. An upgrade changes `mars.lock`; commit it if the project tracks
+  it.
+- `sync` suits a project where you decide when versions move, but want every launch to install
+  edits to `mars.toml` or `.mars-src/` and restore deleted target files automatically. Every launch
+  runs `meridian mars sync` and shows what it prints, and you are never asked.
+
+The setting holds in the project's subfolders too. To set it for all your projects, put the same
+lines in `~/.meridian/config.toml`; a project's own value wins. Packages you installed for yourself
+with `--user` are not checked: run `meridian mars --user upgrade`.
+
+With `auto_update = "upgrade"`, when you launch a session in a project and a package has a newer
+release that its constraint in `mars.toml` allows, Meridian asks first:
 
 ```text
 $ meridian -a tech-lead
@@ -128,45 +158,21 @@ agents and skills (one you continue keeps the agent prompt it started with). `n`
 versions, and the next launch asks again. With no answer in 15 seconds, the launch goes on as if you
 had said `n`, so a session you started and walked away from still starts.
 
-A launch also runs `meridian mars sync` when there is something else to install: a package someone
-added to `mars.toml`, an agent or skill you edited in `.mars-src/`, or a file missing from `.mars/`.
-If newer releases are waiting too, it asks about them first. Enter upgrades and installs the rest
-with it; `n` installs the rest and keeps the versions it listed. When nothing changed, the launch
-leaves nothing on screen.
+In `upgrade` mode, a launch also runs `meridian mars sync` when there is something else to install:
+a package someone added to `mars.toml`, an agent or skill you edited in `.mars-src/`, or a missing
+file in `.mars/` or a harness folder. If newer releases are waiting too, it asks about them first.
+Enter upgrades and installs the rest with it; `n` installs the rest and keeps the versions it
+listed. When nothing changed, the launch leaves nothing on screen.
 
 The question lists only versions you can refuse. When an edit to `mars.toml` rules out the locked
 version of a package, or you upgraded one of your user-level packages (`~/.mars/`), any sync moves
 it, so the launch moves it whatever you answer and doesn't list it.
-
-That check does not see a file deleted from a harness folder such as `.claude/`, a new entry in
-`targets`, or a change to `[settings.native_agents]`. Run `meridian mars sync` after one of those.
 
 Ctrl-C skips whichever step is running, and the launch goes on. It also goes on when a step fails,
 for example offline. If Ctrl-C stopped an upgrade that was already writing files, that session can
 start with some of the new agents and skills. The next launch asks again: Enter finishes the upgrade,
 and `n` removes the agents and skills it had added. One it had already updated stays on the new
 version until you upgrade or run `meridian mars repair`.
-
-Choose how far a launch goes with `primary.auto_update`, in a `meridian.toml` beside the project's
-`mars.toml`:
-
-```toml
-[primary]
-auto_update = "sync"    # or "upgrade", "off"
-```
-
-- `upgrade` (the default) suits a project where you want new releases as they come out. An upgrade
-  changes `mars.lock`; commit it if the project tracks it.
-- `sync` suits a project where you decide when versions move. Every launch runs
-  `meridian mars sync` and shows what it prints, so any edit to `mars.toml` or `.mars-src/` and any
-  deleted file reaches the new session, and you are never asked.
-- `off` suits a project whose installed files you manage yourself, or a slow connection. Run
-  `meridian mars sync` or `meridian mars upgrade` when you want them.
-
-It holds in the project's subfolders too. To set it for all your projects, put the same lines in
-`~/.meridian/config.toml`; a project's own value wins. An upgrade also changes the agents and
-skills of sessions already open in the same checkout. Packages you installed for yourself with
-`--user` are not checked: run `meridian mars --user upgrade`.
 
 ### For yourself, in every directory
 
