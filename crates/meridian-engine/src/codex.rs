@@ -476,7 +476,10 @@ impl CodexAdapter {
             INITIALIZE => {
                 out.write(json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }));
                 match &self.session {
-                    Session::Own(_, Some(_)) => {
+                    Session::Own(request, Some(_)) => {
+                        if let Err(why) = request.check_version(text(result, "/userAgent")) {
+                            return self.give_up("sandbox_unsafe", &why, out);
+                        }
                         self.call(REQUIREMENTS, "configRequirements/read", json!({}), out);
                     }
                     Session::Own(request, None) if request.system_prompt.is_some() => {

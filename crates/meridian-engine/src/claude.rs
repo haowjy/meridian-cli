@@ -564,6 +564,12 @@ impl ClaudeAdapter {
             let why = text(response, "/error").unwrap_or("it refused the instructions");
             return self.give_up("handshake_failed", why, out);
         }
+        let Loaded::Asked(request) = &self.loaded else {
+            return;
+        };
+        if let Err(why) = request.check_version(text(response, "/response/claude_code_version")) {
+            return self.give_up("sandbox_unsafe", &why, out);
+        }
         out.write(control(SETTINGS, json!({ "subtype": "get_settings" })));
     }
 

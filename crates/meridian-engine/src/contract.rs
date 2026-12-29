@@ -302,6 +302,24 @@ impl LaunchRequest {
         }
         report
     }
+
+    /// That the CLI which runs, by what it says itself, is the version that its report was made for: a launcher may have
+    /// started another one by then. Where the report knew of none, it promised nothing.
+    pub(crate) fn check_version(&self, says: Option<&str>) -> Result<(), String> {
+        let Some(planned) = self.cli_version.as_deref().and_then(version_word) else {
+            return Ok(());
+        };
+        match says.and_then(version_word) {
+            Some(runs) if runs == planned => Ok(()),
+            Some(runs) => Err(format!(
+                "this launch was planned for version {planned}, and version {runs} started. If it was just updated, start it \
+                 again"
+            )),
+            None => Err(format!(
+                "this launch was planned for version {planned}, and the CLI didn't say which one runs"
+            )),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -539,13 +557,21 @@ impl fmt::Display for LaunchError {
 
 impl std::error::Error for LaunchError {}
 
-/// `codex-cli 0.180.0`, `2.1.358 (Claude Code)` and `opencode v2.6.7` alike.
 fn version(text: &str) -> Option<Vec<u64>> {
-    text.split_whitespace().find_map(|word| {
-        let word = word.strip_prefix('v').unwrap_or(word);
-        let release = word.split(['-', '+']).next()?;
-        release.split('.').map(|part| part.parse().ok()).collect()
-    })
+    release(version_word(text)?)
+}
+
+/// `codex-cli 0.180.0`, `2.1.358 (Claude Code)`, `opencode v2.6.7` and `meridian-engine/0.180.0 (…)` alike.
+fn version_word(text: &str) -> Option<&str> {
+    let words = text.split(|it: char| it.is_whitespace() || it == '/');
+    let mut words = words.map(|it| it.strip_prefix('v').unwrap_or(it));
+    words.find(|it| release(it).is_some())
+}
+
+/// Without what follows it, such as `-alpha.1`.
+fn release(word: &str) -> Option<Vec<u64>> {
+    let release = word.split(['-', '+']).next()?;
+    release.split('.').map(|part| part.parse().ok()).collect()
 }
 
 /// The host records the events before it writes the lines.

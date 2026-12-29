@@ -465,7 +465,11 @@ out: they only go to the model.
 
 `--version` is asked before the start, and a launcher could start another one then. **Both say it once they run and before the first
 message:** Claude in its answer to `initialize` (`claude_code_version`), Codex in its answer to `initialize` (`userAgent`,
-`<client>/<version> (…)`). Nothing compares it yet.
+`<client>/<version> (…)`). Under a policy the adapter compares it (`LaunchRequest::check_version`): another version, or none, ends the
+launch with `sandbox_unsafe` before any message. A launch whose version nobody knew is let through, since its report promised nothing.
+
+The others can't be compared, and no axis of theirs is native: `agy`'s first line and Pi's `get_state` name no version. An ACP agent may
+say its own (`agentInfo.version`), which nothing reads.
 
 ### Claude's sandbox
 

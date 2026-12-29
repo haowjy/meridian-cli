@@ -234,10 +234,49 @@ fn opened(asked: &LaunchRequest) -> Engine {
     engine
 }
 
+/// Its first answer, in which Claude and Codex say their version.
+fn initialized(kind: HarnessKind, version: Option<&str>) -> String {
+    let id = "engine:initialize";
+    let line = match kind {
+        HarnessKind::Codex => {
+            let agent = version.map(|it| format!("meridian-engine/{it} (Pop!_OS 24.4.0; x86_64)"));
+            json!({ "id": id, "result": { "userAgent": agent } })
+        }
+        _ => {
+            let answer = json!({ "claude_code_version": version });
+            let response = json!({ "subtype": "success", "request_id": id, "response": answer });
+            json!({ "type": "control_response", "response": response })
+        }
+    };
+    line.to_string()
+}
+
+/// A launcher may start another version than the one that its report was made for.
+#[test]
+fn a_cli_with_a_policy_gets_no_message_in_another_version() {
+    for kind in [HarnessKind::Claude, HarnessKind::Codex] {
+        for (planned, runs, is_fine) in [
+            (Some("v9.0.0 (its name)"), Some("9.0.0"), true),
+            (Some("9.0.0"), Some("9.0.1"), false),
+            (Some("9.0.0"), Some("9.0.0-alpha.1"), false),
+            (Some("9.0.0"), None, false),
+            // Then the report says that nothing is sure.
+            (None, Some("9.0.1"), true),
+        ] {
+            let mut asked = request(kind, System::Linux, worktree());
+            asked.cli_version = planned.map(str::to_owned);
+            let step = opened(&asked).stdout_line(&initialized(kind, runs));
+            let said = format!("{step:?}");
+            assert_eq!(said.contains("sandbox_unsafe"), !is_fine, "{said}");
+            assert_eq!(step.request_signal_interrupt, !is_fine, "{said}");
+        }
+    }
+}
+
 /// What it would write to open a thread.
 fn codex_thread(asked: &LaunchRequest) -> Value {
     let mut codex = opened(asked);
-    codex.stdout_line(&json!({ "id": "engine:initialize", "result": {} }).to_string());
+    codex.stdout_line(&initialized(HarnessKind::Codex, Some("9.0.0")));
     let result = json!({ "requirements": null });
     codex.stdout_line(&json!({ "id": "engine:requirements", "result": result }).to_string());
     let result = json!({ "config": {}, "layers": [] });
