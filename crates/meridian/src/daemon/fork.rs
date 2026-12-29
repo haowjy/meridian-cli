@@ -6,6 +6,7 @@
 
 use super::Daemon;
 use super::environment::Environment;
+use super::instructions::{Renewal, Version};
 use super::requests::{Asked, Prepared, Source, invalid};
 use super::run_there::name_there;
 use super::settings::Project;
@@ -22,6 +23,9 @@ use std::rc::Rc;
 pub struct Copied {
     pub parent: String,
     pub recipe: Recipe,
+    /// What the parent's conversation goes by.
+    pub instructions_held: Option<String>,
+    pub instructions_changed: bool,
     calling: Calling,
 }
 
@@ -53,6 +57,10 @@ impl Copied {
             limits,
             ..self.recipe.clone()
         })
+    }
+
+    fn lacks_instructions(&self) -> bool {
+        self.recipe.may_miss_in(self.instructions_held.as_deref())
     }
 
     pub fn warning(&self) -> Option<String> {
@@ -115,14 +123,27 @@ impl Daemon {
         let (_, limits) = self.may_begin(&asked.caller, &project, &place, &task, harness)?;
         copied.recipe_within(limits)?;
         let env = env.read().await?;
-        self.identify_again(asked)?;
-        if let Some(answer) = self.repeated(asked)? {
-            return Ok(answer);
-        }
-        let (copied, project, place) = self.to_copy(asked, parent)?;
+        let mut version = Version::default();
+        let (mut copied, project, place) = loop {
+            self.identify_again(asked)?;
+            if let Some(answer) = self.repeated(asked)? {
+                return Ok(answer);
+            }
+            let (copied, project, place) = self.to_copy(asked, parent)?;
+            if !version.is_needed(copied.lacks_instructions(), &copied.recipe) {
+                break (copied, project, place);
+            }
+            // The parent may go on by another recipe while this one's CLI is asked.
+            let project = project.with_variables(&asked.caller, &env)?;
+            let said = self.version_of(copied.recipe, &project, &asked.caller, &env);
+            version = said.await;
+        };
+        let renewal = Renewal::new(copied.lacks_instructions(), &copied.recipe, &version);
+        copied.instructions_changed = renewal.is_due;
+        let warnings = copied.warning().into_iter().chain(renewal.warning);
         let prepared = Prepared {
             project: project.with_variables(&asked.caller, &env)?,
-            warnings: copied.warning().into_iter().collect(),
+            warnings: warnings.collect(),
             place,
             source: Source::Copy(Box::new(copied)),
             env,
@@ -190,6 +211,8 @@ impl Daemon {
         Ok(Copied {
             parent: handle.clone(),
             recipe,
+            instructions_held: state.instructions_held.clone(),
+            instructions_changed: false,
             calling,
         })
     }

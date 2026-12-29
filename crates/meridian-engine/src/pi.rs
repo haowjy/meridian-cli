@@ -2,8 +2,8 @@
 
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    Owed, Phase, ProjectFile, Readiness, SessionMode, Timer, Usage, UsersPlace, cancelled, failed,
-    text, withdrawn,
+    NewInstructions, Owed, Phase, ProjectFile, Readiness, SessionMode, Timer, Usage, UsersPlace,
+    cancelled, failed, text, withdrawn,
 };
 use crate::events::HarnessEvent;
 use crate::sandbox::{Approvals, EnforcementReport};
@@ -84,6 +84,7 @@ impl Harness for Pi {
             closing_check: false,
             default_cache_lifetime_secs: None,
             min_version: "1.11.0",
+            new_instructions: NewInstructions::Taken,
         }
     }
 

@@ -5,13 +5,14 @@ mod claude;
 mod codex;
 mod pi;
 
-pub use codex::{Conversations, Telling, TuiLink};
+pub use codex::{Conversations, Instead, Telling, TuiLink};
 
 use crate::claude::Claude;
 use crate::codex::Codex;
 use crate::contract::{CliAdapter, Harness, HarnessKind, NESTED_VARIABLE, text};
 use crate::fake::Fake;
 use crate::pi::Pi;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::ffi::OsStr;
 use std::io;
@@ -174,6 +175,17 @@ pub struct TuiHook {
     pub shown: bool,
     /// The call of Meridian's tool that the conversation is about to make.
     pub tool_use_id: Option<String>,
+    pub instructions: Option<HookedInstructions>,
+}
+
+/// Which instructions a conversation goes by that comes on the screen, where the CLI says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HookedInstructions {
+    /// Those that the TUI was started with: it begins, or was just summarized.
+    OfTheTui,
+    /// Those of the conversation before it on the screen, whose copy it is.
+    OfTheOneBefore,
 }
 
 /// `None` for a CLI, an event or a payload that isn't known.
@@ -189,6 +201,11 @@ pub fn read_tui_hook(kind: HarnessKind, event: &str, payload: &Value) -> Option<
         session_id: session_id.to_owned(),
         shown,
         tool_use_id,
+        instructions: match text(payload, "/source").filter(|_| shown) {
+            Some("startup" | "clear" | "compact") => Some(HookedInstructions::OfTheTui),
+            Some("fork") => Some(HookedInstructions::OfTheOneBefore),
+            _ => None,
+        },
     })
 }
 
@@ -239,6 +256,8 @@ pub struct TuiRequest<'a> {
     pub plugin: Option<&'a Path>,
     /// The file with Meridian's instructions for its agent.
     pub instructions: Option<&'a Path>,
+    /// The conversation that goes on may not have these.
+    pub instructions_changed: bool,
     /// It is one of the project's agents, with a profile of its own.
     pub has_profile: bool,
     /// Its server, once that listens.

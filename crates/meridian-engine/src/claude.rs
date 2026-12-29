@@ -6,8 +6,8 @@ mod users;
 
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    Owed, Phase, ProjectFile, Readiness, SessionMode, Timer, Usage, UserFiles, UsersPlace,
-    cancelled, failed, text, text_if_any,
+    NewInstructions, Owed, Phase, ProjectFile, Readiness, SessionMode, Timer, Usage, UserFiles,
+    UsersPlace, cancelled, failed, text, text_if_any,
 };
 use crate::events::HarnessEvent;
 use crate::sandbox::{Carried, System, UserSetup};
@@ -29,6 +29,10 @@ const MOVES: [&str; 6] = [
     "/continue",
     "/branch",
 ];
+
+/// Claude writes down the system prompt that a conversation begins with, and sends that whatever a later launch says, unless
+/// it has this. It keeps what is written down, so each later launch needs this again.
+pub(crate) const NOT_THE_FIRST: [&str; 2] = ["--system-prompt-snapshot", "off"];
 
 /// Where Claude keeps its settings and sessions, instead of `~/.claude`.
 pub(crate) const CONFIG_VARIABLE: &str = "CLAUDE_CONFIG_DIR";
@@ -91,6 +95,7 @@ impl Harness for Claude {
             // An hour on some accounts. The shorter one is never wrong about a warm cache.
             default_cache_lifetime_secs: Some(300),
             min_version: "2.1.345",
+            new_instructions: NewInstructions::Replaced { since: "2.1.257" },
         }
     }
 
@@ -201,6 +206,9 @@ fn args(request: &LaunchRequest) -> Vec<OsString> {
         (None, Some(prompt)) => flag("--append-system-prompt", prompt.into()),
         (None, None) => {}
     }
+    if request.instructions_changed {
+        args.extend(NOT_THE_FIRST.map(OsString::from));
+    }
     args
 }
 
@@ -209,7 +217,8 @@ fn control(id: &str, asked: Value) -> Value {
 }
 
 /// What a Claude with a policy is told in place of what it would find by itself. By its standard input, since an argument is
-/// limited and anybody on the machine can read it. A conversation keeps the system prompt it began with, whatever this says.
+/// limited and anybody on the machine can read it. A conversation keeps the system prompt it began with, whatever this says,
+/// but for [`NOT_THE_FIRST`].
 fn initialize(request: &LaunchRequest) -> Value {
     let prompts = [
         request.system_prompt.as_deref(),

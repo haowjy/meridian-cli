@@ -100,6 +100,17 @@ pub enum HarnessEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         told_by: Option<String>,
     },
+    /// What this conversation's agent is told is in it now, for good, even if that is nothing. In a TUI with a server, `told_by`
+    /// is as above.
+    #[serde(rename = "instructions.held")]
+    InstructionsHeld {
+        native_id: String,
+        /// What the host called them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        told_by: Option<String>,
+    },
     /// Whether an execution of it runs there, on the screen or not.
     #[serde(rename = "conversation.active")]
     ConversationActive { native_id: String, active: bool },

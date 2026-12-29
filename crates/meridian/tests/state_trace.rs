@@ -181,6 +181,7 @@ impl World {
             request: None,
             process: None,
             facts,
+            instructions_held: None,
         };
         self.journal.push(serde_json::to_string(&entry).unwrap());
         self.state.apply(entry);
@@ -231,6 +232,7 @@ impl World {
                     proc_num,
                     attempt_id,
                     recipe: Box::new(recipe()),
+                    instructions_changed: false,
                 };
                 self.record(vec![started, message]);
                 self.sent = 0;

@@ -93,9 +93,9 @@
       "crates/meridian-engine/src/core.rs#EngineCore::send_next": "45d9793fe48787c0629650b2bceb0acb0f37c952d373ab30b382c10b946da333",
       "crates/meridian-engine/src/core.rs#MessageState": "8ce319bb35a8db640a608d76e5635354a24114d4cc84bdd470a34508231d0f97",
       "crates/meridian-engine/src/core.rs#ProcessState": "c5c381074f80396ee71c05a4008ac6f539fe98ebca73bc72fdd4b6ce5e986e34",
-      "crates/meridian/src/daemon/state.rs#State::apply": "033d78b8581f331d3b7e9fd734a03e04f68a1e6ee862961d938a29f3b0b37e40",
-      "crates/meridian/src/daemon/state.rs#State::apply_fact": "755e53b133ecf9e0c9aaee9206dbbc7ed6dd8e9815b6141cf47c45e37f7a9230",
-      "crates/meridian/src/daemon/state.rs#State::see": "3892b3a28ea900af147fa94bdb22d5d91b18e34d2ff1a8edc88dab8ea739e134",
+      "crates/meridian/src/daemon/state.rs#State::apply": "4839769bb043f34757125af5cd7a1bad49e8af03a0f15dba97ae89a5f30bd813",
+      "crates/meridian/src/daemon/state.rs#State::apply_fact": "1313ebfe4a9adf1641255dbae2ce1dcccbed323969bdcae1c2b0e073a6103348",
+      "crates/meridian/src/daemon/state.rs#State::see": "73b7f9dcb44ffb6a79bf27165edef2b8ff504d1365b8563d6341fdd452cbd896",
       "crates/meridian/src/daemon/state.rs#State::end_execution": "70d1d22cea59e2cfbb785801a94af86479630567bf2089d845333025d44a97f4",
       "crates/meridian/src/daemon/state.rs#State::settle": "47e8edba796ed1b84c4c716b3843513e4bf0ff2412f4bd9910c3562449be87d6",
       "crates/meridian/src/daemon/state.rs#State::set": "cffeeb9bb860ed07dea3581f618edfe5e4df1af6e0be2a031d93a117cf429d28",
@@ -117,7 +117,7 @@
       "crates/meridian/src/daemon/deliver.rs#holds_of": "c73362eeca67347d024a2ff612e35811770eaf9f3c2c04e5faf8022cd623dec5",
       "crates/meridian/src/daemon/deliver.rs#Daemon::next_step": "7e24abc0cec2aac2eebeee8fec04edd27f5209c04f1f4d716c4fde5ab32eb306"
     },
-    "fingerprint": "5dea8df44c09199e63eecc8ae7451e9bb95df12cb1bd9f5498159d49d5e60061",
+    "fingerprint": "7f4ca33f1b57f5817e604ec6a719dcf12c34f1750011cb3641ca373e14185f7e",
     "specFingerprint": "a5200e84020e8df374776d1eab41c4e969420dd4b4bbfd67072dff1660e3e4b4"
   }
 }

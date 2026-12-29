@@ -49,6 +49,9 @@ pub struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process: Option<u32>,
     pub facts: Vec<Fact>,
+    /// The conversation is known to go by these from here on. It is no [`Fact`], which an older build couldn't read past.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions_held: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,7 +64,7 @@ pub struct RequestRecord {
 }
 
 /// How a process was started. No environment, and nothing secret.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Recipe {
     pub harness: HarnessKind,
     pub program: Option<PathBuf>,
@@ -107,6 +110,21 @@ impl Recipe {
     /// What to tell the harness.
     pub fn model_there(&self) -> Option<&str> {
         self.harness_model.as_deref().or(self.model.as_deref())
+    }
+
+    /// Whether its conversation was there before it.
+    fn goes_on(&self) -> bool {
+        self.resume.is_some() || self.fork.is_some()
+    }
+
+    /// The name of its instructions. Having none has one too, the empty: a conversation can be known for that, and be told it.
+    pub fn instructions(&self) -> &str {
+        self.system_prompt_hash.as_deref().unwrap_or_default()
+    }
+
+    /// Whether it goes on with a conversation, known to go by the instructions `held`, that may not go by its own.
+    pub fn may_miss_in(&self, held: Option<&str>) -> bool {
+        self.goes_on() && held != Some(self.instructions())
     }
 
     /// The model as last heard of. What its harness calls another one, nobody has said.
@@ -262,6 +280,9 @@ pub struct Created {
     pub old_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked_by: Option<CallerRecord>,
+    /// Of a fork: the instructions that its parent's conversation went by, as in the state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions_held: Option<String>,
 }
 
 impl Created {
@@ -282,6 +303,7 @@ impl Created {
             description: None,
             old_ids: Vec::new(),
             asked_by: None,
+            instructions_held: None,
         }
     }
 }
@@ -350,6 +372,9 @@ pub enum Fact {
         proc_num: u32,
         attempt_id: String,
         recipe: Box<Recipe>,
+        /// It gives the conversation its instructions anew.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        instructions_changed: bool,
     },
     /// The same, of one that another machine is to run.
     #[serde(rename = "process.asked")]
@@ -826,6 +851,8 @@ pub struct State {
     pub old_ids: Vec<String>,
     pub asked_by: Option<CallerRecord>,
     pub rebuild_recipe_on_next_start: bool,
+    /// The instructions that its conversation is known to go by ([`Recipe::instructions`]). Absent where nobody knows it.
+    pub instructions_held: Option<String>,
     /// Absent once anything else was journaled.
     pub last_refusal: Option<Refusal>,
     /// Absent while it works.
@@ -856,6 +883,8 @@ pub struct ProcessState {
     pub attempt_id: String,
     /// Absent before the first.
     pub runs: Option<Runs>,
+    /// It gives the conversation that it goes on with its instructions anew.
+    pub instructions_changed: bool,
     pub started_ms: Option<u64>,
     pub ended_ms: Option<u64>,
     /// Its CLI may run.
@@ -990,6 +1019,9 @@ impl State {
                 state.apply_fact(fact, entry.ts_ms);
             }
         });
+        if entry.instructions_held.is_some() {
+            self.instructions_held = entry.instructions_held;
+        }
         self.moved_on.retain(|it| it.ended.is_none());
         self.settle_brought();
     }
@@ -1073,6 +1105,7 @@ impl State {
                 self.description = created.description;
                 self.old_ids = created.old_ids;
                 self.asked_by = created.asked_by;
+                self.instructions_held = created.instructions_held;
                 if let Some(recipe) = &created.recipe {
                     self.follow_recipe(recipe);
                     self.process.ended = Some(ProcessEnd::default());
@@ -1086,9 +1119,21 @@ impl State {
                 proc_num,
                 attempt_id,
                 recipe,
+                instructions_changed,
             } => {
                 self.follow_recipe(&recipe);
+                let own = recipe.instructions();
+                // One that begins again in place of a conversation that couldn't be found may fail, and that one be there after
+                // all.
+                let is_first = self.process.runs.is_none() || self.native_id.is_none();
+                if is_first && !recipe.goes_on() {
+                    self.instructions_held = Some(own.to_owned());
+                } else if self.instructions_held.as_deref() != Some(own) {
+                    // Its CLI may be given them, and be gone before that is known.
+                    self.instructions_held = None;
+                }
                 self.start(proc_num, attempt_id, Runs::Here(recipe), ts_ms);
+                self.process.instructions_changed = instructions_changed;
             }
             Fact::ProcessAsked {
                 proc_num,
@@ -1260,6 +1305,11 @@ impl State {
                 self.idle = Some(idle);
             }
         }
+    }
+
+    /// Whether a process by this recipe goes on with a conversation that may not go by its instructions.
+    pub fn may_lack(&self, recipe: &Recipe) -> bool {
+        recipe.may_miss_in(self.instructions_held.as_deref())
     }
 
     fn start(&mut self, proc_num: u32, attempt_id: String, runs: Runs, ts_ms: u64) {
@@ -1473,6 +1523,7 @@ impl State {
             // The daemon finds their threads, and the facts name those.
             HarnessEvent::ConversationHeld { .. }
             | HarnessEvent::ConversationShown { .. }
+            | HarnessEvent::InstructionsHeld { .. }
             | HarnessEvent::Phase { .. }
             | HarnessEvent::Stream { .. }
             | HarnessEvent::UnknownMessage { .. } => {}

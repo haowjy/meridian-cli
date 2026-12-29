@@ -33,7 +33,7 @@
 //! failed. `mcp {...}` sends the server this whole request.
 //!
 //! Given `--remote` or `app-server`, it is one of Codex's two halves (`fake_codex.rs`). Given `-p` or
-//! `acp`, it is `agy` (`fake_agy.rs`).
+//! `acp`, it is `agy` (`fake_agy.rs`), and given `launch-bundle`, Mars (`fake_mars.rs`).
 
 #[path = "fake_agy.rs"]
 mod fake_agy;
@@ -41,6 +41,8 @@ mod fake_agy;
 mod fake_client;
 #[path = "fake_codex.rs"]
 mod fake_codex;
+#[path = "fake_mars.rs"]
+mod fake_mars;
 
 use meridian_engine::adapter::FakeLine;
 use meridian_engine::events::HarnessEvent;
@@ -553,7 +555,17 @@ fn show_signals() {
 
 fn main() {
     let options = Options(std::env::args().collect());
+    if options.has("--version") {
+        return show("99.0.0 (a stand-in)");
+    }
+    if options.has("launch-bundle") {
+        let value = |name: &str| options.value(name).map(str::to_owned);
+        return show(&fake_mars::launch_bundle(value).to_string());
+    }
     if options.0.get(1).is_some_and(|it| it == "app-server") {
+        if options.has("--stdio") {
+            return fake_codex::headless();
+        }
         let value = |name| options.value(name).expect("Codex's server is told this");
         let (url, secret) = (value("--listen"), value("--ws-token-sha256"));
         return fake_codex::server(url, secret, value("-c"));

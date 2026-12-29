@@ -13,7 +13,7 @@
 //! A link in such a place is refused: Claude's sandbox on Linux lets an agent put something else there, and in Codex's no
 //! command runs then.
 
-mod version;
+pub mod version;
 
 use crate::config::load::{UNTRACKED, load};
 use crate::files;

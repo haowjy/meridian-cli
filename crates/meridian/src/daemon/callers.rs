@@ -18,8 +18,8 @@ use super::process::tui_attempt;
 use super::remote::Via;
 use super::requests::{Asked, invalid};
 use super::settings::Project;
-use super::state::{Conversation, Created, Debt, Fact, Recipe};
-use super::thread::{Thread, Visit};
+use super::state::{Conversation, Created, Debt, Fact, ProcessState, Recipe};
+use super::thread::{GoesBy, Thread, Visit, Visited};
 use super::{Daemon, Shared};
 use crate::limits::{Caller, Claim, Origin, TOKEN_VARIABLE, refused};
 use crate::places::{Place, look_at};
@@ -27,7 +27,7 @@ use crate::platform::{ServerStream, client_pid};
 use crate::registry::{OperationSpec, lookup};
 use crate::transport::error;
 use crate::wire::{ClientHello, ClientResponse, LeftBehind, now_ms, refused_as};
-use meridian_engine::adapter::capabilities;
+use meridian_engine::adapter::{NewInstructions, capabilities};
 use meridian_engine::events::HarnessEvent;
 use meridian_engine::{
     AttemptFile, AttemptRecord, LaunchMode, agent_behind, is_child_of, read_attempt,
@@ -223,7 +223,8 @@ impl Daemon {
     /// Who told the agent of a conversation in this process where it works: the thread, and how it was started. **What an agent
     /// was told and where its children go both follow from this**, and neither is asked anywhere else.
     ///
-    /// Claude and Pi are told once, as their TUI starts, so there it is the process for all of its conversations. Codex is told with the
+    /// Claude and Pi are told once, as their TUI starts, so there it is the process for all of its conversations, though Claude
+    /// may show the agent of one that began elsewhere its first text. Codex is told with the
     /// request that opens a conversation, and keeps to what that one's history says until it summarizes. So there it is the
     /// conversation's own thread, whichever TUI shows it.
     fn told_by(
@@ -251,7 +252,7 @@ impl Daemon {
 
     /// For the server behind a TUI, before a conversation goes on there, itself or as a copy. **This decides whose directories it
     /// goes by**: the log says so once it is open, and [`Daemon::visit`] keeps to that. One that no thread has goes by this
-    /// TUI, whatever its history may tell.
+    /// TUI, and is told so whatever its history may tell.
     pub async fn chat_instructions(
         &self,
         origin: &Origin,
@@ -272,10 +273,19 @@ impl Daemon {
         let (teller, recipe) = self.told_by(&thread, proc_num, conversation.as_deref())?;
         recipe.places.must_be_there()?;
         let teller = teller.borrow();
-        let file = recipe.system_prompt_hash;
-        let file = file.map(|hash| teller.input_path(&hash));
+        let held = conversation.as_ref();
+        let held = held.and_then(|_| teller.state.instructions_held.as_deref());
+        let name = recipe.instructions().to_owned();
+        let is_changed = held != Some(&name);
+        let file = recipe.system_prompt_hash.as_ref();
+        let file = file.map(|name| teller.input_path(name));
         let told_by = conversation.filter(|_| teller.handle != own);
-        Ok(ClientResponse::ChatInstructions { file, told_by })
+        Ok(ClientResponse::ChatInstructions {
+            file,
+            name: Some(name),
+            told_by,
+            is_changed,
+        })
     }
 
     /// **An agent's is what it was told** (`Daemon::told_by`); only its limits are always its process's. Never the directory
@@ -351,26 +361,29 @@ impl Daemon {
         &self,
         origin: &Origin,
         reporter: u32,
-        native_id: String,
-        shown: bool,
+        visit: Visit,
         tool_use_id: Option<&str>,
     ) -> io::Result<ClientResponse> {
         let (thread, proc_num) = self.own_tui(origin, reporter)?;
-        let visit = Visit {
-            native_id: native_id.clone(),
-            told_by: None,
-            shown,
-        };
+        let (native_id, shown) = (visit.native_id.clone(), visit.shown);
+        let is_said = visit.goes_by != GoesBy::Unsaid;
         let before = {
             let thread = thread.borrow();
             let process = thread.state.running_process(proc_num);
             process.and_then(|it| it.shown.clone())
         };
         let visited = self.visit(&thread.borrow(), proc_num, visit);
-        let (handle, facts) = visited?;
+        let Visited {
+            handle,
+            facts,
+            instructions_held,
+        } = visited?;
         let is_new = !facts.is_empty();
         if is_new {
             thread.borrow_mut().record_of(proc_num, facts)?;
+        }
+        if let Some(name) = instructions_held {
+            thread.borrow_mut().hold_instructions(name)?;
         }
         let own = thread.borrow().handle.clone();
         if let Some(id) = tool_use_id {
@@ -385,13 +398,43 @@ impl Daemon {
             // A client of that chat may be ready there, or in a conversation that nothing else has open any more.
             self.follow_up();
         }
-        let left = before.filter(|it| shown && it.thread != handle);
-        let left = left.map(|it| self.left_behind(&it.thread)).transpose()?;
+        let before = before.filter(|it| shown && it.thread != handle);
+        let goes_by = match before.is_some() && !is_said {
+            true => self.goes_by_another(&thread.borrow(), proc_num, &handle)?,
+            false => None,
+        };
+        let left = before.map(|it| self.left_behind(&it.thread)).transpose()?;
         Ok(ClientResponse::ConversationReported {
             handle,
             conflicted_with: self.conflicts(&own),
             left: left.flatten(),
+            goes_by,
         })
+    }
+
+    /// The chat whose instructions the agent of this older conversation goes by in the TUI of this process, where its own thread
+    /// has others. **Only where the TUI is known to give every conversation its own**: otherwise the CLI keeps to what the
+    /// conversation began with.
+    fn goes_by_another(
+        &self,
+        thread: &Thread,
+        proc_num: u32,
+        shown: &str,
+    ) -> io::Result<Option<String>> {
+        let process = thread.state.running_process(proc_num);
+        let process = process.filter(|it| it.instructions_changed);
+        let Some(recipe) = process.and_then(ProcessState::recipe) else {
+            return Ok(None);
+        };
+        let new = capabilities(recipe.harness).new_instructions;
+        if shown == thread.handle || !matches!(new, NewInstructions::Replaced { .. }) {
+            return Ok(None);
+        }
+        let shown = self.thread(shown)?;
+        let shown = shown.borrow();
+        let own = shown.state.process.recipe();
+        let is_other = own.is_some_and(|it| it.instructions() != recipe.instructions());
+        Ok(is_other.then(|| thread.handle.clone()))
     }
 
     /// What the agent of this conversation is still owed.
@@ -457,12 +500,23 @@ impl Daemon {
             native_id,
             told_by,
             shown,
+            goes_by,
         }: Visit,
-    ) -> io::Result<(String, Vec<Fact>)> {
+    ) -> io::Result<Visited> {
         let gone = || error(io::ErrorKind::NotFound, "its process has ended");
         let process = thread.state.running_process(proc_num);
         let process = process.ok_or_else(gone)?;
-        let recipe = process.recipe().cloned().ok_or_else(gone)?;
+        let mut recipe = process.recipe().cloned().ok_or_else(gone)?;
+        if !process.is_tui() {
+            return Ok(Visited {
+                handle: thread.handle.clone(),
+                facts: Vec::new(),
+                instructions_held: match goes_by {
+                    GoesBy::Told(name) => Some(name),
+                    _ => None,
+                },
+            });
+        }
         let is_it = |it: &&Conversation| it.native_id == native_id;
         let held = process.held.iter().find(is_it).cloned();
         let is_held = held.is_some();
@@ -474,6 +528,23 @@ impl Daemon {
             && told_by.is_none()
             && thread.state.native_id.is_none()
             && known(&native_id)?.is_none();
+        let teller = told_by.map(|it| self.thread(&it)).transpose()?;
+        if let Some(teller) = &teller {
+            let told = teller.borrow().state.process.recipe().cloned();
+            recipe = recipe.of_copy(told.ok_or_else(gone)?);
+        }
+        let instructions_held = match (goes_by, &process.shown) {
+            (GoesBy::Told(name), _) => Some(name),
+            (GoesBy::OfTheProcess, _) => Some(recipe.instructions().to_owned()),
+            (GoesBy::OfTheOneBefore, Some(before)) if before.thread == thread.handle => {
+                thread.state.instructions_held.clone()
+            }
+            (GoesBy::OfTheOneBefore, Some(before)) => {
+                let before = self.thread(&before.thread)?;
+                before.borrow().state.instructions_held.clone()
+            }
+            (GoesBy::Unsaid, _) | (GoesBy::OfTheOneBefore, None) => None,
+        };
         let mut facts = Vec::new();
         let conversation = match held {
             Some(held) => held,
@@ -487,15 +558,9 @@ impl Daemon {
                     native_id,
                 }
             }
-            None => match told_by {
+            None => match teller {
                 None => self.conversation(thread, native_id, recipe)?,
-                Some(teller) => {
-                    let teller = self.thread(&teller)?;
-                    let teller = teller.borrow();
-                    let told = teller.state.process.recipe().cloned();
-                    let recipe = recipe.of_copy(told.ok_or_else(gone)?);
-                    self.conversation(&teller, native_id, recipe)?
-                }
+                Some(teller) => self.conversation(&teller.borrow(), native_id, recipe)?,
             },
         };
         let handle = conversation.thread.clone();
@@ -504,7 +569,23 @@ impl Daemon {
             (false, false) => facts.push(Fact::ProcessHeld(conversation)),
             (false, true) => {}
         }
-        Ok((handle, facts))
+        let mut visited = Visited {
+            handle,
+            facts,
+            instructions_held: None,
+        };
+        match instructions_held {
+            Some(name) if visited.handle == thread.handle => {
+                visited.instructions_held =
+                    Some(name).filter(|it| thread.state.instructions_held.as_ref() != Some(it));
+            }
+            Some(name) => {
+                let other = self.thread(&visited.handle)?;
+                other.borrow_mut().hold_instructions(name)?;
+            }
+            None => {}
+        }
+        Ok(visited)
     }
 
     /// The thread of a conversation: a new one with this recipe, unless it has one. The new one is in the project of the

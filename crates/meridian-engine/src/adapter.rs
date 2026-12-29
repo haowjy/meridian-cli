@@ -2,7 +2,7 @@
 
 pub use crate::contract::{
     AcpProgram, Connection, HarnessCapabilities, HarnessKind, HttpServer, LaunchError, LaunchPlan,
-    LaunchRequest, Readiness, SessionMode, StreamState,
+    LaunchRequest, NewInstructions, Readiness, SessionMode, StreamState, is_version_from,
 };
 pub use crate::fake::FakeLine;
 pub use crate::own_files::OwnFiles;
@@ -11,9 +11,10 @@ pub use crate::sandbox::{
     NetworkPolicy, Opening, RootMode, SandboxPolicy, StandIn, SymlinkPattern, System, UserSetup,
 };
 pub use crate::tui::{
-    Conversations, Telling, ToolCaller, TuiHook, TuiLink, TuiPlan, TuiRequest, TuiServer,
-    TuiServerRequest, caller_of_tool, headless_args, is_session_saved, plan_tui, plan_tui_server,
-    read_tui_hook, takes_new_session_id, tui_plugin, tui_server_port, tui_takes_instructions,
+    Conversations, HookedInstructions, Instead, Telling, ToolCaller, TuiHook, TuiLink, TuiPlan,
+    TuiRequest, TuiServer, TuiServerRequest, caller_of_tool, headless_args, is_session_saved,
+    plan_tui, plan_tui_server, read_tui_hook, takes_new_session_id, tui_plugin, tui_server_port,
+    tui_takes_instructions,
 };
 
 use crate::contract::{CliAdapter, Harness, ProjectFile};

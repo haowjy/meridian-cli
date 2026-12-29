@@ -35,21 +35,31 @@ pub async fn run(cli: &str, event: &str) -> io::Result<ExitCode> {
         session_id: native_id,
         shown,
         tool_use_id,
+        instructions,
     } = hook;
     let report = ClientRequest::ReportConversation {
         native_id,
         shown,
         tool_use_id,
+        instructions,
     };
-    let (conflicted_with, left) = match client.ask(report).await? {
+    let (handle, conflicted_with, left, goes_by) = match client.ask(report).await? {
         ClientResponse::ConversationReported {
+            handle,
             conflicted_with,
             left,
-            ..
-        } => (conflicted_with, left),
+            goes_by,
+        } => (handle, conflicted_with, left, goes_by),
         other => return Err(unexpected(&other)),
     };
     let mut texts = Vec::from_iter(left.map(|it| left_text(&it)));
+    texts.extend(goes_by.map(|other| {
+        format!(
+            "Meridian: in this window the agent of {handle} goes by the instructions of {other}, not by its own. For those, \
+             leave it here and run `{} --continue {handle}`.",
+            Audience::Person.program()
+        )
+    }));
     if shown && !conflicted_with.is_empty() {
         let others = conflicted_with.join(", ");
         texts.push(format!(

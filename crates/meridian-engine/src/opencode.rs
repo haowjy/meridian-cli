@@ -10,8 +10,9 @@
 
 use crate::contract::{
     AdapterStep, CliAdapter, Connection, Harness, HarnessCapabilities, HttpFailure, HttpLine,
-    HttpRequest, HttpServer, LaunchError, LaunchPlan, LaunchRequest, Owed, Phase, ProjectFile,
-    Readiness, SessionMode, StreamState, Usage, UsersPlace, cancelled, failed, text, withdrawn,
+    HttpRequest, HttpServer, LaunchError, LaunchPlan, LaunchRequest, NewInstructions, Owed, Phase,
+    ProjectFile, Readiness, SessionMode, StreamState, Usage, UsersPlace, cancelled, failed, text,
+    withdrawn,
 };
 use crate::events::HarnessEvent;
 use crate::sandbox::{Approvals, EnforcementReport, SandboxPolicy};
@@ -115,6 +116,7 @@ impl Harness for OpenCode {
             closing_check: true,
             default_cache_lifetime_secs: None,
             min_version: "2.6.7",
+            new_instructions: NewInstructions::Added,
         }
     }
 
@@ -700,7 +702,16 @@ impl OpenCodeAdapter {
         }
         if id == INSTRUCTIONS {
             return match reply {
-                Reply::Status(204, _) => self.ready(out),
+                Reply::Status(204, _) => {
+                    self.ready(out);
+                    if self.request.instructions_changed {
+                        out.events.push(HarnessEvent::InstructionsHeld {
+                            native_id: self.session_id.clone(),
+                            name: Some(self.request.instructions_name.clone()),
+                            told_by: None,
+                        });
+                    }
+                }
                 _ => {
                     let why = format!("the system prompt wasn't taken: {}", reply.describe());
                     self.give_up("handshake_failed", &why, out);
@@ -740,7 +751,7 @@ impl OpenCodeAdapter {
             NEWEST => {
                 let newest = items.first().and_then(|it| text(it, "/id"));
                 self.before = newest.map(str::to_owned);
-                self.ready(out);
+                self.instruct(out);
             }
             _ => {}
         }
@@ -767,18 +778,29 @@ impl OpenCodeAdapter {
             let shown = json!({ "session": self.directory, "asked": asked });
             out.report("session in another directory", &shown);
         }
-        match (&self.request.mode, &self.request.system_prompt) {
-            (SessionMode::Fresh, Some(prompt)) => {
-                let body = json!({ "value": prompt });
-                let path = format!(
-                    "/api/experimental/session/{}/instructions/entries/meridian",
-                    encoded(id)
-                );
-                self.call(INSTRUCTIONS, "PUT", path, Some(body), out);
-            }
-            (SessionMode::Fresh, None) => self.ready(out),
+        match &self.request.mode {
+            SessionMode::Fresh => self.instruct(out),
             _ => self.call(LEFTOVERS, "GET", self.path("/inbox"), None, out),
         }
+    }
+
+    /// Put our instructions into the session, unless it has them.
+    fn instruct(&mut self, out: &mut AdapterStep) {
+        let request = &self.request;
+        let is_new = matches!(request.mode, SessionMode::Fresh);
+        let (method, body) = match &request.system_prompt {
+            Some(prompt) if is_new || request.instructions_changed => {
+                ("PUT", Some(json!({ "value": prompt })))
+            }
+            // It answers the same where there is none.
+            None if request.instructions_changed => ("DELETE", None),
+            _ => return self.ready(out),
+        };
+        let path = format!(
+            "/api/experimental/session/{}/instructions/entries/meridian",
+            encoded(&self.session_id)
+        );
+        self.call(INSTRUCTIONS, method, path, body, out);
     }
 
     fn ready(&mut self, out: &mut AdapterStep) {

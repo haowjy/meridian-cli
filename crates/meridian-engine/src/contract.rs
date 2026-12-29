@@ -144,6 +144,26 @@ pub struct HarnessCapabilities {
     pub default_cache_lifetime_secs: Option<u64>,
     /// The oldest version it was recorded with.
     pub min_version: &'static str,
+    pub new_instructions: NewInstructions,
+}
+
+/// How a conversation that goes on gets another system prompt than the one it has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewInstructions {
+    /// It has that of each launch.
+    Taken,
+    /// It keeps the one it began with. A launch with [`LaunchRequest::instructions_changed`] goes by its own instead, which
+    /// the next one needs again. An older version than this doesn't start with that.
+    Replaced { since: &'static str },
+    /// A launch with that adds it at the end of the conversation, which then has it for good. All that came before stays
+    /// in the provider's cache.
+    Added,
+}
+
+/// Whether a CLI that calls itself this, if it does, has what came with that version.
+pub fn is_version_from(found: Option<&str>, since: &str) -> bool {
+    let found = found.and_then(version);
+    found.is_some() && found >= version(since)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,12 +214,17 @@ pub struct LaunchRequest {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub cwd: PathBuf,
-    /// Added to the CLI's own. A conversation keeps the one it began with: with a resume or a fork, a CLI may
-    /// take no notice of this one.
+    /// Added to the CLI's own. With a resume or a fork, a CLI may take no notice of this one
+    /// ([`HarnessCapabilities::new_instructions`]).
     pub system_prompt: Option<String>,
     /// The same text on disk, for a CLI that takes it as an argument: one argument holds at most
     /// 128 KiB on Linux, and a whole command line 32 KiB on Windows.
     pub system_prompt_file: Option<PathBuf>,
+    /// What the host calls this system prompt, or its having none.
+    pub instructions_name: String,
+    /// The conversation that goes on may go by another system prompt than this, so the CLI is to be given it anew, or told that
+    /// there is none any more.
+    pub instructions_changed: bool,
     /// Of this conversation alone, by its canonical path and the same at each of its launches. It needn't be there.
     /// The engine decides all that is in it, and deletes the rest. For a CLI that takes a system prompt only from a
     /// directory.
@@ -237,6 +262,8 @@ impl LaunchRequest {
             cwd,
             system_prompt: None,
             system_prompt_file: None,
+            instructions_name: String::new(),
+            instructions_changed: false,
             own_dir: None,
             sandbox: None,
             ledger: PathBuf::new(),

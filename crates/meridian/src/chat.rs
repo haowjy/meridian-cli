@@ -3,7 +3,8 @@
 //!
 //! **A chat's CLI has the terminal to itself** (`chat.rs`). `meridian-next` starts it, waits beside it and relays
 //! nothing, so the CLI runs on when `meridian-next` is killed. Its environment is made there, and only that of a chat
-//! whose TUI has a server goes to the daemon, for the server's shim. Of any other chat's, only the `MERIDIAN_*`
+//! whose TUI has a server goes to the daemon, for the server's shim, and that of one with an agent or that goes on, for what
+//! the daemon asks Mars and the CLI. Of any other chat's, only the `MERIDIAN_*`
 //! variables that a launch reads go. A shell with job control takes the terminal back once `meridian-next` is dead,
 //! and Claude then exits: only a relay could prevent that.
 //!
@@ -46,10 +47,9 @@ pub async fn chat(
         None => request.harness,
     };
     let has_server = harness.is_some_and(|harness| capabilities(harness).tui_has_server);
-    // With another model too, an agent's profile is worked out again.
-    let asks_mars = request.agent.is_some() || request.resume.is_some() && request.model.is_some();
-    if has_server || asks_mars {
-        // What the agent runs is the server's, which the daemon starts, as it does Mars.
+    // Of one that goes on, an agent's profile may be worked out again and the CLI be asked for its version.
+    if has_server || request.agent.is_some() || request.resume.is_some() {
+        // What the agent runs is the server's, which the daemon starts, as it does those.
         request.env = env.clone();
     } else {
         request.env = launch_variables(&env);
