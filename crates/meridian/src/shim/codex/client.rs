@@ -59,9 +59,9 @@ impl Client {
         };
         let client = Rc::new_cyclic(|this: &Weak<Self>| {
             let this = this.clone();
-            let hand_over = move |act| {
+            let hand_over = move |chat: &mut Chat, act| {
                 if let Some(this) = this.upgrade() {
-                    this.act(act);
+                    this.act(chat, act);
                 }
             };
             Self {
@@ -97,7 +97,9 @@ impl Client {
             let talk = &mut self.state.borrow_mut().talk;
             (look(talk), talk.news())
         };
-        self.tell(news);
+        if !news.is_empty() {
+            self.chat.run(|chat| self.tell(chat, news));
+        }
         done
     }
 
@@ -117,49 +119,41 @@ impl Client {
         self.chat.settled().await;
     }
 
-    fn tell(self: &Rc<Self>, news: Vec<News>) {
-        if news.is_empty() {
-            return;
-        }
-        self.chat.run(|chat| {
-            for it in news {
-                match it {
-                    News::Shown { native_id } => {
-                        chat.switched(native_id);
-                        let state = &mut *self.state.borrow_mut();
-                        state.were_shown.clear();
-                        self.find(state);
-                    }
-                    News::Began { native_id } => chat.turn_began(&native_id),
-                    News::Wrote { native_id } => chat.wrote(&native_id),
-                    News::Ended {
-                        native_id,
-                        is_by_itself,
-                        context_tokens,
-                    } => chat.turn_ended(native_id, is_by_itself, context_tokens),
-                    News::Waits { native_id } => chat.waits(&native_id),
-                    News::Look => self.look.notify_one(),
-                    News::Settled { offer, fate } => chat.settle(offer, fate),
-                    News::TakesNothing { native_id } => chat.takes_nothing(&native_id),
+    fn tell(self: &Rc<Self>, chat: &mut Chat, news: Vec<News>) {
+        for it in news {
+            match it {
+                News::Shown { native_id } => {
+                    chat.switched(native_id);
+                    let state = &mut *self.state.borrow_mut();
+                    state.were_shown.clear();
+                    self.find(state);
                 }
+                News::Began { native_id } => chat.turn_began(&native_id),
+                News::Wrote { native_id } => chat.wrote(&native_id),
+                News::Ended {
+                    native_id,
+                    is_by_itself,
+                    context_tokens,
+                } => chat.turn_ended(native_id, is_by_itself, context_tokens),
+                News::Waits { native_id } => chat.waits(&native_id),
+                News::Look => self.look.notify_one(),
+                News::Settled { offer, fate } => chat.settle(offer, fate),
+                News::TakesNothing { native_id } => chat.takes_nothing(&native_id),
             }
-        });
+        }
     }
 
-    fn act(self: &Rc<Self>, act: Act) {
+    fn act(self: &Rc<Self>, chat: &mut Chat, act: Act) {
         let news = {
             let state = &mut *self.state.borrow_mut();
-            self.do_with(state, act);
+            self.do_with(state, chat, act);
             state.talk.news()
         };
-        self.tell(news);
+        self.tell(chat, news);
     }
 
-    fn do_with(self: &Rc<Self>, state: &mut State, act: Act) {
-        let never_arrived = |given: Given| {
-            let settle = |chat: &mut Chat| chat.settle(given.offer, Fate::NotArrived);
-            self.chat.run(settle);
-        };
+    fn do_with(self: &Rc<Self>, state: &mut State, chat: &mut Chat, act: Act) {
+        let mut never_arrived = |given: Given| chat.settle(given.offer, Fate::NotArrived);
         match act {
             Act::Start(given) => {
                 let server = state.link.as_ref().map(|it| &it.server);

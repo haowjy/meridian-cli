@@ -21,29 +21,33 @@ const LONGEST_WAIT: Duration = Duration::from_secs(8);
 /// How long the daemon has to take down what became of the last offers, once the server has ended.
 const LAST_WORD_LIMIT: Duration = Duration::from_secs(1);
 
+/// Gets everything but [`Act::Say`] and [`Act::End`], and tells the chat what comes of it right away.
+type HandOver = Box<dyn Fn(&mut Chat, Act)>;
+
 pub struct Client {
     state: RefCell<State>,
     /// The time at which it has to be woken may be another one.
     changed: Notify,
     /// The daemon has said something, or is gone.
     heard: Notify,
-    /// Gets everything but [`Act::Say`] and [`Act::End`].
-    hand_over: Box<dyn Fn(Act)>,
+    hand_over: HandOver,
 }
 
 struct State {
     chat: Chat,
     daemon: Option<UnboundedSender<ChatWord>>,
-    is_running: bool,
     is_over: bool,
 }
 
 impl Client {
-    pub fn start(home: Home, shim: ShimOf, hand_over: impl Fn(Act) + 'static) -> Rc<Self> {
+    pub fn start(
+        home: Home,
+        shim: ShimOf,
+        hand_over: impl Fn(&mut Chat, Act) + 'static,
+    ) -> Rc<Self> {
         let state = State {
             chat: Chat::new(format!("{}.{}", std::process::id(), now_ms())),
             daemon: None,
-            is_running: false,
             is_over: false,
         };
         let client = Rc::new(Self {
@@ -57,48 +61,34 @@ impl Client {
         client
     }
 
-    /// Something has happened, and its consequences follow before this returns. If it happened in one of those, they follow
-    /// after it.
+    /// Something has happened, and its consequences follow before this returns.
     pub fn run(&self, step: impl FnOnce(&mut Chat)) {
-        let before = {
-            let state = &mut *self.state.borrow_mut();
-            state.chat.tick(now_ms());
-            let before = state.chat.next();
-            step(&mut state.chat);
-            if std::mem::replace(&mut state.is_running, true) {
-                return;
-            }
-            before
-        };
+        let state = &mut *self.state.borrow_mut();
+        state.chat.tick(now_ms());
+        let before = state.chat.next();
+        step(&mut state.chat);
         loop {
-            let acts = self.state.borrow_mut().chat.acts();
+            let acts = state.chat.acts();
             if acts.is_empty() {
                 break;
             }
             for act in acts {
-                self.act(act);
-            }
-        }
-        let mut state = self.state.borrow_mut();
-        state.is_running = false;
-        if state.chat.next() != before {
-            self.changed.notify_one();
-        }
-    }
-
-    fn act(&self, act: Act) {
-        match act {
-            Act::Say(word) => {
-                if let Some(daemon) = &self.state.borrow().daemon {
-                    let _ = daemon.send(word);
+                match act {
+                    Act::Say(word) => {
+                        if let Some(daemon) = &state.daemon {
+                            let _ = daemon.send(word);
+                        }
+                    }
+                    Act::End => {
+                        state.is_over = true;
+                        state.daemon = None;
+                    }
+                    act => (self.hand_over)(&mut state.chat, act),
                 }
             }
-            Act::End => {
-                let mut state = self.state.borrow_mut();
-                state.is_over = true;
-                state.daemon = None;
-            }
-            act => (self.hand_over)(act),
+        }
+        if state.chat.next() != before {
+            self.changed.notify_one();
         }
     }
 

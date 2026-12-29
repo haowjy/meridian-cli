@@ -332,7 +332,7 @@ impl Server {
                     tui: secret,
                 };
                 // Nothing is given there yet, so it has nothing to do.
-                let client = client::Client::start(home, shim, |_| ());
+                let client = client::Client::start(home, shim, |_, _| ());
                 let link = opencode::Link::new(port, &passwords, telling, daemon, record, client)?;
                 let link = Rc::new(link);
                 if let Some(native_id) = &self.launch.resume {
