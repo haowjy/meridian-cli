@@ -11,6 +11,8 @@
 //! **A chat is begun again under the same native ID when the harness has saved no session yet** (`is_session_saved`),
 //! as Claude does until there is a message. The client looks, as it has the person's environment.
 
+mod agy;
+
 use crate::client::{Client, unexpected};
 use crate::command::how_to_continue;
 use meridian::config::schema::{KEY_CATALOG, ReadBy};
@@ -18,13 +20,16 @@ use meridian::ignore_interrupts;
 use meridian::limits::{PROXY_SECRET_VARIABLE, child_environment, is_variable, with_configured};
 use meridian::plain::{aside, plain};
 use meridian::transport::Home;
-use meridian::wire::{ChatLaunch, ChatStartRequest, ClientRequest, ClientResponse, TerminalInfo};
-use meridian_engine::adapter::{capabilities, is_session_saved};
+use meridian::wire::{
+    ChatLaunch, ChatStartRequest, ClientRequest, ClientResponse, ShimOf, TerminalInfo,
+};
+use meridian_engine::adapter::{agy_tui, capabilities, is_session_saved};
 use meridian_engine::{AttemptSpec, LaunchMode, cleanup_attempt, start_cli};
 use serde_json::Value;
 use std::io::{self, IsTerminal};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
+use tokio::task::{LocalSet, spawn_blocking};
 
 /// How long herdr gets to name the terminal. The chat starts without a name otherwise.
 const NAME_LIMIT: Duration = Duration::from_millis(500);
@@ -54,7 +59,7 @@ pub async fn chat(
     } else {
         request.env = launch_variables(&env);
     }
-    let launch = match client.ask(ClientRequest::ChatStart(request)).await? {
+    let mut launch = match client.ask(ClientRequest::ChatStart(request)).await? {
         ClientResponse::ChatLaunch(launch) => launch,
         other => return Err(unexpected(&other)),
     };
@@ -69,12 +74,16 @@ pub async fn chat(
         signal,
     };
     let (attempt_id, record_path) = (launch.attempt_id.clone(), launch.record_path.clone());
-    let started = spec(launch, env, &home).and_then(|spec| {
+    let started = agy::prepare(&mut launch).and_then(|links| {
+        let mut spec = spec(launch, env, &home)?;
+        spec.env
+            .extend(links.as_ref().map(|_| agy_tui::runner_marker()));
         ignore_interrupts(true)?;
-        start_cli(spec).map_err(io::Error::other)
+        let (cli, _) = start_cli(spec).map_err(io::Error::other)?;
+        Ok((cli, links))
     });
-    let mut cli = match started {
-        Ok((cli, _)) => cli,
+    let (mut cli, links) = match started {
+        Ok(started) => started,
         Err(error) => {
             ignore_interrupts(false)?;
             // Nothing can start under this attempt any more, so the daemon needn't wait for it.
@@ -90,8 +99,29 @@ pub async fn chat(
         proc_num,
     };
     let _ = client.ask(started).await;
-    let exit = cli.wait().map_err(io::Error::other)?;
+    let exit = match &links {
+        None => cli.wait().map_err(io::Error::other)?,
+        Some(links) => {
+            let chat = ShimOf {
+                thread_handle: handle.clone(),
+                proc_num,
+                shim_key: links.shim_key.clone(),
+            };
+            let pid = cli.record().pid;
+            let exited = spawn_blocking(move || cli.wait().map_err(io::Error::other));
+            let beside = async {
+                tokio::select! {
+                    exit = exited => exit?,
+                    never = links.follow(client, home, chat, pid) => match never {},
+                }
+            };
+            LocalSet::new().run_until(beside).await?
+        }
+    };
     ignore_interrupts(false)?;
+    for warning in links.iter().flat_map(agy::Links::left_behind) {
+        aside(&format!("Warning: {}", plain(&warning)));
+    }
     let shown = match client.ask(exited(exit.code, exit.signal)).await {
         Ok(ClientResponse::ChatExited { shown_handle }) => shown_handle,
         _ => handle.clone(),

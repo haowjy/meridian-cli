@@ -12,6 +12,8 @@ pub use crate::sandbox::{
     NetworkPolicy, Opening, RootMode, Sandbox, SandboxPolicy, StandIn, SymlinkPattern, System,
     TEMP_DIR_BYTES, UserSetup, Weakness,
 };
+/// What stands in for a person's `~/.gemini` while `agy` runs in a chat.
+pub use crate::tui::agy as agy_tui;
 /// What goes between Codex's TUI and its server.
 pub use crate::tui::codex as codex_tui;
 /// The same for OpenCode.
@@ -19,7 +21,7 @@ pub use crate::tui::opencode as opencode_tui;
 pub use crate::tui::{
     Fate, HookedInstructions, Telling, ToolCaller, TuiConnection, TuiHook, TuiPlan, TuiRequest,
     TuiServer, TuiServerPlan, TuiServerRequest, caller_of_tool, headless_args, is_session_saved,
-    plan_tui, plan_tui_server, read_tui_hook, takes_new_session_id, tui_plugin,
+    plan_tui, plan_tui_server, read_tui_hook, takes_new_session_id, tui_has_own_dir, tui_plugin,
     tui_secret_variable, tui_server_port, tui_takes_instructions,
 };
 

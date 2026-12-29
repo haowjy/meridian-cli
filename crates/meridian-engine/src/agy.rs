@@ -1,6 +1,6 @@
 //! Antigravity's CLI, as `agy -p` with stream-json both ways.
 
-mod rules;
+pub(crate) mod rules;
 mod sandbox;
 
 use crate::contract::{
@@ -199,7 +199,7 @@ impl Harness for Agy {
 
 /// A plugin with this server, since no flag or setting takes one: its files, by their names. `agy` calls the server by the names
 /// of both.
-fn plugin_files(name: &str, server: &McpServer) -> [(PathBuf, String); 2] {
+pub(crate) fn plugin_files(name: &str, server: &McpServer) -> [(PathBuf, String); 2] {
     let plugin = json!({ "name": name, "version": "1.0.0" });
     let about = json!({
         "command": server.program,
@@ -212,12 +212,12 @@ fn plugin_files(name: &str, server: &McpServer) -> [(PathBuf, String); 2] {
 }
 
 /// What may be done in Meridian without asking: all that this server of this plugin has.
-fn server_rule(plugin: &str, server: &str) -> String {
+pub(crate) fn server_rule(plugin: &str, server: &str) -> String {
     format!("mcp({plugin}_{server}/*)")
 }
 
 /// A whole path stays as it is.
-fn within(
+pub(crate) fn within(
     directory: &Path,
     files: impl IntoIterator<Item = (PathBuf, String)>,
 ) -> impl Iterator<Item = (PathBuf, String)> {
@@ -226,7 +226,7 @@ fn within(
 }
 
 /// Else the Python Meridian's plugin, where a person has it, takes the conversation for one of theirs.
-fn runner_marker() -> (OsString, OsString) {
+pub fn runner_marker() -> (OsString, OsString) {
     ("_MERIDIAN_AGY_RUNNER".into(), "1".into())
 }
 

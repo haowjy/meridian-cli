@@ -240,6 +240,7 @@ fn only_the_tui_itself_says_where_it_is() {
         shown: true,
         tool_use_id: None,
         instructions: None,
+        chat: None,
     };
     let ask = |request: &ClientRequest, from_mcp| {
         let origin = Origin {
