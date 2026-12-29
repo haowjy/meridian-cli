@@ -118,27 +118,32 @@ class _Walk:
     def _visit(self, edges: list[Continuation], hops: int) -> set[str]:
         """Record the sessions *edges* reach; return the new ones to follow further."""
 
-        reached: dict[str, Continuation] = {}
+        reached: dict[str, LineageKind] = {}
         for edge in edges:
             if edge.child == self._start:
                 continue
             self._parents.setdefault(edge.child, set()).add(edge.parent)
             if edge.child not in self._sessions:
-                reached.setdefault(edge.child, edge)
+                before = self._sessions.get(edge.parent)
+                relation = max(
+                    (edge.kind, before.relation if before is not None else edge.kind),
+                    key=_RELATIONS.index,
+                )
+                prior = reached.get(edge.child)
+                if prior is None or _RELATIONS.index(relation) < _RELATIONS.index(prior):
+                    reached[edge.child] = relation
         new = dict(list(reached.items())[: _MAX_SESSIONS - len(self._sessions)])
         records: dict[str, SessionRecord] = {
             row.chat_id: row for row in self._snapshot.sessions(chat_ids=set(new))
         }
         self._load({row.spawn_id for row in records.values() if row.spawn_id})
-        for chat_id, edge in new.items():
+        for chat_id, relation in new.items():
             record = records.get(chat_id)
             live = self._running.get(chat_id)
             ran = self._row(record.spawn_id) if record and record.spawn_id else None
-            before = self._sessions.get(edge.parent)
-            relations = (edge.kind, before.relation if before is not None else edge.kind)
             self._sessions[chat_id] = _Session(
                 chat_id,
-                max(relations, key=_RELATIONS.index),
+                relation,
                 hops,
                 record,
                 live or ran,
