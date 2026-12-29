@@ -115,6 +115,7 @@ from .composition import (
     join_content_blocks,
     render_append_instructions_block,
     replace_capabilities_block,
+    snapshot_append_instructions,
 )
 from .cwd import LaunchDirectoryContext
 from .env import build_env_plan, merge_env_overrides, path_within, undo_direnv
@@ -812,10 +813,8 @@ def _project_content_at_bind(
     harness: SubprocessHarness,
     project_root: Path,
     control_root: Path,
-    task_dir: Path,
     task_link: Path | None,
     work_link: Path | None,
-    paths_in_user_turn: bool,
     chat_id: str | None,
     launch_facts: str,
     offer: SpawnOffer | None,
@@ -837,10 +836,8 @@ def _project_content_at_bind(
         offer=offer,
         project_root=project_root,
         control_root=control_root,
-        task_dir=task_dir,
         task_link=task_link,
         work_link=work_link,
-        paths_in_user_turn=paths_in_user_turn,
         chat_id=chat_id,
         standing_context=standing_context,
         policy=prompt_policy,
@@ -913,8 +910,10 @@ def compile_prepared_policy_surface(
     project_root: Path,
     harness_registry: HarnessRegistry,
     catalog: CatalogSession,
+    mars_agents: MarsAgentInventory | None,
     dry_run: bool = False,
 ) -> PreparedPolicySurface:
+    """``mars_agents``: the launch's one ``mars agents list``, None when Mars cannot answer."""
 
     requested_task_cwd = runtime.resolved_requested_task_cwd or runtime.resolved_control_root
     project_paths = ProjectConfigPaths(
@@ -947,30 +946,38 @@ def compile_prepared_policy_surface(
         config, primary=runtime.composition_surface == LaunchCompositionSurface.PRIMARY
     )
 
-    resolved_policy = resolve_launch_policy(
-        SurfacePolicyInput(
-            surface=runtime.composition_surface,
-            catalog=catalog,
-            layers=(cli_overrides, env_overrides),
-            inherited_overrides=request.inherited_overrides,
-            config_overrides=config_overrides,
-            config=config,
-            harness_registry=harness_registry,
-            models_readonly=dry_run,
-            requested_skills=request.skills,
-            network_overrides=request.network_overrides,
-            policy_snapshot=request.launch_policy_snapshot,
-            continuation=request.session if is_exact_continue_session(request.session) else None,
-            spawner_model=(
-                request.spawner_model
-                if runtime.composition_surface == LaunchCompositionSurface.SPAWN_PREPARE
-                and not is_exact_continue_session(request.session)
-                and not request.session.continue_fork
-                else None
-            ),
-            agent_opt_out=request.agent_opt_out,
+    try:
+        resolved_policy = resolve_launch_policy(
+            SurfacePolicyInput(
+                surface=runtime.composition_surface,
+                catalog=catalog,
+                layers=(cli_overrides, env_overrides),
+                inherited_overrides=request.inherited_overrides,
+                config_overrides=config_overrides,
+                config=config,
+                harness_registry=harness_registry,
+                models_readonly=dry_run,
+                requested_skills=request.skills,
+                network_overrides=request.network_overrides,
+                policy_snapshot=request.launch_policy_snapshot,
+                continuation=request.session
+                if is_exact_continue_session(request.session)
+                else None,
+                spawner_model=(
+                    request.spawner_model
+                    if runtime.composition_surface == LaunchCompositionSurface.SPAWN_PREPARE
+                    and not is_exact_continue_session(request.session)
+                    and not request.session.continue_fork
+                    else None
+                ),
+                agent_opt_out=request.agent_opt_out,
+            )
         )
-    )
+    except FileNotFoundError as exc:
+        # A failed sync is the likely reason the agent is missing, and no launch follows to warn.
+        if mars_agents is None or mars_agents.sync_error is None:
+            raise
+        raise FileNotFoundError(f"{exc}\n{mars_agents.sync_error}") from exc
 
     return PreparedPolicySurface(
         project_paths=project_paths,
@@ -1493,6 +1500,27 @@ def prepare_launch_surface(
                 ),
             }
         )
+    launch_snapshot = resolved_request.launch_policy_snapshot
+    assert launch_snapshot is not None
+    session_snapshot = request.launch_policy_snapshot
+    if request.session.continue_fork or (
+        session_snapshot is not None
+        and (
+            session_snapshot.ignore_recorded_prompt
+            or (
+                policies.model_changed
+                and snapshot_append_instructions(session_snapshot)
+                != snapshot_append_instructions(launch_snapshot)
+            )
+        )
+    ):
+        resolved_request = resolved_request.model_copy(
+            update={
+                "launch_policy_snapshot": launch_snapshot.model_copy(
+                    update={"ignore_recorded_prompt": True}
+                )
+            }
+        )
     _enforce_headless_harness_policy(
         request=resolved_request,
         harness=harness,
@@ -1762,6 +1790,11 @@ def bind_launch_context(
         spawn_id=bindings.spawn_id,
         chat_id=bindings.chat_id,
     )
+    if not link_chat and bindings.dry_run:
+        # A preview names the paths the launch would: its text decides what a continued
+        # thread is sent.
+        continued = is_exact_continue_session(resolved_request.session)
+        link_chat = (continued and resolved_request.session.continue_chat_id) or "<chat>"
     if link_chat:
         bound_work_link = session_work_link_path(runtime_root, link_chat)
         bound_task_link = session_task_link_path(runtime_root, link_chat)
@@ -1880,7 +1913,7 @@ def bind_launch_context(
         child_context_env["MERIDIAN_SESSION_AGENT"] = resolved_agent
     child_context_env["MERIDIAN_PROJECT_DIR"] = resolved_control_root.as_posix()
     # The child's own checkout: its link, which follows its pin and its item, or the
-    # resolved directory when there is no link (a dry run).
+    # resolved directory when there is no link.
     child_context_env["MERIDIAN_TASK_DIR"] = (
         bound_task_link or directory_context.logical_task_cwd
     ).as_posix()
@@ -1943,10 +1976,8 @@ def bind_launch_context(
         harness=harness,
         project_root=project_paths.project_root,
         control_root=resolved_control_root,
-        task_dir=directory_context.logical_task_cwd,
         work_link=bound_work_link if is_primary_launch else None,
         task_link=bound_task_link if is_primary_launch else None,
-        paths_in_user_turn=bool(link_chat) and not is_primary_launch,
         chat_id=primary_chat_id,
         launch_facts=launch_facts,
         offer=prepared.spawn_access.offer,
@@ -1999,9 +2030,18 @@ def bind_launch_context(
             primary_mode=prepared.spawn_access.primary,
         )
     )
-    spec = bind_launch_runtime(
-        harness.id, spec, env=env, policy=resolved_request.launch_policy_snapshot
-    )
+    if (policy_snapshot := resolved_request.launch_policy_snapshot) is not None:
+        policy_snapshot = policy_snapshot.model_copy(
+            update={
+                "instructions_digest": (
+                    projected_content.instructions_digest if projected_content is not None else None
+                )
+            }
+        )
+        resolved_request = resolved_request.model_copy(
+            update={"launch_policy_snapshot": policy_snapshot}
+        )
+    spec = bind_launch_runtime(harness.id, spec, env=env, policy=policy_snapshot)
     user_settings = harness.user_settings(spec=spec, child_env=env, child_cwd=child_cwd)
     environment_warnings = (
         *pin_warnings,

@@ -249,7 +249,9 @@ async def _prepare_execution_handoff(
                 runtime=launch_runtime,
                 harness_registry=runtime.harness_registry,
                 dry_run=False,
-                sync_mars=True,
+                # Preparation already synced when the host lock was stale; syncing again on
+                # recompose would retry a failed sync and repeat its notice.
+                sync_mars=False,
                 runtime_work_id=runtime_work_id,
                 cache=mars_cache,
             )

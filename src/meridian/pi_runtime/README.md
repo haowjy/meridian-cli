@@ -12,7 +12,7 @@ Meridian does not bundle or control Pi itself.
 | `meridian-spawn-watch` | Canonical child-spawn observation, result notifications, `/spawn*` |
 | `session-boundary` | Bounded launch-correlated native entry/exit observations |
 | `meridian-idle` | Primary TUI idle sensing and push/warn notification timers |
-| `meridian-message` | Primary TUI control socket: `meridian message` becomes a user turn |
+| `meridian-message` | Primary TUI control socket: `meridian message` becomes a user turn, or joins the run of a prompt the person just sent |
 | `user-append-prompt` | The user's or project's `APPEND_SYSTEM.md`, which Pi skips when Meridian passes `--append-system-prompt` |
 | `tool-rules` | The `promptGuidelines` of tools that extensions add, which Pi drops when Meridian passes `--system-prompt` |
 | `meridian-permissions` | Scoped tool rules, allowlist backstops, and interactive/headless `ask` |
@@ -85,10 +85,9 @@ Use a cheap model and distinguish live smoke from automated fixture coverage.
   `_MERIDIAN_PI_TASK_PING_INTERVAL_MS`. Log activity rearms it unless
   `_MERIDIAN_PI_TASK_PING_RESET_ON_ACTIVITY=false`.
 
-`/reload` preserves live shell ownership and queued result-delivery claims, but
-like a cold restart it delivers nothing until the lead's next turn ends: a
-resumed session's prompt cache is cold. Results owed from before it stay owed
-and arrive after the next main-loop `agent_end`.
+`/reload` preserves live shell ownership. Like a cold restart it starts no turn on an
+idle lead: a resumed session's prompt cache is cold. Results owed from before it arrive
+at the next tool boundary, or once a run ends normally.
 A cold process restart preserves records but cannot recover process handles:
 formerly running Bash rows show `ownership_lost`. Inspect those processes manually
 or explicitly detach the row to release tracking. Persisted PIDs never authorize

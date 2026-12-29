@@ -12,9 +12,7 @@ from pathlib import Path
 from meridian.lib.core.types import SpawnId
 from meridian.lib.harness.pi_disk_watcher import PiDiskWatcher
 from meridian.lib.harness.pi_private_state import (
-    DELIVERY_RECEIPTS_FILENAME,
     DeliveryObservations,
-    DeliveryReceipts,
 )
 from meridian.lib.harness.pi_work_ledger import (
     PiPrivateWorkLedger,
@@ -87,23 +85,13 @@ class PiQuiescenceTracker:
         if not active:
             await self.refresh_disk_state()
 
-    def observe_delivery_message(self, delivery_id: str, work_ids: list[str]) -> None:
-        """Fence a causal admission before acknowledging its public event."""
+    def observe_delivery_message(self, delivery_id: str) -> None:
+        """Record that this delivery's public event was read.
+
+        Pi emits the event before the extension writes the receipt. A receipt whose event has not
+        been read yet means a run has started that this process still has to catch up with.
+        """
         self.mark_turn_active()
-        receipts_file = (
-            self.runtime_root / "pi-bash" / str(self.spawn_id) / DELIVERY_RECEIPTS_FILENAME
-        )
-        try:
-            receipts = DeliveryReceipts.model_validate_json(
-                receipts_file.read_text(encoding="utf-8")
-            )
-        except FileNotFoundError:
-            return
-        if (
-            receipts.spawn_id != str(self.spawn_id)
-            or receipts.messages.get(delivery_id) != work_ids
-        ):
-            return
         file = self.runtime_root / "pi-bash" / str(self.spawn_id) / "delivery-observations.json"
         try:
             prior = DeliveryObservations.model_validate_json(file.read_text(encoding="utf-8"))

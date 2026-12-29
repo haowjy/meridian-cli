@@ -2,7 +2,7 @@
 //! names, without a model: what they allow is all theirs, and costs nothing.
 
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
@@ -24,7 +24,9 @@ struct State {
     /// By the number of the call.
     results: BTreeMap<usize, String>,
     /// What it was asked with, less the questions that come without tools, as for a title.
-    requests: Vec<String>,
+    asked: Vec<Value>,
+    /// What it signed in with, each once.
+    keys: BTreeSet<String>,
 }
 
 impl State {
@@ -46,7 +48,8 @@ impl ScriptedModel {
             calls,
             issued: 0,
             results: BTreeMap::new(),
-            requests: Vec::new(),
+            asked: Vec::new(),
+            keys: BTreeSet::new(),
         }));
         let shared = Arc::clone(&state);
         // It ends with the test's process.
@@ -69,12 +72,16 @@ impl ScriptedModel {
         state.calls = calls;
         state.issued = 0;
         state.results.clear();
-        state.requests.clear();
+        state.asked.clear();
+    }
+
+    pub fn asked(&self) -> Vec<Value> {
+        self.state.lock().unwrap().asked.clone()
     }
 
     #[allow(dead_code, reason = "not every test needs it")]
-    pub fn requests(&self) -> Vec<String> {
-        self.state.lock().unwrap().requests.clone()
+    pub fn keys(&self) -> Vec<String> {
+        self.state.lock().unwrap().keys.iter().cloned().collect()
     }
 
     /// Of each call what the CLI answered. A call that never ran has none.
@@ -107,6 +114,10 @@ fn serve(mut stream: &TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
             };
             if name.eq_ignore_ascii_case("content-length") {
                 length = value.trim().parse().unwrap();
+            }
+            if ["x-api-key", "authorization"].contains(&name.to_ascii_lowercase().as_str()) {
+                let mut state = state.lock().unwrap();
+                state.keys.insert(value.trim().to_owned());
             }
         }
         let mut body = vec![0; length];
@@ -149,7 +160,7 @@ fn answer(
     let has_any_tool = asked["tools"].as_array().is_some_and(|it| !it.is_empty());
     // Codex names its tools somewhere else.
     if has_any_tool || path.contains("/responses") {
-        state.requests.push(asked.to_string());
+        state.asked.push(asked.clone());
     }
     let unnamed = match path {
         _ if path.contains("/chat/completions") => {

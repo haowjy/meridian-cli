@@ -31,13 +31,16 @@ ended by itself the host says `Input::Ended`** before it ends what is left, or t
 `EnforcementReport` in one place (`claude/sandbox.rs`, `codex/sandbox.rs`, `agy/sandbox.rs`). **When you change a setting, change
 what the report says of it**: nothing but the live test notices a report that says too much. The host gives the facts that the
 report depends on: the CLI's version, and what `setup::read_user_setup` finds in the user's files, for which it needs the
-environment that the CLI will get. The host decides by the report before the launch, and an adapter checks the rest
+environment that the CLI will get. **Set the policy and the ledger in the request before that call**: for a Claude with a policy it also reads what Claude
+is given in place of the user's settings, which it doesn't load (`UserSetup::carried`), and without that it refuses the launch. It holds what
+signs the user in, so nothing may write it down: read it in the process that plans the launch. Show the person the report's `notes`, too. The host decides by the report before the launch, and an adapter checks the rest
 (`checked_later`) before it opens a conversation. The engine never refuses for a weak report. **Under `Approvals::Deny` the engine denies every permission request
 itself**, for all CLIs (`Engine::denies_requests`), so a host can make one for a CLI that it starts only with `Engine::new`, which takes
 the request. **An axis is `Native` only where `tests/live_sandbox.rs` shows it**,
 on that system and from that version on; for anything else say why not, to a person. What holds, what the words mean (ledger,
 stand-in, litter, reopened) and why the settings are as they are:
-[What a sandbox policy holds](.context/clis.md#what-a-sandbox-policy-holds). A person's TUI takes no policy yet.
+[What a sandbox policy holds](.context/clis.md#what-a-sandbox-policy-holds). What Claude no longer gets, and how it gets the rest:
+[What Claude leaves out](.context/clis.md#what-claude-leaves-out-and-gets-from-us). A person's TUI takes no policy yet.
 
 **Before you change a CLI's module, read its section in [.context/clis.md](.context/clis.md).** What was found of a CLI
 goes there.

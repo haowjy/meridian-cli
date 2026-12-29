@@ -69,7 +69,7 @@ fn a_cli_starts_in_the_project_and_its_agent_knows_where_it_works(cli: &Cli) {
         assert_eq!(state.status, Status::Ok, "{} {how}: {state:?}", cli.name);
         assert_eq!(state.cwd.as_ref(), Some(&main), "{} {how}", cli.name);
         assert_eq!(state.task_dir.as_ref(), Some(&tree), "{} {how}", cli.name);
-        let requests = model.requests();
+        let requests: Vec<_> = model.asked().iter().map(Value::to_string).collect();
         let asked = requests.last().expect("a request with tools");
         let told = format!("Your task directory is {}", tree.display());
         assert_eq!(

@@ -81,16 +81,6 @@ async def test_done_cannot_skip_owed_result_or_notice_response(
         assert await started.settle() is None
         await started.idle()
         assert await started.settle() is None  # idle done still cannot waive the result
-        write_private(
-            tmp_path,
-            "launch-receipts.json",
-            {
-                "v": 1,
-                "spawn_id": "p1",
-                "messages": {"notice": [work_id]},
-            },
-        )
-        assert await started.settle() is None
         await started.observe(
             "message_start",
             {
@@ -104,6 +94,17 @@ async def test_done_cannot_skip_owed_result_or_notice_response(
         assert await started.settle() is None  # causal ACK must not end its active turn
         observation = tmp_path / "pi-bash" / "p1" / "delivery-observations.json"
         assert json.loads(observation.read_text())["observed_message_ids"] == ["notice"]
+        # Pi announces the message, saves it, and only then is the receipt written.
+        write_private(
+            tmp_path,
+            "launch-receipts.json",
+            {
+                "v": 1,
+                "spawn_id": "p1",
+                "messages": {"notice": [work_id]},
+            },
+        )
+        assert await started.settle() is None
         await started.idle()
         latest = TerminalEventOutcome(status="succeeded", exit_code=0)
         await started.coordinator.handle_terminal_event(

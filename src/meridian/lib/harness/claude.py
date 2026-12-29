@@ -13,6 +13,7 @@ import structlog
 
 from meridian.lib.config.loader import load_launch_config
 from meridian.lib.core.domain import SpawnStatus
+from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.core.permission_policy import (
     CONSTRAINED_SANDBOX_MODES,
     NetworkPolicy,
@@ -153,6 +154,9 @@ FIRST_TURN_PATH_ENV = "_MERIDIAN_CLAUDE_FIRST_TURN_PATH"
 # ``$.prompt.submit({asUser})`` from ``session.start``; the mods API has no
 # per-feature version record, so this is the build the types were generated from.
 _FIRST_TURN_MIN_VERSION = (2, 1, 314)
+# First Claude build with ``--system-prompt-snapshot``; an older one exits on the option. Older
+# builds record no prompt when Meridian passes one, so they lose nothing without it.
+_PROMPT_SNAPSHOT_MIN_VERSION = (2, 1, 257)
 # Modes in which Claude loads no hooks module from a plugin.
 _NO_MOD_FLAGS = frozenset({"--bare", "--safe-mode"})
 _NO_MOD_ENV = ("CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_SAFE_MODE")
@@ -234,6 +238,31 @@ def bind_claude_spec(
                 ),
             )
         }
+    )
+
+
+def _bind_claude_runtime(
+    spec: ResolvedLaunchSpec, env: Mapping[str, str], policy: LaunchPolicySnapshot | None
+) -> ResolvedLaunchSpec:
+    """Send this launch's system prompt when the one Claude recorded is not the session's.
+
+    Claude prefers its record to the prompt it is passed, and ``--fork-session`` copies the
+    source's record. The option only ignores the record, so every later continue repeats it.
+    """
+
+    if policy is None or not policy.ignore_recorded_prompt:
+        return spec
+    version = claude_version(env)
+    if version is None:
+        logger.warning(
+            "Claude may keep this session's earlier system prompt: its version is missing or "
+            "unreadable, so --system-prompt-snapshot off was left out"
+        )
+        return spec
+    if version < _PROMPT_SNAPSHOT_MIN_VERSION:
+        return spec
+    return spec.model_copy(
+        update={"claude_runtime": replace(spec.claude_runtime, ignore_recorded_prompt=True)}
     )
 
 
@@ -968,6 +997,7 @@ register_harness(
             permission_report=lambda spec: compile_claude_permissions(spec)[1],
             effective_policy=effective_claude_policy,
             bind_spec=bind_claude_spec,
+            bind_runtime=_bind_claude_runtime,
         ),
         semantics=CLAUDE_SEMANTICS,
     ),

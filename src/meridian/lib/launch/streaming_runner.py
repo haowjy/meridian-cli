@@ -1014,8 +1014,8 @@ async def execute_with_streaming(
                                 observe_child(attempt_pid)
                             attempt_fold.bind_scope(connection.session_id)
                             native_run.connected(connection)
-                            if connection.append_instructions_refused:
-                                facts.warnings.append(connection.append_instructions_refused)
+                            if connection.instructions_refused:
+                                facts.warnings.append(connection.instructions_refused)
 
                         attempt = await _run_streaming_attempt(
                             run=run,
