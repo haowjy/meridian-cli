@@ -10,7 +10,7 @@
 //! for Codex to take new instructions. One that they don't reach isn't opened.
 //!
 //! **It shows every message to the chat's client** ([`Client`]), before that goes on. The client may hold a prompt of the
-//! person's back for a moment.
+//! person's back for a moment, and answers what nobody is there to approve.
 //!
 //! It passes on none of the TUI's headers: one of them turns on compression, and then it could read nothing.
 
