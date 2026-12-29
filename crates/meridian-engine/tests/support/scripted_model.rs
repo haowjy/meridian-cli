@@ -1,5 +1,5 @@
-//! Stands in for the APIs of Claude and Codex, so that the real CLIs run the tools that a test names, without a model:
-//! what they allow is all theirs, and costs nothing.
+//! Stands in for the APIs of Anthropic, OpenAI (both kinds) and Gemini, so that the real CLIs run the tools that a test
+//! names, without a model: what they allow is all theirs, and costs nothing.
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -23,6 +23,8 @@ struct State {
     issued: usize,
     /// By the number of the call.
     results: BTreeMap<usize, String>,
+    /// What it was asked with, less the questions that come without tools, as for a title.
+    requests: Vec<String>,
 }
 
 impl State {
@@ -44,6 +46,7 @@ impl ScriptedModel {
             calls,
             issued: 0,
             results: BTreeMap::new(),
+            requests: Vec::new(),
         }));
         let shared = Arc::clone(&state);
         // It ends with the test's process.
@@ -56,6 +59,22 @@ impl ScriptedModel {
             }
         });
         Self { url, state }
+    }
+
+    /// The same model for whatever goes on from here.
+    #[allow(dead_code, reason = "not every test needs it")]
+    pub fn then(&self, calls: Vec<Call>) {
+        let mut state = self.state.lock().unwrap();
+        state.prefix += "then_";
+        state.calls = calls;
+        state.issued = 0;
+        state.results.clear();
+        state.requests.clear();
+    }
+
+    #[allow(dead_code, reason = "not every test needs it")]
+    pub fn requests(&self) -> Vec<String> {
+        self.state.lock().unwrap().requests.clone()
     }
 
     /// Of each call what the CLI answered. A call that never ran has none.
@@ -109,6 +128,14 @@ fn answer(
     state: &mut State,
 ) -> Option<(&'static str, &'static str, String)> {
     let path = first.split(' ').nth(1)?;
+    if first.starts_with("GET /v1beta/models") {
+        let model = json!({
+            "name": "models/gemini-4-neon", "displayName": "scripted", "inputTokenLimit": 1_000_000,
+            "outputTokenLimit": 8_192, "supportedGenerationMethods": ["generateContent"],
+        });
+        let models = json!({ "models": [model] });
+        return Some(("200 OK", "application/json", models.to_string()));
+    }
     if !first.starts_with("POST") {
         return None;
     }
@@ -118,6 +145,35 @@ fn answer(
             "application/json",
             json!({ "input_tokens": 1 }).to_string(),
         ));
+    }
+    let has_any_tool = asked["tools"].as_array().is_some_and(|it| !it.is_empty());
+    // Codex names its tools somewhere else.
+    if has_any_tool || path.contains("/responses") {
+        state.requests.push(asked.to_string());
+    }
+    let unnamed = match path {
+        _ if path.contains("/chat/completions") => {
+            learn(
+                asked["messages"].as_array()?,
+                "tool_call_id",
+                "content",
+                state,
+            );
+            Some(as_completions(state, has_any_tool))
+        }
+        _ if path.contains("GenerateContent") => {
+            for message in asked["contents"].as_array()? {
+                let parts = message["parts"].as_array().into_iter().flatten();
+                let answers: Vec<_> = parts.map(|it| it["functionResponse"].clone()).collect();
+                learn(&answers, "id", "response", state);
+            }
+            Some(as_gemini(state, has_any_tool))
+        }
+        _ => None,
+    };
+    if let Some(events) = unnamed {
+        let lines = events.iter().map(|event| format!("data: {event}\n\n"));
+        return Some(("200 OK", "text/event-stream", lines.collect()));
     }
     let events = match path.contains("/responses") {
         true => {
@@ -157,6 +213,54 @@ fn learn(parts: &[Value], id: &str, field: &str, state: &mut State) {
             state.results.insert(at, result);
         }
     }
+}
+
+/// The next call, with its ID, unless it is over or this isn't the conversation itself.
+fn next(state: &mut State, has_tools: bool) -> Option<(String, Call)> {
+    let at = has_tools.then(|| state.issue())?;
+    let call = state.calls.get(at)?.clone();
+    Some((format!("{}{at}", state.prefix), call))
+}
+
+fn as_completions(state: &mut State, has_tools: bool) -> Vec<String> {
+    let (delta, why) = match next(state, has_tools) {
+        Some((id, (tool, arguments))) => {
+            let function = json!({ "name": tool, "arguments": arguments.to_string() });
+            let call = json!({ "index": 0, "id": id, "type": "function", "function": function });
+            (
+                json!({ "role": "assistant", "tool_calls": [call] }),
+                "tool_calls",
+            )
+        }
+        None => (json!({ "role": "assistant", "content": "done" }), "stop"),
+    };
+    let chunk = |delta: Value, why: Value| {
+        let choice = json!({ "index": 0, "delta": delta, "finish_reason": why });
+        json!({
+            "id": "c", "object": "chat.completion.chunk", "created": 1, "model": "scripted", "choices": [choice],
+            "usage": { "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2 },
+        })
+        .to_string()
+    };
+    vec![
+        chunk(delta, Value::Null),
+        chunk(json!({}), json!(why)),
+        "[DONE]".to_owned(),
+    ]
+}
+
+fn as_gemini(state: &mut State, has_tools: bool) -> Vec<String> {
+    let part = match next(state, has_tools) {
+        Some((id, (tool, arguments))) => {
+            json!({ "functionCall": { "id": id, "name": tool, "args": arguments } })
+        }
+        None => json!({ "text": "done" }),
+    };
+    let answer = json!({
+        "candidates": [{ "index": 0, "finishReason": "STOP", "content": { "role": "model", "parts": [part] } }],
+        "usageMetadata": { "promptTokenCount": 1, "candidatesTokenCount": 1, "totalTokenCount": 2 },
+    });
+    vec![answer.to_string()]
 }
 
 fn as_openai(state: &mut State) -> Vec<Value> {

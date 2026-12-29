@@ -98,12 +98,15 @@ is said at its head: read that before you change it.
   the thread's own `Places`: most CLIs find a session only from the directory it began in. Threads from before `cwd` and
   `task_dir` were two have one directory for both, and stay there.
 - **An agent's own shell stands in `cwd`, so its directory never says where the agent works.** A request carries it as
-  `caller_dir`, and `Daemon::placed` alone turns the two into a project and a task directory. The project never follows
-  from `--task-dir`. The one exception is a start from another machine that names a directory, as nothing else says there
+  `caller_dir`. `Daemon::base` says which project an agent is in and where what it starts works by default: both of the
+  process that it is in, as its limits are, whichever conversation is on the screen. `Daemon::placed` adds what the
+  request names. The project never follows from `--task-dir`. The one exception is a start from another machine that names a directory, as nothing else says there
   which project is meant.
-- **An agent whose two directories differ is told so** (`Places::instructions`), with the `AGENTS.md` or `CLAUDE.md` of its
-  task directory, which its CLI doesn't load. The text is kept in `inputs/`, so that a fork gets the same bytes. A Codex
-  chat gets only that file's name, since it is told by an argument of its server, which other users can read.
+- **`look_at` in `places.rs` is the only place that looks at such a directory.** A saved one that is gone, or that now leads
+  somewhere else, is refused (`Places::must_be_there`): never follow it, as the agent was told of the old one.
+- **An agent whose two directories differ is told so** (`Places::instructions`). The text is kept in `inputs/`, so that a fork
+  gets the same bytes. It names the instruction files of the task directory and doesn't quote them: in a worktree the CLI
+  has mostly loaded the same file from the main checkout, and a quote would leave out imports and rules.
 
 ## Forks
 
@@ -142,7 +145,7 @@ is said at its head: read that before you change it.
 - **A message from an agent is marked with its sender** (`Caller::introduction`). Nothing else tells an agent that it
   isn't its user speaking.
 - **What an agent can write decides nothing about its rights.** Its project is the one its thread was started in
-  (`Daemon::project_for`), never what the files around its directory say. What only narrows (`[spawn]`) counts from
+  (`Daemon::base`), never what the files around its directory say. What only narrows (`[spawn]`) counts from
   the project's files for everyone, and so do `[timeouts]`; an agent's `[context]` and `[env]` come from the user's
   alone.
 - **Configuration comes from `Daemon::project_for`, or `Daemon::project_of` for a thread.** Take it once for each

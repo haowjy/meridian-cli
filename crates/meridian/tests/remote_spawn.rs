@@ -126,6 +126,10 @@ fn a_person_starts_a_spawn_on_another_machine_and_gets_its_report() {
     // It works in the same place of the project there.
     let place = desk.show("p2").task_dir.unwrap();
     assert_eq!(place, desk.work.path().canonicalize().unwrap());
+    // An earlier build there starts the CLI in what has this name, and refuses a start without it.
+    let sent = laptop.said("p1");
+    let sent = sent.split_once("\"spawn\":").unwrap().1;
+    assert!(sent.contains("\"cwd\":\"\""), "{sent}");
 
     // Only desk goes on with it.
     let expected = "On desk: meridian-next spawn --continue p2";

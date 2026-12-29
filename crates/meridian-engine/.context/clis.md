@@ -140,15 +140,22 @@ worktree of it (Claude 2.1.358, Codex 0.180.0, `agy` 1.6.4, OpenCode 2.6.7, Pi 1
   `toolPermission: proceed-in-sandbox` with `--sandbox`) and the worktree is in their home: `No such file or directory`. A
   `write_file(<worktree>)` rule opens it. Never use `--add-dir` for that, with Claude neither: it brings in the hooks and
   skills of that directory.
-- **`developer_instructions` given to `codex app-server` replace those in the person's `config.toml`, and win over the TUI's own
-  `-c developer_instructions`.** So a chat's server gets the person's and Meridian's as one text. They hold for a new
-  conversation, `/new` and a resumed one.
+- **`developerInstructions` in a request that opens a Codex thread replace those of the person's configuration.** So
+  `add_instructions` in `codex.rs` puts the two together, for a headless run and for a TUI (`TuiLink::asks`), after
+  `config/read` has said what the person's are. `-c developer_instructions` for `codex app-server` would replace them
+  too, and every user of the machine can read an argument.
+- **Codex keeps them in a conversation that goes on only if it gets them again.** Its history has them until it is
+  summarized. Then Codex writes down anew what the thread was last opened with, so without them the agent forgets where
+  it works. They don't come twice before that.
+- **`agy` can forget them.** It takes them as part of the first message. When it summarizes, it keeps the last 10 messages
+  and cuts each after about 10,000 characters. So they are gone after 10 more messages, or when an agent's own instructions,
+  which come first, are longer than that.
 - **`agy` names a conversation by the beginning of its first message**, which is where its instructions are. So in its list
   such a conversation is called `# Where you work`.
 
-To run one of them against a scripted model, without an account: Claude and Codex as `tests/live_sandbox.rs` does; OpenCode and Pi
-with a provider of their own in `opencode.json` and `models.json` (`openai-completions`); `agy` with `"modelProvider": "gemini"` in its
-`settings.json`, any `GEMINI_API_KEY`, and `GOOGLE_GEMINI_BASE_URL`. Give each a home of its own, and no network.
+`crates/meridian/tests/live_places.rs` shows where each starts and what it is told, against a scripted model and without an
+account. Run it after an update of a CLI. OpenCode and Pi reach that model by a provider of their own in `opencode.json` and
+`models.json` (`openai-completions`); `agy` by `"modelProvider": "gemini"` in its `settings.json`, any `GEMINI_API_KEY`, and `GOOGLE_GEMINI_BASE_URL`. Give each a home of its own, and no network.
 
 Where a person finds the session without Meridian, by what they run:
 

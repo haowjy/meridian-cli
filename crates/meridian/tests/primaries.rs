@@ -413,6 +413,14 @@ fn a_conversation_goes_on_where_its_own_thread_says() {
     assert!(done, "{spawn}");
     assert_eq!(home.show(&spawn).parent.as_deref(), Some("c1"));
     assert_eq!(home.show(&spawn).task_dir.as_ref(), Some(&sub));
+    // A conversation that can't be read isn't a caller without one.
+    let journal = std::fs::read(home.journal("c1")).unwrap();
+    home.kill_daemon();
+    std::fs::write(home.journal("c1"), "{\n{\n").unwrap();
+    let (refused, done) = second.cli(&a, &SPAWN);
+    assert!(!done && refused.contains("c1"), "{refused}");
+    home.kill_daemon();
+    std::fs::write(home.journal("c1"), journal).unwrap();
     second.go_to("session-b");
     second.exit();
     let places = ["c1", "c2", "c3"].map(place);
