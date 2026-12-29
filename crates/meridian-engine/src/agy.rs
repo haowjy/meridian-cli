@@ -122,7 +122,8 @@ impl Harness for Agy {
                     Some(it) => Rest::In(&it.temp_dir),
                 };
                 let rules = rules::rules(prompt, &rest);
-                files.extend(rules.files);
+                let directory = Path::new(".agents/rules");
+                files.extend(within(directory, rules.files));
                 if let (Some(report), 1..) = (&mut plan.enforcement, rules.lost) {
                     report.notes.push(format!(
                         "agy can't be given all of this agent's instructions: {} lines in the middle are left out. Shorten them, \
@@ -139,7 +140,10 @@ impl Harness for Agy {
                          `{name}` server. Let Claude or Codex do this if it needs that."
                     ));
                 }
-                (Some(server), _) => files.extend(server_files(server)),
+                (Some(server), _) => {
+                    let directory = Path::new(".agents/plugins").join(&server.name);
+                    files.extend(within(&directory, plugin_files(&server.name, server)));
+                }
                 (None, _) => {}
             }
             if !files.is_empty() {
@@ -193,10 +197,10 @@ impl Harness for Agy {
     }
 }
 
-/// A plugin, since no flag or setting takes a server. `agy` calls it by the names of both.
-fn server_files(server: &McpServer) -> [(PathBuf, String); 2] {
-    let directory = Path::new(".agents/plugins").join(&server.name);
-    let plugin = json!({ "name": server.name, "version": "1.0.0" });
+/// A plugin with this server, since no flag or setting takes one: its files, by their names. `agy` calls the server by the names
+/// of both.
+fn plugin_files(name: &str, server: &McpServer) -> [(PathBuf, String); 2] {
+    let plugin = json!({ "name": name, "version": "1.0.0" });
     let about = json!({
         "command": server.program,
         "args": server.args,
@@ -204,7 +208,21 @@ fn server_files(server: &McpServer) -> [(PathBuf, String); 2] {
     });
     let servers = json!({ "mcpServers": { &server.name: about } });
     [("plugin.json", plugin), ("mcp_config.json", servers)]
-        .map(|(name, text)| (directory.join(name), text.to_string()))
+        .map(|(name, text)| (name.into(), text.to_string()))
+}
+
+/// What may be done in Meridian without asking: all that this server of this plugin has.
+fn server_rule(plugin: &str, server: &str) -> String {
+    format!("mcp({plugin}_{server}/*)")
+}
+
+/// A whole path stays as it is.
+fn within(
+    directory: &Path,
+    files: impl IntoIterator<Item = (PathBuf, String)>,
+) -> impl Iterator<Item = (PathBuf, String)> {
+    let files = files.into_iter();
+    files.map(move |(path, text)| (directory.join(path), text))
 }
 
 /// Else the Python Meridian's plugin, where a person has it, takes the conversation for one of theirs.

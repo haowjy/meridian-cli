@@ -22,7 +22,7 @@ pub(super) enum Rest<'a> {
 }
 
 pub(super) struct Rules {
-    /// Each by its path in the conversation's own directory, or by a whole one.
+    /// Each by its name in a directory `rules`, or by a whole path.
     pub files: Vec<(PathBuf, String)>,
     /// How many lines the agent never gets.
     pub lost: usize,
@@ -59,8 +59,8 @@ pub(super) fn rules(prompt: &str, rest: &Rest) -> Rules {
         rules.push(after.to_owned());
     }
     for (at, rule) in rules.iter().enumerate() {
-        let path = Path::new(".agents/rules").join(format!("{}.md", at + 1));
-        files.push((path, format!("{HEADING}{rule}")));
+        let name = format!("{}.md", at + 1);
+        files.push((name.into(), format!("{HEADING}{rule}")));
     }
     Rules { files, lost }
 }
