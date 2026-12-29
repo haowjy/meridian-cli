@@ -23,8 +23,11 @@ person's TUI needs, which a CLI without one leaves alone.
 (`HttpRequest`, `HttpLine`), and the server's process still ends when the host closes its stdin.
 
 **To end a CLI that runs, the host gives `Input::Close` and goes on until a step says `close_stdin`.** The adapter may have a
-last thing to do (`on_close`): Codex's stops a turn that runs and hands its thread back, for at most 12 seconds. The engine gives
-that up by the clock, so ticks have to come meanwhile. **Of a CLI that
+last thing to do (`on_close`): Codex's stops a turn that runs and hands its thread back, for at most 12 seconds. OpenCode's
+stops all that runs in its server, subagents too, for at most 10. Both give up by the clock, so ticks have to come
+meanwhile. **Never end an OpenCode server another way while something runs**: OpenCode's background service would run that on later, without
+our policy. Limit: after a SIGKILL or a reboot it does so, and nothing from outside prevents it
+([.context/clis.md](.context/clis.md#opencode)). **Of a CLI that
 ended by itself the host says `Input::Ended`** before it ends what is left, or the engine goes on sending to it.
 
 **What a launch may touch is `LaunchRequest::sandbox`** (`sandbox.rs`), and each CLI's module turns it into its settings and an
