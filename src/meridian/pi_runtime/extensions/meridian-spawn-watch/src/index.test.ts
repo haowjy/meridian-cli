@@ -125,6 +125,7 @@ function host(idle = true) {
     isIdle: () => h.idle, sessionManager: { getEntries: () => h.entries, getBranch: () => h.entries }
   } as unknown as ExtensionContext;
   h.pi = {
+    appendEntry: (customType: string, data: unknown) => h.entries.push({ type: 'custom', customType, data }),
     on: (name: string, callback: Function) => h.handlers.set(name, callback),
     registerCommand: (name: string, command: {handler: Function}) => h.commands.set(name, command),
     sendMessage: (message: Notice, options?: DeliveryOptions) => {
@@ -783,6 +784,40 @@ describe('durable result delivery', () => {
     await until(() => next.notices.length === 1);
     expect(next.notices[0]!.details.work_ids).toEqual(['b1']);
   });
+  it.each(['aborted', 'error'])('keeps delivery closed after %s through incoming messages and reload until a prompted run succeeds', async (stopReason) => {
+    const root = await setup();
+    await child(root, 'p1');
+    const first = host();
+    extension(first.pi);
+    first.handlers.get('session_start')!({}, first.ctx);
+    first.handlers.get('agent_start')!({});
+    first.handlers.get('agent_end')!({ messages: [{ role: 'assistant', stopReason }] });
+    await first.handlers.get('agent_settled')!({ aborted: stopReason === 'aborted' }, first.ctx);
+    // An extension swallows the first input; only the incoming message starts a run.
+    first.handlers.get('input')!({ source: 'interactive' });
+    first.handlers.get('input')!({ source: 'extension' });
+    first.entries.push({ type: 'message', message: replied[0] });
+    await endRun(first);
+    await first.handlers.get('turn_end')!({ outcome: 'completed', toolResults: [{}] }, first.ctx);
+    expect(first.notices).toHaveLength(0);
+    first.handlers.get('session_shutdown')!({});
+
+    const next = host();
+    next.entries = first.entries;
+    extension(next.pi);
+    next.handlers.get('session_start')!({ reason: 'reload' }, next.ctx);
+    next.handlers.get('input')!({ source: 'extension' });
+    await endRun(next);
+    await next.handlers.get('turn_end')!({ outcome: 'completed', toolResults: [{}] }, next.ctx);
+    expect(next.notices).toHaveLength(0);
+    next.handlers.get('input')!({ source: 'interactive' });
+    next.handlers.get('agent_start')!({});
+    next.handlers.get('agent_end')!({ messages: [{ role: 'assistant', stopReason: 'error' }] });
+    await endRun(next); // successful retry
+    await until(() => next.notices.length === 1);
+    next.handlers.get('session_shutdown')!({});
+  });
+
   it('delivers nothing at session start, then the first turn end delivers what is owed', async () => {
     const root = await setup();
     await child(root, 'p1');

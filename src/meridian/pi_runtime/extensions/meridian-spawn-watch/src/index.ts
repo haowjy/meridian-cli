@@ -86,6 +86,7 @@ const MAX_REPORT_BYTES = 64 * 1024;
 const MAX_NOTIFICATION_BYTES = 64 * 1024;
 const MAX_NOTIFICATION_MEMBERS = 32;
 const DELIVERY_TYPE = "meridian-spawn-watch";
+const GATE_TYPE = "meridian-spawn-watch-gate";
 const NOTIFICATION_SEPARATOR = "\n\n";
 
 /** One session's deliveries: durable rows are obligations; the outstanding claim is only mechanics. */
@@ -125,21 +126,25 @@ export class SpawnWatchRuntime {
    * session: Pi saves an assistant message that says so when a run is interrupted or fails.
    */
   sessionOpened(host: Host): void {
-    const last = host.sessionManager.getBranch().findLast((entry) => entry.type === "message" && entry.message.role === "assistant");
+    const branch = host.sessionManager.getBranch();
+    const last = branch.findLast((entry) => entry.type === "message" && entry.message.role === "assistant");
     const reply = last?.type === "message" && last.message.role === "assistant" ? last.message : undefined;
-    this.gate = reply && wasStopped(reply) ? "stopped" : "fresh";
+    // An incoming message can leave a successful reply after Esc without reopening delivery.
+    const marker = branch.findLast((entry) => entry.type === "custom" && entry.customType === GATE_TYPE);
+    this.gate = (marker?.type === "custom" && marker.data === "stopped") || (reply && wasStopped(reply))
+      ? "stopped" : "fresh";
     this.start();
   }
 
   /** The person, or another extension, sent a prompt. */
   inputReceived(event: InputEvent): void {
     this.prompt.inputReceived(event);
-    if (event.source !== "extension" && this.gate === "stopped") this.gate = "prompted";
   }
 
   runStarted(): void {
     this.generation++;
-    this.prompt.runStarted();
+    const source = this.prompt.runStarted();
+    if (this.gate === "stopped" && (source === "interactive" || source === "rpc")) this.gate = "prompted";
     this.endedNormally = false;
   }
 
@@ -155,8 +160,14 @@ export class SpawnWatchRuntime {
     this.host = host;
     // Before any await: the person's next prompt can arrive while the receipt is written.
     const normal = !aborted && this.endedNormally;
-    if (!normal) this.gate = "stopped";
-    else if (this.gate !== "stopped") this.gate = "open";
+    if (!normal || this.gate === "stopped") {
+      this.gate = "stopped";
+      this.pi.appendEntry(GATE_TYPE, "stopped");
+    } else {
+      const reopening = this.gate === "prompted";
+      this.gate = "open";
+      if (reopening) this.pi.appendEntry(GATE_TYPE, "open");
+    }
     await this.confirmArrival(host);
     if (!normal) return;
     // Pi empties its queue before a run ends normally, so what is still missing was dropped.

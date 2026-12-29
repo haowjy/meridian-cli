@@ -11,19 +11,21 @@ const LIMIT_MS = 30_000;
  * `agent_start`. An `input` handler that feeds it must never await: that widens the gap.
  */
 export class PromptInFlight {
-  private until = 0;
+  private pending?: { until: number; source: InputEvent["source"] };
 
-  inputReceived({ streamingBehavior }: InputEvent): void {
+  inputReceived({ streamingBehavior, source }: InputEvent): void {
     // A prompt sent during a run joins that run, so no gap follows it.
-    if (streamingBehavior === undefined) this.until = Date.now() + LIMIT_MS;
+    if (streamingBehavior === undefined) this.pending = { until: Date.now() + LIMIT_MS, source };
   }
 
-  runStarted(): void {
-    this.until = 0;
+  runStarted(): InputEvent["source"] | undefined {
+    const source = this.pending?.source;
+    this.pending = undefined;
+    return source;
   }
 
   /** How much longer to hold off starting a run. 0 when no prompt is on its way. */
   msLeft(): number {
-    return Math.max(0, this.until - Date.now());
+    return this.pending ? Math.max(0, this.pending.until - Date.now()) : 0;
   }
 }
