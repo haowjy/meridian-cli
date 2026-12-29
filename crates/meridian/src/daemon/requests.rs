@@ -3,6 +3,7 @@
 //! between those checks and the journal.
 
 use super::converse::{Delivery, Takeover, first_message};
+use super::environment::Environment;
 use super::fork::Copied;
 use super::launch::{
     Profile, Wanted as WantedProfile, check_description, check_headless, is_model_of,
@@ -389,6 +390,16 @@ impl Daemon {
         Ok(answer.map(|it| serde_json::from_str(&it)).transpose()?)
     }
 
+    /// The same, for whoever still wants to know what became of it on another machine.
+    async fn answer_again(&self, asked: &Asked) -> io::Result<Option<ClientResponse>> {
+        match self.repeated(asked)? {
+            Some(ClientResponse::Accepted(accepted)) if asked.runs_on.is_some() => {
+                self.first_answer(accepted).await.map(Some)
+            }
+            answer => Ok(answer),
+        }
+    }
+
     /// What was journaled for it.
     pub fn kept_answer(&self, asked: &Asked) -> io::Result<Option<String>> {
         let Some(key) = &asked.key else {
@@ -423,7 +434,7 @@ impl Daemon {
             self.catch_up_chats().await?;
             self.identify_again(asked)?;
         }
-        match self.repeated(asked)? {
+        match self.answer_again(asked).await? {
             Some(ClientResponse::ChatLaunch(launch)) => {
                 let ClientRequest::ChatStart(request) = &request else {
                     return Err(invalid("this request key was used for something else"));
@@ -431,9 +442,6 @@ impl Daemon {
                 let project = self.project_of(&self.thread(&launch.handle)?)?;
                 let project = project.with_variables(&asked.caller, &request.env)?;
                 return self.complete(asked, launch, &project).await;
-            }
-            Some(ClientResponse::Accepted(accepted)) if asked.runs_on.is_some() => {
-                return self.first_answer(accepted).await;
             }
             Some(answer) => return Ok(answer),
             None => {}
@@ -474,7 +482,32 @@ impl Daemon {
                 code,
                 signal,
             } => self.chat_exited(&handle, proc_num, code, signal).await,
+            ClientRequest::Spawn(SpawnRequest {
+                task,
+                from: SpawnFrom::Continued(continued),
+                env,
+            }) => {
+                let delivery = Delivery {
+                    text: task.prompt,
+                    may_join: true,
+                    wake: true,
+                    held: None,
+                    env: Environment::of(&asked.caller, env),
+                    takeover: Some(Takeover {
+                        program: continued.program,
+                        args: continued.args,
+                        model: continued.model,
+                        work: task.work,
+                    }),
+                };
+                self.converse(asked, &continued.handle, delivery).await
+            }
             ClientRequest::Spawn(SpawnRequest { task, from, env }) => {
+                let env = Environment::of(&asked.caller, env).read().await?;
+                self.identify_again(asked)?;
+                if let Some(answer) = self.answer_again(asked).await? {
+                    return Ok(answer);
+                }
                 match (from, &asked.runs_on) {
                     (SpawnFrom::New(new), None) => self.new_spawn(asked, task, new, env).await,
                     (SpawnFrom::New(new), Some(machine)) => {
@@ -487,22 +520,7 @@ impl Daemon {
                     (SpawnFrom::Fork(ForkOf::Caller), _) => {
                         unreachable!("`asked` names the caller's thread")
                     }
-                    (SpawnFrom::Continued(continued), _) => {
-                        let delivery = Delivery {
-                            text: task.prompt,
-                            may_join: true,
-                            wake: true,
-                            held: None,
-                            env,
-                            takeover: Some(Takeover {
-                                program: continued.program,
-                                args: continued.args,
-                                model: continued.model,
-                                work: task.work,
-                            }),
-                        };
-                        self.converse(asked, &continued.handle, delivery).await
-                    }
+                    (SpawnFrom::Continued(_), _) => unreachable!("it goes on above"),
                 }
             }
             ClientRequest::Message {
@@ -518,7 +536,7 @@ impl Daemon {
                     may_join,
                     wake,
                     held,
-                    env,
+                    env: Environment::of(&asked.caller, env),
                     takeover: None,
                 };
                 self.converse(asked, &handle, delivery).await

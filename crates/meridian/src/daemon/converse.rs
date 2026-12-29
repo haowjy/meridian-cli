@@ -6,6 +6,7 @@
 //! dropped, with nothing journaled.
 
 use super::deliver::LONGEST;
+use super::environment::Environment;
 use super::held::HeldMessage;
 use super::launch::{Profile, check_headless};
 use super::process::Start;
@@ -27,7 +28,7 @@ pub struct Delivery {
     pub wake: bool,
     /// The held message that `text` is taken from.
     pub held: Option<String>,
-    pub env: Vec<(String, String)>,
+    pub env: Environment,
     /// `spawn --continue`: it makes the caller the thread's parent. Absent for a message.
     pub takeover: Option<Takeover>,
 }
@@ -48,6 +49,7 @@ struct Readied {
     leftovers: ProcessEnd,
     project: Project,
     profile: Option<Profile>,
+    env: Vec<(String, String)>,
 }
 
 impl Delivery {
@@ -262,13 +264,15 @@ impl Daemon {
         let model = delivery.takeover.as_ref();
         let model = model.and_then(|it| it.model.as_deref());
         let project = self.project_of(thread)?;
-        let project = project.with_variables(&asked.caller, &delivery.env)?;
-        let profile = self.profile_again(thread, &project, model, &delivery.env);
+        let env = delivery.env.read().await?;
+        let project = project.with_variables(&asked.caller, &env)?;
+        let profile = self.profile_again(thread, &project, model, &env);
         Ok(Readied {
             after,
             leftovers,
             profile: profile.await?,
             project,
+            env,
         })
     }
 
@@ -282,6 +286,7 @@ impl Daemon {
             leftovers,
             project,
             profile,
+            env,
             ..
         }: Readied,
     ) -> io::Result<ClientResponse> {
@@ -342,7 +347,6 @@ impl Daemon {
             note,
             warnings,
         });
-        let env = std::mem::take(&mut delivery.env);
         let notice = thread.borrow().notice(&leftovers)?;
         let start = Start {
             facts,

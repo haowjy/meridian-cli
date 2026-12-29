@@ -16,11 +16,12 @@
 //! `hub.remote_access` on `off`, the asking machine's thread would otherwise wait for ever while the other machine
 //! works on. A cancel ends only what its start began, never what this machine's owner has had the thread do since.
 //!
-//! **A spawn for another machine gets the environment of this user's login shell** (`platform::LoginShell`), never
+//! **A spawn for another machine gets the environment of this user's login shell** (`daemon/environment.rs`), never
 //! its caller's or the daemon's. The shell has 10 seconds and is ended with all it started; what else it prints is
 //! skipped.
 
 use super::courier::{Turns, until};
+use super::environment::Environment;
 use super::place::{directory_at, grants_at};
 use super::remote::Via;
 use super::requests::{Asked, Prepared, Reader, Source, invalid};
@@ -43,11 +44,7 @@ use std::cell::Cell;
 use std::ffi::OsStr;
 use std::io;
 use std::rc::Rc;
-use std::time::Duration;
-use tokio::task::{spawn_blocking, spawn_local};
-
-/// How long this user's start-up files may take.
-const SHELL_LIMIT: Duration = Duration::from_secs(10);
+use tokio::task::spawn_local;
 
 /// An answer that settles nothing: that machine asks again.
 fn not_yet(why: &io::Error) -> io::Error {
@@ -159,10 +156,9 @@ impl Daemon {
                  know by this where `{asked_in}` is: name its directory there with --task-dir once"
             )
         });
-        let shell = LoginShell::of_user()?;
-        let about_path = shell.about_path();
+        let about_path = LoginShell::of_user()?.about_path();
         let prepare = async {
-            let env = spawn_blocking(move || shell.environment(SHELL_LIMIT)).await??;
+            let env = Environment::Login.read().await?;
             let mut prepared = self
                 .prepare(&caller, project, Place::Named(task_dir), new, &env)
                 .await?;
