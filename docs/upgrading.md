@@ -22,6 +22,18 @@ One section per Meridian release, newest first. Each topic under a release says 
 
 See [make an agent the default](agents.md#make-an-agent-the-default-for-meridian).
 
+### `MERIDIAN_AGENT` no longer changes the agent of a fork
+
+- **What changed.** `MERIDIAN_AGENT` is now a setting everywhere, like `primary.agent`. `--fork` keeps
+  the source session's agent, or none, whatever the variable says; before, the variable replaced it.
+  `--from` and `--fork-fresh` use the variable's value today, not the one the source started with,
+  unless the source was started with `-a`. If the variable names an agent that isn't installed,
+  Meridian warns and starts with no agent instead of stopping.
+- **What to do.** To fork a session into another agent, name it: `meridian --fork-fresh c12 -a NAME`.
+- **Nothing to do** if you don't set `MERIDIAN_AGENT`.
+
+See [make an agent the default](agents.md#make-an-agent-the-default-for-meridian).
+
 ### `--link` checks the names you give it
 
 - **What changed.** `meridian init --link claude,codex` links several harnesses at once. A name Mars

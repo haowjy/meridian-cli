@@ -42,9 +42,12 @@ use scalar policy.
 `ops/default_agent.py` holds the order for a primary's default agent (a setting, else what
 `mars list` reports as `primary`) for the launch, `config` and `init`. The launch passes it to the
 policy as a callable: it is asked only when no typed flag and no source names an agent, and
-after `try_mars_agent_inventory`, because that may run the sync that records Mars's answer. An
-empty `MERIDIAN_AGENT` is an empty default, not a typed "no agent", so a `--fork` or an explicit
-`--from` agent beats it, and spawns that inherit the variable keep their source's agent.
+after `try_mars_agent_inventory`, because that may run the sync that records Mars's answer. A
+spawn's callable (`spawn_default_agent`) knows `MERIDIAN_AGENT` alone. That variable is a setting
+on both surfaces, never a typed `-a`: a child inherits it from the session above it, so treating
+it as typed would switch the agent of every fork a session makes. So the policy reads only the
+command line for a typed agent, and `source_launch_settings` doesn't count an `agent_source` of
+`env` as the source's own choice.
 
 Identity is assigned before exec and validated after teardown, before attribution.
 An initial owned observation conflicting with the assignment or fork source fails the

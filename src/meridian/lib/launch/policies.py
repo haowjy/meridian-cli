@@ -122,7 +122,7 @@ class SurfacePolicyInput:
     config_overrides: RuntimeOverrides
     config: MeridianConfig
     harness_registry: HarnessRegistry
-    # Called only when no flag and no source names an agent. None for a spawn: it has no default.
+    # Called only when no flag and no source names an agent.
     default_agent: Callable[[], DefaultAgent] | None = None
     inherited_overrides: InheritedOverrides = field(default_factory=InheritedOverrides)
     models_readonly: bool = False
@@ -467,15 +467,16 @@ def _ask_default_agent(
         return default, ProvenanceLevel.UNSET
     if default.source == "package":
         return default, ProvenanceLevel.PACKAGE_DEFAULT
+    if default.source == "env var":
+        return default, ProvenanceLevel.ENV
     return default, ProvenanceLevel.CONFIG_DEFAULT
 
 
 def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPolicy:
     project_root = surface.catalog.project_root
     explicit_user_overrides = resolve(*surface.layers)
-    cli_agent = (surface.cli_overrides.agent or "").strip() or None
-    env_agent = (surface.env_overrides.agent or "").strip() or None
-    requested_agent = cli_agent or env_agent
+    # ``-a`` alone: MERIDIAN_AGENT is a setting, so it comes from ``default_agent``.
+    requested_agent = (surface.cli_overrides.agent or "").strip() or None
     from_source = surface.inherited_overrides
     source_agent = (from_source.agent or "").strip() or None
     default: DefaultAgent | None = None
@@ -488,10 +489,7 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
         agent_source = ProvenanceLevel.CLI
     elif requested_agent is not None:
         agent = requested_agent
-        agent_source = ProvenanceLevel.CLI if cli_agent is not None else ProvenanceLevel.ENV
-        if cli_agent is None and surface.default_agent is not None:
-            # MERIDIAN_AGENT also tops the default's own order, so this only names it.
-            default = surface.default_agent()
+        agent_source = ProvenanceLevel.CLI
     elif from_source.agent_opt_out:
         inherited_agent_opt_out = True
         agent_source = ProvenanceLevel.INHERITED

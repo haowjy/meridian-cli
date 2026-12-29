@@ -79,7 +79,8 @@ def source_launch_settings(
     ) or present(source.source_model)
     policy = snapshot.execution_policy if snapshot is not None else None
     source_agent = present(source.source_agent)
-    agent_explicit = explicit("agent")
+    # MERIDIAN_AGENT is a setting, like ``primary.agent``: only a typed ``-a`` is a choice.
+    agent_explicit = provenance.get("agent_source") in _EXPLICIT_PROVENANCE - {"env"}
     return SourceLaunchSettings(
         agent=source_agent if pin_identity or agent_explicit else None,
         agent_opt_out=(

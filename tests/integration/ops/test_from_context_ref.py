@@ -25,7 +25,7 @@ from meridian.lib.launch.launch_types import ProvenanceLevel
 from meridian.lib.launch.policies import SurfacePolicyInput, resolve_launch_policy
 from meridian.lib.launch.request import InheritedOverrides, LaunchCompositionSurface
 from meridian.lib.launch.resolution import resolve_launch_inputs
-from meridian.lib.ops.default_agent import DefaultAgent
+from meridian.lib.ops.default_agent import DefaultAgent, spawn_default_agent
 from meridian.lib.ops.reference import (
     ResolvedSessionReference,
     resolve_session_reference,
@@ -705,6 +705,35 @@ def test_policy_delegates_inherited_ranking_to_mars(
     )
     assert reqs[-1].agent == "default-agent"
     assert reqs[-1].extra_skills == ()
+
+    # 2c. MERIDIAN_AGENT is that default, not a typed -a: --fork keeps the source's agent, or
+    #     none, on both surfaces, and a source it named passes no agent to --fork-fresh.
+    env_snap = snap.model_copy(
+        update={"field_provenance": {**snap.field_provenance, "agent_source": "env"}}
+    )
+    env_source = replace(source, source_launch_policy_snapshot=env_snap)
+    for surface in (LaunchCompositionSurface.PRIMARY, LaunchCompositionSurface.SPAWN_PREPARE):
+        for forked, path, expected in (
+            (source, "fork", source.source_agent),
+            (replace(source, source_agent=None), "fork", None),
+            (env_source, "fork-fresh", "default-agent"),
+        ):
+            reqs = stub_bundle_request_and_resolve(
+                monkeypatch, model="claude-sonnet-5-5", harness=HarnessId.CLAUDE
+            )
+            resolve_launch_policy(
+                SurfacePolicyInput(
+                    surface=surface,
+                    catalog=catalog,
+                    layers=(RuntimeOverrides(), RuntimeOverrides(agent="default-agent")),
+                    config_overrides=RuntimeOverrides(),
+                    default_agent=lambda: spawn_default_agent("default-agent"),
+                    config=MeridianConfig(),
+                    harness_registry=registry,
+                    inherited_overrides=_inherited(forked, path, chat_id),
+                )
+            )
+            assert reqs[-1].agent == expected
 
     # 3. Missing source agent: --from warns and retries with configured default, keeping the
     #    single above-profile rank (no -a was typed) and dropping fork skills; --fork fails with

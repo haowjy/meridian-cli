@@ -76,4 +76,15 @@ def default_agent(loaded: LoadedConfig, project_root: Path) -> DefaultAgent:
     return DefaultAgent(sync_pending=answer == "sync-pending")
 
 
-__all__ = ["DefaultAgent", "default_agent", "package_label"]
+def spawn_default_agent(env_agent: str | None) -> DefaultAgent:
+    """A spawn's default: ``MERIDIAN_AGENT``, as the caller's environment had it, or none.
+
+    ``primary.agent`` and the packages' choice are for the session a person starts.
+    """
+
+    if env_agent is None:
+        return DefaultAgent()
+    return DefaultAgent(agent=env_agent, source="env var", env_var="MERIDIAN_AGENT")
+
+
+__all__ = ["DefaultAgent", "default_agent", "package_label", "spawn_default_agent"]

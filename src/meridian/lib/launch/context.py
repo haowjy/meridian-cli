@@ -916,7 +916,7 @@ def compile_prepared_policy_surface(
     project_root: Path,
     harness_registry: HarnessRegistry,
     catalog: CatalogSession,
-    default_agent: Callable[[], DefaultAgent] | None = None,
+    default_agent: Callable[[], DefaultAgent],
     dry_run: bool = False,
 ) -> PreparedPolicySurface:
 
