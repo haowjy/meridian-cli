@@ -147,7 +147,7 @@ async fn perform(mut args: Vec<String>, origin: io::Result<Origin>) -> Reply {
     let command = preferences.and_then(|preferences| match is_hub {
         true => hub_commands::parse_for_agent(args.split_off(1), &preferences)
             .map(|it| Program::Hub(Box::new(it))),
-        false => Command::parse(args, false, &preferences).map(Program::Command),
+        false => Command::parse(args, &preferences).map(Program::Command),
     });
     let command = match command {
         Ok(command) => command,

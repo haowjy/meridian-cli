@@ -277,6 +277,7 @@ fn the_tool_reads_no_file_for_it_that_is_closed_to_it() {
 
     let refused = |answer: String| {
         assert!(answer.contains("closed to agents"), "{answer}");
+        assert!(!answer.contains("takes these commands"), "{answer}");
         assert!(!answer.contains("a marker"), "{answer}");
     };
     refused(prompt(&config));
