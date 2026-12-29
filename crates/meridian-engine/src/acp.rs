@@ -66,6 +66,7 @@ impl Harness for Acp {
             reports_background: false,
             takes_skills: false,
             takes_extensions: false,
+            takes_server: false,
             needs_program: true,
             needs_whole_session_id: false,
             late_results_follow_the_screen: false,
@@ -79,8 +80,8 @@ impl Harness for Acp {
     }
 
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
-        let policy = request.sandbox.as_ref();
-        if policy.is_some_and(|it| it.approvals == Approvals::Confirm) {
+        let sandbox = request.sandbox.as_ref();
+        if sandbox.is_some_and(|it| it.policy.approvals == Approvals::Confirm) {
             return Err(LaunchError::SettingUnsupported {
                 cli: self.name(),
                 setting: "a policy that asks the host",
@@ -89,7 +90,7 @@ impl Harness for Acp {
         let program = request.acp.clone().unwrap_or_default();
         let variable = program.account_variable.as_deref();
         let mut plan = LaunchPlan::new(self, request, "", program.args, variable)?;
-        plan.enforcement = policy.map(|_| {
+        plan.enforcement = sandbox.map(|_| {
             EnforcementReport::unsupported(
                 "the Agent Client Protocol has no sandbox, and an agent asks only for what its own configuration says",
             )

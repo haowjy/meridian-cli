@@ -23,6 +23,7 @@ use fork::Forking;
 use meridian_engine::adapter::{LaunchPlan, LaunchRequest, SessionMode, capabilities, plan_launch};
 use meridian_engine::core::{Engine, EngineStep, Input};
 use meridian_engine::events::HarnessEvent;
+use meridian_engine::setup::read_user_setup;
 use meridian_engine::{
     AttemptSpec, DEFAULT_GRACE, EngineError, ExitOutcome, LaunchMode, RunningCli, own_birth,
     start_cli,
@@ -161,8 +162,9 @@ fn request(launch: &ShimLaunch, mode: SessionMode) -> io::Result<LaunchRequest> 
     let system_prompt = launch.system_prompt_file.as_ref();
     // Its record is `procs/<n>.pid` in there.
     let thread_directory = launch.record_path.ancestors().nth(2);
-    Ok(LaunchRequest {
+    let mut request = LaunchRequest {
         model: launch.model.clone(),
+        task_dir: launch.task_dir.clone(),
         system_prompt: system_prompt.map(fs::read_to_string).transpose()?,
         system_prompt_file: launch.system_prompt_file.clone(),
         instructions_name: launch.instructions_name.clone(),
@@ -170,7 +172,15 @@ fn request(launch: &ShimLaunch, mode: SessionMode) -> io::Result<LaunchRequest> 
         own_dir: thread_directory.map(|it| it.join("instructions")),
         cli_path: launch.program.clone(),
         ..LaunchRequest::new(launch.harness, mode, launch.cwd.clone())
-    })
+    };
+    if request.task_dir.is_some() {
+        let environment = environment(launch.env.clone(), |_| false);
+        // A CLI may read a file that we can't. The agent then only works there as it could without this.
+        request.user = read_user_setup(&request, &environment)
+            .inspect_err(|error| eprintln!("the agent isn't let into its directory: {error}"))
+            .ok();
+    }
+    Ok(request)
 }
 
 fn prepare(launch: &ShimLaunch, mode: SessionMode) -> io::Result<(LaunchPlan, Engine)> {

@@ -4,7 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 /// Everything can be read but `deny_read`, and nothing can be written but the roots, less `deny_write`. What is denied inside a
@@ -25,6 +26,139 @@ pub struct SandboxPolicy {
     /// They needn't exist. Then they can't be created either.
     pub deny_write: Vec<PathBuf>,
     pub network: NetworkPolicy,
+}
+
+/// A policy, and what the host gives for a launch to run under it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sandbox {
+    pub policy: SandboxPolicy,
+    /// A directory of the host's, by its canonical path and outside of every repository, where the engine writes down what it
+    /// lays among the agents' work. It has to be there, and all launches of a host have the same. No CLI with a policy may read or
+    /// write it, which is the engine's to see to.
+    pub ledger: PathBuf,
+    /// For temporary files: a policy closes the usual place, or shares it with every other agent. By its canonical path, empty, and
+    /// of this launch alone: the host makes it, outside of everything that the policy names, and deletes it afterwards. At most
+    /// [`TEMP_DIR_BYTES`] long. It isn't among the policy's roots, which are what the agent was granted.
+    pub temp_dir: PathBuf,
+    /// How the agent reaches the host, since its shell can't.
+    pub server: Option<McpServer>,
+}
+
+/// An MCP server of the host's, which the CLI starts outside of its sandbox. It is approved without asking: the host decides in
+/// it what a call may do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpServer {
+    /// Of letters, digits and `-`, since it goes into rules. One that no person has for a server or a plugin of their own, or Codex
+    /// and Antigravity refuse the launch: `meridian` is taken, since Python Meridian tells people to call theirs so.
+    pub name: String,
+    /// By its whole path. A name would be looked up on `PATH`, where an agent may have put another one.
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    /// The names of all that it needs of the CLI's environment: not every CLI hands that on.
+    pub variables: Vec<String>,
+}
+
+impl McpServer {
+    /// Why a CLI that would join another of this name with ours, or take that one, can't be launched.
+    pub(crate) fn is_taken(&self, path: &Path) -> String {
+        format!(
+            "{} has an MCP server or a plugin `{}`, the name of the one by which this agent reaches Meridian. Give yours another \
+             name, or delete it if you don't know it: an agent may have put it there",
+            path.display(),
+            self.name
+        )
+    }
+}
+
+/// For a longer one Claude silently goes back to the directory that all its sessions share: it takes 44 with its own
+/// `/claude-<uid>`, so that there is a place for the path of a socket.
+pub const TEMP_DIR_BYTES: usize = 30;
+
+impl Sandbox {
+    /// What the agent may write in: the roots for that, and its place for temporary files.
+    pub(crate) fn writable(&self) -> impl Iterator<Item = &Path> {
+        self.policy
+            .roots(RootMode::Rw)
+            .chain([self.temp_dir.as_path()])
+    }
+
+    /// A directory above one of these that can be replaced.
+    pub(crate) fn replaceable_above(&self) -> Option<&Path> {
+        let mut above = self.writable().flat_map(|it| it.ancestors().skip(1));
+        above.find(|path| self.policy.can_replace(path))
+    }
+
+    /// What no CLI could be given safely.
+    pub(crate) fn check(&self, system: System) -> Result<(), String> {
+        let Self {
+            policy,
+            ledger,
+            temp_dir,
+            server,
+        } = self;
+        for (directory, what) in [(ledger, "Meridian's ledger"), (temp_dir, "temporary files")] {
+            if directory.as_os_str().is_empty() {
+                return Err(format!("the launch names no directory for {what}"));
+            }
+        }
+        policy.check(ledger)?;
+        check_path(temp_dir)?;
+        let shown = temp_dir.display();
+        let closed = policy.denied().chain(policy.read_only_inside());
+        if let Some(closed) = closed
+            .chain([ledger.as_path()])
+            .find(|it| temp_dir.starts_with(it))
+        {
+            let closed = closed.display();
+            return Err(format!(
+                "{shown}, for temporary files, is in {closed}, which is closed"
+            ));
+        }
+        if system != System::Windows && temp_dir.as_os_str().len() > TEMP_DIR_BYTES {
+            return Err(format!(
+                "{shown}, for temporary files, has a path of more than {TEMP_DIR_BYTES} bytes"
+            ));
+        }
+        let Some(McpServer { name, program, .. }) = server else {
+            return Ok(());
+        };
+        let is_known = |it: char| it.is_ascii_alphanumeric() || it == '-';
+        if name.is_empty() || !name.chars().all(is_known) {
+            return Err(format!(
+                "\"{name}\" can't name an MCP server: it may have letters, digits and `-`"
+            ));
+        }
+        match program.is_absolute() && program.to_str().is_some() {
+            true => Ok(()),
+            false => Err(format!(
+                "the program of the MCP server `{name}`, {}, isn't given by its whole path",
+                program.display()
+            )),
+        }
+    }
+}
+
+/// A path goes into the rules of a CLI, where some characters are patterns.
+pub(crate) fn check_path(path: &Path) -> Result<(), String> {
+    let shown = path.display();
+    let is_plain = path.components().collect::<PathBuf>().as_os_str() == path.as_os_str()
+        && !path.components().any(|part| part.as_os_str() == "..");
+    if !path.is_absolute() || !is_plain {
+        return Err(format!("{shown} isn't a whole and plain path"));
+    }
+    let Some(text) = path.to_str() else {
+        return Err(format!("{shown} isn't Unicode"));
+    };
+    let is_pattern = |it: char| it.is_control() || "*?[]{}".contains(it);
+    if text.contains(is_pattern) || (cfg!(not(windows)) && text.contains('\\')) {
+        return Err(format!(
+            "{shown} has a character that rules take for a pattern"
+        ));
+    }
+    match path.parent() {
+        Some(_) => Ok(()),
+        None => Err(format!("{shown} is the whole disk")),
+    }
 }
 
 /// Who is asked about an action that the CLI doesn't do unasked.
@@ -191,25 +325,13 @@ impl SandboxPolicy {
         !is_named && path.parent().is_some_and(|it| self.is_writable(it))
     }
 
-    /// A directory above a writable root that can be replaced.
-    pub(crate) fn replaceable_above_root(&self) -> Option<&Path> {
-        let mut above = self
-            .roots(RootMode::Rw)
-            .flat_map(|root| root.ancestors().skip(1));
-        above.find(|path| self.can_replace(path))
-    }
-
     /// The directories that can only be read inside one that can be written.
     pub(crate) fn read_only_inside(&self) -> impl Iterator<Item = &Path> {
         self.roots(RootMode::Ro)
             .filter(|path| path.parent().is_some_and(|parent| self.is_writable(parent)))
     }
 
-    /// What no CLI could be given safely. A path goes into the rules of a CLI, where some characters are patterns.
-    pub(crate) fn check(&self, ledger: &Path) -> Result<(), String> {
-        if ledger.as_os_str().is_empty() {
-            return Err("the launch names no directory for Meridian's ledger".into());
-        }
+    fn check(&self, ledger: &Path) -> Result<(), String> {
         let roots = self.extra_roots.iter().map(|root| &root.real_path);
         let links = self.allowed_symlink_patterns.iter().map(|it| &it.base);
         let named = roots.chain(links);
@@ -218,24 +340,7 @@ impl SandboxPolicy {
             return Err(format!("{} is in Meridian's ledger", path.display()));
         }
         for path in named.chain(&self.deny_read).chain(&self.deny_write) {
-            let shown = path.display();
-            let is_plain = path.components().collect::<PathBuf>().as_os_str() == path.as_os_str()
-                && !path.components().any(|part| part.as_os_str() == "..");
-            if !path.is_absolute() || !is_plain {
-                return Err(format!("{shown} isn't a whole and plain path"));
-            }
-            let Some(text) = path.to_str() else {
-                return Err(format!("{shown} isn't Unicode"));
-            };
-            let is_pattern = |it: char| it.is_control() || "*?[]{}".contains(it);
-            if text.contains(is_pattern) || (cfg!(not(windows)) && text.contains('\\')) {
-                return Err(format!(
-                    "{shown} has a character that rules take for a pattern"
-                ));
-            }
-            if path.parent().is_none() {
-                return Err(format!("{shown} is the whole disk"));
-            }
+            check_path(path)?;
         }
         for (at, root) in self.extra_roots.iter().enumerate() {
             let before = &self.extra_roots[..at];
@@ -294,11 +399,22 @@ impl Axis {
         Self::UnixSockets,
         Self::Approvals,
     ];
+
+    fn named(self) -> &'static str {
+        match self {
+            Self::Sandbox => "the shell's sandbox",
+            Self::ExtraRoots => "where it may work",
+            Self::DenyRead => "what it may not read",
+            Self::DenyWrite => "what it may not change",
+            Self::Network => "the network",
+            Self::UnixSockets => "local sockets",
+            Self::Approvals => "who approves",
+        }
+    }
 }
 
 /// How much of an axis holds, from the most to the least.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Enforcement {
     /// All of it. Only where a live test in this crate shows it, on this system and from that version on.
     Native,
@@ -309,92 +425,140 @@ pub enum Enforcement {
     Unsupported,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Held {
-    pub enforcement: Enforcement,
-    /// All that takes something from it, to show to a person. Empty where it is native.
-    pub causes: Vec<String>,
+/// One thing that takes something from the limits, with every axis that it takes the same from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Weakness {
+    pub axes: BTreeSet<Axis>,
+    /// What it leaves of them.
+    pub leaves: Enforcement,
+    pub why: String,
+    /// A sentence on what the person can do about it, or why nothing has to be done. None where nothing can be.
+    pub remedy: Option<String>,
 }
+
+/// A line for a person.
+impl fmt::Display for Weakness {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let how_much = match self.leaves {
+            Enforcement::Native => "Enforced",
+            Enforcement::Reopened => "Enforced with an exception",
+            Enforcement::Partial => "Not fully enforced",
+            Enforcement::Unsupported => "Not enforced",
+        };
+        let axes: Vec<_> = self.axes.iter().map(|it| it.named()).collect();
+        let axes = match axes.len() == Axis::ALL.len() {
+            true => "all limits".into(),
+            false => axes.join(", "),
+        };
+        write!(f, "{how_much} ({axes}): {}.", self.why)?;
+        match &self.remedy {
+            Some(remedy) => write!(f, " {remedy}"),
+            None => Ok(()),
+        }
+    }
+}
+
+/// For a CLI that can't be held to limits.
+pub(crate) const USE_ANOTHER: &str =
+    "Claude and Codex can be held to limits, on Linux and on macOS.";
+
+/// For what an administrator's settings open.
+pub(crate) const MANAGED: &str = "Whoever manages this machine can change that.";
 
 /// What a launch with a policy holds, as far as it can be known before the CLI runs. Whether that is enough is
 /// the host's to decide.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EnforcementReport {
-    axes: BTreeMap<Axis, Held>,
+    /// What isn't in one is native.
+    weaknesses: Vec<Weakness>,
     /// What the adapter still has to ask the running CLI. It does before it opens a conversation, and ends the
     /// attempt if the answer is no.
     pub checked_later: Vec<String>,
     /// What else a person has to know before the launch. It takes nothing from an axis.
-    #[serde(default)]
     pub notes: Vec<String>,
 }
 
 impl EnforcementReport {
-    pub(crate) fn native() -> Self {
-        let held = Held {
-            enforcement: Enforcement::Native,
-            causes: Vec::new(),
-        };
-        let axes = Axis::ALL.map(|axis| (axis, held.clone()));
-        Self {
-            axes: axes.into_iter().collect(),
-            checked_later: Vec::new(),
-            notes: Vec::new(),
-        }
-    }
-
     pub(crate) fn unsupported(why: &str) -> Self {
-        let mut report = Self::native();
-        report.limit_all(Enforcement::Unsupported, why);
+        let mut report = Self::default();
+        report.limit_all(Enforcement::Unsupported, why, Some(USE_ANOTHER));
         report
     }
 
     /// Of a CLI that at most asks, and why nothing else holds.
     pub(crate) fn asks_at_most(asks: &str, no_sandbox: &str) -> Self {
-        let mut report = Self::native();
+        let mut report = Self::default();
         for axis in Axis::ALL {
-            match axis {
-                Axis::Approvals => report.limit(axis, Enforcement::Partial, asks),
-                _ => report.limit(axis, Enforcement::Unsupported, no_sandbox),
-            }
+            let (leaves, why) = match axis {
+                Axis::Approvals => (Enforcement::Partial, asks),
+                _ => (Enforcement::Unsupported, no_sandbox),
+            };
+            report.limit(axis, leaves, why, Some(USE_ANOTHER));
         }
         report
     }
 
     /// The axis holds no more than this, whatever else is said of it.
-    pub(crate) fn limit(&mut self, axis: Axis, to: Enforcement, why: impl Into<String>) {
+    pub(crate) fn limit(
+        &mut self,
+        axis: Axis,
+        leaves: Enforcement,
+        why: impl Into<String>,
+        remedy: Option<&str>,
+    ) {
         let why = why.into();
-        if let Some(held) = self.axes.get_mut(&axis) {
-            held.enforcement = held.enforcement.max(to);
-            if !held.causes.contains(&why) {
-                held.causes.push(why);
-            }
+        let mut known = self.weaknesses.iter_mut();
+        if let Some(it) = known.find(|it| it.leaves == leaves && it.why == why) {
+            it.axes.insert(axis);
+            return;
         }
+        self.weaknesses.push(Weakness {
+            axes: [axis].into(),
+            leaves,
+            why,
+            remedy: remedy.map(str::to_owned),
+        });
     }
 
-    pub(crate) fn limit_all(&mut self, to: Enforcement, why: &str) {
+    pub(crate) fn limit_all(&mut self, leaves: Enforcement, why: &str, remedy: Option<&str>) {
         for axis in Axis::ALL {
-            self.limit(axis, to, why);
+            self.limit(axis, leaves, why, remedy);
         }
     }
 
     /// By what the user's files open of this policy.
     pub(crate) fn limit_by(&mut self, user: &UserSetup, policy: &SandboxPolicy) {
         for opening in user.opened.iter().filter(|it| it.counts_under(policy)) {
+            let remedy = Some(opening.remedy.as_str());
             match opening.axis {
                 // Then nothing holds for the shell.
-                Axis::Sandbox => self.limit_all(opening.leaves, &opening.by),
-                axis => self.limit(axis, opening.leaves, &opening.by),
+                Axis::Sandbox => self.limit_all(opening.leaves, &opening.by, remedy),
+                axis => self.limit(axis, opening.leaves, &opening.by, remedy),
             }
         }
     }
 
-    /// A report of an older build says nothing of an axis that came later.
-    pub fn get(&self, axis: Axis) -> Held {
-        self.axes.get(&axis).cloned().unwrap_or_else(|| Held {
-            enforcement: Enforcement::Unsupported,
-            causes: vec!["the report says nothing of it".into()],
-        })
+    pub fn get(&self, axis: Axis) -> Enforcement {
+        let mut left = Enforcement::Native;
+        for it in self.weaknesses.iter().filter(|it| it.axes.contains(&axis)) {
+            left = left.max(it.leaves);
+        }
+        left
+    }
+
+    /// All that leaves less than `enough` of one of these axes, and of the axes only these.
+    pub fn weaknesses(&self, axes: &[Axis], enough: Enforcement) -> impl Iterator<Item = Weakness> {
+        let weak = self.weaknesses.iter().filter(move |it| it.leaves > enough);
+        let weak = weak.map(|it| Weakness {
+            axes: it
+                .axes
+                .iter()
+                .filter(|it| axes.contains(it))
+                .copied()
+                .collect(),
+            ..it.clone()
+        });
+        weak.filter(|it| !it.axes.is_empty())
     }
 }
 
@@ -427,11 +591,12 @@ pub struct UserSetup {
     /// Where the CLI keeps the user's settings, for one that has to be kept out of there.
     pub account_dir: Option<PathBuf>,
     pub opened: Vec<Opening>,
-    /// None where the launch has no policy, or the CLI loads the user's settings all the same.
+    /// None where nothing of them has to be given.
     pub carried: Option<Carried>,
 }
 
-/// What a CLI that loads none of the user's settings under a policy gets of them from us, in the form that its module gives it.
+/// What a CLI gets of the user's settings from us, in the form that its module gives it, where a launch leaves theirs out or
+/// takes the place of some.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Carried {
     /// To join with ours. It only forbids, or signs the user in.
@@ -446,7 +611,7 @@ pub struct Carried {
 }
 
 /// A setting that isn't the engine's and opens again what a policy closes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Opening {
     pub axis: Axis,
     /// How much of the axis it leaves.
@@ -455,6 +620,8 @@ pub struct Opening {
     pub only_under: Option<Approvals>,
     /// Names the setting and whose it is.
     pub by: String,
+    /// As [`Weakness::remedy`].
+    pub remedy: String,
 }
 
 impl Opening {
@@ -474,7 +641,7 @@ impl Opening {
 /// before the CLI starts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MountPoints {
-    /// `LaunchRequest::ledger`.
+    /// [`Sandbox::ledger`].
     pub ledger: PathBuf,
     pub stand_ins: Vec<StandIn>,
     /// Removed at the end where they are empty: the CLI may have been killed before it could.
@@ -491,8 +658,7 @@ pub struct StandIn {
 impl MountPoints {
     /// For the policy's protected paths, and with what else the CLI leaves.
     pub(crate) fn new(
-        policy: &SandboxPolicy,
-        ledger: &Path,
+        Sandbox { policy, ledger, .. }: &Sandbox,
         litter: impl IntoIterator<Item = PathBuf>,
     ) -> Self {
         let protected = policy.deny_write.iter();

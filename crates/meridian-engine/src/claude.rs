@@ -10,7 +10,7 @@ use crate::contract::{
     UsersPlace, cancelled, failed, text, text_if_any,
 };
 use crate::events::HarnessEvent;
-use crate::sandbox::{Carried, System, UserSetup};
+use crate::sandbox::{Carried, McpServer, Sandbox, System, UserSetup};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -44,6 +44,11 @@ const INTERRUPT_LIMIT_MS: u64 = 30_000;
 const SETTINGS_LIMIT_MS: u64 = 30_000;
 const SETTINGS: &str = "engine:settings";
 const INITIALIZE: &str = "engine:initialize";
+const SERVERS: &str = "engine:servers";
+/// Claude itself gives up after 30 s, says that it failed, and goes on without it.
+const SERVERS_LIMIT_MS: u64 = 60_000;
+/// How long until it is asked again whether the server is up.
+const SERVERS_AGAIN_MS: u64 = 200;
 
 const USAGE: [&str; 4] = [
     "input_tokens",
@@ -87,6 +92,7 @@ impl Harness for Claude {
             reports_background: true,
             takes_skills: false,
             takes_extensions: false,
+            takes_server: true,
             needs_program: false,
             needs_whole_session_id: true,
             late_results_follow_the_screen: true,
@@ -130,27 +136,39 @@ impl Harness for Claude {
                     "a policy with a system prompt file that wasn't read before the launch",
                 ));
             }
-            Some(policy) => {
+            Some(sandbox) => {
                 let carried = carried(request)
                     .ok_or_else(|| refused("a policy before the user's setup was read with it"))?;
-                Some((sandbox::project(request, policy, carried), &carried.sign_in))
+                Some((
+                    sandbox::project(request, sandbox, carried),
+                    &carried.sign_in,
+                ))
             }
-            None => None,
+            None => {
+                let settings = carried(request).map(|it| it.settings.to_string());
+                let settings = settings.map(|it| ["--settings".into(), it.into()]);
+                args.extend(settings.into_iter().flatten());
+                None
+            }
         };
         args.extend(limits.iter().flat_map(|(it, _)| it.args.clone()));
         let mut plan = LaunchPlan::new(self, request, "claude", args, Some(CONFIG_VARIABLE))?;
-        if let Some((sandbox, sign_in)) = limits {
+        if let (Some((projection, sign_in)), Some(sandbox)) = (limits, &request.sandbox) {
             let opens = |(name, _): &(OsString, _)| users::OPENERS.iter().any(|it| name == it);
             plan.env.retain(|it| !opens(it));
             plan.env_remove.extend(users::OPENERS.map(OsString::from));
-            plan.enforcement = Some(sandbox.report);
-            plan.mount_points = sandbox.mount_points;
+            plan.enforcement = Some(projection.report);
+            plan.mount_points = projection.mount_points;
             let sign_in = sign_in
                 .iter()
                 .map(|(name, value)| (name.into(), value.into()));
             let is_new = |(name, _): &(OsString, _)| !plan.env.iter().any(|(it, _)| it == name);
             let sign_in: Vec<_> = sign_in.filter(is_new).collect();
             plan.env.extend(sign_in);
+            // It closes Claude's usual one too, which the user's own sessions share.
+            let temp_dir = sandbox.temp_dir.clone();
+            plan.env
+                .push(("CLAUDE_CODE_TMPDIR".into(), temp_dir.into()));
         }
         plan.env.push((EAGER_VARIABLE.into(), "1".into()));
         plan.cache_lifetime_secs = self.cache_lifetime(&plan.env).or(plan.cache_lifetime_secs);
@@ -253,10 +271,13 @@ struct ClaudeAdapter {
     broken: Option<String>,
 }
 
-/// Whether the settings that Claude loaded keep what the report promised. Without a policy there is nothing to keep.
+/// Whether the settings that Claude loaded keep what the report promised, and the agent can reach its host. Without a policy there
+/// is nothing to keep.
 enum Loaded {
     Unasked(Box<LaunchRequest>),
     Asked(Box<LaunchRequest>),
+    /// The settings are fine, and it still starts the host's server. When to ask again how that stands.
+    Starting(McpServer, Timer),
     Fine,
 }
 
@@ -334,6 +355,9 @@ impl ClaudeAdapter {
                 // A short-term limit is rejected too, without naming a window.
                 let spent = info["status"] == "rejected" && info["rateLimitType"].is_string();
                 self.spent = spent.then(|| info.clone());
+            }
+            "control_response" if line["response"]["request_id"] == SERVERS => {
+                self.on_servers(&line["response"], out);
             }
             _ => out.report_unless(IGNORED, kind, line),
         }
@@ -564,6 +588,12 @@ impl ClaudeAdapter {
             let why = text(response, "/error").unwrap_or("it refused the instructions");
             return self.give_up("handshake_failed", why, out);
         }
+        let Loaded::Asked(request) = &self.loaded else {
+            return;
+        };
+        if let Err(why) = request.check_version(text(response, "/response/claude_code_version")) {
+            return self.give_up("sandbox_unsafe", &why, out);
+        }
         out.write(control(SETTINGS, json!({ "subtype": "get_settings" })));
     }
 
@@ -571,7 +601,7 @@ impl ClaudeAdapter {
         let Loaded::Asked(request) = &self.loaded else {
             return;
         };
-        let Some(policy) = &request.sandbox else {
+        let Some(Sandbox { policy, server, .. }) = &request.sandbox else {
             return;
         };
         let checked = match text(response, "/subtype") {
@@ -579,8 +609,45 @@ impl ClaudeAdapter {
             _ => Err("Claude didn't say which settings it loaded".into()),
         };
         match checked {
-            Ok(()) => self.loaded = Loaded::Fine,
+            Ok(()) => {
+                self.loaded = match server {
+                    Some(server) => {
+                        out.write(control(SERVERS, json!({ "subtype": "mcp_status" })));
+                        Loaded::Starting(server.clone(), Timer::Off)
+                    }
+                    None => Loaded::Fine,
+                }
+            }
             Err(why) => self.give_up("sandbox_unsafe", &why, out),
+        }
+    }
+
+    /// Without its server the agent would work on, and could neither ask nor tell its host anything.
+    fn on_servers(&mut self, response: &Value, out: &mut AdapterStep) {
+        let Loaded::Starting(ours, again) = &mut self.loaded else {
+            return;
+        };
+        let servers = response["response"]["mcpServers"].as_array();
+        let server = servers
+            .into_iter()
+            .flatten()
+            .find(|it| it["name"] == *ours.name);
+        let state = server.and_then(|it| text(it, "/status"));
+        match state {
+            Some("connected") => self.loaded = Loaded::Fine,
+            Some("pending") => *again = Timer::Armed(SERVERS_AGAIN_MS),
+            _ => {
+                let state = state.unwrap_or("not there");
+                let why = server
+                    .and_then(|it| text(it, "/error"))
+                    .unwrap_or("Claude doesn't say why");
+                let detail = format!(
+                    "the MCP server `{}` ({}), by which this agent reaches Meridian, is {state}: {why}",
+                    ours.name,
+                    ours.program.display()
+                );
+                self.give_up("handshake_failed", &detail, out);
+            }
         }
     }
 
@@ -610,7 +677,7 @@ impl ClaudeAdapter {
             if let Some(id) = self.sending.take() {
                 let reason = format!("{reason}: {detail}");
                 out.events.push(HarnessEvent::MessageFailed { id, reason });
-            } else if matches!(self.loaded, Loaded::Asked(_)) {
+            } else if matches!(self.loaded, Loaded::Asked(_) | Loaded::Starting(..)) {
                 // The message still waits for the other answer, which won't come.
                 self.give_up(reason, detail, out);
             } else {
@@ -666,6 +733,12 @@ impl ClaudeAdapter {
         let mut owed = Vec::from_iter(interrupted.then_some(end));
         if self.broken.is_none() && matches!(self.loaded, Loaded::Asked(_)) {
             owed.push(("which settings it loaded".into(), SETTINGS_LIMIT_MS));
+        }
+        if self.broken.is_none() && matches!(self.loaded, Loaded::Starting(..)) {
+            owed.push((
+                "the start of the host's MCP server".into(),
+                SERVERS_LIMIT_MS,
+            ));
         }
         self.owed.update(owed);
         let asking = !self.permissions.is_empty();
@@ -777,6 +850,11 @@ impl CliAdapter for ClaudeAdapter {
         let mut out = AdapterStep::default();
         if let Some(owed) = self.owed.overdue(now_ms) {
             self.give_up("protocol_changed", &format!("{owed} never came"), &mut out);
+        }
+        if let Loaded::Starting(_, again) = &mut self.loaded
+            && again.fired(now_ms)
+        {
+            out.write(control(SERVERS, json!({ "subtype": "mcp_status" })));
         }
         if let Background::Settling(timer) = &mut self.background
             && timer.fired(now_ms)

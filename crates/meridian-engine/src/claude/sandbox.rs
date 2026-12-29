@@ -4,10 +4,10 @@
 //! know from any. What the user has to keep all the same is `users.rs`'s and `carried.rs`'s.
 
 use super::users::{PLUGINS, SCRUB};
-use crate::contract::{LaunchRequest, SHELL_FILES};
+use crate::contract::{CALL_LIMIT_SECS, LaunchRequest, SHELL_FILES};
 use crate::sandbox::{
-    Approvals, Axis, Carried, Enforcement, EnforcementReport, ExtraRoot, MountPoints,
-    NetworkPolicy, Opening, RootMode, SandboxPolicy, System,
+    Approvals, Axis, Carried, Enforcement, EnforcementReport, ExtraRoot, MANAGED, MountPoints,
+    NetworkPolicy, Opening, RootMode, Sandbox, SandboxPolicy, System,
 };
 use serde_json::{Value, json};
 use std::ffi::OsString;
@@ -57,11 +57,8 @@ pub(super) struct Projection {
     pub mount_points: Option<MountPoints>,
 }
 
-pub(super) fn project(
-    request: &LaunchRequest,
-    policy: &SandboxPolicy,
-    carried: &Carried,
-) -> Projection {
+pub(super) fn project(request: &LaunchRequest, sandbox: &Sandbox, carried: &Carried) -> Projection {
+    let policy = &sandbox.policy;
     let denied = Denied::new(request, policy);
     let (mode, mut settings) = match policy.approvals {
         Approvals::Confirm => (
@@ -72,10 +69,23 @@ pub(super) fn project(
                 "sandbox": { "autoAllowBashIfSandboxed": false },
             }),
         ),
-        Approvals::Deny => ("dontAsk", confined(request, policy, &denied)),
+        Approvals::Deny => ("dontAsk", confined(request.system, sandbox, &denied)),
     };
     // Claude writes its memory without asking, and later sessions read it.
     settings["autoMemoryEnabled"] = json!(false);
+    let mut servers = Vec::new();
+    if let Some(server) = &sandbox.server {
+        let about = json!({
+            "command": server.program,
+            "args": server.args,
+            "timeout": CALL_LIMIT_SECS * 1000,
+        });
+        let about = json!({ "mcpServers": { &server.name: about } });
+        // It takes every argument up to the next option.
+        servers = vec!["--mcp-config".to_owned(), about.to_string()];
+        let allow = json!({ "allow": [format!("mcp__{}", server.name)] });
+        join(&mut settings, &json!({ "permissions": allow }));
+    }
     join(&mut settings, &carried.settings);
     let settings = settings.to_string();
     // Claude takes only the last `--settings`.
@@ -92,14 +102,17 @@ pub(super) fn project(
     ];
     let holds_places = request.system == System::Linux && policy.approvals == Approvals::Deny;
     Projection {
-        args: args.map(OsString::from).into(),
+        args: servers
+            .into_iter()
+            .map(OsString::from)
+            .chain(args.map(OsString::from))
+            .collect(),
         report: report(request, policy, &denied),
         mount_points: match holds_places {
             true => {
                 let left = LEFT.split_whitespace();
                 Some(MountPoints::new(
-                    policy,
-                    &request.ledger,
+                    sandbox,
                     left.map(|name| request.cwd.join(name)),
                 ))
             }
@@ -144,15 +157,18 @@ impl Denied {
         rules
     }
 
-    /// The roots that can't be used as the policy says, and why.
-    fn conflicts(&self, request: &LaunchRequest, policy: &SandboxPolicy) -> Vec<String> {
+    /// Why roots can't be used as the policy says, and what to do.
+    fn conflicts(&self, request: &LaunchRequest, policy: &SandboxPolicy) -> Vec<(String, String)> {
         let worktrees = request.cwd.join(".git").join("worktrees");
         let conflict = |root: &ExtraRoot| {
             let path = &root.real_path;
             let shown = path.display();
             if root.mode == RootMode::Rw && path.starts_with(&worktrees) {
-                return Some(format!(
-                    "Claude's sandbox keeps {shown} read-only, so nothing can be committed in that worktree"
+                return Some((
+                    format!(
+                        "Claude's sandbox keeps {shown} read-only, so nothing can be committed in that worktree"
+                    ),
+                    "Commit there yourself, or let Codex do it.".into(),
                 ));
             }
             let (action, closed) = match root.mode {
@@ -161,8 +177,9 @@ impl Denied {
             };
             let mut closed = self.read.iter().chain(closed);
             let around = closed.find(|it| path.starts_with(it))?.display();
-            Some(format!(
-                "Claude can't {action} {shown} while {around} around it is closed"
+            Some((
+                format!("Claude can't {action} {shown} while {around} around it is closed"),
+                format!("Open {around} to it too, or give it a directory elsewhere."),
             ))
         };
         policy.extra_roots.iter().filter_map(conflict).collect()
@@ -182,10 +199,10 @@ pub(super) fn in_rule(system: System, path: &Path) -> String {
     }
 }
 
-fn confined(request: &LaunchRequest, policy: &SandboxPolicy, denied: &Denied) -> Value {
-    let system = request.system;
+fn confined(system: System, sandbox: &Sandbox, denied: &Denied) -> Value {
+    let policy = &sandbox.policy;
     let mut allow = vec!["Read(//**)".to_owned(), "Bash".to_owned()];
-    for root in policy.roots(RootMode::Rw) {
+    for root in sandbox.writable() {
         allow.push(format!("Edit({}/**)", in_rule(system, root)));
     }
     for link in &policy.allowed_symlink_patterns {
@@ -212,14 +229,14 @@ fn confined(request: &LaunchRequest, policy: &SandboxPolicy, denied: &Denied) ->
             (allow_hosts.clone(), deny_hosts.clone())
         }
     };
-    let mut sandbox = switches();
-    sandbox["filesystem"] = json!({
-        "allowWrite": policy.roots(RootMode::Rw).collect::<Vec<_>>(),
+    let mut settings = switches();
+    settings["filesystem"] = json!({
+        "allowWrite": sandbox.writable().collect::<Vec<_>>(),
         "denyWrite": denied.write,
         "denyRead": denied.read,
     });
-    sandbox["network"] = json!({ "allowedDomains": allowed_hosts, "deniedDomains": denied_hosts });
-    json!({ "permissions": { "allow": allow, "deny": deny }, "sandbox": sandbox })
+    settings["network"] = json!({ "allowedDomains": allowed_hosts, "deniedDomains": denied_hosts });
+    json!({ "permissions": { "allow": allow, "deny": deny }, "sandbox": settings })
 }
 
 /// The single values of our sandbox, which win over all but managed ones.
@@ -251,11 +268,11 @@ fn report(request: &LaunchRequest, policy: &SandboxPolicy, denied: &Denied) -> E
         let why =
             "Claude asks before it does more than read, by its own rules, and has no sandbox then";
         for axis in Axis::ALL.into_iter().filter(|it| *it != Axis::Approvals) {
-            report.limit(axis, Enforcement::Partial, why);
+            report.limit(axis, Enforcement::Partial, why, None);
         }
     } else {
-        for why in denied.conflicts(request, policy) {
-            report.limit(Axis::ExtraRoots, Enforcement::Partial, why);
+        for (why, remedy) in denied.conflicts(request, policy) {
+            report.limit(Axis::ExtraRoots, Enforcement::Partial, why, Some(&remedy));
         }
     }
     if let Some(user) = &request.user {
@@ -325,7 +342,8 @@ pub(super) fn managed_openings(settings: &Value) -> Vec<Opening> {
             _ => Enforcement::Partial,
         },
         only_under: Some(approvals),
-        by: format!("`{key}` in the managed Claude settings"),
+        by: format!("`{key}` in the managed Claude settings opens this"),
+        remedy: MANAGED.into(),
     };
     let opened = opened.into_iter();
     let opened = opened.map(|(axis, key)| of(Approvals::Deny, axis, key));
@@ -419,7 +437,7 @@ pub(super) fn check_loaded(
                 let mut opened = opened.iter().filter(|it| it.counts_under(policy));
                 if let Some(Opening { by, .. }) = opened.find(|it| !known.contains(it)) {
                     return Err(format!(
-                        "{by} opens what this launch has to keep closed, and wasn't known before it. \
+                        "a limit of this launch doesn't hold, and that wasn't known before it: {by}. \
                          Whoever manages this machine or this account has set it"
                     ));
                 }

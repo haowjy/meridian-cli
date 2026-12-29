@@ -528,9 +528,9 @@ impl Engine {
     pub fn new(request: &LaunchRequest, cache_lifetime_secs: Option<u64>) -> Self {
         // A process that only makes a fork has nobody to ask, whatever the policy says of the one that goes on with it.
         let maker = harness(request.kind).fork_launch(request);
-        let policy = maker.as_ref().unwrap_or(request).sandbox.as_ref();
+        let sandbox = maker.as_ref().unwrap_or(request).sandbox.as_ref();
         Self {
-            denies_requests: policy.is_some_and(|it| it.approvals == Approvals::Deny),
+            denies_requests: sandbox.is_some_and(|it| it.policy.approvals == Approvals::Deny),
             ..Self::with(adapter(request), cache_lifetime_secs)
         }
     }

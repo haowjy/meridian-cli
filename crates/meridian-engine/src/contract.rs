@@ -4,7 +4,7 @@
 use crate::events::HarnessEvent;
 use crate::own_files::OwnFiles;
 use crate::sandbox::{
-    Enforcement, EnforcementReport, MountPoints, SandboxPolicy, System, UserSetup,
+    Enforcement, EnforcementReport, MountPoints, Sandbox, System, UserSetup, check_path,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -47,6 +47,73 @@ impl UserFiles<'_> {
     /// What it says, wherever links lead.
     pub fn read(&self, path: &Path) -> Result<String, String> {
         (self.text)(&(self.real)(path))
+    }
+
+    /// The root of the repository or worktree around a directory, or itself outside of one.
+    pub fn checkout_of<'b>(&self, directory: &'b Path) -> &'b Path {
+        let has_git = |it: &&Path| {
+            let git = it.join(".git");
+            !(self.names)(&git).unwrap_or_default().is_empty()
+                || self.read(&git).is_ok_and(|it| !it.is_empty())
+        };
+        directory.ancestors().find(has_git).unwrap_or(directory)
+    }
+}
+
+/// The checkout that a CLI starts in, and the other one that its agent works in, each by its real path. A call may go through in
+/// the second only if it does in the first, so whatever closes something in the first has to close the same in the second.
+pub struct Checkouts<'a> {
+    files: &'a UserFiles<'a>,
+    pub first: PathBuf,
+    pub second: PathBuf,
+    /// The first as the launch was given it, by whatever links.
+    given: PathBuf,
+}
+
+impl<'a> Checkouts<'a> {
+    /// An error where a rule couldn't name one of the two directories.
+    pub fn new(files: &'a UserFiles, cwd: &Path, task_dir: &Path) -> Result<Self, String> {
+        let root = |path: &Path| {
+            let path = (files.real)(path);
+            check_path(&path)?;
+            Ok::<_, String>(files.checkout_of(&path).to_owned())
+        };
+        Ok(Self {
+            files,
+            first: root(cwd)?,
+            second: root(task_dir)?,
+            given: files.checkout_of(cwd).to_owned(),
+        })
+    }
+
+    /// Whether a whole path without patterns is in the first or above it, by whatever links.
+    pub fn may_be_in_first(&self, path: &Path) -> bool {
+        let real = |it: &Path| (self.files.real)(it);
+        // Of a path to nothing, only what is above it has a real one.
+        let is_in = path.ancestors().any(|it| real(it).starts_with(&self.first));
+        is_in || self.first.starts_with(real(path))
+    }
+
+    /// Whether a text that isn't a path has the first one's in it, also as `~/` or `$HOME/` would begin it. Not where the name
+    /// goes on, as `main.old` does.
+    pub fn is_first_in(&self, text: &str) -> bool {
+        let spelled = |it: &Path| it.display().to_string().replace('\\', "/");
+        let text = text.replace('\\', "/");
+        let goes_on = |it: char| it.is_alphanumeric() || "-_.".contains(it);
+        let has = |name: &str| {
+            let mut rests = text
+                .match_indices(name)
+                .map(|(at, _)| &text[at + name.len()..]);
+            rests.any(|rest| !rest.starts_with(goes_on))
+        };
+        let home = self.files.home;
+        let real_home = (self.files.real)(home);
+        [(&self.first, &*real_home), (&self.given, home)]
+            .into_iter()
+            .any(|(first, home)| match first.strip_prefix(home) {
+                Ok(rest) if !rest.as_os_str().is_empty() => has(&format!("/{}", spelled(rest))),
+                _ => has(&spelled(first)),
+            })
     }
 }
 
@@ -127,6 +194,8 @@ pub struct HarnessCapabilities {
     pub reports_background: bool,
     pub takes_skills: bool,
     pub takes_extensions: bool,
+    /// [`Sandbox::server`].
+    pub takes_server: bool,
     /// Whether it is a protocol that many programs speak, so that a launch has to name one and may describe
     /// it with [`AcpProgram`].
     pub needs_program: bool,
@@ -207,6 +276,10 @@ pub struct AcpProgram {
     pub account_variable: Option<String>,
 }
 
+/// How long a call of the host's server may take, where the CLI has to be told. Such a call may wait for other agents, and a CLI's
+/// own limit is a few minutes.
+pub(crate) const CALL_LIMIT_SECS: u64 = 24 * 60 * 60;
+
 #[derive(Debug, Clone)]
 pub struct LaunchRequest {
     pub kind: HarnessKind,
@@ -214,6 +287,10 @@ pub struct LaunchRequest {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub cwd: PathBuf,
+    /// Where the agent works, if not in `cwd`. Without limits, and with [`Self::user`], Claude and Antigravity then get what their
+    /// person's settings need to let it work there; `.context/clis.md` says what that opens. A policy says by its roots what may be
+    /// done there.
+    pub task_dir: Option<PathBuf>,
     /// Added to the CLI's own. With a resume or a fork, a CLI may take no notice of this one
     /// ([`HarnessCapabilities::new_instructions`]).
     pub system_prompt: Option<String>,
@@ -231,11 +308,7 @@ pub struct LaunchRequest {
     pub own_dir: Option<PathBuf>,
     /// Absent, the CLI does what the user's own settings let it. How much of it holds is in
     /// [`LaunchPlan::enforcement`].
-    pub sandbox: Option<SandboxPolicy>,
-    /// A directory of the host's, by its canonical path and outside of every repository, where the engine writes down what it
-    /// lays among the agents' work. A launch with a policy needs it, and it has to be there. All launches of a host have the
-    /// same. No CLI with a policy may read or write it, which is the engine's to see to.
-    pub ledger: PathBuf,
+    pub sandbox: Option<Sandbox>,
     /// From [`crate::setup::read_user_setup`]. Without it a policy takes the directory for one that the user doesn't trust,
     /// and nothing counts as enforced.
     pub user: Option<UserSetup>,
@@ -260,13 +333,13 @@ impl LaunchRequest {
             model: None,
             effort: None,
             cwd,
+            task_dir: None,
             system_prompt: None,
             system_prompt_file: None,
             instructions_name: String::new(),
             instructions_changed: false,
             own_dir: None,
             sandbox: None,
-            ledger: PathBuf::new(),
             user: None,
             system: System::CURRENT,
             account_dir: None,
@@ -282,19 +355,43 @@ impl LaunchRequest {
     /// A report to begin with: all is native on Linux and macOS from this version of the CLI on, which is the one
     /// that the live tests ran.
     pub(crate) fn report_from(&self, cli: &str, shown: &str) -> EnforcementReport {
-        let mut report = EnforcementReport::native();
+        let mut report = EnforcementReport::default();
         let found = self.cli_version.as_deref().and_then(version);
         if self.system == System::Windows {
             let why = format!("{cli} has no sandbox that holds on Windows");
-            report.limit_all(Enforcement::Unsupported, &why);
+            report.limit_all(
+                Enforcement::Unsupported,
+                &why,
+                Some("They hold on Linux and on macOS."),
+            );
         } else if found.is_none() {
             let why = format!("the version of {cli} isn't known");
-            report.limit_all(Enforcement::Partial, &why);
+            let remedy = "See that it prints its version with `--version`.";
+            report.limit_all(Enforcement::Partial, &why, Some(remedy));
         } else if found < version(shown) {
             let why = format!("Meridian has confirmed it only for {cli} {shown} and later");
-            report.limit_all(Enforcement::Partial, &why);
+            let remedy = format!("Update {cli}.");
+            report.limit_all(Enforcement::Partial, &why, Some(&remedy));
         }
         report
+    }
+
+    /// That the CLI which runs, by what it says itself, is the version that its report was made for: a launcher may have
+    /// started another one by then. Where the report knew of none, it promised nothing.
+    pub(crate) fn check_version(&self, says: Option<&str>) -> Result<(), String> {
+        let Some(planned) = self.cli_version.as_deref().and_then(version_word) else {
+            return Ok(());
+        };
+        match says.and_then(version_word) {
+            Some(runs) if runs == planned => Ok(()),
+            Some(runs) => Err(format!(
+                "this launch was planned for version {planned}, and version {runs} started. If it was just updated, start it \
+                 again"
+            )),
+            None => Err(format!(
+                "this launch was planned for version {planned}, and the CLI didn't say which one runs"
+            )),
+        }
     }
 }
 
@@ -431,6 +528,7 @@ impl LaunchPlan {
             SessionMode::Fresh => None,
             SessionMode::Resume(id) | SessionMode::Fork(id) => Some(id),
         };
+        let server = request.sandbox.as_ref().and_then(|it| it.server.as_ref());
         for (setting, refused) in [
             (
                 "a session without its whole ID",
@@ -441,6 +539,7 @@ impl LaunchPlan {
                 "extensions",
                 !request.extensions.is_empty() && !can.takes_extensions,
             ),
+            ("an MCP server", server.is_some() && !can.takes_server),
             ("ACP settings", request.acp.is_some() && !can.needs_program),
             (
                 "an account directory",
@@ -451,10 +550,10 @@ impl LaunchPlan {
                 return Err(LaunchError::SettingUnsupported { cli, setting });
             }
         }
-        if let Some(policy) = &request.sandbox {
-            policy
-                .check(&request.ledger)
-                .map_err(|reason| LaunchError::PolicyInvalid { reason })?;
+        if let Some(sandbox) = &request.sandbox {
+            sandbox
+                .check(request.system)
+                .map_err(|reason| LaunchError::SandboxInvalid { reason })?;
         }
         let program = match &request.cli_path {
             Some(given) => given.clone(),
@@ -508,7 +607,7 @@ pub enum LaunchError {
         cli: &'static str,
         setting: &'static str,
     },
-    PolicyInvalid {
+    SandboxInvalid {
         reason: String,
     },
 }
@@ -526,20 +625,28 @@ impl fmt::Display for LaunchError {
                 )
             }
             Self::SettingUnsupported { cli, setting } => write!(f, "{cli} can't take {setting}"),
-            Self::PolicyInvalid { reason } => write!(f, "the sandbox policy is invalid: {reason}"),
+            Self::SandboxInvalid { reason } => write!(f, "the sandbox is invalid: {reason}"),
         }
     }
 }
 
 impl std::error::Error for LaunchError {}
 
-/// `codex-cli 0.180.0`, `2.1.358 (Claude Code)` and `opencode v2.6.7` alike.
 fn version(text: &str) -> Option<Vec<u64>> {
-    text.split_whitespace().find_map(|word| {
-        let word = word.strip_prefix('v').unwrap_or(word);
-        let release = word.split(['-', '+']).next()?;
-        release.split('.').map(|part| part.parse().ok()).collect()
-    })
+    release(version_word(text)?)
+}
+
+/// `codex-cli 0.180.0`, `2.1.358 (Claude Code)`, `opencode v2.6.7` and `meridian-engine/0.180.0 (…)` alike.
+fn version_word(text: &str) -> Option<&str> {
+    let words = text.split(|it: char| it.is_whitespace() || it == '/');
+    let mut words = words.map(|it| it.strip_prefix('v').unwrap_or(it));
+    words.find(|it| release(it).is_some())
+}
+
+/// Without what follows it, such as `-alpha.1`.
+fn release(word: &str) -> Option<Vec<u64>> {
+    let release = word.split(['-', '+']).next()?;
+    release.split('.').map(|part| part.parse().ok()).collect()
 }
 
 /// The host records the events before it writes the lines.
