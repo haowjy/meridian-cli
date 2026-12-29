@@ -57,6 +57,7 @@ def compose_spawn_launch_surface(
         harness_registry=harness_registry,
         catalog=catalog,
         default_agent=lambda: spawn_default_agent(runtime.resolved_runtime_overrides.agent),
+        mars_agents=mars_agents,
         dry_run=dry_run,
     )
     return prepare_launch_surface(

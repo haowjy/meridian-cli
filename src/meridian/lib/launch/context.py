@@ -914,8 +914,10 @@ def compile_prepared_policy_surface(
     harness_registry: HarnessRegistry,
     catalog: CatalogSession,
     default_agent: Callable[[], DefaultAgent],
+    mars_agents: MarsAgentInventory | None,
     dry_run: bool = False,
 ) -> PreparedPolicySurface:
+    """``mars_agents``: the launch's one ``mars agents list``, None when Mars cannot answer."""
 
     requested_task_cwd = runtime.resolved_requested_task_cwd or runtime.resolved_control_root
     project_paths = ProjectConfigPaths(
@@ -948,31 +950,39 @@ def compile_prepared_policy_surface(
         config, primary=runtime.composition_surface == LaunchCompositionSurface.PRIMARY
     )
 
-    resolved_policy = resolve_launch_policy(
-        SurfacePolicyInput(
-            surface=runtime.composition_surface,
-            catalog=catalog,
-            layers=(cli_overrides, env_overrides),
-            inherited_overrides=request.inherited_overrides,
-            config_overrides=config_overrides,
-            config=config,
-            harness_registry=harness_registry,
-            default_agent=default_agent,
-            models_readonly=dry_run,
-            requested_skills=request.skills,
-            network_overrides=request.network_overrides,
-            policy_snapshot=request.launch_policy_snapshot,
-            continuation=request.session if is_exact_continue_session(request.session) else None,
-            spawner_model=(
-                request.spawner_model
-                if runtime.composition_surface == LaunchCompositionSurface.SPAWN_PREPARE
-                and not is_exact_continue_session(request.session)
-                and not request.session.continue_fork
-                else None
-            ),
-            agent_opt_out=request.agent_opt_out,
+    try:
+        resolved_policy = resolve_launch_policy(
+            SurfacePolicyInput(
+                surface=runtime.composition_surface,
+                catalog=catalog,
+                layers=(cli_overrides, env_overrides),
+                inherited_overrides=request.inherited_overrides,
+                config_overrides=config_overrides,
+                config=config,
+                harness_registry=harness_registry,
+                default_agent=default_agent,
+                models_readonly=dry_run,
+                requested_skills=request.skills,
+                network_overrides=request.network_overrides,
+                policy_snapshot=request.launch_policy_snapshot,
+                continuation=request.session
+                if is_exact_continue_session(request.session)
+                else None,
+                spawner_model=(
+                    request.spawner_model
+                    if runtime.composition_surface == LaunchCompositionSurface.SPAWN_PREPARE
+                    and not is_exact_continue_session(request.session)
+                    and not request.session.continue_fork
+                    else None
+                ),
+                agent_opt_out=request.agent_opt_out,
+            )
         )
-    )
+    except FileNotFoundError as exc:
+        # A failed sync is the likely reason the agent is missing, and no launch follows to warn.
+        if mars_agents is None or mars_agents.sync_error is None:
+            raise
+        raise FileNotFoundError(f"{exc}\n{mars_agents.sync_error}") from exc
 
     return PreparedPolicySurface(
         project_paths=project_paths,

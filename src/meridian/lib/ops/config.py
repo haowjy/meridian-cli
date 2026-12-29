@@ -269,9 +269,12 @@ def _sync_mars(project_root: Path, key: str) -> MarsSync | None:
 
     if key not in _MARS_SYNC_KEYS:
         return None
-    from meridian.lib.ops.mars import sync_mars_project
+    from meridian.lib.ops.mars import mars_root_report, sync_mars_project
 
-    outcome = sync_mars_project(project_root)
+    root = mars_root_report(project_root).root
+    if root is None or root.kind != "project":
+        return None
+    outcome = sync_mars_project(root.path)
     if not outcome.ran:
         return None
     return MarsSync(command=outcome.command, error=outcome.error, left_out=outcome.left_out)

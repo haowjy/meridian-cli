@@ -209,6 +209,7 @@ def launch_primary(
         harness_registry=harness_registry,
         catalog=CatalogSession(resolved_project_root),
         default_agent=lambda: default_agent(loaded_config, resolved_project_root),
+        mars_agents=mars_agents,
         dry_run=request.dry_run,
     )
     if not request.dry_run:
