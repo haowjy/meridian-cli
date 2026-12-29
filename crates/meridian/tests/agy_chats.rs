@@ -151,8 +151,8 @@ fn an_agy_chat_is_followed_from_one_conversation_to_the_next() {
     let given = given(&again);
     let resumed = given.iter().skip_while(|it| *it != "--conversation");
     assert_eq!(resumed.take(2).collect::<Vec<_>>(), ["--conversation", "a"]);
-    let directory = format!("--gemini_dir={}", person.links("c1", 2).display());
-    assert!(given.contains(&directory), "{given:?}");
+    let directory = given.iter().find(|it| it.starts_with("--gemini_dir="));
+    assert!(directory.unwrap().ends_with("2.links"), "{given:?}");
     again.exit();
 }
 

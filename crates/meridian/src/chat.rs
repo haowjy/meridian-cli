@@ -74,11 +74,11 @@ pub async fn chat(
         signal,
     };
     let (attempt_id, record_path) = (launch.attempt_id.clone(), launch.record_path.clone());
-    let started = agy::prepare(&mut launch).and_then(|links| {
+    let started = ignore_interrupts(true).and_then(|()| {
+        let links = agy::prepare(&mut launch)?;
         let mut spec = spec(launch, env, &home)?;
         spec.env
             .extend(links.as_ref().map(|_| agy_tui::runner_marker()));
-        ignore_interrupts(true)?;
         let (cli, _) = start_cli(spec).map_err(io::Error::other)?;
         Ok((cli, links))
     });

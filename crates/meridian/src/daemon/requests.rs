@@ -33,12 +33,12 @@ use crate::wire::{
     ClientResponse, Cursor, ForkOf, HeldUp, NewSpawn, OperationSchemas, RemoteScope, SpawnFrom,
     SpawnRequest, Status, Task, ThreadState, ToFollow,
 };
-use meridian_engine::LaunchMode;
 use meridian_engine::adapter::{
     HarnessKind, TuiPlan, TuiRequest, TuiServer, plan_tui, refuses_message, takes_new_session_id,
     tui_has_own_dir, tui_secret_variable,
 };
 use meridian_engine::events::HarnessEvent;
+use meridian_engine::{LaunchMode, plain_path};
 use serde::de::IgnoredAny;
 use serde_json::Value;
 use std::cell::RefCell;
@@ -1220,7 +1220,7 @@ impl Daemon {
         let instructions = recipe.system_prompt_hash.as_ref();
         Ok(Some(ToFollow {
             shim_key: String::new(),
-            directory: thread.process_file(proc_num, "links"),
+            directory: plain_path(&thread.process_file(proc_num, "links")),
             meridian: self.own_path()?.to_owned(),
             instructions: instructions.map(|hash| thread.input_path(hash)),
         }))
