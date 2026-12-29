@@ -204,8 +204,8 @@ pub(crate) fn new_instructions(thread_id: &str, ours: Option<&str>) -> Value {
 }
 
 fn projection(request: &LaunchRequest) -> Option<Projection> {
-    let policy = request.sandbox.as_ref()?;
-    Some(sandbox::project(request, policy))
+    let sandbox = request.sandbox.as_ref()?;
+    Some(sandbox::project(request, sandbox))
 }
 
 /// Whose thread it is.
@@ -544,13 +544,11 @@ impl CodexAdapter {
         let Some(sandbox) = sandbox else {
             return self.find_thread(Map::new(), out);
         };
-        if sandbox.needs_own_profile() {
-            let Some(layers) = result["layers"].as_array() else {
-                return self.give_up("protocol_changed", "config/read without layers", out);
-            };
-            if let Err(why) = sandbox::check_layers(layers) {
-                return self.give_up("sandbox_unsafe", &why, out);
-            }
+        let Some(layers) = result["layers"].as_array() else {
+            return self.give_up("protocol_changed", "config/read without layers", out);
+        };
+        if let Err(why) = sandbox.check_layers(layers) {
+            return self.give_up("sandbox_unsafe", &why, out);
         }
         let proxy = &result["config"]["features"]["network_proxy"];
         if let Err(why) = sandbox.check_proxy(proxy) {
@@ -618,7 +616,7 @@ impl CodexAdapter {
             params["approvalPolicy"] = json!(sandbox.approval_policy);
             params["approvalsReviewer"] = json!("user");
         }
-        if let Some(server) = &request.server {
+        if let Some(server) = request.sandbox.as_ref().and_then(|it| it.server.as_ref()) {
             // In a launch's flags it would be lost: these take the place of those.
             let about = json!({
                 "enabled": true,

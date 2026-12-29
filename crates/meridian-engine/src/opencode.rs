@@ -158,8 +158,8 @@ impl Harness for OpenCode {
         }
         let args = ["serve", "--stdio", "--port", "0"].map(OsString::from);
         let mut plan = LaunchPlan::new(self, request, "opencode", args.into(), None)?;
-        if let Some(policy) = &request.sandbox {
-            plan.enforcement = Some(report(policy));
+        if let Some(sandbox) = &request.sandbox {
+            plan.enforcement = Some(report(&sandbox.policy));
         }
         if asks_first(request) {
             if plan.env.iter().any(|(name, _)| name == CONFIG_VARIABLE) {
@@ -192,8 +192,8 @@ impl Harness for OpenCode {
 }
 
 fn asks_first(request: &LaunchRequest) -> bool {
-    let policy = request.sandbox.as_ref();
-    policy.is_some_and(|it| it.approvals == Approvals::Confirm)
+    let sandbox = request.sandbox.as_ref();
+    sandbox.is_some_and(|it| it.policy.approvals == Approvals::Confirm)
 }
 
 fn report(policy: &SandboxPolicy) -> EnforcementReport {

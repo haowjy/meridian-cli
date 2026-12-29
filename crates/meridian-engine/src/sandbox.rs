@@ -28,6 +28,126 @@ pub struct SandboxPolicy {
     pub network: NetworkPolicy,
 }
 
+/// A policy, and what the host gives for a launch to run under it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sandbox {
+    pub policy: SandboxPolicy,
+    /// A directory of the host's, by its canonical path and outside of every repository, where the engine writes down what it
+    /// lays among the agents' work. It has to be there, and all launches of a host have the same. No CLI with a policy may read or
+    /// write it, which is the engine's to see to.
+    pub ledger: PathBuf,
+    /// For temporary files: a policy closes the usual place, or shares it with every other agent. By its canonical path, empty, and
+    /// of this launch alone: the host makes it, outside of everything that the policy names, and deletes it afterwards. At most
+    /// [`TEMP_DIR_BYTES`] long. It isn't among the policy's roots, which are what the agent was granted.
+    pub temp_dir: PathBuf,
+    /// How the agent reaches the host, since its shell can't.
+    pub server: Option<McpServer>,
+}
+
+/// An MCP server of the host's, which the CLI starts outside of its sandbox. It is approved without asking: the host decides in
+/// it what a call may do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpServer {
+    /// Of letters, digits and `-`, since it goes into rules.
+    pub name: String,
+    /// By its whole path. A name would be looked up on `PATH`, where an agent may have put another one.
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    /// The names of all that it needs of the CLI's environment: not every CLI hands that on.
+    pub variables: Vec<String>,
+}
+
+/// For a longer one Claude silently goes back to the directory that all its sessions share: it takes 44 with its own
+/// `/claude-<uid>`, so that there is a place for the path of a socket.
+pub const TEMP_DIR_BYTES: usize = 30;
+
+impl Sandbox {
+    /// What the agent may write in: the roots for that, and its place for temporary files.
+    pub(crate) fn writable(&self) -> impl Iterator<Item = &Path> {
+        self.policy
+            .roots(RootMode::Rw)
+            .chain([self.temp_dir.as_path()])
+    }
+
+    /// A directory above one of these that can be replaced.
+    pub(crate) fn replaceable_above(&self) -> Option<&Path> {
+        let mut above = self.writable().flat_map(|it| it.ancestors().skip(1));
+        above.find(|path| self.policy.can_replace(path))
+    }
+
+    /// What no CLI could be given safely.
+    pub(crate) fn check(&self, system: System) -> Result<(), String> {
+        let Self {
+            policy,
+            ledger,
+            temp_dir,
+            server,
+        } = self;
+        for (directory, what) in [(ledger, "Meridian's ledger"), (temp_dir, "temporary files")] {
+            if directory.as_os_str().is_empty() {
+                return Err(format!("the launch names no directory for {what}"));
+            }
+        }
+        policy.check(ledger)?;
+        check_path(temp_dir)?;
+        let shown = temp_dir.display();
+        let closed = policy.denied().chain(policy.read_only_inside());
+        if let Some(closed) = closed
+            .chain([ledger.as_path()])
+            .find(|it| temp_dir.starts_with(it))
+        {
+            let closed = closed.display();
+            return Err(format!(
+                "{shown}, for temporary files, is in {closed}, which is closed"
+            ));
+        }
+        if system != System::Windows && temp_dir.as_os_str().len() > TEMP_DIR_BYTES {
+            return Err(format!(
+                "{shown}, for temporary files, has a path of more than {TEMP_DIR_BYTES} bytes"
+            ));
+        }
+        let Some(McpServer { name, program, .. }) = server else {
+            return Ok(());
+        };
+        let is_known = |it: char| it.is_ascii_alphanumeric() || it == '-';
+        if name.is_empty() || !name.chars().all(is_known) {
+            return Err(format!(
+                "\"{name}\" can't name an MCP server: it may have letters, digits and `-`"
+            ));
+        }
+        match program.is_absolute() && program.to_str().is_some() {
+            true => Ok(()),
+            false => Err(format!(
+                "the program of the MCP server `{name}`, {}, isn't given by its whole path",
+                program.display()
+            )),
+        }
+    }
+}
+
+/// A path goes into the rules of a CLI, where some characters are patterns.
+fn check_path(path: &Path) -> Result<(), String> {
+    let shown = path.display();
+    let is_plain = path.components().collect::<PathBuf>().as_os_str() == path.as_os_str()
+        && !path.components().any(|part| part.as_os_str() == "..");
+    if !path.is_absolute() || !is_plain {
+        return Err(format!("{shown} isn't a whole and plain path"));
+    }
+    let Some(text) = path.to_str() else {
+        return Err(format!("{shown} isn't Unicode"));
+    };
+    let is_pattern = |it: char| it.is_control() || "*?[]{}".contains(it);
+    if text.contains(is_pattern) || (cfg!(not(windows)) && text.contains('\\')) {
+        return Err(format!(
+            "{shown} has a character that rules take for a pattern"
+        ));
+    }
+    match path.parent() {
+        Some(_) => Ok(()),
+        None => Err(format!("{shown} is the whole disk")),
+    }
+}
+
 /// Who is asked about an action that the CLI doesn't do unasked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -192,25 +312,13 @@ impl SandboxPolicy {
         !is_named && path.parent().is_some_and(|it| self.is_writable(it))
     }
 
-    /// A directory above a writable root that can be replaced.
-    pub(crate) fn replaceable_above_root(&self) -> Option<&Path> {
-        let mut above = self
-            .roots(RootMode::Rw)
-            .flat_map(|root| root.ancestors().skip(1));
-        above.find(|path| self.can_replace(path))
-    }
-
     /// The directories that can only be read inside one that can be written.
     pub(crate) fn read_only_inside(&self) -> impl Iterator<Item = &Path> {
         self.roots(RootMode::Ro)
             .filter(|path| path.parent().is_some_and(|parent| self.is_writable(parent)))
     }
 
-    /// What no CLI could be given safely. A path goes into the rules of a CLI, where some characters are patterns.
-    pub(crate) fn check(&self, ledger: &Path) -> Result<(), String> {
-        if ledger.as_os_str().is_empty() {
-            return Err("the launch names no directory for Meridian's ledger".into());
-        }
+    fn check(&self, ledger: &Path) -> Result<(), String> {
         let roots = self.extra_roots.iter().map(|root| &root.real_path);
         let links = self.allowed_symlink_patterns.iter().map(|it| &it.base);
         let named = roots.chain(links);
@@ -219,24 +327,7 @@ impl SandboxPolicy {
             return Err(format!("{} is in Meridian's ledger", path.display()));
         }
         for path in named.chain(&self.deny_read).chain(&self.deny_write) {
-            let shown = path.display();
-            let is_plain = path.components().collect::<PathBuf>().as_os_str() == path.as_os_str()
-                && !path.components().any(|part| part.as_os_str() == "..");
-            if !path.is_absolute() || !is_plain {
-                return Err(format!("{shown} isn't a whole and plain path"));
-            }
-            let Some(text) = path.to_str() else {
-                return Err(format!("{shown} isn't Unicode"));
-            };
-            let is_pattern = |it: char| it.is_control() || "*?[]{}".contains(it);
-            if text.contains(is_pattern) || (cfg!(not(windows)) && text.contains('\\')) {
-                return Err(format!(
-                    "{shown} has a character that rules take for a pattern"
-                ));
-            }
-            if path.parent().is_none() {
-                return Err(format!("{shown} is the whole disk"));
-            }
+            check_path(path)?;
         }
         for (at, root) in self.extra_roots.iter().enumerate() {
             let before = &self.extra_roots[..at];
@@ -537,7 +628,7 @@ impl Opening {
 /// before the CLI starts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MountPoints {
-    /// `LaunchRequest::ledger`.
+    /// [`Sandbox::ledger`].
     pub ledger: PathBuf,
     pub stand_ins: Vec<StandIn>,
     /// Removed at the end where they are empty: the CLI may have been killed before it could.
@@ -554,8 +645,7 @@ pub struct StandIn {
 impl MountPoints {
     /// For the policy's protected paths, and with what else the CLI leaves.
     pub(crate) fn new(
-        policy: &SandboxPolicy,
-        ledger: &Path,
+        Sandbox { policy, ledger, .. }: &Sandbox,
         litter: impl IntoIterator<Item = PathBuf>,
     ) -> Self {
         let protected = policy.deny_write.iter();

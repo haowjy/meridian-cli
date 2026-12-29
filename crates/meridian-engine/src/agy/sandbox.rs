@@ -2,24 +2,23 @@
 
 use crate::contract::{LaunchRequest, UserFiles};
 use crate::sandbox::{
-    Approvals, Axis, Carried, Enforcement, EnforcementReport, NetworkPolicy, RootMode,
-    SandboxPolicy, System, USE_ANOTHER, UserSetup,
+    Approvals, Axis, Carried, Enforcement, EnforcementReport, NetworkPolicy, RootMode, Sandbox,
+    System, USE_ANOTHER, UserSetup,
 };
 use serde_json::{Value, json};
 use std::path::Path;
 
-pub(super) fn settings(request: &LaunchRequest, policy: &SandboxPolicy) -> Value {
+pub(super) fn settings(request: &LaunchRequest, sandbox: &Sandbox) -> Value {
+    let policy = &sandbox.policy;
     if policy.approvals == Approvals::Confirm {
         // Of its modes, only this one holds against the user's own allow rules. It denies without asking.
         return json!({ "toolPermission": "strict" });
     }
     let rule = |tool: &str, path: &Path| format!("{tool}({})", path.display());
-    let mut allow = Vec::new();
-    for root in &policy.extra_roots {
-        allow.push(rule("read_file", &root.real_path));
-    }
-    allow.extend(policy.roots(RootMode::Rw).map(|it| rule("write_file", it)));
-    if let Some(server) = &request.server {
+    let readable = policy.roots(RootMode::Ro).chain(sandbox.writable());
+    let mut allow: Vec<_> = readable.map(|it| rule("read_file", it)).collect();
+    allow.extend(sandbox.writable().map(|it| rule("write_file", it)));
+    if let Some(server) = &sandbox.server {
         let name = &server.name;
         allow.push(format!("mcp({name}_{name}/*)"));
     }
@@ -43,11 +42,12 @@ pub(super) fn settings(request: &LaunchRequest, policy: &SandboxPolicy) -> Value
     })
 }
 
-pub(super) fn report(request: &LaunchRequest, policy: &SandboxPolicy) -> EnforcementReport {
+pub(super) fn report(request: &LaunchRequest, sandbox: &Sandbox) -> EnforcementReport {
+    let policy = &sandbox.policy;
     if policy.approvals == Approvals::Confirm {
         return EnforcementReport::asks_at_most(
-            "agy asks nobody, and refuses what it would have to ask",
-            "under a policy that asks, agy refuses what its strict mode doesn't allow, and has no sandbox",
+            "agy can't ask Meridian, and refuses what it would have to ask",
+            "agy can't ask, so it refuses what its strict mode doesn't allow, and has no sandbox then",
         );
     }
     let is_mac = request.system == System::MacOs;
@@ -56,7 +56,11 @@ pub(super) fn report(request: &LaunchRequest, policy: &SandboxPolicy) -> Enforce
     report.limit_all(Enforcement::Partial, why, Some(USE_ANOTHER));
     let mut set =
         |axis, why: &str| report.limit(axis, Enforcement::Partial, why, Some(USE_ANOTHER));
-    if !policy.is_writable(&request.cwd) && policy.roots(RootMode::Rw).next().is_some() {
+    let worktrees = request.cwd.join(".git/worktrees");
+    let is_worktree = policy
+        .roots(RootMode::Rw)
+        .any(|it| it.starts_with(&worktrees));
+    if is_worktree && !policy.is_writable(&request.cwd) {
         let why =
             "agy can't commit in a linked worktree while the project's main checkout is read-only";
         set(Axis::ExtraRoots, why);
@@ -89,16 +93,20 @@ pub(super) fn report(request: &LaunchRequest, policy: &SandboxPolicy) -> Enforce
 }
 
 /// Without a policy: the settings that let a command into the directory that the agent works in, where the user has turned on the
-/// sandbox that hides it. The list that a launch gives takes the place of theirs, so theirs is in it.
+/// sandbox that hides it. The rule lets the file tools write there unasked too, so it is given only where a command may do that
+/// anyway. The list that a launch gives takes the place of theirs, so theirs is in it.
 pub(super) fn read_setup(request: &LaunchRequest, files: &UserFiles) -> Result<UserSetup, String> {
     let mut setup = UserSetup::default();
-    let Some(directory) = &request.task_dir else {
+    // On macOS that sandbox closes the directory that the CLI starts in to a command too.
+    let is_open = request.system == System::Linux;
+    let Some(directory) = request.task_dir.as_ref().filter(|_| is_open) else {
         return Ok(setup);
     };
     let path = files.home.join(".gemini/antigravity-cli/settings.json");
     // One that isn't JSON agy ignores too.
     let settings: Value = serde_json::from_str(&files.read(&path)?).unwrap_or_default();
-    if settings["enableTerminalSandbox"] == true {
+    let is_unasked = settings["toolPermission"] == "proceed-in-sandbox";
+    if settings["enableTerminalSandbox"] == true && is_unasked {
         let allowed = settings["permissions"]["allow"].as_array();
         let mut allowed = allowed.cloned().unwrap_or_default();
         allowed.push(json!(format!("write_file({})", directory.display())));

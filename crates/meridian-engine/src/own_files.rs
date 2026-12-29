@@ -1,7 +1,7 @@
 //! What a CLI reads from a directory that its conversation alone has.
 
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, Write};
 use std::path::PathBuf;
 
 /// All that is to be in that directory while the CLI runs.
@@ -22,7 +22,12 @@ impl OwnFiles {
         for (path, text) in &self.files {
             let path = self.directory.join(path);
             fs::create_dir_all(path.parent().expect("it is in a directory"))?;
-            fs::write(path, text)?;
+            // One that lies elsewhere may be there from another launch, or be a link that somebody put in its place.
+            match fs::remove_file(&path) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                removed => removed?,
+            }
+            File::create_new(path)?.write_all(text.as_bytes())?;
         }
         Ok(())
     }

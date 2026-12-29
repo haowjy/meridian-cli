@@ -3,7 +3,7 @@
 use crate::contract::{LaunchRequest, UserFiles};
 use crate::sandbox::{
     Approvals, Axis, Enforcement, EnforcementReport, MANAGED, MountPoints, NetworkPolicy, Opening,
-    RootMode, SandboxPolicy, System, UserSetup,
+    RootMode, Sandbox, SandboxPolicy, System, UserSetup,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -56,9 +56,23 @@ pub(super) struct Projection {
 }
 
 impl Projection {
-    /// Whether it depends on a profile that somebody else may define too.
-    pub fn needs_own_profile(&self) -> bool {
-        self.profile == PROFILE
+    /// The layers of Codex's configuration, less the one that a launch gives: whether any would change our profile.
+    /// Codex joins each with ours, key by key.
+    pub fn check_layers(&self, layers: &[Value]) -> Result<(), String> {
+        for layer in layers {
+            let source = layer["name"]["type"].as_str().unwrap_or("unnamed");
+            if source == "sessionFlags" || layer["disabledReason"].is_string() {
+                continue;
+            }
+            let file = layer["name"]["file"].as_str().unwrap_or(source);
+            if self.profile == PROFILE && !layer["config"]["permissions"][PROFILE].is_null() {
+                return Err(format!(
+                    "the permission profile `{PROFILE}` in {file} would change what this launch may do: \
+                     give it another name"
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// The user's settings for Codex's filter of hosts, joined with a project's and the machine's. They change nothing unless
@@ -121,7 +135,8 @@ fn check_network(
     Ok(())
 }
 
-pub(super) fn project(request: &LaunchRequest, policy: &SandboxPolicy) -> Projection {
+pub(super) fn project(request: &LaunchRequest, sandbox: &Sandbox) -> Projection {
+    let policy = &sandbox.policy;
     let asks = policy.approvals == Approvals::Confirm;
     let profile = match request.system {
         // One with paths changes the permissions of those directories, for good.
@@ -131,26 +146,27 @@ pub(super) fn project(request: &LaunchRequest, policy: &SandboxPolicy) -> Projec
     let mut config = Map::new();
     config.insert("default_permissions".into(), json!(profile));
     if profile == PROFILE {
-        config.insert("permissions".into(), json!({ PROFILE: settings(policy) }));
+        config.insert("permissions".into(), json!({ PROFILE: settings(sandbox) }));
     }
     let approval_policy = if asks { "on-request" } else { "never" };
     Projection {
-        args: args(request, policy),
+        args: args(request, sandbox),
         profile,
         config,
         approval_policy,
         without_servers: asks,
         network: policy.network.clone(),
         host_rule: host_rule(request).cloned(),
-        report: report(request, policy, profile),
+        report: report(request, sandbox, profile),
         mount_points: match request.system {
-            System::Linux => Some(MountPoints::new(policy, &request.ledger, litter(policy))),
+            System::Linux => Some(MountPoints::new(sandbox, litter(policy))),
             _ => None,
         },
     }
 }
 
-fn args(request: &LaunchRequest, policy: &SandboxPolicy) -> Vec<String> {
+fn args(request: &LaunchRequest, sandbox: &Sandbox) -> Vec<String> {
+    let policy = &sandbox.policy;
     let mut args = Vec::new();
     let mut set = |setting: String| args.extend(["-c".to_owned(), setting]);
     // Where the user has profiles and no default, Codex can't even read its configuration.
@@ -182,14 +198,12 @@ fn args(request: &LaunchRequest, policy: &SandboxPolicy) -> Vec<String> {
             ]);
         }
     }
-    if let Some(directory) = &request.temp_dir {
-        // For commands alone. Codex and the servers that it starts have no sandbox, and shouldn't use what an agent writes in.
-        let directory = json!(directory);
-        args.extend([
-            "-c".into(),
-            format!("shell_environment_policy.set.TMPDIR={directory}"),
-        ]);
-    }
+    // For commands alone. Codex and the servers that it starts have no sandbox, and shouldn't use what an agent writes in.
+    let directory = json!(sandbox.temp_dir);
+    args.extend([
+        "-c".into(),
+        format!("shell_environment_policy.set.TMPDIR={directory}"),
+    ]);
     if policy.approvals == Approvals::Confirm {
         // A hook of the user's can approve what Codex asks, and the host would never hear of it.
         args.extend(["--disable", "hooks"].map(String::from));
@@ -200,7 +214,8 @@ fn args(request: &LaunchRequest, policy: &SandboxPolicy) -> Vec<String> {
 /// Of two entries, Codex takes the one with the longer path. On Linux one that reads inside of one that denies reading stays
 /// closed all the same. One that denies reading is always there, the ledger's: without any, a command that an allow rule in the
 /// user's `rules/` names would run outside of the sandbox.
-fn settings(policy: &SandboxPolicy) -> Value {
+fn settings(sandbox: &Sandbox) -> Value {
+    let policy = &sandbox.policy;
     let mut files = Map::new();
     let mut set =
         |path: &Path, access: &str| files.insert(path.display().to_string(), json!(access));
@@ -208,7 +223,7 @@ fn settings(policy: &SandboxPolicy) -> Value {
     for root in policy.roots(RootMode::Ro) {
         set(root, "read");
     }
-    for root in policy.roots(RootMode::Rw) {
+    for root in sandbox.writable() {
         set(root, "write");
     }
     for path in &policy.deny_write {
@@ -246,11 +261,12 @@ fn litter(policy: &SandboxPolicy) -> Vec<PathBuf> {
 }
 
 /// What its sandbox on macOS does hold.
-fn limit_on_linux(report: &mut EnforcementReport, policy: &SandboxPolicy) {
-    if let Some(path) = policy.replaceable_above_root() {
+fn limit_on_linux(report: &mut EnforcementReport, sandbox: &Sandbox) {
+    let policy = &sandbox.policy;
+    if let Some(path) = sandbox.replaceable_above() {
         let path = path.display();
         let why = format!(
-            "{path} can be replaced by a link, and Codex lets the agent write wherever that leads, unless it is a root too"
+            "{path} can be replaced by a link, and Codex lets the agent write wherever that leads"
         );
         let remedy = format!("Let it write in {path} itself, or give it a directory elsewhere.");
         for axis in [Axis::ExtraRoots, Axis::DenyWrite] {
@@ -267,10 +283,11 @@ fn limit_on_linux(report: &mut EnforcementReport, policy: &SandboxPolicy) {
     }
 }
 
-fn report(request: &LaunchRequest, policy: &SandboxPolicy, profile: &str) -> EnforcementReport {
+fn report(request: &LaunchRequest, sandbox: &Sandbox, profile: &str) -> EnforcementReport {
+    let policy = &sandbox.policy;
     let mut report = request.report_from("Codex", SHOWN);
     if request.system == System::Linux {
-        limit_on_linux(&mut report, policy);
+        limit_on_linux(&mut report, sandbox);
     }
     match &request.user {
         Some(user) => report.limit_by(user, policy),
@@ -308,29 +325,16 @@ fn report(request: &LaunchRequest, policy: &SandboxPolicy, profile: &str) -> Enf
     report
 }
 
-/// The layers of Codex's configuration, less the one that a launch gives: whether any would change our profile.
-pub(super) fn check_layers(layers: &[Value]) -> Result<(), String> {
-    for layer in layers {
-        let source = layer["name"]["type"].as_str().unwrap_or("unnamed");
-        let is_ours = source == "sessionFlags";
-        let is_off = layer["disabledReason"].is_string();
-        if !is_ours && !is_off && !layer["config"]["permissions"][PROFILE].is_null() {
-            let file = layer["name"]["file"].as_str().unwrap_or(source);
-            return Err(format!(
-                "the permission profile `{PROFILE}` in {file} would change what this launch may do: \
-                 give it another name"
-            ));
-        }
-    }
-    Ok(())
-}
-
 /// From the user's `config.toml`, and the rules beside each configuration that Codex loads.
 pub(super) fn read_setup(
     request: &LaunchRequest,
     files: &UserFiles,
     account: &Path,
 ) -> Result<UserSetup, String> {
+    if request.sandbox.is_none() {
+        // Codex reads it all itself.
+        return Ok(UserSetup::default());
+    }
     let path = &account.join("config.toml");
     let config = files.read(path)?;
     let config: toml::Table = config.parse().map_err(|error: toml::de::Error| {

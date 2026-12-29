@@ -10,7 +10,7 @@ use crate::contract::{
     UsersPlace, cancelled, failed, text, text_if_any,
 };
 use crate::events::HarnessEvent;
-use crate::sandbox::{Carried, System, UserSetup};
+use crate::sandbox::{Carried, Sandbox, System, UserSetup};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -131,28 +131,29 @@ impl Harness for Claude {
                     "a policy with a system prompt file that wasn't read before the launch",
                 ));
             }
-            Some(policy) => {
+            Some(sandbox) => {
                 let carried = carried(request)
                     .ok_or_else(|| refused("a policy before the user's setup was read with it"))?;
-                Some((sandbox::project(request, policy, carried), &carried.sign_in))
+                Some((
+                    sandbox::project(request, sandbox, carried),
+                    &carried.sign_in,
+                ))
             }
-            None => None,
+            None => {
+                let settings = carried(request).map(|it| it.settings.to_string());
+                let settings = settings.map(|it| ["--settings".into(), it.into()]);
+                args.extend(settings.into_iter().flatten());
+                None
+            }
         };
         args.extend(limits.iter().flat_map(|(it, _)| it.args.clone()));
-        if let Some(directory) = &request.task_dir {
-            // Else it asks before each edit there, also in `acceptEdits`. An allow rule would let it edit unasked in every mode, and
-            // `--add-dir` would load what is in there.
-            let directories = json!({ "additionalDirectories": [directory] });
-            let settings = json!({ "permissions": directories }).to_string();
-            args.extend(["--settings".into(), settings.into()]);
-        }
         let mut plan = LaunchPlan::new(self, request, "claude", args, Some(CONFIG_VARIABLE))?;
-        if let Some((sandbox, sign_in)) = limits {
+        if let (Some((projection, sign_in)), Some(sandbox)) = (limits, &request.sandbox) {
             let opens = |(name, _): &(OsString, _)| users::OPENERS.iter().any(|it| name == it);
             plan.env.retain(|it| !opens(it));
             plan.env_remove.extend(users::OPENERS.map(OsString::from));
-            plan.enforcement = Some(sandbox.report);
-            plan.mount_points = sandbox.mount_points;
+            plan.enforcement = Some(projection.report);
+            plan.mount_points = projection.mount_points;
             let sign_in = sign_in
                 .iter()
                 .map(|(name, value)| (name.into(), value.into()));
@@ -160,9 +161,9 @@ impl Harness for Claude {
             let sign_in: Vec<_> = sign_in.filter(is_new).collect();
             plan.env.extend(sign_in);
             // It closes Claude's usual one too, which the user's own sessions share.
-            let temp_dir = request.temp_dir.iter();
+            let temp_dir = sandbox.temp_dir.clone();
             plan.env
-                .extend(temp_dir.map(|it| ("CLAUDE_CODE_TMPDIR".into(), it.into())));
+                .push(("CLAUDE_CODE_TMPDIR".into(), temp_dir.into()));
         }
         plan.env.push((EAGER_VARIABLE.into(), "1".into()));
         plan.cache_lifetime_secs = self.cache_lifetime(&plan.env).or(plan.cache_lifetime_secs);
@@ -589,7 +590,7 @@ impl ClaudeAdapter {
         let Loaded::Asked(request) = &self.loaded else {
             return;
         };
-        let Some(policy) = &request.sandbox else {
+        let Some(Sandbox { policy, .. }) = &request.sandbox else {
             return;
         };
         let checked = match text(response, "/subtype") {

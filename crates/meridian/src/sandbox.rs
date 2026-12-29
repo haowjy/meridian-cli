@@ -24,7 +24,7 @@ use crate::platform::{private_directory, socket_directory};
 use crate::transport::{Home, error, other_homes};
 use meridian_engine::adapter::{
     Approvals, Axis, Enforcement, ExtraRoot, HarnessKind, LaunchPlan, LaunchRequest, RootMode,
-    SandboxPolicy, System, follows_replaced_roots, plan_launch, project_files,
+    Sandbox, SandboxPolicy, System, follows_replaced_roots, plan_launch, project_files,
 };
 use meridian_engine::plain_path;
 use meridian_engine::setup::{read_user_setup, users_places};
@@ -165,11 +165,12 @@ impl Confinement {
     }
 
     /// Give the request this policy, its directory and what the engine needs to know for its report, and refuse where that
-    /// doesn't hold what it must. `environment` is all that the CLI will get but for what the request and the plan add. It
-    /// waits for the CLI to say its version.
+    /// doesn't hold what it must. `temp_dir` is [`Sandbox::temp_dir`], and `environment` all that the CLI will get but for what the
+    /// request and the plan add. It waits for the CLI to say its version.
     pub fn plan(
         &self,
         request: &mut LaunchRequest,
+        temp_dir: PathBuf,
         environment: &[(String, String)],
     ) -> io::Result<Planned> {
         // Another agent may have led one elsewhere since the policy was made.
@@ -181,8 +182,12 @@ impl Confinement {
             let refused = |why| error(io::ErrorKind::InvalidInput, format!("{why}"));
             plan_launch(request).map_err(refused)
         };
-        request.sandbox = Some(self.policy.clone());
-        request.ledger.clone_from(&self.ledger);
+        request.sandbox = Some(Sandbox {
+            policy: self.policy.clone(),
+            ledger: self.ledger.clone(),
+            temp_dir,
+            server: None,
+        });
         request.cwd.clone_from(&self.cwd);
         let environment = environment.iter();
         let environment: Vec<(OsString, OsString)> = environment

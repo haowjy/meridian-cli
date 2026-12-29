@@ -2,8 +2,8 @@
 
 use meridian_engine::adapter::{
     AcpProgram, Approvals, Axis, Carried, Enforcement, ExtraRoot, HarnessKind, LaunchPlan,
-    LaunchRequest, McpServer, NetworkPolicy, Opening, RootMode, SandboxPolicy, SessionMode,
-    SymlinkPattern, System, TEMP_DIR_BYTES, UserSetup, capabilities, plan_launch,
+    LaunchRequest, McpServer, NetworkPolicy, Opening, RootMode, Sandbox, SandboxPolicy,
+    SessionMode, SymlinkPattern, System, TEMP_DIR_BYTES, UserSetup, capabilities, plan_launch,
 };
 use meridian_engine::core::{Engine, Input};
 use meridian_engine::setup::read_user_setup;
@@ -38,10 +38,27 @@ fn worktree() -> SandboxPolicy {
     }
 }
 
+fn under(policy: SandboxPolicy) -> Option<Sandbox> {
+    Some(Sandbox {
+        policy,
+        ledger: at("/ledger"),
+        temp_dir: at("/temp"),
+        server: None,
+    })
+}
+
+fn host_server() -> McpServer {
+    McpServer {
+        name: "host".into(),
+        program: at("/bin/the-program"),
+        args: Vec::new(),
+        variables: vec!["TOKEN".into()],
+    }
+}
+
 fn request(kind: HarnessKind, system: System, policy: SandboxPolicy) -> LaunchRequest {
     let mut request = LaunchRequest::new(kind, SessionMode::Fresh, at("/work"));
-    request.sandbox = Some(policy);
-    request.ledger = at("/ledger");
+    request.sandbox = under(policy);
     request.system = system;
     request.user = Some(UserSetup {
         carried: Some(Carried::default()),
@@ -100,6 +117,25 @@ fn every_cli_says_of_each_axis_what_holds_or_why_not() {
     }
 }
 
+/// The place for temporary files isn't among what the agent was granted.
+#[test]
+fn a_report_counts_only_what_was_granted() {
+    let axis = |kind, policy, axis: Axis| {
+        let asked = request(kind, System::Linux, policy);
+        let report = plan_launch(&asked).unwrap().enforcement.unwrap();
+        let axes = [axis];
+        let lines = report.weaknesses(&axes, Enforcement::Native);
+        lines.map(|it| it.to_string()).collect::<String>()
+    };
+    let asks = SandboxPolicy::read_and_ask();
+    assert_eq!(axis(HarnessKind::Codex, asks, Axis::Approvals), "");
+    let mut policy = worktree();
+    let said = |policy: &SandboxPolicy| axis(HarnessKind::Agy, policy.clone(), Axis::ExtraRoots);
+    assert!(!said(&policy).contains("linked worktree"));
+    policy.extra_roots[2].real_path = at("/work/.git/worktrees/wt");
+    assert!(said(&policy).contains("linked worktree"));
+}
+
 fn opening(leaves: Enforcement, by: &str) -> Opening {
     Opening {
         axis: Axis::Sandbox,
@@ -147,7 +183,7 @@ fn claude_gets_no_message_where_managed_settings_open_what_they_didnt_before() {
     let mut asked = request(HarnessKind::Claude, System::Linux, worktree());
     asked.user.as_mut().unwrap().opened = vec![opening(Enforcement::Reopened, "a list")];
     let off = json!({ "sandbox": { "enabled": false } });
-    let known = "`sandbox.enabled` in the managed Claude settings";
+    let known = "`sandbox.enabled` in the managed Claude settings opens this";
     let ours = "flagSettings";
     for (managed, other, is_known, is_sent) in [
         (&json!({}), ours, false, true),
@@ -186,7 +222,10 @@ fn claude_gets_a_policy_for_its_shell_and_for_its_tools() {
     let settings = setting(&plan, "--settings").unwrap();
     if cfg!(unix) {
         let files = &settings["sandbox"]["filesystem"];
-        assert_eq!(files["allowWrite"], json!(["/wt", "/work/.git/objects"]));
+        assert_eq!(
+            files["allowWrite"],
+            json!(["/wt", "/work/.git/objects", "/temp"])
+        );
         // Claude lets the shell write where it starts.
         let closed = json!(["/wt/.claude", "/work/.git/commondir", "/ledger", "/work"]);
         assert_eq!(files["denyWrite"], closed);
@@ -211,7 +250,7 @@ fn claude_gets_a_policy_for_its_shell_and_for_its_tools() {
 
     // It asks there too, and its rules spell a drive in their own way.
     asked.system = System::Windows;
-    asked.sandbox = Some(SandboxPolicy {
+    asked.sandbox = under(SandboxPolicy {
         approvals: Approvals::Confirm,
         ..worktree()
     });
@@ -301,6 +340,7 @@ fn codex_gets_a_policy_as_a_profile_of_the_thread() {
         let files = json!({
             ":root": "read", "/work": "read", "/wt": "write", "/work/.git/objects": "write",
             "/wt/.claude": "read", "/work/.git/commondir": "read", "/keys": "deny", "/ledger": "deny",
+            "/temp": "write",
         });
         assert_eq!(profile["filesystem"], files);
     }
@@ -309,7 +349,7 @@ fn codex_gets_a_policy_as_a_profile_of_the_thread() {
     assert!(line(&asked).contains("untrusted"));
 
     asked.user.as_mut().unwrap().is_project_trusted = true;
-    asked.sandbox.as_mut().unwrap().network = NetworkPolicy::Filtered {
+    asked.sandbox.as_mut().unwrap().policy.network = NetworkPolicy::Filtered {
         allow_hosts: vec!["example.com".into()],
         deny_hosts: Vec::new(),
     };
@@ -324,11 +364,14 @@ fn codex_gets_a_policy_as_a_profile_of_the_thread() {
     assert_eq!(*network, json!({ "enabled": true, "domains": domains }));
 
     // With nothing denied, a rule of the user's would run a command outside of the sandbox.
-    asked.sandbox = Some(SandboxPolicy::read_and_ask());
+    asked.sandbox = under(SandboxPolicy::read_and_ask());
     let thread = codex_thread(&asked);
     if cfg!(unix) {
         let files = &thread["config"]["permissions"]["meridian"]["filesystem"];
-        assert_eq!(*files, json!({ ":root": "read", "/ledger": "deny" }));
+        assert_eq!(
+            *files,
+            json!({ ":root": "read", "/ledger": "deny", "/temp": "write" })
+        );
     }
     assert_eq!(thread["approvalPolicy"], "on-request");
     // There Codex would write the access of each path into the disk.
@@ -364,48 +407,88 @@ fn only_an_agent_under_a_policy_gets_the_hosts_server() {
     for kind in HarnessKind::ALL {
         let mut asked = request(kind, System::Linux, worktree());
         asked.own_dir = Some(at("/own"));
-        asked.server = Some(McpServer {
-            name: "host".into(),
-            program: "the-program".into(),
-            args: Vec::new(),
-            variables: vec!["TOKEN".into()],
-        });
+        asked.sandbox.as_mut().unwrap().server = Some(host_server());
         let takes = capabilities(kind).takes_server;
-        let has = |asked: &LaunchRequest| {
-            let plan = format!("{:?}", plan_launch(asked).unwrap());
-            plan.contains("the-program")
-                || kind == HarnessKind::Codex && {
-                    let server = &codex_thread(asked)["config"]["mcp_servers"]["host"];
-                    server["command"] == "the-program" && server["env_vars"] == json!(["TOKEN"])
-                }
-        };
+        if kind == HarnessKind::Agy {
+            // It would refuse every call there.
+            let mut asks = asked.clone();
+            asks.sandbox.as_mut().unwrap().policy.approvals = Approvals::Confirm;
+            let plan = plan_launch(&asks).unwrap();
+            assert_eq!(plan.own_files.unwrap().files, []);
+            let notes = plan.enforcement.unwrap().notes;
+            assert!(notes[0].contains("can't reach Meridian"), "{notes:?}");
+            asks.own_dir = None;
+            assert!(plan_launch(&asks).is_err());
+        }
         if takes {
-            assert!(has(&asked), "{kind:?}");
+            // It may wait for other agents, for longer than any CLI does by itself.
+            let (plan, limit) = match kind {
+                HarnessKind::Codex => {
+                    let server = &codex_thread(&asked)["config"]["mcp_servers"]["host"];
+                    assert_eq!(server["env_vars"], json!(["TOKEN"]));
+                    (server.to_string(), r#""tool_timeout_sec":86400"#)
+                }
+                HarnessKind::Claude => {
+                    let plan = plan_launch(&asked).unwrap();
+                    let servers = setting(&plan, "--mcp-config").unwrap();
+                    (servers.to_string(), r#""timeout":86400000"#)
+                }
+                _ => {
+                    let files = plan_launch(&asked).unwrap().own_files.unwrap().files;
+                    let files: String = files.into_iter().map(|(_, text)| text).collect();
+                    (files, r#""timeoutSeconds":86400"#)
+                }
+            };
+            assert!(
+                plan.contains("the-program") && plan.contains(limit),
+                "{kind:?}: {plan}"
+            );
         } else {
             let refusal = plan_launch(&asked).unwrap_err().to_string();
             assert!(refusal.contains("MCP server"), "{kind:?}: {refusal}");
         }
-        asked.sandbox = None;
-        if kind != HarnessKind::Codex {
-            assert!(!has(&asked), "{kind:?}");
-        }
     }
 }
 
-/// Claude would take another without a word.
 #[test]
-fn a_place_for_temporary_files_with_a_long_path_is_refused() {
+fn what_a_launch_under_a_policy_needs_is_checked() {
+    type Refusal = (fn(&mut Sandbox), &'static str);
+    let refusals: [Refusal; 9] = [
+        (
+            |it| it.ledger = PathBuf::new(),
+            "no directory for Meridian's ledger",
+        ),
+        (
+            |it| it.temp_dir = PathBuf::new(),
+            "no directory for temporary files",
+        ),
+        // Claude would take another without a word.
+        (
+            |it| it.temp_dir = at(&format!("/{}", "t".repeat(TEMP_DIR_BYTES))),
+            "more than 30 bytes",
+        ),
+        (|it| it.temp_dir = at("/te*mp"), "pattern"),
+        (|it| it.temp_dir = at("/keys/temp"), "is closed"),
+        (|it| it.temp_dir = at("/ledger/temp"), "is closed"),
+        (|it| it.server.as_mut().unwrap().name.clear(), "can't name"),
+        (
+            |it| it.server.as_mut().unwrap().name = "a/*) ".into(),
+            "can't name",
+        ),
+        (
+            |it| it.server.as_mut().unwrap().program = "python3".into(),
+            "whole path",
+        ),
+    ];
     let mut asked = request(HarnessKind::Claude, System::Linux, worktree());
-    asked.temp_dir = Some(at(&format!("/{}", "t".repeat(TEMP_DIR_BYTES))));
-    assert!(
-        plan_launch(&asked)
-            .unwrap_err()
-            .to_string()
-            .contains("30 bytes")
-    );
-    // Without a policy it isn't used.
-    asked.sandbox = None;
+    asked.sandbox.as_mut().unwrap().server = Some(host_server());
     plan_launch(&asked).unwrap();
+    for (change, says) in refusals {
+        let mut asked = asked.clone();
+        change(asked.sandbox.as_mut().unwrap());
+        let why = plan_launch(&asked).unwrap_err().to_string();
+        assert!(why.contains(says), "{says}: {why}");
+    }
 }
 
 #[test]
@@ -431,18 +514,12 @@ fn a_policy_that_rules_would_misread_is_refused() {
         },
     ];
     let refusal = |asked: &LaunchRequest| plan_launch(asked).unwrap_err().to_string();
-    let mut asked = request(HarnessKind::Codex, System::Linux, worktree());
-    asked.ledger = PathBuf::new();
-    assert!(refusal(&asked).contains("no directory"));
     for (number, change) in refusals.iter().enumerate() {
         let mut policy = worktree();
         change(&mut policy);
         let asked = request(HarnessKind::Codex, System::Linux, policy);
         let why = refusal(&asked);
-        assert!(
-            why.starts_with("the sandbox policy is invalid"),
-            "{number}: {why}"
-        );
+        assert!(why.starts_with("the sandbox is invalid"), "{number}: {why}");
     }
 }
 
@@ -464,9 +541,8 @@ fn the_users_files_say_whom_they_trust_and_what_they_open() {
     let read = |kind, project: &PathBuf| {
         let mut asked = LaunchRequest::new(kind, SessionMode::Fresh, project.clone());
         asked.account_dir = Some(account.clone());
-        asked.ledger = at("/ledger");
         // Windows is given none that asks nobody.
-        asked.sandbox = Some(SandboxPolicy::read_and_ask());
+        asked.sandbox = under(SandboxPolicy::read_and_ask());
         read_user_setup(&asked, &environment)
     };
     for kind in [HarnessKind::Claude, HarnessKind::Codex, HarnessKind::Pi] {
@@ -513,9 +589,7 @@ fn the_users_files_say_whom_they_trust_and_what_they_open() {
     std::fs::create_dir_all(&of_home).unwrap();
     std::fs::write(of_home.join("settings.json"), settings.to_string()).unwrap();
     let mut asked = LaunchRequest::new(HarnessKind::Claude, SessionMode::Fresh, project.clone());
-    asked.sandbox = Some(SandboxPolicy::read_and_ask());
-    assert!(read_user_setup(&asked, &home).is_err());
-    asked.ledger = at("/ledger");
+    asked.sandbox = under(SandboxPolicy::read_and_ask());
     assert_eq!(read_user_setup(&asked, &home).unwrap().opened, opened);
     let elsewhere = scratch.path().join("elsewhere").into_os_string();
     asked.extra_env = vec![("CLAUDE_CONFIG_DIR".into(), elsewhere)];
@@ -543,6 +617,148 @@ fn the_users_files_say_whom_they_trust_and_what_they_open() {
     std::fs::write(account.join("settings.json"), "{ broken").unwrap();
     let why = read(HarnessKind::Claude, &project).unwrap_err().to_string();
     assert!(why.contains("settings.json"), "{why}");
+}
+
+/// Without a policy. What is the user's own no launch may need, since the CLI reads that itself.
+#[test]
+fn a_task_directory_is_opened_only_with_what_the_project_closes() {
+    let scratch = tempfile::tempdir().unwrap();
+    // Without `\\?\` on Windows, as a host gives it.
+    let root = meridian_engine::plain_path(&scratch.path().canonicalize().unwrap());
+    let write = |file: &str, text: &str| {
+        let file = root.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    write("main/.git/HEAD", "x");
+    write("trees/wt/.git", "gitdir: ../../main/.git/worktrees/wt");
+    for file in [
+        ".claude/settings.json",
+        ".claude.json",
+        ".codex/config.toml",
+    ] {
+        write(&format!("home/{file}"), "{ broken");
+    }
+    let home_variable = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    let environment = [(home_variable.into(), root.join("home").into())];
+    let planned = |kind, system, task: &str| {
+        let mut asked = LaunchRequest::new(kind, SessionMode::Fresh, root.join("main"));
+        asked.system = system;
+        asked.task_dir = Some(root.join(task));
+        let user = read_user_setup(&asked, &environment);
+        asked.user = user.as_ref().ok().cloned();
+        let settings = setting(&plan_launch(&asked).unwrap(), "--settings");
+        assert_eq!(
+            settings.is_some(),
+            user.is_ok_and(|it| it.carried.is_some())
+        );
+        settings
+    };
+    let claude = || planned(HarnessKind::Claude, System::Linux, "trees/wt");
+    let there = root.join("trees/wt");
+    assert_eq!(
+        claude().unwrap()["permissions"]["additionalDirectories"],
+        json!([there])
+    );
+    // It works there anyway.
+    assert_eq!(
+        planned(HarnessKind::Claude, System::Linux, "main/crates"),
+        None
+    );
+    let mut under_policy = request(HarnessKind::Claude, System::Linux, worktree());
+    under_policy.task_dir = Some(at("/wt"));
+    let plan = plan_launch(&under_policy).unwrap();
+    let count = plan.args.iter().filter(|it| *it == "--settings").count();
+    assert_eq!(count, 1);
+    let settings = setting(&plan, "--settings").unwrap();
+    assert_eq!(
+        settings["permissions"]["additionalDirectories"],
+        Value::Null
+    );
+
+    let shared = "main/.claude/settings.json";
+    let local = "main/.claude/settings.local.json";
+    let project = json!({
+        "permissions": { "allow": ["Edit(/**)"], "deny": ["Read(/.env)", "Bash(/bin/rm *)"] },
+        "sandbox": { "filesystem": { "denyRead": ["./.env"] } },
+    });
+    write(shared, &project.to_string());
+    write(
+        local,
+        r#"{"permissions":{"ask":["Edit(/gen/**)","Read(//**/key)"]}}"#,
+    );
+    let settings = claude().unwrap();
+    let rules = &settings["permissions"];
+    if cfg!(unix) {
+        let there = there.display();
+        assert_eq!(
+            rules["deny"],
+            json!([format!("Read(/{there}/.env)"), "Bash(/bin/rm *)"])
+        );
+        assert_eq!(
+            rules["ask"],
+            json!([format!("Edit(/{there}/gen/**)"), "Read(//**/key)"])
+        );
+    }
+    assert_eq!(rules["allow"], Value::Null);
+    let closed = &settings["sandbox"]["filesystem"]["denyRead"];
+    assert_eq!(
+        *closed,
+        json!([root.join("trees").join("wt").join("./.env")])
+    );
+
+    // What can't be said of the other directory for sure.
+    let main = root.join("main").display().to_string().replace('\\', "/");
+    let main = match main.split_once(':') {
+        Some((drive, rest)) => format!("/{}{rest}", drive.to_lowercase()),
+        None => main,
+    };
+    let deny = |rule: String| json!({ "permissions": { "deny": [rule] } }).to_string();
+    for doubt in [
+        "{ broken".to_owned(),
+        r#"{"permissions":{"deny":"Read(/.env)"}}"#.into(),
+        r#"{"permissions":{"ask":[7]}}"#.into(),
+        r#"{"sandbox":{"filesystem":{"ask":["./gen"]}}}"#.into(),
+        deny(format!("Read(/{main}/.env)")),
+        deny(format!("Read(/{}/m*/.env)", main.trim_end_matches("/main"))),
+        json!({ "sandbox": { "filesystem": { "denyWrite": [format!("{main}/secrets")] } } })
+            .to_string(),
+    ] {
+        write(local, &doubt);
+        assert_eq!(claude(), None, "{doubt}");
+    }
+
+    // Codex needs nothing, and reads nothing.
+    let mut asked = LaunchRequest::new(HarnessKind::Codex, SessionMode::Fresh, root.join("main"));
+    asked.task_dir = Some(there.clone());
+    assert_eq!(
+        read_user_setup(&asked, &environment).unwrap(),
+        UserSetup::default()
+    );
+
+    // Only where a command writes there unasked, since the rule lets the file tools do it too.
+    let rule = format!("write_file({})", there.display());
+    for (system, is_on, mode, is_given) in [
+        (System::Linux, true, "proceed-in-sandbox", true),
+        // There a command writes nowhere in the home.
+        (System::MacOs, true, "proceed-in-sandbox", false),
+        (System::Linux, false, "proceed-in-sandbox", false),
+        (System::Linux, true, "request-review", false),
+        (System::Linux, true, "always-proceed", false),
+        (System::Linux, true, "strict", false),
+    ] {
+        let settings = json!({
+            "enableTerminalSandbox": is_on, "toolPermission": mode, "permissions": { "allow": ["command(git)"] },
+        });
+        write(
+            "home/.gemini/antigravity-cli/settings.json",
+            &settings.to_string(),
+        );
+        let given = planned(HarnessKind::Agy, system, "trees/wt");
+        // Theirs too, since this list takes the place of it.
+        let expected = json!({ "permissions": { "allow": ["command(git)", rule] } });
+        assert_eq!(given, is_given.then_some(expected), "{is_on} {mode}");
+    }
 }
 
 #[test]

@@ -44,7 +44,12 @@ struct Scene<'a> {
 
 impl<'a> Scene<'a> {
     fn new(cli: &'a Cli) -> Self {
-        let home = Home::new();
+        let mut home = Home::new();
+        // Outside of /tmp, which Antigravity's sandbox leaves open whatever it is told.
+        let cache = std::env::home_dir().unwrap().join(".cache");
+        fs::create_dir_all(&cache).unwrap();
+        let work = tempfile::Builder::new().prefix("mlw").tempdir_in(cache);
+        home.work = work.unwrap();
         let work = home.work.path().canonicalize().unwrap();
         let [main, tree, person] = ["main", "tree", "person"].map(|it| work.join(it));
         fs::create_dir_all(&person).unwrap();
@@ -211,7 +216,8 @@ fn live_places_of_claude() {
     a_cli_starts_in_the_project_and_its_agent_knows_where_it_works(&CLAUDE);
 }
 
-/// With the user's own settings: a Claude that edits unasked, and an Antigravity whose sandbox hides what is in the home.
+/// With the user's own settings: a Claude that edits unasked, and an Antigravity whose commands do, in a sandbox that
+/// hides the worktree. On macOS they could not write in the project either.
 #[test]
 #[ignore = "live: runs a real Claude and Antigravity with a scripted model"]
 fn live_places_can_be_edited_unasked() {
@@ -229,6 +235,9 @@ fn live_places_can_be_edited_unasked() {
             }),
         ),
     ] {
+        if cli.name == "agy" && !cfg!(target_os = "linux") {
+            continue;
+        }
         let mut scene = Scene::new(cli);
         if cli.name == "agy" {
             scene.person = scene.main.parent().unwrap().to_owned();
@@ -261,7 +270,8 @@ fn live_places_of_codex() {
                 "approval_policy = \"never\"\nsandbox_mode = \"danger-full-access\"\nmodel = \"gpt-5.6-luna\"\n\
                  model_provider = \"scripted\"\ndeveloper_instructions = \"{OWN}\"\n\
                  check_for_update_on_startup = false\n\n[model_providers.scripted]\nname = \"scripted\"\n\
-                 base_url = \"{url}/v1\"\nwire_api = \"responses\"\nenv_key = \"SCRIPTED_KEY\"\n"
+                 base_url = \"{url}/v1\"\nwire_api = \"responses\"\nenv_key = \"SCRIPTED_KEY\"\n\
+                 [features]\nplugins = false\n"
             );
             vec![(".codex/config.toml", config)]
         },

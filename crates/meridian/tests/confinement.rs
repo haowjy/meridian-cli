@@ -465,7 +465,7 @@ fn what_cannot_be_held_is_refused() {
 #[test]
 #[cfg(windows)]
 fn on_windows_nothing_of_a_policy_holds() {
-    use meridian_engine::adapter::{Enforcement, LaunchRequest, SessionMode, plan_launch};
+    use meridian_engine::adapter::{Enforcement, LaunchRequest, Sandbox, SessionMode, plan_launch};
     use meridian_engine::setup::read_user_setup;
     let disk = Disk::new();
     let grants = disk.grants(&[("all/main", Rw)]);
@@ -478,8 +478,12 @@ fn on_windows_nothing_of_a_policy_holds() {
         (HarnessKind::Codex, "codex-cli 0.180.0"),
     ] {
         let mut request = LaunchRequest::new(kind, SessionMode::Fresh, disk.at("all/main"));
-        request.sandbox = Some(made.policy().clone());
-        request.ledger = disk.at("ledger");
+        request.sandbox = Some(Sandbox {
+            policy: made.policy().clone(),
+            ledger: disk.at("ledger"),
+            temp_dir: disk.at("temp"),
+            server: None,
+        });
         request.cli_version = Some(version.into());
         request.account_dir = Some(disk.at("account"));
         request.user = Some(read_user_setup(&request, &environment).unwrap());
@@ -520,7 +524,7 @@ fn a_plan_asks_the_program_that_will_run_and_refuses_one_that_does_not_hold() {
         let mut request =
             LaunchRequest::new(HarnessKind::Claude, SessionMode::Fresh, disk.at("other"));
         request.cli_path = Some(program.clone());
-        let planned = made.plan(&mut request, &environment);
+        let planned = made.plan(&mut request, "/temp".into(), &environment);
         assert_eq!(request.cwd, disk.at("all/main"));
         planned.map(|it| it.warnings)
     };
@@ -577,7 +581,9 @@ fn a_grant_reaches_nothing_that_the_user_runs() {
             LaunchRequest::new(HarnessKind::Claude, SessionMode::Fresh, disk.at("all/main"));
         // It isn't there, so what may be written ends at that.
         request.cli_path = Some(disk.at("nothing"));
-        made.plan(&mut request, &set).unwrap_err().to_string()
+        made.plan(&mut request, "/temp".into(), &set)
+            .unwrap_err()
+            .to_string()
     };
     let is_refused = |place: &str| refusal(place).contains("decides what you run yourself");
     for place in [
@@ -932,7 +938,10 @@ fn a_root_that_was_replaced_meanwhile_is_refused() {
     std::os::unix::fs::symlink(disk.at("alone"), disk.at("other")).unwrap();
     let mut request =
         LaunchRequest::new(HarnessKind::Codex, SessionMode::Fresh, disk.at("all/main"));
-    let refused = made.plan(&mut request, &[]).unwrap_err().to_string();
+    let refused = made
+        .plan(&mut request, "/temp".into(), &[])
+        .unwrap_err()
+        .to_string();
     assert!(
         refused.contains("isn't what the agent was given"),
         "{refused}"

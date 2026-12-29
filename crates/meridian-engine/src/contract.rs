@@ -3,9 +3,7 @@
 
 use crate::events::HarnessEvent;
 use crate::own_files::OwnFiles;
-use crate::sandbox::{
-    Enforcement, EnforcementReport, MountPoints, SandboxPolicy, System, UserSetup,
-};
+use crate::sandbox::{Enforcement, EnforcementReport, MountPoints, Sandbox, System, UserSetup};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -127,7 +125,7 @@ pub struct HarnessCapabilities {
     pub reports_background: bool,
     pub takes_skills: bool,
     pub takes_extensions: bool,
-    /// [`LaunchRequest::server`].
+    /// [`Sandbox::server`].
     pub takes_server: bool,
     /// Whether it is a protocol that many programs speak, so that a launch has to name one and may describe
     /// it with [`AcpProgram`].
@@ -209,25 +207,9 @@ pub struct AcpProgram {
     pub account_variable: Option<String>,
 }
 
-/// An MCP server of the host's, which the CLI starts outside of its sandbox. It is approved without asking: the host decides in
-/// it what a call may do.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct McpServer {
-    /// Of letters, digits and `-`, since it goes into rules.
-    pub name: String,
-    pub program: String,
-    pub args: Vec<String>,
-    /// The names of all that it needs of the CLI's environment: not every CLI hands that on.
-    pub variables: Vec<String>,
-}
-
 /// How long a call of the host's server may take, where the CLI has to be told. Such a call may wait for other agents, and a CLI's
 /// own limit is a few minutes.
 pub(crate) const CALL_LIMIT_SECS: u64 = 24 * 60 * 60;
-
-/// For a longer one Claude silently goes back to the directory that all its sessions share: it takes 44 with its own
-/// `/claude-<uid>`, so that there is a place for the path of a socket.
-pub const TEMP_DIR_BYTES: usize = 30;
 
 #[derive(Debug, Clone)]
 pub struct LaunchRequest {
@@ -236,8 +218,9 @@ pub struct LaunchRequest {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub cwd: PathBuf,
-    /// Where the agent works, if not in `cwd`. Without a policy the CLI then edits there as unasked as in `cwd`. A policy says by its
-    /// roots what may be done there.
+    /// Where the agent works, if not in `cwd`. Without limits, and with [`Self::user`], Claude and Antigravity then get what their
+    /// person's settings need to let it work there; `.context/clis.md` says what that opens. A policy says by its roots what may be
+    /// done there.
     pub task_dir: Option<PathBuf>,
     /// Added to the CLI's own. With a resume or a fork, a CLI may take no notice of this one
     /// ([`HarnessCapabilities::new_instructions`]).
@@ -256,16 +239,7 @@ pub struct LaunchRequest {
     pub own_dir: Option<PathBuf>,
     /// Absent, the CLI does what the user's own settings let it. How much of it holds is in
     /// [`LaunchPlan::enforcement`].
-    pub sandbox: Option<SandboxPolicy>,
-    /// For temporary files under a policy, which closes the usual place or shares it with every other agent. By its canonical path,
-    /// empty, and of this launch alone: the host makes it and deletes it afterwards. At most [`TEMP_DIR_BYTES`] long.
-    pub temp_dir: Option<PathBuf>,
-    /// How an agent under a policy reaches the host, since its shell can't. Without a policy it isn't given.
-    pub server: Option<McpServer>,
-    /// A directory of the host's, by its canonical path and outside of every repository, where the engine writes down what it
-    /// lays among the agents' work. A launch with a policy needs it, and it has to be there. All launches of a host have the
-    /// same. No CLI with a policy may read or write it, which is the engine's to see to.
-    pub ledger: PathBuf,
+    pub sandbox: Option<Sandbox>,
     /// From [`crate::setup::read_user_setup`]. Without it a policy takes the directory for one that the user doesn't trust,
     /// and nothing counts as enforced.
     pub user: Option<UserSetup>,
@@ -297,9 +271,6 @@ impl LaunchRequest {
             instructions_changed: false,
             own_dir: None,
             sandbox: None,
-            temp_dir: None,
-            server: None,
-            ledger: PathBuf::new(),
             user: None,
             system: System::CURRENT,
             account_dir: None,
@@ -488,6 +459,7 @@ impl LaunchPlan {
             SessionMode::Fresh => None,
             SessionMode::Resume(id) | SessionMode::Fork(id) => Some(id),
         };
+        let server = request.sandbox.as_ref().and_then(|it| it.server.as_ref());
         for (setting, refused) in [
             (
                 "a session without its whole ID",
@@ -498,18 +470,8 @@ impl LaunchPlan {
                 "extensions",
                 !request.extensions.is_empty() && !can.takes_extensions,
             ),
-            (
-                "an MCP server",
-                request.server.is_some() && !can.takes_server,
-            ),
+            ("an MCP server", server.is_some() && !can.takes_server),
             ("ACP settings", request.acp.is_some() && !can.needs_program),
-            (
-                "a directory for temporary files with a path of more than 30 bytes",
-                request
-                    .temp_dir
-                    .as_ref()
-                    .is_some_and(|it| it.as_os_str().len() > TEMP_DIR_BYTES),
-            ),
             (
                 "an account directory",
                 request.account_dir.is_some() && account_variable.is_none(),
@@ -519,10 +481,10 @@ impl LaunchPlan {
                 return Err(LaunchError::SettingUnsupported { cli, setting });
             }
         }
-        if let Some(policy) = &request.sandbox {
-            policy
-                .check(&request.ledger)
-                .map_err(|reason| LaunchError::PolicyInvalid { reason })?;
+        if let Some(sandbox) = &request.sandbox {
+            sandbox
+                .check(request.system)
+                .map_err(|reason| LaunchError::SandboxInvalid { reason })?;
         }
         let program = match &request.cli_path {
             Some(given) => given.clone(),
@@ -576,7 +538,7 @@ pub enum LaunchError {
         cli: &'static str,
         setting: &'static str,
     },
-    PolicyInvalid {
+    SandboxInvalid {
         reason: String,
     },
 }
@@ -594,7 +556,7 @@ impl fmt::Display for LaunchError {
                 )
             }
             Self::SettingUnsupported { cli, setting } => write!(f, "{cli} can't take {setting}"),
-            Self::PolicyInvalid { reason } => write!(f, "the sandbox policy is invalid: {reason}"),
+            Self::SandboxInvalid { reason } => write!(f, "the sandbox is invalid: {reason}"),
         }
     }
 }

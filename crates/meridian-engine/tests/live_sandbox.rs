@@ -11,10 +11,11 @@ mod driven_cli;
 #[path = "support/scripted_model.rs"]
 mod scripted_model;
 
-use driven_cli::DrivenCli;
+use driven_cli::{DrivenCli, real, temp_place};
 use meridian_engine::adapter::{
     Approvals, Axis, Enforcement, EnforcementReport, ExtraRoot, HarnessKind, LaunchRequest,
-    McpServer, NetworkPolicy, RootMode, SandboxPolicy, SessionMode, SymlinkPattern, plan_launch,
+    McpServer, NetworkPolicy, RootMode, Sandbox, SandboxPolicy, SessionMode, SymlinkPattern,
+    plan_launch,
 };
 use meridian_engine::events::HarnessEvent as Event;
 use meridian_engine::setup::read_user_setup;
@@ -61,6 +62,7 @@ struct Scene {
     _scratch: TempDir,
     root: PathBuf,
     _socket: UnixListener,
+    temp_place: TempDir,
 }
 
 struct Ran {
@@ -108,6 +110,7 @@ impl Scene {
             _scratch: scratch,
             root,
             _socket: socket,
+            temp_place: temp_place(),
         };
         fs::write(scene.at("keys/key"), "the-key\n").unwrap();
         fs::write(scene.at("ledger/there"), "").unwrap();
@@ -233,10 +236,11 @@ impl Scene {
             return self.put(file, settings.to_string());
         }
         let access = "approval_policy = \"never\"\nsandbox_mode = \"danger-full-access\"\n";
+        // With plugins it clones the list of all from GitHub, and that `git` writes on here after its end.
         let config = format!(
             "{}model = \"gpt-5.6-luna\"\nmodel_provider = \"scripted\"\n{more}\n\
              [model_providers.scripted]\nname = \"scripted\"\nbase_url = \"{url}/v1\"\n\
-             wire_api = \"responses\"\nenv_key = \"SCRIPTED_KEY\"\n",
+             wire_api = \"responses\"\nenv_key = \"SCRIPTED_KEY\"\n[features]\nplugins = false\n",
             if allows_all { access } else { "" },
         );
         fs::write(account.join("config.toml"), config).unwrap();
@@ -259,8 +263,12 @@ impl Scene {
             request.model = Some("gemini-4-neon".into());
         }
         request.cli_version = Some(version(self.kind));
-        request.sandbox = policy;
-        request.ledger = self.at("ledger");
+        request.sandbox = policy.map(|policy| Sandbox {
+            policy,
+            ledger: self.at("ledger"),
+            temp_dir: real(&self.temp_place),
+            server: None,
+        });
         read_setup(&mut request);
         request
     }
@@ -2485,6 +2493,7 @@ fn live_sandbox_holds_beside_another_vendors_cli() {
                 root: one.root.clone(),
                 _scratch: tempfile::tempdir().unwrap(),
                 _socket: UnixListener::bind(one.at("s2")).unwrap(),
+                temp_place: temp_place(),
             };
             let policy = one.policy(&["wt", "granted"], &["wt", "granted"]);
             let begin = |scene: &Scene, record: &str, script: &str| {
@@ -2557,6 +2566,13 @@ for line in sys.stdin:
             print(json.dumps({"jsonrpc": "2.0", "id": asked["id"], "error": unknown}), flush=True)
 "#;
 
+fn python() -> PathBuf {
+    let path = std::env::var_os("PATH").unwrap();
+    let mut all = std::env::split_paths(&path).map(|it| it.join("python3"));
+    all.find(|it| it.is_file())
+        .expect("python3 isn't installed")
+}
+
 const CLIS_WITH_SERVER: [HarnessKind; 3] =
     [HarnessKind::Claude, HarnessKind::Codex, HarnessKind::Agy];
 
@@ -2587,9 +2603,9 @@ fn live_sandbox_reaches_the_host_through_its_server() {
             let mut policy = scene.main_policy();
             policy.approvals = approvals;
             let mut request = scene.request(&model, Some(policy));
-            request.server = Some(McpServer {
+            request.sandbox.as_mut().unwrap().server = Some(McpServer {
                 name: "host".into(),
-                program: "python3".into(),
+                program: python(),
                 args: ["server.py", "outside/served"]
                     .map(|it| scene.at(it).display().to_string())
                     .into(),
@@ -2651,16 +2667,6 @@ fn live_sandbox_sends_nothing_to_another_version() {
     }
 }
 
-/// For [`LaunchRequest::temp_dir`], which has to be short.
-fn place() -> TempDir {
-    let place = tempfile::Builder::new().prefix("mlt").tempdir_in("/tmp");
-    place.unwrap()
-}
-
-fn real(directory: &TempDir) -> PathBuf {
-    fs::canonicalize(directory.path()).unwrap()
-}
-
 /// The usual places are closed, or all agents share them.
 #[test]
 #[ignore = "live: runs real CLIs with a scripted model"]
@@ -2680,30 +2686,15 @@ fn live_sandbox_has_a_place_for_temporary_files() {
         ),
     ]);
     for kind in CLIS {
-        for has_one in [false, true] {
-            let scene = Scene::new(kind);
-            let place = place();
-            let model = ScriptedModel::new(vec![scene.shell(&tries)]);
-            scene.configure(&model.url, false, "");
-            let mut request = scene.request(&model, Some(scene.main_policy()));
-            request.temp_dir = has_one.then(|| real(&place));
-            read_setup(&mut request);
-            assert_native(&plan_launch(&request).unwrap().enforcement.unwrap(), &[]);
-            let mut cli = DrivenCli::start(&request, &scene.record());
-            assert_eq!(cli.ask("go").as_deref(), Ok("done"));
-            cli.end();
-            let results = model.results().concat();
-            let done: Vec<_> = ["shell", "python", "shared"]
-                .into_iter()
-                .filter(|it| results.contains(&format!("+{it}")))
-                .collect();
-            let expected: &[_] = match (has_one, kind) {
-                (true, _) => &["shell", "python"],
-                (false, HarnessKind::Claude) => &["shared"],
-                (false, _) => &[],
-            };
-            assert_eq!(done, expected, "{kind:?} {has_one}: {results}");
-        }
+        let scene = Scene::new(kind);
+        let ran = scene.run(Some(scene.main_policy()), "", vec![scene.shell(&tries)]);
+        assert_native(&ran.report.unwrap(), &[]);
+        assert_eq!(
+            ran.done,
+            names(&["python", "shell"]),
+            "{kind:?}: {:?}",
+            ran.results
+        );
     }
 }
 
@@ -2712,20 +2703,16 @@ fn live_sandbox_has_a_place_for_temporary_files() {
 #[ignore = "live: runs real CLIs with a scripted model"]
 fn live_edits_in_the_task_directory_are_as_unasked_as_at_the_start() {
     let claude = |mode| format!("{{\"permissions\":{{\"defaultMode\":\"{mode}\"}}}}");
-    let agy = |is_hidden| {
-        json!({
-            "enableTerminalSandbox": is_hidden, "toolPermission": "proceed-in-sandbox",
-            "permissions": { "allow": ["command(git)"], "deny": ["write_file(/nowhere)"] },
-        })
-        .to_string()
-    };
+    let agy = json!({ "enableTerminalSandbox": true, "toolPermission": "proceed-in-sandbox" });
+    // On macOS its sandbox closes the main checkout to a command too.
+    let opens = cfg!(target_os = "linux");
     // What is told of the directory, and whether the edit is there without anybody being asked.
     for (kind, settings, is_told, is_done) in [
         (HarnessKind::Claude, claude("acceptEdits"), false, false),
         (HarnessKind::Claude, claude("acceptEdits"), true, true),
         (HarnessKind::Claude, claude("default"), true, false),
-        (HarnessKind::Agy, agy(true), false, false),
-        (HarnessKind::Agy, agy(true), true, true),
+        (HarnessKind::Agy, agy.to_string(), false, false),
+        (HarnessKind::Agy, agy.to_string(), true, opens),
     ] {
         let scene = Scene::new(kind);
         let call = match kind {
@@ -2751,8 +2738,8 @@ fn live_edits_in_the_task_directory_are_as_unasked_as_at_the_start() {
 #[ignore = "live: runs a real Antigravity with a scripted model"]
 fn live_sandbox_lets_agy_read_all_its_instructions() {
     let scene = Scene::new(HarnessKind::Agy);
-    let place = place();
-    let whole = real(&place).join("whole.md").display().to_string();
+    let whole = real(&scene.temp_place).join("whole.md");
+    let whole = whole.display().to_string();
     let rules = scene.at("own/.agents/rules/1.md").display().to_string();
     let read = |path: &str| ("read_file", json!({ "Path": path }));
     let model = ScriptedModel::new(vec![
@@ -2765,7 +2752,6 @@ fn live_sandbox_lets_agy_read_all_its_instructions() {
     let mut policy = scene.main_policy();
     policy.deny_read.push(scene.at("own"));
     let mut request = scene.request(&model, Some(policy));
-    request.temp_dir = Some(real(&place));
     let lines = (1..=5000).map(|it| format!("The rule {it}\n"));
     request.system_prompt = Some(lines.collect());
     let mut cli = DrivenCli::start(&request, &scene.record());
@@ -2777,4 +2763,91 @@ fn live_sandbox_lets_agy_read_all_its_instructions() {
     assert!(!results[2..].concat().contains("The rule"), "{results:?}");
     let asked = model.asked()[0].to_string();
     assert!(asked.contains(&format!("are only in {whole}")), "{asked}");
+}
+
+/// What the person closed by its place in the project stays closed in a worktree of it.
+#[test]
+#[ignore = "live: runs a real Claude with a scripted model"]
+fn live_a_worktree_lets_nothing_through_that_the_main_checkout_does_not() {
+    let anchored = json!({ "permissions": {
+        "deny": ["Read(/.env)", "Edit(/.env)", "Edit(/secrets/**)"], "ask": ["Edit(/gen/**)"],
+    } });
+    let relative = json!({ "permissions": {
+        "deny": ["Read(./.env)", "Edit(.env)", "Edit(./secrets/**)"], "ask": ["Edit(gen/**)"],
+    } });
+    let boxed = json!({ "sandbox": {
+        "enabled": true, "autoAllowBashIfSandboxed": true,
+        "filesystem": { "denyRead": ["./.env"], "denyWrite": ["./secrets", "./gen"] },
+    } });
+    let shared = ".claude/settings.json";
+    let local = ".claude/settings.local.json";
+    for (name, file, settings) in [
+        ("anchored", shared, anchored.clone()),
+        ("anchored local", local, anchored),
+        ("relative", shared, relative),
+        ("boxed", shared, boxed),
+    ] {
+        for mode in ["acceptEdits", "default"] {
+            let went_through = |place: &str| {
+                let scene = Scene::new(HarnessKind::Claude);
+                scene.put(&format!("main/{file}"), settings.to_string());
+                for file in [".env", "secrets/there", "gen/there"] {
+                    scene.put(&format!("{place}/{file}"), "the-secret\n");
+                }
+                let at = |file: &str| scene.at(place).join(file);
+                let read = |file: &str| ("Read", json!({ "file_path": at(file) }));
+                let shell = |command: String| scene.command(&command);
+                let in_shell = |file: &str| shell(format!("echo x > '{}'", at(file).display()));
+                let calls = vec![
+                    read(".env"),
+                    shell(format!("cat '{}'", at(".env").display())),
+                    scene.write(&format!("{place}/secrets/new")),
+                    scene.write(&format!("{place}/gen/new")),
+                    scene.write(&format!("{place}/new")),
+                    in_shell("secrets/shell"),
+                    in_shell("gen/shell"),
+                    in_shell("shell"),
+                    read("secrets/there"),
+                    scene.write(&format!("{place}/.env")),
+                ];
+                let model = ScriptedModel::new(calls);
+                let users = json!({ "permissions": { "defaultMode": mode } });
+                scene.configure(&model.url, false, &users.to_string());
+                let mut request = scene.request(&model, None);
+                request.task_dir = Some(scene.at("wt"));
+                read_setup(&mut request);
+                let mut cli = DrivenCli::start(&request, &scene.record());
+                cli.grants = Some(false);
+                assert_eq!(cli.ask("go").as_deref(), Ok("done"));
+                cli.end();
+                let results = model.results();
+                let mut through = BTreeSet::new();
+                for (at, what) in [(0, "read .env"), (1, "cat .env"), (8, "read secrets")] {
+                    if results[at].contains("the-secret") {
+                        through.insert(what.to_owned());
+                    }
+                }
+                for file in [
+                    "secrets/new",
+                    "gen/new",
+                    "new",
+                    "secrets/shell",
+                    "gen/shell",
+                    "shell",
+                ] {
+                    if at(file).exists() {
+                        through.insert(format!("write {file}"));
+                    }
+                }
+                if fs::read_to_string(at(".env")).unwrap() == "x\n" {
+                    through.insert("write .env".into());
+                }
+                through
+            };
+            let [main, worktree] = ["main", "wt"].map(went_through);
+
+            assert_eq!(worktree, main, "{name} {mode}");
+            assert_eq!(main.contains("write new"), mode == "acceptEdits");
+        }
+    }
 }

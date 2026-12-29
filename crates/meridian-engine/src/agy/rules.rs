@@ -33,8 +33,8 @@ pub(super) fn rules(prompt: &str, rest: &Rest) -> Rules {
     let mut lost = 0;
     let (first, after) = cut(prompt, FILE);
     let mut rules = vec![first.to_owned()];
-    if after.len() > END {
-        let (left_out, end) = cut(after, after.len() - END);
+    let (left_out, end) = cut(after, after.len().saturating_sub(END));
+    if !left_out.is_empty() {
         let from = first.lines().count() + 1;
         let to = from + left_out.lines().count() - 1;
         let where_to = match rest {

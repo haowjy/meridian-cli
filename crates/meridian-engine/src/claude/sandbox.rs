@@ -7,7 +7,7 @@ use super::users::{PLUGINS, SCRUB};
 use crate::contract::{CALL_LIMIT_SECS, LaunchRequest, SHELL_FILES};
 use crate::sandbox::{
     Approvals, Axis, Carried, Enforcement, EnforcementReport, ExtraRoot, MANAGED, MountPoints,
-    NetworkPolicy, Opening, RootMode, SandboxPolicy, System,
+    NetworkPolicy, Opening, RootMode, Sandbox, SandboxPolicy, System,
 };
 use serde_json::{Value, json};
 use std::ffi::OsString;
@@ -57,11 +57,8 @@ pub(super) struct Projection {
     pub mount_points: Option<MountPoints>,
 }
 
-pub(super) fn project(
-    request: &LaunchRequest,
-    policy: &SandboxPolicy,
-    carried: &Carried,
-) -> Projection {
+pub(super) fn project(request: &LaunchRequest, sandbox: &Sandbox, carried: &Carried) -> Projection {
+    let policy = &sandbox.policy;
     let denied = Denied::new(request, policy);
     let (mode, mut settings) = match policy.approvals {
         Approvals::Confirm => (
@@ -72,12 +69,12 @@ pub(super) fn project(
                 "sandbox": { "autoAllowBashIfSandboxed": false },
             }),
         ),
-        Approvals::Deny => ("dontAsk", confined(request, policy, &denied)),
+        Approvals::Deny => ("dontAsk", confined(request.system, sandbox, &denied)),
     };
     // Claude writes its memory without asking, and later sessions read it.
     settings["autoMemoryEnabled"] = json!(false);
     let mut servers = Vec::new();
-    if let Some(server) = &request.server {
+    if let Some(server) = &sandbox.server {
         let about = json!({
             "command": server.program,
             "args": server.args,
@@ -115,8 +112,7 @@ pub(super) fn project(
             true => {
                 let left = LEFT.split_whitespace();
                 Some(MountPoints::new(
-                    policy,
-                    &request.ledger,
+                    sandbox,
                     left.map(|name| request.cwd.join(name)),
                 ))
             }
@@ -203,10 +199,10 @@ pub(super) fn in_rule(system: System, path: &Path) -> String {
     }
 }
 
-fn confined(request: &LaunchRequest, policy: &SandboxPolicy, denied: &Denied) -> Value {
-    let system = request.system;
+fn confined(system: System, sandbox: &Sandbox, denied: &Denied) -> Value {
+    let policy = &sandbox.policy;
     let mut allow = vec!["Read(//**)".to_owned(), "Bash".to_owned()];
-    for root in policy.roots(RootMode::Rw) {
+    for root in sandbox.writable() {
         allow.push(format!("Edit({}/**)", in_rule(system, root)));
     }
     for link in &policy.allowed_symlink_patterns {
@@ -233,14 +229,14 @@ fn confined(request: &LaunchRequest, policy: &SandboxPolicy, denied: &Denied) ->
             (allow_hosts.clone(), deny_hosts.clone())
         }
     };
-    let mut sandbox = switches();
-    sandbox["filesystem"] = json!({
-        "allowWrite": policy.roots(RootMode::Rw).collect::<Vec<_>>(),
+    let mut settings = switches();
+    settings["filesystem"] = json!({
+        "allowWrite": sandbox.writable().collect::<Vec<_>>(),
         "denyWrite": denied.write,
         "denyRead": denied.read,
     });
-    sandbox["network"] = json!({ "allowedDomains": allowed_hosts, "deniedDomains": denied_hosts });
-    json!({ "permissions": { "allow": allow, "deny": deny }, "sandbox": sandbox })
+    settings["network"] = json!({ "allowedDomains": allowed_hosts, "deniedDomains": denied_hosts });
+    json!({ "permissions": { "allow": allow, "deny": deny }, "sandbox": settings })
 }
 
 /// The single values of our sandbox, which win over all but managed ones.
@@ -346,7 +342,7 @@ pub(super) fn managed_openings(settings: &Value) -> Vec<Opening> {
             _ => Enforcement::Partial,
         },
         only_under: Some(approvals),
-        by: format!("`{key}` in the managed Claude settings"),
+        by: format!("`{key}` in the managed Claude settings opens this"),
         remedy: MANAGED.into(),
     };
     let opened = opened.into_iter();
@@ -441,7 +437,7 @@ pub(super) fn check_loaded(
                 let mut opened = opened.iter().filter(|it| it.counts_under(policy));
                 if let Some(Opening { by, .. }) = opened.find(|it| !known.contains(it)) {
                     return Err(format!(
-                        "{by} opens what this launch has to keep closed, and wasn't known before it. \
+                        "a limit of this launch doesn't hold, and that wasn't known before it: {by}. \
                          Whoever manages this machine or this account has set it"
                     ));
                 }

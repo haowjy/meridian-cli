@@ -228,10 +228,22 @@ worktree of it (Claude 2.1.358, Codex 0.180.0, `agy` 1.6.5, OpenCode 2.6.7, Pi 1
   worktree in `permissions.additionalDirectories` (`LaunchRequest::task_dir`). In `acceptEdits` it then edits there unasked, except in
   `.claude`, `.git` and `.mcp.json`, and in the default mode it still asks. An allow rule for `Edit` would have it ask in no mode. The
   setting loads nothing of the worktree's: no `CLAUDE.md`, rules, skills, agents, hooks or servers. A chat's TUI doesn't get it yet.
+- **Claude's rules that begin with one `/`, and its sandbox's relative paths, count from the main checkout only**, and in the worktree
+  Claude would open what they close. So the launch repeats the project's for the worktree in the same `--settings`: `deny`, `ask`, and the
+  sandbox's `denyRead`, `denyWrite` and `credentials.files` (`open_task_dir` in `claude/users.rs`, which reads the project's two
+  settings files and none of the user's). **In doubt the worktree isn't opened**, and Claude asks there as before: when a file can't be
+  read, an entry isn't text, the sandbox has an `ask` list, or a rule names something in the main checkout by its whole path (on Windows, any place by its whole path). A
+  relative rule such as `Read(.env)` holds in both by itself. A rule in the *user's* settings with the main checkout's whole path
+  isn't seen, and doesn't count in the worktree. `live_a_worktree_lets_nothing_through_that_the_main_checkout_does_not` compares the two.
 - **`agy`'s own terminal sandbox hides the worktree**, if the person has turned it on (`enableTerminalSandbox`, or
   `toolPermission: proceed-in-sandbox` with `--sandbox`) and the worktree is in their home: `No such file or directory`. A
-  `write_file(<worktree>)` rule opens it, and a launch without a policy gives one where the person has set
-  `enableTerminalSandbox`. **An allow list in `--settings` takes the place of the person's**, so theirs is in it; their `deny`
+  `write_file(<worktree>)` rule opens it, and it opens it to the file tools too, unasked. So a launch without a policy gives one only
+  where commands write in the main checkout unasked anyway: on Linux, with `enableTerminalSandbox` and `toolPermission:
+  proceed-in-sandbox`. On macOS a command in that sandbox, with the same settings, couldn't write in a main checkout in the home
+  either. **What the rule costs**: the file tools then read and write in the worktree without asking, though in the main checkout they
+  ask before a write and before a file such as `.env` is read, and the person's denials with a relative path, such as
+  `read_file(.env)`, count in the main checkout only. Those with a whole path count everywhere. **An allow list in `--settings`
+  takes the place of the person's**, so theirs is in it; their `deny`
   stays. Never use `--add-dir` for that, with Claude neither: it brings in the rules, hooks and skills of that directory.
 - **`developerInstructions` in a request that opens a Codex thread replace those of the person's configuration.** So
   `add_instructions` in `codex.rs` puts the two together, for a headless run and for a TUI (`TuiLink::open`), after
@@ -456,7 +468,7 @@ that nobody can run, which git doesn't take for them. Never keep `HEAD` while an
 
 ### How an agent under a policy reaches its host
 
-Its shell reaches no socket. So the host names an MCP server (`LaunchRequest::server`), which the CLI starts outside of the sandbox. It is
+Its shell reaches no socket. So the host names an MCP server (`Sandbox::server`), which the CLI starts outside of the sandbox. It is
 approved without asking, under `Confirm` too: the host decides in it what a call may do. Nothing is written into the user's or the
 project's files, and it is there in a new, a resumed and a forked conversation (`live_sandbox_reaches_the_host_through_its_server`).
 
@@ -481,8 +493,9 @@ project's files, and it is there in a new, a resumed and a forked conversation (
 
 ### Temporary files
 
-`LaunchRequest::temp_dir` is a root of the policy, and `TMPDIR` for Claude's and Codex's commands. `/tmp` is closed to a Codex with our
-profile: without the directory `mktemp` fails, and Python finds no place.
+`Sandbox::temp_dir` can be written like a root of the policy, and is `TMPDIR` for Claude's and Codex's commands. `/tmp` is closed to a Codex with our
+profile: without the directory `mktemp` fails, and Python finds no place. So every launch with a policy needs one. The report doesn't count
+it among what was granted, and the policy may not close it.
 
 - **Claude has a directory for each user, `/tmp/claude-<uid>`, open to every sandboxed command of all their sessions.** With
   `CLAUDE_CODE_TMPDIR` it uses a `claude-<uid>` in ours, and that one is closed.
@@ -682,7 +695,7 @@ ends the launch with `sandbox_unsafe`.
   be renamed by another agent. In a sandbox on Linux what is itself a root can't be renamed, so it helps to name the path in the
   other agent's policy too: `.git/objects`, `.git/refs` and `.git/logs` for one that may write in the main checkout's `.git` while
   others work in its worktrees. What is protected or denied can't be renamed either. Within one policy the report looks for a
-  directory that can (`replaceable_above_root`). Claude, and Codex on macOS,
+  directory that can (`replaceable_above`). Claude, and Codex on macOS,
   refuse to write through such a link.
 - **Codex takes up neither the network's settings nor rules while it runs.** Nobody looked at a remote exec server, or at what further
   tools a user's features add.
@@ -710,7 +723,7 @@ Mars fails over a directory (`mars.local.toml`), and one for `refs` or `objects`
 meanwhile reads its own project file, so that one is a file which sets nothing (`project_files`): over a directory
 OpenCode answers every request for the project with a 500 (`EISDIR`), and Claude complains of one, and of `{}` too.
 
-- **The ledger says what is laid and which CLIs need it**, by PID and birth: `stand-ins.json` in `LaunchRequest::ledger`, which `for_cli`
+- **The ledger says what is laid and which CLIs need it**, by PID and birth: `stand-ins.json` in `Sandbox::ledger`, which `for_cli`
   closes to every CLI, for reading too. Every build has to read it, so a field that comes later needs a default. Whatever lay beside the agents' work they could change, lock or
   lead elsewhere. A launch whose ledger can't be written is refused.
 - **A path is in the ledger before anything is laid there, and until that is gone.** The end of an attempt settles its own paths, and a

@@ -4,10 +4,11 @@
 use super::carried::{Catalog, Forbidden, Places};
 use super::sandbox::{in_rule, join, managed_openings};
 use crate::contract::{LaunchRequest, SHELL_FILES, UserFiles};
-use crate::sandbox::{Approvals, Axis, Carried, Enforcement, Opening, System, UserSetup};
+use crate::sandbox::{Approvals, Axis, Carried, Enforcement, Opening, Sandbox, System, UserSetup};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::fmt;
+use std::path::{Component, Path, PathBuf};
 
 /// Commands that sign the user in. Claude runs them itself, outside of the sandbox.
 const HELPERS: [&str; 5] = [
@@ -100,14 +101,21 @@ pub(super) fn read_setup(
     files: &UserFiles,
     account: Option<PathBuf>,
 ) -> Result<UserSetup, String> {
-    let read = |path: &Path| {
-        let text = files.read(path)?;
-        let text = match text.trim_start_matches('\u{feff}') {
-            it if it.trim().is_empty() => "null",
-            it => it,
-        };
-        serde_json::from_str::<Value>(text)
-            .map_err(|error| format!("can't read {}: {error}", path.display()))
+    let read = |path: &Path| read(files, path);
+    let Some(Sandbox {
+        policy, temp_dir, ..
+    }) = &request.sandbox
+    else {
+        // Claude reads the user's own settings itself.
+        let task_dir = request.task_dir.as_deref();
+        let settings = task_dir.map(|it| open_task_dir(request, files, it));
+        return Ok(UserSetup {
+            carried: settings.transpose()?.map(|settings| Carried {
+                settings,
+                ..Carried::default()
+            }),
+            ..UserSetup::default()
+        });
     };
     let beside = account.clone().unwrap_or_else(|| files.home.into());
     let account = account.unwrap_or_else(|| files.home.join(".claude"));
@@ -145,19 +153,19 @@ pub(super) fn read_setup(
         account_dir: Some(account.clone()),
         carried: None,
     };
-    let Some(policy) = &request.sandbox else {
-        return Ok(setup);
-    };
-
-    let has_git = |it: &&Path| {
-        let git = it.join(".git");
-        !(files.names)(&git).unwrap_or_default().is_empty()
-            || files.read(&git).is_ok_and(|it| !it.is_empty())
-    };
-    let root = cwd.ancestors().find(has_git).unwrap_or(cwd);
+    let root = checkout_of(files, cwd);
     let mut settings = nothing_forbidden();
     let mut signing = vec![(MANAGED, managed)];
-    for source in sources(files, &account, cwd, root, is_project_trusted) {
+    // The strongest first, since a rule with a `!` takes back what stands before it: so a project can't take back what the user
+    // forbids.
+    let mut sources = of_project(files, cwd, root, is_project_trusted);
+    sources.push(Source {
+        whose: "the user's",
+        path: account.join("settings.json"),
+        base: account.clone(),
+        may_sign_in: true,
+    });
+    for source in sources {
         let found = read(&source.path)?;
         forbid(&mut settings, &found, &source, request.system);
         if source.may_sign_in {
@@ -188,7 +196,10 @@ pub(super) fn read_setup(
     let home = files.home.display().to_string();
     settings["env"]["HOME"] = given("HOME", &home);
     let elsewhere = (files.variable)("ZDOTDIR");
-    let elsewhere = elsewhere.filter(|it| !policy.is_writable(&(files.real)(it)));
+    let elsewhere = elsewhere.filter(|it| {
+        let real = (files.real)(it);
+        !policy.is_writable(&real) && !real.starts_with(temp_dir)
+    });
     settings["env"]["ZDOTDIR"] = json!(elsewhere.map_or(home, |it| it.display().to_string()));
 
     let forbidden = settings["permissions"]["deny"].as_array();
@@ -215,32 +226,134 @@ pub(super) fn read_setup(
     Ok(setup)
 }
 
-/// The strongest first, since a rule with a `!` takes back what stands before it: so a project can't take back what the user
-/// forbids.
-fn sources(
+fn read(files: &UserFiles, path: &Path) -> Result<Value, String> {
+    let text = files.read(path)?;
+    let text = match text.trim_start_matches('\u{feff}') {
+        it if it.trim().is_empty() => "null",
+        it => it,
+    };
+    serde_json::from_str::<Value>(text)
+        .map_err(|error| format!("can't read {}: {error}", path.display()))
+}
+
+/// The root of the repository or worktree around a directory, or itself outside of one.
+fn checkout_of<'a>(files: &UserFiles, directory: &'a Path) -> &'a Path {
+    let has_git = |it: &&Path| {
+        let git = it.join(".git");
+        !(files.names)(&git).unwrap_or_default().is_empty()
+            || files.read(&git).is_ok_and(|it| !it.is_empty())
+    };
+    directory.ancestors().find(has_git).unwrap_or(directory)
+}
+
+/// The settings of a Claude without a policy whose agent works in another directory than it starts in. Else it asks before each
+/// edit there, also in `acceptEdits`. An allow rule would let it edit unasked in every mode, and `--add-dir` would load what is in there.
+///
+/// What the project forbids by its place in the main checkout comes along, for the same place in the other. An error where
+/// that can't be told: then nothing is to be opened.
+fn open_task_dir(
+    request: &LaunchRequest,
     files: &UserFiles,
-    account: &Path,
-    cwd: &Path,
-    root: &Path,
-    is_trusted: bool,
-) -> Vec<Source> {
-    let source = |whose, directory: &Path, name: &str, base: &Path, may_sign_in| Source {
+    task_dir: &Path,
+) -> Result<Value, String> {
+    let (cwd, task) = ((files.real)(&request.cwd), (files.real)(task_dir));
+    let checkouts = [checkout_of(files, &cwd), checkout_of(files, &task)];
+    let [root, there] = checkouts;
+    let further_in = cwd.strip_prefix(root).into_iter().flatten();
+    // Joined with an empty path it would end in a slash.
+    let same_place: PathBuf = there.iter().chain(further_in).collect();
+    let mut settings = nothing_forbidden();
+    for source in of_project(files, &cwd, root, false) {
+        let found = read(files, &source.path)?;
+        let unsure = |what: &dyn fmt::Display| {
+            let path = source.path.display();
+            format!(
+                "can't tell what {what} in {path} forbids in {}",
+                task.display()
+            )
+        };
+        // What it asks before, by a list that no rule of ours can say again.
+        let asks = "/sandbox/filesystem/ask";
+        if found.pointer(asks).is_some_and(|it| *it != json!([])) {
+            return Err(unsure(&asks));
+        }
+        for list in [
+            "/permissions/deny",
+            "/permissions/ask",
+            "/sandbox/filesystem/denyRead",
+            "/sandbox/filesystem/denyWrite",
+            "/sandbox/credentials/files",
+        ] {
+            let entries = match found.pointer(list) {
+                None | Some(Value::Null) => continue,
+                Some(it) => it.as_array().ok_or_else(|| unsure(&list))?,
+            };
+            for entry in entries {
+                let text = entry.as_str().or(entry["path"].as_str());
+                text.filter(|it| !names_one_place(it, files, checkouts))
+                    .ok_or_else(|| unsure(entry))?;
+            }
+        }
+        let base = same_place.clone();
+        forbid(
+            &mut settings,
+            &found,
+            &Source { base, ..source },
+            request.system,
+        );
+    }
+    settings["permissions"]["additionalDirectories"] = json!([task_dir]);
+    Ok(settings)
+}
+
+/// Whether a rule or a path covers something in the first checkout by its whole path, and not the same in the second.
+fn names_one_place(text: &str, files: &UserFiles, [here, there]: [&Path; 2]) -> bool {
+    let whole = match text.split_once('(') {
+        // There a single `/` begins at the place of the file.
+        Some((tool, path)) if WITH_PATHS.contains(&tool) => match path.strip_prefix('/') {
+            Some(path) if !path.starts_with('/') => return false,
+            Some(path) => path,
+            None => path,
+        },
+        _ => text,
+    };
+    let whole = whole.trim_end_matches(')');
+    let whole = match whole.strip_prefix("~/") {
+        Some(rest) => files.home.join(rest),
+        None => PathBuf::from(whole),
+    };
+    if !whole.has_root() {
+        return false;
+    }
+    let is_wild = |it: &Component| it.as_os_str().to_string_lossy().contains(['*', '?', '[']);
+    if !whole.is_absolute() {
+        // On Windows, where a rule spells `C:/` as `//c/`: any such place may be this one.
+        return whole.components().nth(1).is_some_and(|it| !is_wild(&it));
+    }
+    let mut parts = whole.components().peekable();
+    let mut fixed = PathBuf::new();
+    while let Some(part) = parts.next_if(|it| !is_wild(it)) {
+        fixed.push(part);
+    }
+    let covers_all_below = parts.peek().is_none_or(|it| it.as_os_str() == "**");
+    [(files.real)(&fixed), fixed].iter().any(|fixed| {
+        let covers_both = covers_all_below && there.starts_with(fixed);
+        fixed.starts_with(here) || (here.starts_with(fixed) && !covers_both)
+    })
+}
+
+/// The project's, the strongest first.
+fn of_project(files: &UserFiles, cwd: &Path, root: &Path, is_trusted: bool) -> Vec<Source> {
+    let source = |whose, directory: &Path, name: &str, may_sign_in| Source {
         whose,
         path: directory.join(name),
-        base: base.into(),
+        base: cwd.into(),
         may_sign_in,
     };
     const LOCAL: &str = ".claude/settings.local.json";
     let mut all = vec![
-        source("the project's local", cwd, LOCAL, cwd, is_trusted),
-        source(
-            "the project's",
-            cwd,
-            ".claude/settings.json",
-            cwd,
-            is_trusted,
-        ),
-        source("the user's", account, "settings.json", account, true),
+        source("the project's local", cwd, LOCAL, is_trusted),
+        source("the project's", cwd, ".claude/settings.json", is_trusted),
     ];
     // Claude keeps the local ones at the root of the repository, or of its main checkout.
     let link = files.read(&root.join(".git")).unwrap_or_default();
@@ -254,7 +367,7 @@ fn sources(
     for (root, may_sign_in) in [(Some(root), is_trusted), (main, false)] {
         if let Some(root) = root.filter(|it| *it != cwd) {
             let whose = "the repository's local";
-            all.insert(0, source(whose, root, LOCAL, cwd, may_sign_in));
+            all.insert(0, source(whose, root, LOCAL, may_sign_in));
         }
     }
     all
@@ -406,7 +519,7 @@ fn sign_in(files: &UserFiles, sources: &[(&str, Value)]) -> SignIn {
     if let Some((whose, ..)) = variables().find(is_dropped) {
         found.notes.push(format!(
             "`{PREFIX}` in {whose} Claude settings isn't used for an agent with limits. If you want it, set it in the environment \
-             that Meridian gives the agent"
+             that Meridian gives the agent."
         ));
     }
     let mut left_out = BTreeSet::new();
@@ -424,7 +537,7 @@ fn sign_in(files: &UserFiles, sources: &[(&str, Value)]) -> SignIn {
         found.notes.push(format!(
             "The command in `{helper}`, which signs in to Claude, runs without what `env` in the Claude settings says of {names}: \
              an agent with limits doesn't get that. If the command needs it, set it in the environment that Meridian gives the \
-             agent"
+             agent."
         ));
     }
     found

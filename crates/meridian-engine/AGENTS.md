@@ -34,7 +34,8 @@ ended by itself the host says `Input::Ended`** before it ends what is left, or t
 `EnforcementReport` in one place (`claude/sandbox.rs`, `codex/sandbox.rs`, `agy/sandbox.rs`). **When you change a setting, change
 what the report says of it**: nothing but the live test notices a report that says too much. The host gives the facts that the
 report depends on: the CLI's version, and what `setup::read_user_setup` finds in the user's files, for which it needs the
-environment that the CLI will get. **Set the policy and the ledger in the request before that call**: for a Claude with a policy it also reads what Claude
+environment that the CLI will get. **Set `LaunchRequest::sandbox` whole, and `task_dir`, before that call**: it is
+where all of the sandbox is checked, and for a Claude with a policy it also reads what Claude
 is given in place of the user's settings, which it doesn't load (`UserSetup::carried`), and without that it refuses the launch. It holds what
 signs the user in, so nothing may write it down: read it in the process that plans the launch. Show the person the report's `notes` too,
 and a line for each of its `weaknesses`. **A new limit says what a person can do about it** (`EnforcementReport::limit`). The host decides by the report before the launch, and an adapter checks the rest
@@ -43,10 +44,15 @@ itself**, for all CLIs (`Engine::denies_requests`), so a host can make one for a
 the request. **An axis is `Native` only where `tests/live_sandbox.rs` shows it**,
 on that system and from that version on; for anything else say why not, to a person. What holds, what the words mean (ledger,
 stand-in, litter, reopened) and why the settings are as they are:
-[What a sandbox policy holds](.context/clis.md#what-a-sandbox-policy-holds). **A launch with a policy also needs two things of the host**: `server`, an MCP server by which the agent reaches it
-([How](.context/clis.md#how-an-agent-under-a-policy-reaches-its-host)), and `temp_dir`, a directory of this launch alone with a
-[short path](.context/clis.md#temporary-files). What Claude no longer gets, and how it gets the rest:
+[What a sandbox policy holds](.context/clis.md#what-a-sandbox-policy-holds). **Beside the policy a `Sandbox` holds what only the host can give**: the ledger's directory; `temp_dir`, a directory of this launch alone
+with a [short path](.context/clis.md#temporary-files), which is no root of the policy; and `server`, an MCP server by which the agent
+reaches the host ([how](.context/clis.md#how-an-agent-under-a-policy-reaches-its-host)). Name a server
+only for a CLI that takes one (`HarnessCapabilities::takes_server`): for any other `plan_launch` refuses the launch. What Claude no longer gets, and how it gets the rest:
 [What Claude leaves out](.context/clis.md#what-claude-leaves-out-and-gets-from-us). A person's TUI takes no policy yet.
+
+**Name an agent's `task_dir` where it isn't `cwd`**, and call `read_user_setup` then too, also without a policy: a CLI may have to be told that
+it may edit there ([what each does](.context/clis.md#an-agent-that-works-elsewhere-than-its-cli-starts)). Without a policy its error
+is no reason to stop: launch without the setup, and the CLI asks before it edits there.
 
 **Before you change a CLI's module, read its section in [.context/clis.md](.context/clis.md).** What was found of a CLI
 goes there.
@@ -60,9 +66,6 @@ where it keeps the user's settings and sign-in, with the variable that moves it.
 `Tui` for it in a module of `tui/`, name it in `tui_of`, and put what Meridian runs inside it into `clients/`, where `chat.ts` has all
 that isn't the CLI's own. Its tests are a module of `tests/adapters/`, its sign-in and sessions go into
 `tests/support/live_cli.rs`, and what you found of it into `.context/clis.md`.
-
-**Name an agent's `task_dir` where it isn't `cwd`**, and call `read_user_setup` then too, also without a policy: a CLI may have to be told that
-it may edit there ([what each does](.context/clis.md#an-agent-that-works-elsewhere-than-its-cli-starts)).
 
 **A new CLI's report says `Unsupported` until it takes a policy.** For that, its module turns the policy into settings and starts the
 report with `LaunchRequest::report_from`, which takes the version that the live test ran (`SHOWN`). `read_setup` says what the

@@ -1,6 +1,6 @@
 use crate::replay::*;
 use meridian_engine::adapter::{
-    Approvals, HarnessKind, LaunchRequest, SandboxPolicy, SessionMode, System, plan_launch,
+    Approvals, HarnessKind, LaunchRequest, SessionMode, System, plan_launch,
 };
 use meridian_engine::core::{Engine, Input};
 use meridian_engine::events::HarnessEvent as Event;
@@ -239,20 +239,14 @@ fn agy_gets_the_system_prompt_from_a_directory_and_not_in_a_message() {
     // Under a policy it lies where the agent can read it, and else both are told that it is nowhere.
     let (mut request, ..) = planned(SessionMode::Fresh, Some(long));
     request.system = System::Linux;
-    request.sandbox = Some(SandboxPolicy {
-        approvals: Approvals::Deny,
-        ..SandboxPolicy::read_and_ask()
-    });
-    request.ledger = std::env::temp_dir().join("ledger");
-    let place = match cfg!(windows) {
-        true => "C:\\t",
-        false => "/t",
-    };
-    for (temp_dir, is_there) in [(Some(place.into()), true), (None, false)] {
-        request.temp_dir = temp_dir;
+    ask_first(&mut request);
+    for (approvals, is_there) in [(Approvals::Deny, true), (Approvals::Confirm, false)] {
+        let sandbox = request.sandbox.as_mut().unwrap();
+        sandbox.policy.approvals = approvals;
+        let place = sandbox.temp_dir.clone();
         let plan = plan_launch(&request).unwrap();
         let files = plan.own_files.unwrap().files;
-        let whole = Path::new(place).join("whole.md");
+        let whole = place.join("whole.md");
         assert_eq!(files.iter().any(|(path, _)| *path == whole), is_there);
         assert_eq!(files.len(), 2 + usize::from(is_there));
         let last = &files.last().unwrap().1;

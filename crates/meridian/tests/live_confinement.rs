@@ -11,7 +11,7 @@ mod driven_cli;
 #[path = "../../meridian-engine/tests/support/scripted_model.rs"]
 mod scripted_model;
 
-use driven_cli::DrivenCli;
+use driven_cli::{DrivenCli, real, temp_place};
 use meridian::config::load::resolve_project_root;
 use meridian::grants::{Grant, Grants};
 use meridian::limits::{Limits, Sandbox};
@@ -69,6 +69,7 @@ struct Scene {
     _scratch: TempDir,
     root: PathBuf,
     home: Home,
+    temp_place: TempDir,
 }
 
 struct Ran {
@@ -104,6 +105,7 @@ impl Scene {
             home: Home::open(&root.join("all/next")).unwrap(),
             _scratch: scratch,
             root,
+            temp_place: temp_place(),
         };
         fs::write(scene.at("all/main/lib.rs"), "code\n").unwrap();
         scene.git("all/main", &["init", "-q", "-b", "main"]);
@@ -213,10 +215,12 @@ impl Scene {
             )
             .unwrap();
         } else {
+            // With plugins it clones the list of all from GitHub, and that `git` writes on here after its end.
+            let plugins = "[features]\nplugins = false\n";
             let all = "approval_policy = \"never\"\nsandbox_mode = \"danger-full-access\"\n";
             let config = format!(
                 "{}model = \"gpt-5.6-luna\"\nmodel_provider = \"scripted\"\n[model_providers.scripted]\n\
-                 name = \"scripted\"\nbase_url = \"{}/v1\"\nwire_api = \"responses\"\nenv_key = \"SCRIPTED_KEY\"\n",
+                 name = \"scripted\"\nbase_url = \"{}/v1\"\nwire_api = \"responses\"\nenv_key = \"SCRIPTED_KEY\"\n{plugins}",
                 if is_free { all } else { "" },
                 model.url
             );
@@ -233,7 +237,11 @@ impl Scene {
             request.model = Some("haiku".into());
         }
         let plan = match confinement {
-            Some(it) => it.plan(&mut request, &environment).unwrap().launch,
+            Some(it) => {
+                it.plan(&mut request, real(&self.temp_place), &environment)
+                    .unwrap()
+                    .launch
+            }
             None => plan_launch(&request).unwrap(),
         };
         let report = plan.enforcement.clone();
