@@ -10,9 +10,9 @@ mod sandbox;
 pub(crate) use attached::attach;
 
 use crate::contract::{
-    AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    NewInstructions, Owed, Phase, ProjectFile, Readiness, SessionMode, Usage, UserFiles,
-    UsersPlace, cancelled, failed, text, text_if_any, withdrawn,
+    AdapterStep, CALL_LIMIT_SECS, CliAdapter, Harness, HarnessCapabilities, LaunchError,
+    LaunchPlan, LaunchRequest, NewInstructions, Owed, Phase, ProjectFile, Readiness, SessionMode,
+    Usage, UserFiles, UsersPlace, cancelled, failed, text, text_if_any, withdrawn,
 };
 use crate::events::HarnessEvent;
 use crate::sandbox::{System, UserSetup};
@@ -101,6 +101,7 @@ impl Harness for Codex {
             reports_background: false,
             takes_skills: false,
             takes_extensions: false,
+            takes_server: true,
             needs_program: false,
             needs_whole_session_id: false,
             late_results_follow_the_screen: false,
@@ -205,8 +206,8 @@ pub(crate) fn new_instructions(thread_id: &str, ours: Option<&str>) -> Value {
 }
 
 fn projection(request: &LaunchRequest) -> Option<Projection> {
-    let policy = request.sandbox.as_ref()?;
-    Some(sandbox::project(request, policy))
+    let sandbox = request.sandbox.as_ref()?;
+    Some(sandbox::project(request, sandbox))
 }
 
 /// Whose thread it is.
@@ -478,7 +479,10 @@ impl CodexAdapter {
             INITIALIZE => {
                 out.write(json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }));
                 match &self.session {
-                    Session::Own(_, Some(_)) => {
+                    Session::Own(request, Some(_)) => {
+                        if let Err(why) = request.check_version(text(result, "/userAgent")) {
+                            return self.give_up("sandbox_unsafe", &why, out);
+                        }
                         self.call(REQUIREMENTS, "configRequirements/read", json!({}), out);
                     }
                     Session::Own(request, None) if request.system_prompt.is_some() => {
@@ -531,7 +535,7 @@ impl CodexAdapter {
 
     /// What a policy and our instructions need to know of the user's configuration, before a thread is there.
     fn on_config(&mut self, result: &Value, out: &mut AdapterStep) {
-        let Session::Own(_, sandbox) = &self.session else {
+        let Session::Own(request, sandbox) = &self.session else {
             return;
         };
         let servers = &result["config"]["mcp_servers"];
@@ -542,13 +546,11 @@ impl CodexAdapter {
         let Some(sandbox) = sandbox else {
             return self.find_thread(Map::new(), out);
         };
-        if sandbox.needs_own_profile() {
-            let Some(layers) = result["layers"].as_array() else {
-                return self.give_up("protocol_changed", "config/read without layers", out);
-            };
-            if let Err(why) = sandbox::check_layers(layers) {
-                return self.give_up("sandbox_unsafe", &why, out);
-            }
+        let Some(layers) = result["layers"].as_array() else {
+            return self.give_up("protocol_changed", "config/read without layers", out);
+        };
+        if let Err(why) = sandbox.check_layers(layers, request) {
+            return self.give_up("sandbox_unsafe", &why, out);
         }
         let proxy = &result["config"]["features"]["network_proxy"];
         if let Err(why) = sandbox.check_proxy(proxy) {
@@ -601,7 +603,7 @@ impl CodexAdapter {
             self.hand_back = HandBack::Idle;
             return;
         }
-        let mcp_servers = std::mem::take(&mut self.mcp_servers);
+        let mut mcp_servers = std::mem::take(&mut self.mcp_servers);
         let Session::Own(request, sandbox) = &self.session else {
             return;
         };
@@ -615,6 +617,20 @@ impl CodexAdapter {
             config.extend(sandbox.config.clone());
             params["approvalPolicy"] = json!(sandbox.approval_policy);
             params["approvalsReviewer"] = json!("user");
+        }
+        if let Some(server) = request.sandbox.as_ref().and_then(|it| it.server.as_ref()) {
+            // In a launch's flags it would be lost: these take the place of those.
+            let about = json!({
+                "enabled": true,
+                // Else the first request goes to the model without its tools, if it isn't up yet.
+                "required": true,
+                "command": server.program,
+                "args": server.args,
+                "env_vars": server.variables,
+                "default_tools_approval_mode": "approve",
+                "tool_timeout_sec": CALL_LIMIT_SECS,
+            });
+            mcp_servers.insert(server.name.clone(), about);
         }
         if !mcp_servers.is_empty() {
             config.insert("mcp_servers".into(), json!(mcp_servers));

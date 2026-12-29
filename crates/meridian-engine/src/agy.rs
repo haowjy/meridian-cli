@@ -4,15 +4,18 @@ mod rules;
 mod sandbox;
 
 use crate::contract::{
-    AcpProgram, AdapterStep, CliAdapter, Harness, HarnessCapabilities, HarnessKind, LaunchError,
-    LaunchPlan, LaunchRequest, NewInstructions, Owed, Phase, ProjectFile, Readiness, SessionMode,
-    Usage, UsersPlace, cancelled, failed, text, text_if_any,
+    AcpProgram, AdapterStep, CALL_LIMIT_SECS, CliAdapter, Harness, HarnessCapabilities,
+    HarnessKind, LaunchError, LaunchPlan, LaunchRequest, NewInstructions, Owed, Phase, ProjectFile,
+    Readiness, SessionMode, Usage, UserFiles, UsersPlace, cancelled, failed, text, text_if_any,
 };
 use crate::events::HarnessEvent;
-use crate::sandbox::Approvals;
+use crate::own_files::OwnFiles;
+use crate::sandbox::{Approvals, McpServer, UserSetup};
+use rules::Rest;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 const PROGRAM: &str = "agy";
 
@@ -55,6 +58,7 @@ impl Harness for Agy {
             reports_background: true,
             takes_skills: false,
             takes_extensions: false,
+            takes_server: true,
             needs_program: false,
             needs_whole_session_id: false,
             late_results_follow_the_screen: false,
@@ -90,16 +94,64 @@ impl Harness for Agy {
                 setting: "a system prompt without a directory of the conversation's own",
             });
         }
-        let mut plan = LaunchPlan::new(self, request, PROGRAM, args(request), None)?;
-        let own = request.own_dir.as_ref();
-        plan.own_files = own.map(|directory| rules::own_files(directory, prompt));
-        if let Some(own) = plan.own_files.as_ref().filter(|it| !it.files.is_empty()) {
-            // It takes the rules of a directory that it is given, beside the person's and the project's.
-            plan.args
-                .extend(["--add-dir".into(), own.directory.clone().into()]);
+        let sandbox = request.sandbox.as_ref();
+        let asks = sandbox.is_some_and(|it| it.policy.approvals == Approvals::Confirm);
+        let server = sandbox.and_then(|it| it.server.as_ref());
+        if server.is_some() && request.own_dir.is_none() {
+            return Err(LaunchError::SettingUnsupported {
+                cli: self.name(),
+                setting: "an MCP server without a directory of the conversation's own",
+            });
         }
-        let policy = request.sandbox.as_ref();
-        plan.enforcement = policy.map(|policy| sandbox::report(request, policy));
+        if server.is_some() && request.user.is_none() {
+            return Err(LaunchError::SettingUnsupported {
+                cli: self.name(),
+                setting: "an MCP server before the user's setup was read with it",
+            });
+        }
+        let mut plan = LaunchPlan::new(self, request, PROGRAM, args(request), None)?;
+        plan.enforcement = sandbox.map(|it| sandbox::report(request, it));
+        if let Some(directory) = &request.own_dir {
+            // A conversation remembers the directory that it began with, so an old text would count again: all of it is replaced.
+            let mut files = Vec::new();
+            if let Some(prompt) = prompt {
+                let rest = match sandbox {
+                    None => Rest::In(directory),
+                    // Then it reads no file at all.
+                    Some(_) if asks => Rest::Lost,
+                    Some(it) => Rest::In(&it.temp_dir),
+                };
+                let rules = rules::rules(prompt, &rest);
+                files.extend(rules.files);
+                if let (Some(report), 1..) = (&mut plan.enforcement, rules.lost) {
+                    report.notes.push(format!(
+                        "agy can't be given all of this agent's instructions: {} lines in the middle are left out. Shorten them, \
+                         or let Claude or Codex do this.",
+                        rules.lost
+                    ));
+                }
+            }
+            match (server, &mut plan.enforcement) {
+                (Some(server), Some(report)) if asks => {
+                    let name = &server.name;
+                    report.notes.push(format!(
+                        "this agent can't reach Meridian: agy can't ask before a call, and so refuses every one of the \
+                         `{name}` server. Let Claude or Codex do this if it needs that."
+                    ));
+                }
+                (Some(server), _) => files.extend(server_files(server)),
+                (None, _) => {}
+            }
+            if !files.is_empty() {
+                // It takes the rules and plugins of a directory that it is given, beside the person's and the project's.
+                plan.args
+                    .extend(["--add-dir".into(), directory.clone().into()]);
+            }
+            plan.own_files = Some(OwnFiles {
+                directory: directory.clone(),
+                files,
+            });
+        }
         plan.env.push(runner_marker());
         Ok(plan)
     }
@@ -119,9 +171,10 @@ impl Harness for Agy {
         server.extra_env.push(runner_marker());
         // They are for the process that resumes the fork.
         (server.model, server.effort) = (None, None);
-        if let Some(policy) = &mut server.sandbox {
+        if let Some(sandbox) = &mut server.sandbox {
+            sandbox.server = None;
             // Nobody is there to be asked while a fork is made.
-            policy.approvals = Approvals::Deny;
+            sandbox.policy.approvals = Approvals::Deny;
         }
         Some(server)
     }
@@ -131,9 +184,27 @@ impl Harness for Agy {
         true
     }
 
+    fn read_setup(&self, request: &LaunchRequest, files: &UserFiles) -> Result<UserSetup, String> {
+        sandbox::read_setup(request, files)
+    }
+
     fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter> {
         Box::new(AgyAdapter::new(request))
     }
+}
+
+/// A plugin, since no flag or setting takes a server. `agy` calls it by the names of both.
+fn server_files(server: &McpServer) -> [(PathBuf, String); 2] {
+    let directory = Path::new(".agents/plugins").join(&server.name);
+    let plugin = json!({ "name": server.name, "version": "1.0.0" });
+    let about = json!({
+        "command": server.program,
+        "args": server.args,
+        "timeoutSeconds": CALL_LIMIT_SECS,
+    });
+    let servers = json!({ "mcpServers": { &server.name: about } });
+    [("plugin.json", plugin), ("mcp_config.json", servers)]
+        .map(|(name, text)| (directory.join(name), text.to_string()))
 }
 
 /// Else the Python Meridian's plugin, where a person has it, takes the conversation for one of theirs.
@@ -159,12 +230,14 @@ fn args(request: &LaunchRequest) -> Vec<OsString> {
     if let Some(effort) = &request.effort {
         flag("--effort", effort);
     }
-    if let Some(policy) = &request.sandbox {
-        let settings = sandbox::settings(request, policy);
+    if let Some(sandbox) = &request.sandbox {
+        let settings = sandbox::settings(request, sandbox);
         flag("--settings", &settings.to_string());
-        if policy.approvals == Approvals::Deny {
+        if sandbox.policy.approvals == Approvals::Deny {
             args.push("--sandbox".into());
         }
+    } else if let Some(carried) = request.user.as_ref().and_then(|it| it.carried.as_ref()) {
+        flag("--settings", &carried.settings.to_string());
     }
     args
 }

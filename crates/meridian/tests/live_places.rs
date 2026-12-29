@@ -44,7 +44,12 @@ struct Scene<'a> {
 
 impl<'a> Scene<'a> {
     fn new(cli: &'a Cli) -> Self {
-        let home = Home::new();
+        let mut home = Home::new();
+        // Outside of /tmp, which Antigravity's sandbox leaves open whatever it is told.
+        let cache = std::env::home_dir().unwrap().join(".cache");
+        fs::create_dir_all(&cache).unwrap();
+        let work = tempfile::Builder::new().prefix("mlw").tempdir_in(cache);
+        home.work = work.unwrap();
         let work = home.work.path().canonicalize().unwrap();
         let [main, tree, person] = ["main", "tree", "person"].map(|it| work.join(it));
         fs::create_dir_all(&person).unwrap();
@@ -189,24 +194,71 @@ fn git(directory: &Path, args: &[&str]) {
     assert!(done.unwrap().success(), "{args:?}");
 }
 
+const CLAUDE: Cli = Cli {
+    name: "claude",
+    model: Some("haiku"),
+    shell: |command| ("Bash", json!({ "command": command, "description": "try" })),
+    settings: |_| {
+        let settings = json!({ "permissions": { "allow": ["Bash"] } });
+        vec![(".claude/settings.json", settings.to_string())]
+    },
+    env: &[
+        ("ANTHROPIC_BASE_URL", "URL"),
+        ("ANTHROPIC_API_KEY", "none"),
+        ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
+        ("DISABLE_AUTOUPDATER", "1"),
+    ],
+};
+
 #[test]
 #[ignore = "live: runs a real Claude with a scripted model"]
 fn live_places_of_claude() {
-    a_cli_starts_in_the_project_and_its_agent_knows_where_it_works(&Cli {
-        name: "claude",
-        model: Some("haiku"),
-        shell: |command| ("Bash", json!({ "command": command, "description": "try" })),
-        settings: |_| {
-            let settings = json!({ "permissions": { "allow": ["Bash"] } });
-            vec![(".claude/settings.json", settings.to_string())]
-        },
-        env: &[
-            ("ANTHROPIC_BASE_URL", "URL"),
-            ("ANTHROPIC_API_KEY", "none"),
-            ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
-            ("DISABLE_AUTOUPDATER", "1"),
-        ],
-    });
+    a_cli_starts_in_the_project_and_its_agent_knows_where_it_works(&CLAUDE);
+}
+
+/// With the user's own settings: a Claude that edits unasked, and an Antigravity whose sandbox hides the worktree. Its commands
+/// read the project unasked and write nothing there, so in the worktree they read too.
+#[test]
+#[ignore = "live: runs a real Claude and Antigravity with a scripted model"]
+fn live_places_can_be_edited_unasked() {
+    for (cli, file, settings) in [
+        (
+            &CLAUDE,
+            ".claude/settings.json",
+            json!({ "permissions": { "defaultMode": "acceptEdits" } }),
+        ),
+        (
+            &AGY,
+            ".gemini/antigravity-cli/settings.json",
+            json!({
+                "modelProvider": "gemini", "enableTerminalSandbox": true, "toolPermission": "proceed-in-sandbox",
+            }),
+        ),
+    ] {
+        let mut scene = Scene::new(cli);
+        if cli.name == "agy" {
+            scene.person = scene.main.parent().unwrap().to_owned();
+        }
+        let file = scene.person.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, settings.to_string()).unwrap();
+        let new = scene.tree.join("new");
+        fs::write(scene.tree.join("there"), "the-text").unwrap();
+        let command = format!(
+            "cat '{}/there'; echo x > '{}'",
+            scene.tree.display(),
+            new.display()
+        );
+        scene.model.then(vec![match cli.name {
+            "claude" => ("Write", json!({ "file_path": new, "content": "x" })),
+            _ => (cli.shell)(&command),
+        }]);
+        scene.home.end(&scene.begin(&["--prompt", "go"]));
+        let results = scene.model.results();
+        let is_claude = cli.name == "claude";
+        assert_eq!(new.exists(), is_claude, "{}: {results:?}", cli.name);
+        assert_eq!(results[0].contains("the-text"), !is_claude, "{results:?}");
+    }
 }
 
 #[test]
@@ -224,7 +276,8 @@ fn live_places_of_codex() {
                 "approval_policy = \"never\"\nsandbox_mode = \"danger-full-access\"\nmodel = \"gpt-5.6-luna\"\n\
                  model_provider = \"scripted\"\ndeveloper_instructions = \"{OWN}\"\n\
                  check_for_update_on_startup = false\n\n[model_providers.scripted]\nname = \"scripted\"\n\
-                 base_url = \"{url}/v1\"\nwire_api = \"responses\"\nenv_key = \"SCRIPTED_KEY\"\n"
+                 base_url = \"{url}/v1\"\nwire_api = \"responses\"\nenv_key = \"SCRIPTED_KEY\"\n\
+                 [features]\nplugins = false\n"
             );
             vec![(".codex/config.toml", config)]
         },

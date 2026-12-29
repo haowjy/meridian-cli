@@ -89,24 +89,26 @@ fn real(path: &Path, links: u8) -> PathBuf {
 }
 
 /// For [`LaunchRequest::user`], and to tell the user before a launch. The request needs its kind, its account directory, its
-/// policy with the ledger, and the directory that the CLI starts in, which is the root of the project: Claude and Codex keep
+/// [`crate::sandbox::Sandbox`], and the directory that the CLI starts in, which is the root of the project: Claude and Codex keep
 /// the trust by that.
 ///
 /// `environment` is all that the host will give the CLI, the home directory's variable too, less what the request adds. This
 /// process may have another, and then other files would be read than the CLI reads. So it is never looked at.
 ///
-/// An error where a file is there and can't be read: then the CLI may take it otherwise.
+/// An error where a file is there and can't be read, since the CLI may take it otherwise, and where something of theirs has the name of
+/// [`crate::sandbox::Sandbox::server`]. Under a policy there is no launch then. Without one the CLI starts all the same, with no
+/// [`LaunchRequest::user`], and its agent isn't let into its `task_dir`.
 pub fn read_user_setup(
     request: &LaunchRequest,
     environment: &[(OsString, OsString)],
 ) -> io::Result<UserSetup> {
     /// Claude's own state has megabytes. A link may lead to a device that never ends.
     const LONGEST: u64 = 64 << 20;
-    if request.sandbox.is_some() && request.ledger.as_os_str().is_empty() {
-        // Nothing may be shown of what is in the ledger, and everything is in a directory without a name.
-        return Err(io::Error::other("the request has a policy and no ledger"));
-    }
     let request = for_cli(request);
+    if let Some(sandbox) = &request.sandbox {
+        // Nothing may be shown of what it closes.
+        sandbox.check(request.system).map_err(io::Error::other)?;
+    }
     let variable = |name: &str| variable(&request, environment, name);
     let home = home(&request, environment)?;
     let text = |path: &Path| {

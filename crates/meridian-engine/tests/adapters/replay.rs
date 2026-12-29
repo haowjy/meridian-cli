@@ -1,6 +1,8 @@
 //! Plays a recorded or made-up conversation to the engine, with the adapter of its CLI.
 
-use meridian_engine::adapter::{HarnessKind, LaunchRequest, SandboxPolicy, SessionMode, System};
+use meridian_engine::adapter::{
+    HarnessKind, LaunchRequest, Sandbox, SandboxPolicy, SessionMode, System,
+};
 use meridian_engine::core::{Engine, EngineStep, Input};
 use meridian_engine::events::HarnessEvent as Event;
 use serde_json::Value;
@@ -103,13 +105,16 @@ pub struct Run {
 
 /// With a whole path, on any system.
 pub fn ask_first(request: &mut LaunchRequest) {
-    request.sandbox = Some(SandboxPolicy::read_and_ask());
-    request.ledger = if cfg!(windows) {
-        r"C:\ledger"
-    } else {
-        "/ledger"
-    }
-    .into();
+    let [ledger, temp_dir] = match cfg!(windows) {
+        true => [r"C:\ledger", r"C:\temp"],
+        false => ["/ledger", "/temp"],
+    };
+    request.sandbox = Some(Sandbox {
+        policy: SandboxPolicy::read_and_ask(),
+        ledger: ledger.into(),
+        temp_dir: temp_dir.into(),
+        server: None,
+    });
 }
 
 impl Run {

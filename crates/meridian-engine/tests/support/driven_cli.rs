@@ -6,11 +6,12 @@ use meridian_engine::events::HarnessEvent as Event;
 use meridian_engine::{AttemptSpec, CliStdio, ExitOutcome, LaunchMode, RunningCli, start_cli};
 use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
+use tempfile::TempDir;
 
 #[path = "stream_cutter.rs"]
 mod stream_cutter;
@@ -35,6 +36,20 @@ pub struct DrivenCli {
     /// What every request for permission is answered with. None leaves it open.
     pub grants: Option<bool>,
     may_end: bool,
+}
+
+/// For a sandbox's `temp_dir`, whose path has to be short.
+pub fn temp_place() -> TempDir {
+    let directory = match cfg!(windows) {
+        true => std::env::temp_dir(),
+        false => "/tmp".into(),
+    };
+    let place = tempfile::Builder::new().prefix("mlt").tempdir_in(directory);
+    place.unwrap()
+}
+
+pub fn real(directory: &TempDir) -> PathBuf {
+    directory.path().canonicalize().unwrap()
 }
 
 /// Read a stream to its end on a thread of its own, so that the CLI never blocks on a full pipe.

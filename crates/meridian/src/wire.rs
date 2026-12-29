@@ -97,6 +97,9 @@ pub struct ShimLaunch {
     pub args: Vec<String>,
     pub model: Option<String>,
     pub cwd: PathBuf,
+    /// Where the agent works, if elsewhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_dir: Option<PathBuf>,
     /// The native session to continue. One that can't be is an error, never a fresh start.
     pub resume: Option<String>,
     /// Without one to continue: the native session to begin as a copy of. A shim that doesn't know it starts a fresh

@@ -77,6 +77,7 @@ impl Harness for Pi {
             reports_background: false,
             takes_skills: true,
             takes_extensions: true,
+            takes_server: false,
             needs_program: false,
             needs_whole_session_id: true,
             late_results_follow_the_screen: false,
@@ -104,8 +105,8 @@ impl Harness for Pi {
 
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
         let effort = request.effort.as_deref();
-        let policy = request.sandbox.as_ref();
-        let asks = policy.is_some_and(|it| it.approvals == Approvals::Confirm);
+        let sandbox = request.sandbox.as_ref();
+        let asks = sandbox.is_some_and(|it| it.policy.approvals == Approvals::Confirm);
         for (setting, refused) in [
             (
                 "an effort other than off, minimal, low, medium, high, xhigh or max",
@@ -128,7 +129,7 @@ impl Harness for Pi {
         }
         let account_variable = Some(ACCOUNT_VARIABLE);
         let mut plan = LaunchPlan::new(self, request, "pi", args(request), account_variable)?;
-        plan.enforcement = policy.map(|_| {
+        plan.enforcement = sandbox.map(|_| {
             let why = "Pi has neither a sandbox nor permissions of its own";
             if !asks {
                 return EnforcementReport::unsupported(why);

@@ -7,7 +7,7 @@
 mod live_cli;
 
 use live_cli::{LiveCli, drain, ending};
-use meridian_engine::adapter::{HarnessKind, LaunchRequest, SandboxPolicy, SessionMode};
+use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode};
 use meridian_engine::events::HarnessEvent;
 use meridian_engine::{
     AttemptSpec, CleanupOutcome, CliStdio, LaunchMode, RunningCli, cleanup_attempt,
@@ -608,8 +608,7 @@ fn live_claude_fork() {
     let mut request = live.request(HarnessKind::Claude, SessionMode::Fresh);
     request.model = Some("haiku".into());
     request.effort = Some("low".into());
-    request.sandbox = Some(SandboxPolicy::read_and_ask());
-    request.ledger = live.directory("ledger");
+    request.sandbox = live.ask_first();
     let bare = [
         "-p",
         "--model",
@@ -632,8 +631,7 @@ fn live_codex_fork() {
     let mut request = live.request(HarnessKind::Codex, SessionMode::Fresh);
     request.model = Some(model.clone());
     request.effort = Some("low".into());
-    request.sandbox = Some(SandboxPolicy::read_and_ask());
-    request.ledger = live.directory("ledger");
+    request.sandbox = live.ask_first();
     let sessions = request.account_dir.clone().unwrap().join("sessions");
     let effort = "model_reasoning_effort=\"low\"";
     let bare = [

@@ -23,9 +23,8 @@ use crate::limits::{Limits, refused};
 use crate::platform::{private_directory, socket_directory};
 use crate::transport::{Home, error, other_homes};
 use meridian_engine::adapter::{
-    Approvals, Axis, Enforcement, EnforcementReport, ExtraRoot, HarnessKind, LaunchPlan,
-    LaunchRequest, RootMode, SandboxPolicy, System, follows_replaced_roots, plan_launch,
-    project_files,
+    Approvals, Axis, Enforcement, ExtraRoot, HarnessKind, LaunchPlan, LaunchRequest, RootMode,
+    Sandbox, SandboxPolicy, System, follows_replaced_roots, plan_launch, project_files,
 };
 use meridian_engine::plain_path;
 use meridian_engine::setup::{read_user_setup, users_places};
@@ -166,11 +165,12 @@ impl Confinement {
     }
 
     /// Give the request this policy, its directory and what the engine needs to know for its report, and refuse where that
-    /// doesn't hold what it must. `environment` is all that the CLI will get but for what the request and the plan add. It
-    /// waits for the CLI to say its version.
+    /// doesn't hold what it must. `temp_dir` is [`Sandbox::temp_dir`], and `environment` all that the CLI will get but for what the
+    /// request and the plan add. It waits for the CLI to say its version.
     pub fn plan(
         &self,
         request: &mut LaunchRequest,
+        temp_dir: PathBuf,
         environment: &[(String, String)],
     ) -> io::Result<Planned> {
         // Another agent may have led one elsewhere since the policy was made.
@@ -182,8 +182,12 @@ impl Confinement {
             let refused = |why| error(io::ErrorKind::InvalidInput, format!("{why}"));
             plan_launch(request).map_err(refused)
         };
-        request.sandbox = Some(self.policy.clone());
-        request.ledger.clone_from(&self.ledger);
+        request.sandbox = Some(Sandbox {
+            policy: self.policy.clone(),
+            ledger: self.ledger.clone(),
+            temp_dir,
+            server: None,
+        });
         request.cwd.clone_from(&self.cwd);
         let environment = environment.iter();
         let environment: Vec<(OsString, OsString)> = environment
@@ -221,17 +225,19 @@ impl Confinement {
                 request.kind.name()
             )));
         };
-        let missing = weak(report, &self.must_hold, Enforcement::Reopened);
+        let missing = report.weaknesses(&self.must_hold, Enforcement::Reopened);
+        let missing: Vec<_> = missing.map(|it| it.to_string()).collect();
         if !missing.is_empty() {
             return Err(refused(format!(
                 "{} can't be held to this agent's limits. {}",
                 request.kind.name(),
-                missing.join(". ")
+                missing.join(" ")
             )));
         }
         let mut warnings = self.notes.clone();
         warnings.extend(report.notes.clone());
-        warnings.extend(weak(report, &Axis::ALL, Enforcement::Native));
+        let weak = report.weaknesses(&Axis::ALL, Enforcement::Native);
+        warnings.extend(weak.map(|it| it.to_string()));
         Ok(Planned { launch, warnings })
     }
 
@@ -247,14 +253,6 @@ impl Confinement {
         let place = on_the_way.find(|it| self.policy.can_replace(it));
         place.map(Path::to_owned)
     }
-}
-
-/// What of these axes holds less than that, and why.
-fn weak(report: &EnforcementReport, axes: &[Axis], most: Enforcement) -> Vec<String> {
-    let held = axes.iter().map(|axis| (axis, report.get(*axis)));
-    let weak = held.filter(|(_, held)| held.enforcement > most);
-    weak.map(|(axis, held)| format!("{axis:?}: {}", held.causes.join("; ")))
-        .collect()
 }
 
 /// What is kept at the root of everything that can be written.

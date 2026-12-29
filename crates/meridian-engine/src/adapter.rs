@@ -8,8 +8,9 @@ pub use crate::contract::{
 pub use crate::fake::FakeLine;
 pub use crate::own_files::OwnFiles;
 pub use crate::sandbox::{
-    Approvals, Axis, Carried, Enforcement, EnforcementReport, ExtraRoot, Held, MountPoints,
-    NetworkPolicy, Opening, RootMode, SandboxPolicy, StandIn, SymlinkPattern, System, UserSetup,
+    Approvals, Axis, Carried, Enforcement, EnforcementReport, ExtraRoot, McpServer, MountPoints,
+    NetworkPolicy, Opening, RootMode, Sandbox, SandboxPolicy, StandIn, SymlinkPattern, System,
+    TEMP_DIR_BYTES, UserSetup, Weakness,
 };
 /// What goes between Codex's TUI and its server.
 pub use crate::tui::codex as codex_tui;
@@ -130,16 +131,22 @@ pub(crate) fn adapter(request: &LaunchRequest) -> Box<dyn CliAdapter> {
 /// No CLI has a sandbox that holds on Windows, so a policy that asks nobody sets nothing there. One that asks the host
 /// needs none.
 fn is_given_up(request: &LaunchRequest) -> bool {
-    let policy = request.sandbox.as_ref();
-    request.system == System::Windows && policy.is_some_and(|it| it.approvals == Approvals::Deny)
+    let sandbox = request.sandbox.as_ref();
+    let asks_nobody = sandbox.is_some_and(|it| it.policy.approvals == Approvals::Deny);
+    request.system == System::Windows && asks_nobody
 }
 
 /// With directories that every CLI takes, whatever a host made them of, and with the policy that its module has to hold.
 pub(crate) fn for_cli(request: &LaunchRequest) -> LaunchRequest {
-    let ledger = plain_path(&request.ledger);
     let sandbox = request.sandbox.as_ref().filter(|_| !is_given_up(request));
     let mut sandbox = sandbox.cloned();
-    if let Some(policy) = &mut sandbox {
+    if let Some(Sandbox {
+        policy,
+        ledger,
+        temp_dir,
+        ..
+    }) = &mut sandbox
+    {
         // Even a lock that an agent holds there would stop every launch.
         policy.deny_read.push(ledger.clone());
         policy.deny_write.push(ledger.clone());
@@ -149,16 +156,20 @@ pub(crate) fn for_cli(request: &LaunchRequest) -> LaunchRequest {
         for path in paths
             .chain(&mut policy.deny_read)
             .chain(&mut policy.deny_write)
+            .chain([ledger, temp_dir])
         {
             *path = plain_path(path);
         }
     }
+    let cwd = plain_path(&request.cwd);
+    let task_dir = request.task_dir.as_deref().map(plain_path);
+    let has_policy = sandbox.is_some();
     LaunchRequest {
-        cwd: plain_path(&request.cwd),
+        task_dir: task_dir.filter(|it| !has_policy && !it.starts_with(&cwd)),
+        cwd,
         account_dir: request.account_dir.as_deref().map(plain_path),
         own_dir: request.own_dir.as_deref().map(plain_path),
         sandbox,
-        ledger,
         ..request.clone()
     }
 }
