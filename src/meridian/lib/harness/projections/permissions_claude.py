@@ -603,6 +603,8 @@ def _tool_rule_line(
         if rule.action == "ask" and permissions.permission_mode == "dontAsk" and interactive:
             notes.append("dontAsk refuses it instead of asking the human")
             partial = True
+    if rule.action == "ask" and placed and not interactive and not unconfirmed:
+        notes.append("a spawn has no one to ask, so Claude refuses it")
     if rule.capability is None:
         notes.append("emitted as an older build wrote it")
         partial = True
