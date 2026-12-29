@@ -126,6 +126,50 @@ crate's `AGENTS.md`.
   found. Where `meridian` is found there, it sees no process outside of the sandbox, so it starts no daemon
   (`platform::pid_namespace`). On macOS `meridian` runs, but may not connect to the daemon's socket.
 
+## An agent that works elsewhere than its CLI starts
+
+Seen on Linux with real CLIs and a scripted model, each started in a main checkout for an agent that works in a linked
+worktree of it (Claude 2.1.358, Codex 0.180.0, `agy` 1.6.4, OpenCode 2.6.7, Pi 1.12.0).
+
+- **A relative path means the start directory**, in a command and in a file tool, with every CLI. Only `agy`'s file tool
+  refuses one. Each command begins there again, whatever the one before did with `cd`. With `cd <worktree> && …` and full
+  paths, files and commits land in the worktree, also after a resume and in a fork.
+- **Claude asks before each edit outside its start directory, also in the mode `acceptEdits`.** With the mode
+  `bypassPermissions`, or a rule that allows `Edit` and `Write`, it doesn't.
+- **`agy`'s own terminal sandbox hides the worktree**, if the person has turned it on (`enableTerminalSandbox`, or
+  `toolPermission: proceed-in-sandbox` with `--sandbox`) and the worktree is in their home: `No such file or directory`. A
+  `write_file(<worktree>)` rule opens it. Never use `--add-dir` for that, with Claude neither: it brings in the hooks and
+  skills of that directory.
+- **`developer_instructions` given to `codex app-server` replace those in the person's `config.toml`, and win over the TUI's own
+  `-c developer_instructions`.** So a chat's server gets the person's and Meridian's as one text. They hold for a new
+  conversation, `/new` and a resumed one.
+- **`agy` names a conversation by the beginning of its first message**, which is where its instructions are. So in its list
+  such a conversation is called `# Where you work`.
+
+To run one of them against a scripted model, without an account: Claude and Codex as `tests/live_sandbox.rs` does; OpenCode and Pi
+with a provider of their own in `opencode.json` and `models.json` (`openai-completions`); `agy` with `"modelProvider": "gemini"` in its
+`settings.json`, any `GEMINI_API_KEY`, and `GOOGLE_GEMINI_BASE_URL`. Give each a home of its own, and no network.
+
+Where a person finds the session without Meridian, by what they run:
+
+| | In the worktree | In the main checkout, where it started |
+|---|---|---|
+| `claude --resume` | not listed until `ctrl+w` (all worktrees) | a chat is listed. A spawn is in no list, since Claude leaves headless sessions out |
+| `claude --continue` | nothing found | the last chat |
+| `claude --resume <id>` | opens it, and works in the worktree from then on | opens it |
+| `codex resume` | not listed until the filter is `Repo` or `All` | listed |
+| `codex resume <id>` | asks which of the two directories to use | opens it |
+| `opencode session list` | listed | listed |
+| `opencode -c` | begins a new one | opens it |
+| `pi -r` | not listed until `tab` (all) | listed |
+| `pi -c` | begins a new one | opens it |
+| `pi --session <id>` | offers a fork into the worktree | opens it |
+| `agy conversations list` | listed | listed |
+| `agy -c` | begins a new one | opens it |
+| `agy --conversation <id>` | opens it, and works in the main checkout | opens it |
+
+So the main checkout is the place to look. `spawn show` names it as "Its CLI starts in", with the session's ID.
+
 ## Agent Client Protocol
 
 - **`acp.rs` names no agent.** What differs between them is asked of their capabilities or given by the launch. One that

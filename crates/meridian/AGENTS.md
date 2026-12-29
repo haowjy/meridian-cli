@@ -87,6 +87,24 @@ is said at its head: read that before you change it.
 - **Whether a thread is cold comes from `State::cold_at`**, never from `is_warm_or_live`: a process that runs and does
   nothing keeps no cache warm. Every execution's end writes `idle.marked`, at the time of the log's line.
 
+## Where an agent works, and where its CLI starts
+
+- **A thread records three paths**: `project_root`, absent outside of any project; `task_dir`, where its agent works; and
+  `cwd`, where its CLI's process starts. In a project `cwd` is the root, for a linked worktree the main checkout. There
+  the CLIs find what Mars lays, and no worktree or other repository gets its hooks run by being a start directory.
+- **Ask which of the two a new piece of code means.** Limits, lists, and what a spawn gets by default go by `task_dir`.
+  Only what the CLI itself looks up goes by `cwd`: its skills, hooks, trust and saved sessions.
+- **`choose_cwd` in `places.rs` alone picks `cwd`, once, for a new thread.** Whatever goes on with a thread or forks it takes
+  the thread's own `Places`: most CLIs find a session only from the directory it began in. Threads from before `cwd` and
+  `task_dir` were two have one directory for both, and stay there.
+- **An agent's own shell stands in `cwd`, so its directory never says where the agent works.** A request carries it as
+  `caller_dir`, and `Daemon::placed` alone turns the two into a project and a task directory. The project never follows
+  from `--task-dir`. The one exception is a start from another machine that names a directory, as nothing else says there
+  which project is meant.
+- **An agent whose two directories differ is told so** (`Places::instructions`), with the `AGENTS.md` or `CLAUDE.md` of its
+  task directory, which its CLI doesn't load. The text is kept in `inputs/`, so that a fork gets the same bytes. A Codex
+  chat gets only that file's name, since it is told by an argument of its server, which other users can read.
+
 ## Forks
 
 - **New and forked spawns begin on one path** (`Daemon::begin`). A fork differs in what it is given (`daemon/fork.rs`):
