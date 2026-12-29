@@ -355,6 +355,28 @@ What each CLI does with another text for a conversation that is there, by `crate
   `unanswered` that it may have acted on it.
 - **OpenCode keeps a message that its execution didn't take**, and runs it with the next one, even in a later process.
   The adapter withdraws its own (`msg_meridian_`) and leaves the rest: a fork's notice is one of them.
+- **OpenCode's background service runs on what was cut off**, with nobody asking for it. A bare `opencode` starts that service
+  (`opencode serve --service`), and so do most other commands of the CLI. OpenCode marks a session in its database while an
+  execution runs (`session_v2.time_suspended`), and only an execution that succeeds, fails or is interrupted takes the mark
+  away. One that ends with its server keeps it, also after a closed stdin, SIGINT or SIGTERM. When the service starts, it
+  gives each marked session a message ("The server restarted while you were working…") and runs it, whichever process it was
+  of and however old it is. Our server (`serve --stdio`) never does that.
+- **So nothing may run in our server when it ends.** `bring_to_rest` cancels the jobs, interrupts every session that
+  `/api/session/active` names, waits for each and looks again. A subagent has a session and a mark of its own, and runs
+  on while its parent is idle. Jobs come first, with `quiet=true`, or the result of each would start its parent again.
+  Every end goes through this, by `on_close` or `give_up`. After 10 seconds the adapter reports `session.interrupt` and lets the server end.
+  `crates/meridian/tests/live_rerun.rs` shows with a real service that nothing runs on. Run it after an update of OpenCode.
+- **Limit: a turn that is killed runs on when the service starts**: its shim or server got SIGKILL, the shim SIGTERM, the
+  machine went down, or the server hung for those 10 seconds. An interrupt from the next server does nothing (`interrupted:
+  false`), as nothing runs there, and OpenCode has no other call that takes a mark away. Only a further turn in that
+  session does: `spawn --continue`, for one.
+- **Limit: a service that starts while a turn of ours runs takes that up as well.** Both then ask the model, and OpenCode marks our
+  running tool call as aborted while its command goes on.
+- **What the service runs on isn't held to what we set.** It keeps the session's directory, model, system prompt and history. It
+  doesn't have our environment, so not the policy in `OPENCODE_CONFIG_CONTENT` either: a command that waited for a permission in ours ran
+  there unasked, and the project's config, MCP servers and plugins are back.
+- **The person can turn the service off**: `opencode service set disabled true`, for all of their OpenCode. Each `opencode` then
+  has a server of its own, and neither limit applies. The marks stay, so what was cut off runs once the service is started again.
 - **OpenCode's system prompt is an instruction entry of the session** (`…/instructions/entries/meridian`), so the
   conversation keeps it in the bare CLI, a resume and a fork, as with Codex. A config agent would be missing in the bare
   CLI, and the `instructions` of a config are declared void there, after which the model distrusts them.
