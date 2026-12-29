@@ -232,7 +232,7 @@ impl Daemon {
         if held_up == Some(HeldUp::OpenTwice) {
             return Err(self.is_open_twice(handle));
         }
-        let waits_for_person = held_up == Some(HeldUp::WaitsForPerson);
+        let waits_for_person = held_up.is_some_and(HeldUp::needs_a_prompt);
         if let Some(id) = &delivery.held
             && waits_for_person
             && thread.borrow().state.held.is_waiting(id)
@@ -269,7 +269,9 @@ impl Daemon {
             must_be_takeable(recipe.harness, &message.text)?;
         }
         let because = match self.chats.opening(handle) {
-            _ if held_up == Some(HeldUp::NoClient) => HeldBecause::NoClient,
+            _ if matches!(held_up, Some(HeldUp::NoClient | HeldUp::NotWithThisCli)) => {
+                HeldBecause::NoClient
+            }
             _ if waits_for_person => HeldBecause::WaitsForPerson,
             Some(opening) if !message.at_once => {
                 let holds_back = self.holds_back(thread, Some(&opening))?;

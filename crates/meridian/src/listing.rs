@@ -74,7 +74,7 @@ fn state(thread: &ThreadSummary) -> String {
 fn state_as_said(thread: &ThreadSummary) -> String {
     let mut state = status(thread);
     let held_up = thread.chat_reports.as_ref().and_then(|it| it.held_up);
-    if held_up == Some(HeldUp::WaitsForPerson) {
+    if held_up.is_some_and(HeldUp::needs_a_prompt) {
         state = match &thread.idle {
             Some(_) => state,
             // It has had no turn that anybody knows the end of.

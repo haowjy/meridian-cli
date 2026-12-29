@@ -339,7 +339,11 @@ impl Daemon {
                     let answer = reported.unwrap_or_else(|error| refusal(&error));
                     connection.send(&answer).await
                 }
-                ClientRequest::ChatFollow => self.follow_chat(&hello.origin, connection).await,
+                ClientRequest::ChatFollow => {
+                    let chat = client_pid(connection.stream())
+                        .and_then(|it| self.chat_of_plugin(&hello.origin, it));
+                    self.follow_chat(chat, connection).await
+                }
                 ClientRequest::ChatInstructions { native_id } => {
                     let told = self.chat_instructions(&hello.origin, &native_id).await;
                     let answer = told.unwrap_or_else(|error| refusal(&error));
@@ -362,6 +366,9 @@ impl Daemon {
                 }
             },
             Ok(Some(Opening::Shim(hello))) => self.serve_shim(connection, hello).await,
+            Ok(Some(Opening::Chat(shim))) => {
+                self.follow_chat(self.chat_of_shim(&shim), connection).await
+            }
             Ok(None) => Ok(()),
             // Perhaps an operation from a newer build.
             Err(error) => connection.send(&refusal(&error)).await,

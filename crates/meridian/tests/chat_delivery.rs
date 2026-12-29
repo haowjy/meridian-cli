@@ -295,6 +295,38 @@ fn an_offer_outlives_the_daemon_and_its_client_is_asked_about_it() {
     lead.chat.exit();
 }
 
+/// The daemon died before the chat got it, and its person went on in another conversation, which nobody else can know.
+#[test]
+fn a_chat_is_asked_about_its_own_offer_also_when_it_shows_something_else() {
+    let home = Home::new();
+    let mut lead = Lead::new(&home);
+    lead.spawn(&home, "the work", &[]);
+    lead.ready();
+    let (id, _) = offer(&lead.chat.told());
+    let first = lead.session.clone();
+    home.kill_daemon();
+    assert_eq!(lead.chat.told(), "gone");
+    home.show(&lead.handle);
+    let second = format!("{first}-2");
+    lead.chat.turn_to(&second);
+    let mut other = Lead {
+        handle: lead.handle.clone(),
+        ..Lead::new(&home)
+    };
+    other.chat.turn_to(&first);
+    other.session = first.clone();
+    // It is the other's to say, who isn't there.
+    other.has_nothing_for_a_prompt();
+    lead.chat.follow(&second);
+    let ask = json!({"answer": "ask", "native_id": first, "offers": [id]});
+    assert_eq!(lead.chat.told(), ask);
+    lead.settle("not_arrived", &id);
+    let (_, text) = offer(&other.prompt());
+    assert!(text.contains("echo: the work") && !text.contains("may have had"));
+    other.chat.exit();
+    lead.chat.exit();
+}
+
 /// Nobody can tell any more, and whoever has the conversation next is asked.
 #[test]
 fn the_end_of_the_cli_leaves_its_offer_unknown_until_another_finds_it() {

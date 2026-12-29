@@ -125,6 +125,16 @@ pub struct ShimLaunch {
 pub enum Opening {
     Shim(ShimHello),
     Client(Box<ClientHello>),
+    /// The client of the chat whose server this shim runs. From the answer on, both sides write as after `chat.follow`.
+    Chat(ShimOf),
+}
+
+/// A shim, as only the daemon and that shim can name it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShimOf {
+    pub thread_handle: String,
+    pub proc_num: u32,
+    pub shim_key: String,
 }
 
 impl Opening {
@@ -854,6 +864,9 @@ pub enum ChatWord {
         since_ms: Option<u64>,
         #[serde(default)]
         context_tokens: Option<u64>,
+        /// What this client can't do with this CLI, until the chat is closed: `OnlyWithPrompt` or `NotWithThisCli`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<HeldUp>,
     },
     /// The person's prompt is going out in this conversation, and takes along what is given now. Answered at once.
     Prompt { id: String, native_id: String },
@@ -877,8 +890,8 @@ pub enum ChatAnswer {
     },
     /// Nothing goes along with this prompt, or that conversation isn't the one that the chat shows.
     Nothing { to: String },
-    /// What became of these offers to this conversation, which is shown? Only while it is, is that to be answered: whenever
-    /// it comes back this is asked again.
+    /// What became of these offers to this conversation? Whoever has to look into it answers only while it is shown: whenever
+    /// it comes back this is asked again. An offer of this chat's own process is asked about whatever is shown.
     Ask {
         native_id: String,
         offers: Vec<String>,
@@ -1279,6 +1292,17 @@ pub enum HeldUp {
     /// It is idle, and what is there for it goes along with the person's next prompt: they stopped its last turn or refused
     /// it something, it failed, or it has had none since it was opened.
     WaitsForPerson,
+    /// This version of its CLI starts no turn for it. What is there goes along with the person's next prompt.
+    OnlyWithPrompt,
+    /// This version of its CLI, or how it is set up, takes nothing of ours.
+    NotWithThisCli,
+}
+
+impl HeldUp {
+    /// The person's next prompt is all that brings it something.
+    pub fn needs_a_prompt(self) -> bool {
+        matches!(self, Self::WaitsForPerson | Self::OnlyWithPrompt)
+    }
 }
 
 /// The reports of its spawns that a chat's agent hasn't had.
