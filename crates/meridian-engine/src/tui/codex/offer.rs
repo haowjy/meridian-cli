@@ -91,11 +91,6 @@ pub(super) fn automation(offer: &str) -> String {
     format!("{OURS}{offer}</automation_id>")
 }
 
-/// Whether such an item began a turn of ours.
-pub(super) fn is_ours(output: &str) -> bool {
-    output.contains(OURS)
-}
-
 /// Whether Codex gives this error to such a request before it takes anything in. Any other proves nothing: it can also fail after
 /// it has queued a prompt.
 pub(super) fn is_refusal(error: &Value) -> bool {

@@ -5,7 +5,7 @@
 //! that it is open.
 //!
 //! **It shows every message to the chat's client** ([`Client`]), before that goes on. The client may hold a prompt of the
-//! person's back for a moment, and answers what nobody is there to approve.
+//! person's back for a moment.
 //!
 //! It passes on none of the TUI's headers: one of them turns on compression, and then it could read nothing.
 

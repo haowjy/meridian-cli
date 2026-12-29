@@ -174,18 +174,10 @@ impl World {
         self.news()
     }
 
-    /// Whether a request of the server's goes to the person. If not, it is declined.
-    fn asks_person(&mut self, id: u32, method: &str, params: Value) -> bool {
-        match self.hear(json!({ "id": id, "method": method, "params": params })) {
-            None => true,
-            Some(Instead::ToServer(answer)) => {
-                let answer: Value = serde_json::from_str(&answer).unwrap();
-                assert_eq!(answer["id"], id);
-                assert!(Approval::of(method).unwrap().is_no(&answer), "{answer}");
-                false
-            }
-            other => panic!("{other:?}"),
-        }
+    /// Every request of the server's goes to the person.
+    fn ask(&mut self, id: u32, method: &str, params: Value) {
+        let request = json!({ "id": id, "method": method, "params": params });
+        assert_eq!(self.hear(request), None, "{method}");
     }
 }
 
@@ -257,7 +249,7 @@ const APPROVALS: [&str; 5] = [
 ];
 
 #[test]
-fn nobody_is_asked_in_a_turn_of_ours_until_the_person_joins_it() {
+fn the_person_is_asked_in_a_turn_of_ours() {
     let mut world = World::new();
     assert!(world.start("a"));
     world.answer("a", "t1");
@@ -266,32 +258,24 @@ fn nobody_is_asked_in_a_turn_of_ours_until_the_person_joins_it() {
     let child = json!({ "turn": { "id": "t2", "rootTurnId": "t1" }, "threadId": "a-subagent" });
     world.hear(json!({ "method": "turn/started", "params": child }));
     for (id, method) in (0..).zip(APPROVALS) {
-        assert!(!world.asks_person(id, method, json!({ "threadId": HERE, "turnId": "t1" })));
+        world.ask(id, method, json!({ "threadId": HERE, "turnId": "t1" }));
         let of_child = json!({ "threadId": "a-subagent", "turnId": "t2" });
-        assert!(!world.asks_person(20 + id, method, of_child));
+        world.ask(20 + id, method, of_child);
     }
-    // What a subagent is told is no prompt of the person's.
-    let item = json!({ "type": "userMessage" });
-    let params = json!({ "threadId": "a-subagent", "turnId": "t2", "item": item });
-    world.hear(json!({ "method": "item/completed", "params": params }));
-    let other = json!({ "threadId": HERE, "turnId": "t1" });
     // Codex names no turn only where none runs.
-    assert!(world.asks_person(42, APPROVALS[4], json!({ "threadId": HERE })));
-    // The person looks at another conversation meanwhile.
-    world.open("another", "idle", json!({}));
-    world.open(HERE, "active", json!({}));
-    assert!(!world.asks_person(43, APPROVALS[0], other.clone()));
-    assert!(world.asks_person(40, "item/tool/call", other.clone()));
-
-    // Codex has yet to take it in.
-    world.prompt("mine", None);
-    assert!(!world.asks_person(41, APPROVALS[0], other.clone()));
-    world.take_prompt("t1", "mine");
-    for (id, method) in (50..).zip(APPROVALS) {
-        assert!(world.asks_person(id, method, other.clone()));
-    }
-    // The server asks again on a new connection.
-    assert!(!world.asks_person(41, APPROVALS[0], other));
+    world.ask(42, APPROVALS[4], json!({ "threadId": HERE }));
+    world.ask(
+        40,
+        "item/tool/call",
+        json!({ "threadId": HERE, "turnId": "t1" }),
+    );
+    // A "no" from the person in our turn still stops reports until their next prompt.
+    world.news();
+    let no = json!({ "id": 0, "result": { "decision": "decline" } });
+    world.link.from_tui(&no.to_string(), &mut world.talk);
+    world.end("t1", "completed");
+    assert_eq!(world.news(), [ended(false)]);
+    assert!(!world.start("b"));
 }
 
 #[test]
@@ -320,7 +304,7 @@ fn a_stop_holds_until_codex_takes_in_a_prompt_that_was_sent_after_it() {
                 world.link.from_tui(&stop.to_string(), &mut world.talk);
             }
             approval => {
-                assert!(world.asks_person(7, approval, turn));
+                world.ask(7, approval, turn);
                 let no = json!({ "id": 7, "result": no(approval) });
                 world.link.from_tui(&no.to_string(), &mut world.talk);
             }
@@ -433,28 +417,11 @@ fn what_comes_late_of_one_conversation_changes_nothing_in_another() {
     let mut world = World::new();
     world.begin("t1");
     let turn = json!({ "threadId": HERE, "turnId": "t1" });
-    assert!(world.asks_person(7, APPROVALS[0], turn));
+    world.ask(7, APPROVALS[0], turn);
     in_another(&mut world);
     let no = json!({ "id": 7, "result": { "decision": "cancel" } });
     world.link.from_tui(&no.to_string(), &mut world.talk);
     assert!(may_start_in_another(&mut world));
-}
-
-/// Who joined the turn meanwhile nobody can tell, so its approvals are the person's from then on, and at once.
-#[test]
-fn after_a_new_connection_the_person_is_asked() {
-    let mut world = World::new();
-    assert!(world.start("a"));
-    world.begin("t1");
-    world.show("t1", "a");
-    let of_ours = json!({ "threadId": HERE, "turnId": "t1" });
-    assert!(!world.asks_person(1, APPROVALS[0], of_ours.clone()));
-    world.reconnect("active");
-    assert!(world.asks_person(2, APPROVALS[0], of_ours.clone()));
-    let elsewhere = json!({ "threadId": "another", "turnId": "t7" });
-    assert!(world.asks_person(3, APPROVALS[0], elsewhere));
-    // It keeps the answer that it had.
-    assert!(!world.asks_person(1, APPROVALS[0], of_ours));
 }
 
 /// Codex may have said that a turn runs before it said that it ended, and be heard the other way round.

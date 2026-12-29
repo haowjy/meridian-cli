@@ -150,17 +150,17 @@
       "crates/meridian-engine/src/tui/codex/talk.rs#Talk::draw_boundary": "fd78d8e1d819ec8462513ba93a50915bd1e165f4500b84ca789e1226253d1e21",
       "crates/meridian-engine/src/tui/codex/talk.rs#Talk::show": "19be88b06f18758ca1ccb77bbf6244dcdedea2655fa9b1e83da9a6d89b5691e6",
       "crates/meridian-engine/src/tui/codex/talk.rs#Talk::let_go": "daa5b32156bad045e5d6900e2fe9db7e184f727d23b72c9fcdd42511db6fb927",
-      "crates/meridian-engine/src/tui/codex/talk.rs#Talk::start": "8c830ea11ab761d17f7c35ad9c04f6e55e369c763850dbd8abc47a81abda0669",
+      "crates/meridian-engine/src/tui/codex/talk.rs#Talk::start": "8ec36f0a5f57f9d92a16a63fd9942c10c216dc8136c69ee40bbd89bdb7ecf624",
       "crates/meridian-engine/src/tui/codex/talk.rs#Talk::looked": "14c6670d7b398d651b8c0bcab532f70b86c0ae9159eef3ecd5288c571fea180e",
       "crates/meridian-engine/src/tui/codex/talk.rs#Talk::on_answer": "9d6ed6fdc32d918354cf74edb4adff2c1b2a3f78953f9bc2e910c34a2920e452",
       "crates/meridian-engine/src/tui/codex/talk.rs#Talk::answered": "9c5ae974de1a32bafef71c29360539e77d5d6ad2a5c138bdfcb470b61a622f89",
-      "crates/meridian-engine/src/tui/codex/talk.rs#Talk::on_end": "1d57381c5458fd699cf5061762caab984517dc8412a5ebbf482c608816ce2ae9",
-      "crates/meridian-engine/src/tui/codex/talk.rs#Talk::on_item": "7ef4ac0c29cc19ec0e48b6231a9bf3e0aa07c8534ba63736b691c145b61d02b6",
+      "crates/meridian-engine/src/tui/codex/talk.rs#Talk::on_end": "4d5d4bfbe6239c6d85c7f957840fb0b1d5a7f7143e5d4adee4c8a2ff1d653f07",
+      "crates/meridian-engine/src/tui/codex/talk.rs#Talk::on_item": "926a6f69bfcb06b251b3099d023e8182f55edc5737ed6d6c82c405b72d1f166d",
       "crates/meridian-engine/src/tui/codex/offer.rs#Last": "c9593db9d5e1e64b911c02b2a8fcc218f7d0744ceded17d8447a08c42b19d412",
       "crates/meridian-engine/src/tui/codex/offer.rs#Look": "ce591103b2af6a408efda3cc6e509806d5abe9e448f96f802b4a600358b3e7a8",
       "crates/meridian-engine/src/tui/codex/offer.rs#Seen": "1ca154daba57fdf07a3816bff0e1a8a567534c45321964f9fa42da40cbcaff15"
     },
-    "fingerprint": "2eed2a3aacb90c90b947dd4bf8e611aad56422da18853623d99f86e2ca9be85d",
+    "fingerprint": "786cd308708890617327e266d56f67814018f7c9b289962e595ba036d23516f8",
     "specFingerprint": "eb99fe7b319a6cf0ffa2fe997f028cba05d4418a7e81857706b232fd7d557882"
   }
 }
