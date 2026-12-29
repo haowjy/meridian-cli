@@ -87,6 +87,9 @@ when the `[dependencies._provided-meridian]` row is missing, unparseable, points
 the Mars root the sync runs at, which is the config that sync reads). Every launch but a `--dry-run`
 checks, a spawn's read-only preview included, since a foreground spawn launches what the preview
 composed. A failed sync never stops the launch: it shows as the `mars_sync_failed` launch warning.
+`sync_mars_project` prints one line on stderr before it waits, because it captures Mars's output. It
+sets no time limit, since a healthy first fetch can be long: Mars itself gives up on a source that goes
+silent. Mars stays in the launch's process group, so Ctrl-C reaches it and git can ask for a password.
 An item that sync left out for another of the same name shows as `mars_sync_left_out`: Mars says so
 only when it changes, so the next `meridian mars sync` would not repeat it.
 A launch a person makes at a terminal first runs `update_packages` (`cli/package_update.py`), as
