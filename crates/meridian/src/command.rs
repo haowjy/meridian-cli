@@ -1485,7 +1485,7 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
                 "It is idle and waits for its person: reports and messages come with their next prompt",
             ),
             Some(HeldUp::NotWithThisCli) => Some(
-                "It gets no reports or messages by itself until it is closed and continued: its CLI didn't take them, or cuts them by its configuration",
+                "It gets no reports or messages by itself: Meridian can't give a chat in its CLI any yet, or, until it is closed and continued, that CLI didn't take them or cuts them by its configuration",
             ),
             Some(HeldUp::OpenTwice) => {
                 Some("It gets no reports or messages by itself: it is open in two programs at once")

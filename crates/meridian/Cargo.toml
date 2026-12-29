@@ -30,6 +30,10 @@ data-encoding = "2"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 getrandom = { version = "0.4", features = ["std"] }
 hmac = "0.13"
+# The proxy between OpenCode's TUI and its server.
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1", "server"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 mars-schema = "0.56.0"
 meridian-engine = { path = "../meridian-engine" }
 # Reads the enrollment token at a terminal without showing it.

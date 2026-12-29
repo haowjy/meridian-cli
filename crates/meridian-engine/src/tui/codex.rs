@@ -7,12 +7,14 @@ mod talk;
 pub use offer::{Look, Seen};
 pub use talk::{Gift, News, Prompt, Talk};
 
-use super::{Instructions, Tui, TuiRequest, TuiServerRequest};
+use super::{
+    Instructions, Telling, Tui, TuiConnection, TuiRequest, TuiServerPlan, TuiServerRequest,
+};
 use crate::codex::{
     ADD_TO_HISTORY, Approval, Codex, INSTRUCTIONS, NO_LOGIN_SHELL, add_instructions, config_params,
     new_instructions,
 };
-use crate::contract::{CliAdapter, text};
+use crate::contract::{CliAdapter, Harness, NESTED_VARIABLE, text};
 use crate::events::HarnessEvent;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -42,8 +44,9 @@ impl Tui for Codex {
 }
 
 /// `codex app-server` for a TUI. Its token isn't among these: every user of the machine can read them.
-pub(super) fn server_args(request: &TuiServerRequest, left_out: &str) -> Vec<String> {
-    let variables = request.variables.iter().filter(|name| **name != left_out);
+pub(super) fn server_plan(request: &TuiServerRequest) -> TuiServerPlan {
+    let variables = request.variables.iter();
+    let variables = variables.filter(|name| **name != NESTED_VARIABLE);
     let variables: Vec<_> = variables.collect();
     // A JSON string or list of them is TOML too. Codex gives an MCP server next to nothing of its own
     // environment, unless it is named here. Only the call itself is approved: what a spawn then does is
@@ -66,7 +69,13 @@ pub(super) fn server_args(request: &TuiServerRequest, left_out: &str) -> Vec<Str
         &server,
     ];
     let args = args.into_iter().chain(NO_LOGIN_SHELL);
-    args.map(str::to_owned).collect()
+    TuiServerPlan {
+        program: Codex.name().into(),
+        args: args.map(str::to_owned).collect(),
+        env: Vec::new(),
+        env_remove: Vec::new(),
+        connection: TuiConnection::WebSocket,
+    }
 }
 
 /// `  listening on: ws://127.0.0.1:38741`
@@ -192,19 +201,6 @@ struct Asked {
     telling: Telling,
     /// How long a part of what Meridian gives it later may be ([`offer::longest_part`]).
     longest_part: Option<usize>,
-}
-
-/// What a conversation is opened with, and what goes on record of that. It is settled before the conversation opens.
-#[derive(Debug, Clone, Default)]
-pub struct Telling {
-    /// Ours for its agent, if there are any.
-    pub instructions: Option<String>,
-    /// What the host calls them, or that there are none. Absent where nobody said.
-    pub name: Option<String>,
-    /// The thread whose instructions they are, unless it is the TUI's own.
-    pub told_by: Option<String>,
-    /// The conversation goes on, and may go by others.
-    pub is_changed: bool,
 }
 
 /// A request of the TUI's that opens a conversation. It waits for ours for that one's agent.

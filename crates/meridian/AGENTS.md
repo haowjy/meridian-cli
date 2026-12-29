@@ -127,15 +127,16 @@ is said at its head: read that before you change it.
   `Daemon::placed` adds what the request names. The project never follows from `--task-dir`. The one exception is a start
   from another machine that names a directory, as nothing else says there which project is meant.
 - **Whoever told an agent where it works says where its children go, and `Daemon::told_by` alone says who that is.** For
-  Claude and Pi it is the process, which is told once for all of its conversations. For a Codex chat it is the conversation's own
-  thread, whichever TUI shows it, as its history keeps what it was told first. Limits are always the process's, so a child
+  Claude and Pi it is the process, which is told once for all of its conversations. For a chat with a server (Codex, OpenCode) it is the conversation's
+  own thread, whichever TUI shows it, as its history keeps what it was told first. Limits are always the process's, so a child
   may be refused where the agent works.
-- **Who tells a Codex conversation is decided once, before it opens** (`Daemon::chat_instructions`), from the ID that the
+- **Who tells such a conversation is decided once, before it opens** (`Daemon::chat_instructions`), from the ID that the
   request goes on with: the thread that has it, or else the TUI's own. The places are checked as for `--continue`. The log
   says the decision with the conversation (`told_by`), and `Daemon::visit` records that thread's recipe. Decide nothing by
-  what Codex answers: by then the agent has its text.
-- **A Codex conversation that no thread has goes by the TUI that opens it first**, for its text and its children. Its
-  history gets that text, as it may tell of another directory: a copy made by `codex fork`, or the chat of another
+  what the CLI answers: by then the agent has its text. OpenCode opens one without a request, so there it is the first that has the
+  agent do something, which waits (`shim/opencode.rs`).
+- **A conversation there that no thread has goes by the TUI that opens it first**, for its text and its children. Its
+  history gets that text, as it may tell of another directory: a copy made by `codex fork`, a session of a bare `opencode`, or the chat of another
   Meridian home. If this TUI's agent is told nothing, the history gets that. Limit: where two TUIs open the same one at the
   same moment, each tells it its own, and the journal has the one whose log was read last, which may not be the last in
   the history.
@@ -338,7 +339,9 @@ to either belongs there too):
 
 - **A chat's client may never cost the person anything**: their prompt waits less than 500 ms for it, their draft is left alone,
   no turn begins after an interrupt, an error or a "no", and when it breaks the CLI goes on without it. In Claude and Pi the client is
-  Meridian's plugin; for a CLI with a server behind it, which is Codex, it is the server's shim (`shim/client.rs`).
+  Meridian's plugin; for a CLI with a server behind it, which is Codex or OpenCode, it is the server's shim (`shim/client.rs`).
+- **OpenCode's chats are given nothing yet**, and say so by `Chat::takes_nothing` for each conversation that comes on the screen: the
+  daemon then offers nothing, and whoever asks reads why (`HeldUp::NotWithThisCli`).
 - **The client's rules are written twice, and one list of cases holds both to them**: `chat.ts` in the engine's `clients/`, as a plugin
   runs in the CLI, and `shim/chat.rs`. Change both, and add the case to `clients/cases.json`. `cargo xtask check-clients` also plays
   2000 made-up orders of events in both.
@@ -376,8 +379,16 @@ to either belongs there too):
 - **A plugin reaches the daemon through `meridian-next chat-bridge`** (`bridge.rs`), its own child and so the TUI's, by
   which the daemon knows it (`Daemon::own_tui`). The token is in its environment alone.
 - **A chat has no assignment, and its TUI no shim** (`State::is_chat`): `meridian-next` starts it and relays nothing
-  (`chat.rs`). Codex's TUI is a client of a server, and that server has the shim (`shim/server.rs`),
-  which passes on what the two say (`shim/proxy.rs`).
+  (`chat.rs`). The TUI of Codex or OpenCode is a client of a server, and that server has the shim (`shim/server.rs`),
+  which lets the TUI in (`shim/proxy.rs`) and passes on what the two say (`shim/codex.rs`, `shim/opencode.rs`).
+- **OpenCode's own user has two passwords**: the TUI's opens only the proxy, and the server's never leaves the shim and the server's
+  environment, from which OpenCode takes it before it runs anything. The built-in terminal's WebSocket has a ticket in its address and no
+  password, so that address is never logged or put into an error.
+- **What a person runs inside an OpenCode chat, by `!command` or in the built-in terminal, has the chat's token and names no
+  conversation**, so Meridian refuses it there (`Daemon::holder`). Don't take the one on the screen: an agent that takes the name out of its
+  environment would act as that one.
+- **Limit: a chat whose server or shim was killed counts as running until its TUI is quit**, which nothing of Meridian's can do. The
+  conversation can be opened again after that.
 - **A TUI moves between conversations, and its process stays the thread's that started it.** That thread's journal
   says what the process has `held` and what it has `shown`. Held decides who a call may act as, shown only what counts
   as open: never use one for the other. A hook that arrives late can name a conversation that isn't on the screen any

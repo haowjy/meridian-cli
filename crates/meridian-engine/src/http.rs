@@ -76,7 +76,8 @@ fn send(emit: &impl Fn(String), line: &HttpLine) {
     emit(serde_json::to_string(line).expect("it is always JSON"));
 }
 
-fn address(line: &str) -> Option<SocketAddr> {
+/// Where it listens, by the line that says so.
+pub(crate) fn address(line: &str) -> Option<SocketAddr> {
     let line: Value = serde_json::from_str(line).ok()?;
     let address = line["url"].as_str()?.strip_prefix("http://")?;
     let address: SocketAddr = address.trim_end_matches('/').parse().ok()?;
