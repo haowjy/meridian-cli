@@ -13,18 +13,20 @@
 //! A link in such a place is refused: Claude's sandbox on Linux lets an agent put something else there, and in Codex's no
 //! command runs then.
 
+pub mod temporary;
 pub mod version;
 
 use crate::config::load::{UNTRACKED, load};
 use crate::files;
 use crate::git::{Kind, Linked, Signs};
 use crate::grants::Grants;
-use crate::limits::{Limits, refused};
+use crate::limits::{Limits, is_meridians, refused};
 use crate::platform::{private_directory, socket_directory};
 use crate::transport::{Home, error, other_homes};
 use meridian_engine::adapter::{
-    Approvals, Axis, Enforcement, ExtraRoot, HarnessKind, LaunchPlan, LaunchRequest, RootMode,
-    Sandbox, SandboxPolicy, System, follows_replaced_roots, plan_launch, project_files,
+    Approvals, Axis, Enforcement, ExtraRoot, HarnessKind, LaunchPlan, LaunchRequest, McpServer,
+    RootMode, Sandbox, SandboxPolicy, System, capabilities, follows_replaced_roots, plan_launch,
+    project_files,
 };
 use meridian_engine::plain_path;
 use meridian_engine::setup::{read_user_setup, users_places};
@@ -56,6 +58,14 @@ const CONFIGURATION: &str = "config.toml";
 
 /// Where the engine keeps its ledger. It is in a closed directory, and the same for every launch.
 const LEDGER: &str = "state/sandbox";
+
+pub fn ledger(home: &Home) -> PathBuf {
+    home.root.join(LEDGER)
+}
+
+/// The MCP server by which an agent reaches Meridian. Python Meridian tells people to call theirs `meridian`, and one of this name
+/// that a person has makes Codex and Antigravity refuse the launch.
+const SERVER: &str = "meridian-agent";
 
 /// What of Python Meridian's home an agent can read: clones of the contexts that agents are given, and of other projects.
 const OPEN_IN_PYTHONS: [&str; 3] = [
@@ -103,6 +113,8 @@ pub struct Bounds<'a> {
 #[derive(Debug, Clone)]
 pub struct Planned {
     pub launch: LaunchPlan,
+    /// As the CLI said it.
+    pub version: Option<String>,
     /// For a person: what the agent can't do although its grants look like it, and what its sandbox doesn't hold.
     pub warnings: Vec<String>,
 }
@@ -114,6 +126,8 @@ pub struct Confinement {
     ledger: PathBuf,
     /// Where the CLI starts: what is protected goes by that.
     cwd: PathBuf,
+    /// This build's `meridian`, which the CLI starts outside of its sandbox.
+    meridian: PathBuf,
     must_hold: Vec<Axis>,
     notes: Vec<String>,
 }
@@ -150,13 +164,18 @@ impl Confinement {
             }
         }
         making.hold_in_place();
-        let ledger = bounds.home.root.join(LEDGER);
+        let ledger = ledger(bounds.home);
         private_directory(&ledger, &bounds.home.root)?;
         Ok(Some(making.finish(bounds, ledger)))
     }
 
     pub fn policy(&self) -> &SandboxPolicy {
         &self.policy
+    }
+
+    /// Whether an agent is started only if it holds: its limits aren't its owner's wish.
+    pub fn must_hold(&self) -> bool {
+        !self.must_hold.is_empty()
     }
 
     /// Of the grants alone. A plan's warnings have them too.
@@ -166,7 +185,7 @@ impl Confinement {
 
     /// Give the request this policy, its directory and what the engine needs to know for its report, and refuse where that
     /// doesn't hold what it must. `temp_dir` is [`Sandbox::temp_dir`], and `environment` all that the CLI will get but for what the
-    /// request and the plan add. It waits for the CLI to say its version.
+    /// request and the plan add. The server gets those of its variables that are Meridian's. It waits for the CLI to say its version.
     pub fn plan(
         &self,
         request: &mut LaunchRequest,
@@ -186,7 +205,9 @@ impl Confinement {
             policy: self.policy.clone(),
             ledger: self.ledger.clone(),
             temp_dir,
-            server: None,
+            server: capabilities(request.kind)
+                .takes_server
+                .then(|| self.server(environment)),
         });
         request.cwd.clone_from(&self.cwd);
         let environment = environment.iter();
@@ -238,7 +259,21 @@ impl Confinement {
         warnings.extend(report.notes.clone());
         let weak = report.weaknesses(&Axis::ALL, Enforcement::Native);
         warnings.extend(weak.map(|it| it.to_string()));
-        Ok(Planned { launch, warnings })
+        Ok(Planned {
+            launch,
+            version: request.cli_version.clone(),
+            warnings,
+        })
+    }
+
+    fn server(&self, environment: &[(String, String)]) -> McpServer {
+        let own = environment.iter().filter(|(name, _)| is_meridians(name));
+        McpServer {
+            name: SERVER.to_owned(),
+            program: self.meridian.clone(),
+            args: vec!["mcp".to_owned()],
+            variables: own.map(|(name, _)| name.clone()).collect(),
+        }
     }
 
     /// A place that this agent could put a link in, and through which another one would then write wherever that leads,
@@ -555,6 +590,10 @@ impl Making {
             policy,
             ledger,
             cwd: bounds.cwd.to_owned(),
+            meridian: bounds
+                .home
+                .launchers()
+                .join(format!("meridian{}", std::env::consts::EXE_SUFFIX)),
             must_hold: bounds.must_hold.to_vec(),
             notes: self.notes,
         }

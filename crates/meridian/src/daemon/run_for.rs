@@ -160,10 +160,11 @@ impl Daemon {
         let prepare = async {
             let place = Place::Named(task_dir);
             let env = Environment::Login;
-            let mut prepared = self
+            let prepared = self
                 .prepare(&caller, project, place, &start.task, new, env)
                 .await?;
             self.must_have_program(&caller, &prepared, &about_path)?;
+            let mut prepared = self.checked(&caller, &start.task, prepared).await?;
             prepared.warnings.extend(elsewhere);
             Ok::<_, io::Error>(prepared)
         };

@@ -53,7 +53,7 @@ impl Copied {
                 self.parent
             )));
         }
-        let limits = parent.and(&limits).in_sandbox(parent.sandbox())?;
+        let limits = parent.and(&limits).capped(parent.sandbox());
         Ok(Recipe {
             limits,
             ..self.recipe.clone()
@@ -154,6 +154,7 @@ impl Daemon {
             place,
             source: Source::Copy(Box::new(copied)),
             env,
+            checked,
         };
         self.begin(asked, task, prepared, None)
     }

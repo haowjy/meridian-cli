@@ -257,9 +257,20 @@ is said at its head: read that before you change it.
 
 ## What a sandboxed agent may touch
 
-Nothing starts one yet: `Limits::enforceable` still refuses. The daemon already goes by an agent's grants
-(`Limits`), and `sandbox.rs` and `git.rs` make a policy of them, which no launch asks for so far.
+An agent in `workspace-write` or `read-only` is a limited one. `sandbox.rs` and `git.rs` make a policy of its grants (`Limits`),
+and its CLI's own sandbox holds it to that.
 
+- **Its launch is planned twice, by the same `Confinement::plan`**: by the daemon before anything is on disk (`Daemon::check`), so that whoever
+  asks hears what doesn't hold, and by the shim for the CLI that starts (`shim.rs`, `plan`), which refuses by itself if things have changed.
+  The policy in between is journaled and sent, and **what signs the user in never is**: `UserSetup` stays in the program that read it.
+- **A limited caller's agent starts only where the policy is shown to hold, and an owner's in any case, with what doesn't said in
+  `warnings`** (`Confinement::must_hold`). That stays so when the owner sends the thread a message, until they take it over with `--continue`.
+- **A shim that doesn't say `CONFINES` in its hello never gets a limited CLI started** (`serve_shim`): a build that doesn't know the policy
+  skips the field.
+- **Its shell can't open the daemon's socket**, since a caller without a token is the owner. It asks through the MCP server that the policy
+  names, which its CLI starts outside of the sandbox. So what that server or the daemon does for it is up to `limits.rs`, and no sandbox.
+- **Its temporary directory is named by its launch's key** (`sandbox/temporary.rs`), so a daemon that starts knows which were left and deletes
+  them. Nothing else may be made in `/tmp` for an agent, or it has to be found again the same way.
 - **Grants say where an agent may work, and the policy what its CLI's sandbox is told** (`Confinement::new`). Whoever
   starts a CLI calls `Confinement::plan` with the request that it runs, and takes the plan from there: a report from
   `plan_launch` with a policy of your own would be about another launch. It refuses where the CLI doesn't hold what
@@ -465,6 +476,9 @@ What it doesn't hold, and a person has to be told:
   `tests/support/machines.rs`), and fails when no kill fell on a step. With fixed times, every kill on
   a slow machine comes before anything has happened. Nor may a test depend on the login session it runs in: `status`
   lists `ends_at_logout` in some and not in others.
+- **A daemon that starts something for a limited caller has `tests/support/person.rs` around it** (`Person::start_daemon`). Such a
+  spawn gets the environment of the user's login shell, and without that it is the real one, with the accounts of whoever
+  runs the tests.
 - **A test that joins a hub passes `--no-service`**, or it makes a real service of whoever runs it, as
   `tests/service.rs` does on purpose. When a run of that was killed before it cleaned up, look for `meridian-daemon-*`
   in `systemctl --user list-unit-files`, `~/Library/LaunchAgents` or `schtasks /query`.

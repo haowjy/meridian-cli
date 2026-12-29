@@ -343,6 +343,7 @@ mod tests {
             daemon_image: path("meridian-next"),
             tui_server: true,
             proxy_secret: None,
+            confinement: None,
         };
         let record = Record {
             log: Log::create(&launch.log_path).unwrap(),

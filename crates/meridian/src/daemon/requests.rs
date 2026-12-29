@@ -125,6 +125,7 @@ pub struct Prepared {
     pub source: Source,
     pub env: Vec<(String, String)>,
     pub warnings: Vec<String>,
+    pub checked: Checked,
 }
 
 /// Where its recipe comes from.
@@ -856,7 +857,7 @@ impl Daemon {
     ) -> io::Result<ClientResponse> {
         let (project, place) = self.placed(asked, new.caller_dir.take(), new.task_dir.take())?;
         let prepared = self.prepare(&asked.caller, project, place, &task, new, env);
-        let prepared = prepared.await?;
+        let prepared = self.checked(&asked.caller, &task, prepared.await?).await?;
         self.identify_again(asked)?;
         if let Some(answer) = self.repeated(asked)? {
             return Ok(answer);
@@ -885,6 +886,7 @@ impl Daemon {
                 place,
                 source: Source::New(Box::new(new), None),
                 warnings: Vec::new(),
+                checked: Checked::default(),
             });
         };
         if new.system_prompt.is_some() {
@@ -903,6 +905,33 @@ impl Daemon {
             project,
             place,
             source: Source::New(Box::new(new), Some(Box::new(profile))),
+            checked: Checked::default(),
+        })
+    }
+
+    /// Learn what has to be known of this launch, if anything.
+    pub async fn checked(
+        &self,
+        caller: &Caller,
+        task: &Task,
+        prepared: Prepared,
+    ) -> io::Result<Prepared> {
+        let Prepared {
+            project,
+            place,
+            source,
+            ..
+        } = &prepared;
+        // Nothing of it is on disk yet.
+        let keep = |text: &str| Ok(hash(text));
+        let recipe = self.new_recipe(caller, project, place, source, task, &keep)?;
+        let launching = Launching::new(recipe, project, caller, &prepared.env);
+        if !prepared.checked.is_needed(false, &launching) {
+            return Ok(prepared);
+        }
+        Ok(Prepared {
+            checked: self.check(launching).await?,
+            ..prepared
         })
     }
 
@@ -974,7 +1003,8 @@ impl Daemon {
             place,
             source,
             env,
-            warnings,
+            mut warnings,
+            checked,
         }: Prepared,
         report_to: Option<ReportTo>,
     ) -> io::Result<ClientResponse> {
@@ -982,7 +1012,10 @@ impl Daemon {
         let thread = self.next_thread(&project.id, 'p')?;
         let keep = |text: &str| thread.keep_input(text);
         let recipe = self.new_recipe(caller, &project, &place, &source, &task, &keep)?;
-        let launch = self.clear(Launching::new(recipe, &project, caller, &env))?;
+        let launching = Launching::new(recipe, &project, caller, &env);
+        let cleared = self.clear(launching, checked)?;
+        warnings.extend(cleared.warnings);
+        let launch = cleared.launch;
         let recipe = launch.recipe();
         let work = self.work_of(asked, task.work)?;
         let copied = match source {
@@ -1093,7 +1126,7 @@ impl Daemon {
             }
             checked = self.check(launching).await?;
         };
-        let launch = self.start_chat(asked, request, &project, begins, profile, &checked)?;
+        let launch = self.start_chat(asked, request, &project, begins, profile, checked)?;
         self.complete(asked, launch, &project).await
     }
 
@@ -1106,7 +1139,7 @@ impl Daemon {
         project: &Project,
         begins: ChatBegins,
         profile: Option<Profile>,
-        checked: &Checked,
+        checked: Checked,
     ) -> io::Result<ChatLaunch> {
         self.takes_new_work()?;
         let max_depth = project.config.effective_config.spawn.max_depth;
@@ -1144,6 +1177,10 @@ impl Daemon {
             renewal.is_due,
             None,
         )?;
+        let launching = Launching::new(recipe, project, &asked.caller, &request.env);
+        let cleared = self.clear(launching, checked)?;
+        warnings.extend(cleared.warnings);
+        let recipe = cleared.launch.recipe();
         let handle = thread.borrow().handle.clone();
         let (proc_num, attempt_id, _) = self.next_attempt(&thread);
         let process = ProcessState::new(
@@ -1168,14 +1205,13 @@ impl Daemon {
             warnings,
         };
         // The client starts the TUI, and this machine at most the server behind it.
-        let cleared = self.clear(Launching::new(recipe, project, &asked.caller, &request.env))?;
         let (server, recipe) = match has_server {
             true => {
-                let thread = thread.borrow();
-                let (server, recipe) = self.shim_launch(&thread, proc_num, &attempt_id, cleared)?;
+                let (thread, launch) = (thread.borrow(), cleared.launch);
+                let (server, recipe) = self.shim_launch(&thread, proc_num, &attempt_id, launch)?;
                 (Some(server), recipe)
             }
-            false => (None, cleared.into_parts().0),
+            false => (None, cleared.launch.into_parts().0),
         };
         let kept = asked.record(&ClientResponse::ChatLaunch(launch.clone()))?;
         let mut facts = Vec::new();
@@ -1197,6 +1233,8 @@ impl Daemon {
             attempt_id,
             recipe: Box::new(recipe),
             instructions_changed: renewal.is_due,
+            // `must_fit` lets no chat have one.
+            confinement: None,
         });
         if !has_server {
             let build = BUILD.to_owned();

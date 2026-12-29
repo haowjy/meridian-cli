@@ -14,7 +14,7 @@ use super::settings::Project;
 use super::state::{CallerRecord, Recipe};
 use super::{Daemon, Shared};
 use crate::config::schema::{MeridianConfig, SkillDelivery};
-use crate::limits::{Claim, Limits, Sandbox, is_meridians, refused};
+use crate::limits::{Claim, Sandbox, is_meridians, refused};
 use crate::mars::{
     LaunchBundle, LaunchBundleArgs, MarsError, compose_system_prompt, harnesses_that,
     models_equivalent, run_launch_bundle,
@@ -53,14 +53,10 @@ pub struct Wanted {
 }
 
 impl Profile {
-    /// The limits it is to have, also of what is continued later.
-    fn narrow(&self, limits: Limits) -> io::Result<Limits> {
-        limits.in_sandbox(self.sandbox)
-    }
-
     /// Into the recipe, whose limits it narrows, with its texts kept for as long as recipes name them.
     pub fn apply(&self, recipe: &mut Recipe, keep: Keep) -> io::Result<()> {
-        recipe.limits = self.narrow(recipe.limits.clone())?;
+        // Also what is continued later has these.
+        recipe.limits = recipe.limits.clone().capped(self.sandbox);
         let bundle = &self.bundle;
         let policy = json!({ "execution": bundle.execution_policy, "tools": bundle.tools });
         let name = |text: &String| Some(text.clone()).filter(|it| !it.is_empty());

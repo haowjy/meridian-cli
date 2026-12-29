@@ -130,6 +130,9 @@ impl Scene {
         let tool = scene.at("all/next/bin/tool");
         fs::write(&tool, "#!/bin/sh\necho it runs\n").unwrap();
         fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        // As the daemon puts it there. Without the server behind it no CLI starts.
+        let launcher = scene.at("all/next/bin/meridian");
+        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_meridian-next"), launcher).unwrap();
         scene
     }
 

@@ -663,11 +663,11 @@ fn what_an_agent_may_give_its_spawn_goes_along() {
     let nothing = |_: &mut RemoteStart| {};
     let no_argument = |it: &mut RemoteStart| it.spawn.args.clear();
     let all = limits(&|_| {});
-    // No sandbox can be enforced yet, whoever wants one.
+    // Nothing holds the fake one to a sandbox.
     for sandbox in [Sandbox::ReadOnly, Sandbox::WorkspaceWrite] {
         let narrow = limits(&|it| it.sandbox = sandbox);
         let answer = asked(sandbox as u32, narrow.clone(), &no_argument);
-        says(answer, "can't prove that its harness enforces one");
+        says(answer, "can't be held to this agent's limits");
         let answer = asked(4 + sandbox as u32, narrow, &nothing);
         says(answer, "no program and no arguments");
     }
@@ -726,7 +726,7 @@ fn what_an_agent_may_give_its_spawn_goes_along() {
     let names_a_program = laptop.ask(Some(K), started(&[]));
     says(names_a_program, "`hub.remote_sandbox_ceiling` is");
     let answer = asked(23, all, &no_argument);
-    says(answer, "can't prove that its harness enforces one");
+    says(answer, "can't be held to this agent's limits");
 }
 
 /// Only the agent's own limits are for the machine that it is on to know.

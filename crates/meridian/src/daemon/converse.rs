@@ -166,6 +166,7 @@ impl Daemon {
                 let (recipe, note) = self.woken(asked, &thread, takeover, project, profile)?;
                 let may_lack = thread.borrow().state.may_lack(&recipe);
                 let launching = Launching::new(recipe, project, &asked.caller, &ready.env);
+                let launching = launching.again(&thread, takeover.is_some());
                 if !ready.checked.is_needed(may_lack, &launching) {
                     return self.wake(asked, thread, delivery, ready, launching, note);
                 }
@@ -454,6 +455,8 @@ impl Daemon {
         let recipe = &launching.recipe;
         let renewal = Renewal::of_next(&thread.borrow().state, recipe, &project, checked.version());
         warnings.extend(renewal.warning);
+        let cleared = self.clear(launching, checked)?;
+        warnings.extend(cleared.warnings);
         let attempt = self.next_attempt(&thread);
         let response = ClientResponse::Accepted(Accepted {
             handle: handle.to_owned(),
@@ -466,7 +469,7 @@ impl Daemon {
         let notice = thread.borrow().notice(&leftovers)?;
         let start = Start {
             facts,
-            launch: self.clear(launching)?,
+            launch: cleared.launch,
             instructions_changed: renewal.is_due,
             message: delivery.into_message(attempt.2.clone(), asked, note, notice),
             request: asked.record(&response)?,

@@ -1059,10 +1059,8 @@ fn python_boundary() -> serde_json::Value {
 fn a_session_of_python_meridian_is_held_to_its_limits() {
     let home = Home::new();
     let start = spawn("one", &[]);
-    // One that is held to a sandbox names no program, and this is refused before the fake one is looked for.
-    let plain = ["spawn", "--bg", "--harness", "fake", "--prompt", "one"];
-    let run_as = |start: &[&str], boundary: &str, depth: &str| {
-        let mut command = home.command(start);
+    let run = |boundary: &str, depth: &str| {
+        let mut command = home.command(&start);
         command.env("_MERIDIAN_CALLER_BOUNDARY", boundary);
         command.env("_MERIDIAN_DEPTH", depth);
         command.env("MERIDIAN_SPAWN_ID", "p7");
@@ -1070,18 +1068,18 @@ fn a_session_of_python_meridian_is_held_to_its_limits() {
         let output = command.output().unwrap();
         text(&output.stdout) + &text(&output.stderr)
     };
-    let run = |boundary: &str, depth: &str| run_as(&start, boundary, depth);
     let free = python_boundary().to_string();
     let with = |name: &str, value: serde_json::Value| {
         let mut boundary = python_boundary();
         boundary[name] = value;
-        run_as(&plain, &boundary.to_string(), "1")
+        run(&boundary.to_string(), "1")
     };
     assert_eq!(run(&free, "1"), "p1");
     assert_eq!(home.show("p1").parent.as_deref(), Some("python/p7"));
     assert!(run(&free, "3").contains("deepest level"));
     assert!(with("spawn", false.into()).contains("may not spawn"));
-    assert!(with("sandbox", "read-only".into()).contains("read-only"));
+    let read_only = with("sandbox", "read-only".into());
+    assert!(read_only.contains("names no program"), "{read_only}");
     assert!(run("{}", "1").contains("can't be read"));
     assert!(run("", "1").contains("can't be read"));
     assert!(run(&free, "deep").contains("can't be read"));
@@ -1129,7 +1127,7 @@ fn a_session_of_python_meridian_starts_spawns_where_it_was_told_that_it_works() 
 #[test]
 fn a_session_of_python_meridian_inside_a_spawn_is_held_to_both_limits() {
     let home = Home::new();
-    let child = json(&["spawn", "--bg", "--harness", "fake", "--prompt", "two"]);
+    let child = nested("two", &[]);
     let inside = |sandbox: &str, may_spawn: bool| {
         let mut boundary = python_boundary();
         boundary["sandbox"] = sandbox.into();
@@ -1146,7 +1144,7 @@ fn a_session_of_python_meridian_inside_a_spawn_is_held_to_both_limits() {
     let refused = inside("danger-full-access", false);
     assert!(refused.contains("may not spawn"), "{refused}");
     let refused = inside("read-only", true);
-    assert!(refused.contains("read-only"), "{refused}");
+    assert!(refused.contains("names no program"), "{refused}");
     inside("danger-full-access", true);
     assert_eq!(home.end("p4").parent.as_deref(), Some("p3"));
 }

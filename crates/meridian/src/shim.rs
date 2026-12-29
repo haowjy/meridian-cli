@@ -14,6 +14,7 @@ mod server;
 pub use fork::fork_attempt;
 
 use crate::ShimLock;
+use crate::sandbox::temporary;
 use crate::transport::{Home, START_LIMIT, random_id};
 use crate::wire::{
     BUILD, COMMANDS, CommandKind, DaemonHello, LogEvent, LogLine, LogNotice, Opening, ShimCommand,
@@ -165,7 +166,7 @@ fn request(launch: &ShimLaunch) -> io::Result<LaunchRequest> {
     let system_prompt = launch.system_prompt_file.as_ref();
     // Its record is `procs/<n>.pid` in there.
     let thread_directory = launch.record_path.ancestors().nth(2);
-    let mut request = LaunchRequest {
+    Ok(LaunchRequest {
         model: launch.model.clone(),
         task_dir: launch.task_dir.clone(),
         system_prompt: system_prompt.map(fs::read_to_string).transpose()?,
@@ -175,7 +176,19 @@ fn request(launch: &ShimLaunch) -> io::Result<LaunchRequest> {
         own_dir: thread_directory.map(|it| it.join("instructions")),
         cli_path: launch.program.clone(),
         ..LaunchRequest::new(launch.harness, session_mode(launch), launch.cwd.clone())
-    };
+    })
+}
+
+/// The one place where a shim plans a CLI's start. A fork that is made apart has two, and each is planned here. **What is read of
+/// the user's own setup holds their logins**, so it stays in this program.
+fn plan(launch: &ShimLaunch) -> io::Result<(LaunchRequest, LaunchPlan)> {
+    let mut request = request(launch)?;
+    if let Some(confinement) = &launch.confinement {
+        let directory = temporary::of_launch(&Home::open(&launch.home)?, &launch.shim_key)?;
+        temporary::make(&directory)?;
+        let planned = confinement.plan(&mut request, directory, &launch.env)?;
+        return Ok((request, planned.launch));
+    }
     if request.task_dir.is_some() {
         let environment = environment(launch.env.clone(), |_| false);
         // A CLI may read a file that we can't. The agent then only works there as it could without this.
@@ -183,12 +196,6 @@ fn request(launch: &ShimLaunch) -> io::Result<LaunchRequest> {
             .inspect_err(|error| eprintln!("the agent isn't let into its directory: {error}"))
             .ok();
     }
-    Ok(request)
-}
-
-/// The one place where a shim plans a CLI's start. A fork that is made apart has two, and each is planned here.
-fn plan(launch: &ShimLaunch) -> io::Result<(LaunchRequest, LaunchPlan)> {
-    let request = request(launch)?;
     let plan = plan_launch(&request).map_err(io::Error::other)?;
     Ok((request, plan))
 }

@@ -163,11 +163,7 @@ impl Limits {
             && self.network.covers(&others.network)
     }
 
-    /// Also kept to what the agent's own profile gives it.
-    pub fn in_sandbox(self, sandbox: Sandbox) -> io::Result<Self> {
-        self.capped(sandbox).enforceable()
-    }
-
+    /// Also kept to this sandbox.
     pub fn capped(self, sandbox: Sandbox) -> Self {
         let sandbox = self.sandbox.min(sandbox);
         let network = match self.sandbox.is_limited() {
@@ -181,17 +177,6 @@ impl Limits {
             self.grants,
             network,
         )
-    }
-
-    /// No adapter can yet be shown to hold its CLI to a sandbox.
-    fn enforceable(self) -> io::Result<Self> {
-        if self.sandbox.is_limited() {
-            let sandbox = serde_json::json!(self.sandbox);
-            return Err(refused(format!(
-                "it would have to run in the {sandbox} sandbox, and this build can't prove that its harness enforces one"
-            )));
-        }
-        Ok(self)
     }
 }
 
@@ -660,14 +645,13 @@ impl Caller {
             Some(limits) => limits.sandbox,
             None => self.ceiling().unwrap_or(Sandbox::Default),
         };
-        Limits::new(
+        Ok(Limits::new(
             true,
             levels.checked_sub(1).ok_or_else(none)?,
             sandbox,
             held_to.map_or_else(|| project.clone(), |it| it.and(&project)),
             own.map_or_else(|| sandbox.network(), |it| it.network.clone()),
-        )
-        .enforceable()
+        ))
     }
 
     /// What a dormant thread runs under when the caller wakes it: never more than it was given at birth, nor, when the
@@ -688,10 +672,10 @@ impl Caller {
             Some(_) => granted.and(&self.limits_in(&places.task_dir, max_depth)?),
             None => granted.clone(),
         };
-        match self.ceiling() {
-            Some(ceiling) => limits.in_sandbox(ceiling),
-            None => limits.enforceable(),
-        }
+        Ok(match self.ceiling() {
+            Some(ceiling) => limits.capped(ceiling),
+            None => limits,
+        })
     }
 
     /// What this machine's owner lets another one's callers have a hand in.
