@@ -95,20 +95,26 @@ sets no time limit, since a healthy first fetch can be long: only Mars can tell 
 silent one, and it gives up on a silent one from 0.56.5. Mars stays in the launch's process group, so Ctrl-C reaches it and git can ask for a password.
 An item that sync left out for another of the same name shows as `mars_sync_left_out`: Mars says so
 only when it changes, so the next `meridian mars sync` would not repeat it.
-A launch a person makes at a terminal first runs `update_packages` (`cli/package_update.py`), as
-`primary.auto_update` says in the config of the Mars root it changes, with Mars's output on stderr.
+A launch a person makes at a terminal first runs `update_packages` (`cli/package_update.py`), using
+`primary.auto_update` from the config of the Mars root the update would change, with Mars's output
+on stderr.
+The default is `off`: rewriting installed skill or agent files under sessions already open in the
+same checkout breaks the prompt cache in Antigravity and OpenCode, so a terminal launch by a person
+only syncs or upgrades packages when opted in (`sync` or `upgrade`). The host-row check above still
+runs in every mode so fresh clones, Meridian upgrades, and `spawn.builtin_agents` changes stay
+synced.
 In `upgrade` mode one `mars upgrade --diff --json` decides: an upgrade they agree to, a sync when
 only other changes show, nothing when `has_changes` is false or the preview fails. "No" must keep the
 locked versions, so it asks only about the moves Mars marks `optional`, the ones a sync would not
-make. After a no, a move that is not optional means there is something to sync. Without one,
-`mars sync --diff --json` says whether there is: the upgrade's `has_changes` counts the moves just
+make. After a no, a move that is not optional means there is something to sync. Without such a move,
+`mars sync --diff --json` says whether a sync is needed: the upgrade's `has_changes` counts the moves just
 refused, and running the sync to find out would print `already up to date` after most refusals. The
 dry run goes through the sync's own steps, so `has_changes` also covers a deleted `.claude/` file, an
 added target and a changed `[settings.native_agents]`. The step sits in
 the CLI, before `begin_continue`, because a question open inside the launch pipeline would hold the
 continue lock. A dry run holds `.mars/sync.lock`, so the check runs behind a `LaunchGate`, which
-stops it when Meridian dies. Both writes leave a current host row, so the check above then finds
-nothing to do and the two need no coordination. Ctrl-C during an upgrade runs nothing more, so if
+stops it when Meridian dies. Both the upgrade and the sync leave a current host row, so
+`host_sync_needed` finds nothing to do and the two paths need no coordination. Ctrl-C during an upgrade runs nothing more, so if
 Mars was writing, that launch runs on part of the new release. The next launch asks again, and
 either answer recovers Mars's journal (`.mars/pending-canonical.json`): a yes finishes the upgrade,
 and a no's sync removes the half-installed new items but keeps an item Mars had already replaced, as

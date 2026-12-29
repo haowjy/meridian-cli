@@ -490,7 +490,7 @@ class PrimaryConfig(ConfigModel):
             value_kind="str",
             file_aliases=(file_alias("primary", "auto_update"),),
         ),
-    ] = "upgrade"
+    ] = "off"
     timeout: float | None = None
 
     @field_validator("agent")
