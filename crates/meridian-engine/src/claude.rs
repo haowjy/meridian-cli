@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 
+/// Claude then writes a message that begins an execution before it calls the model, which can otherwise answer first.
+const EAGER_VARIABLE: &str = "CLAUDE_CODE_EAGER_FLUSH";
 const CACHE_VARIABLE: &str = "CLAUDE_CODE_PROMPT_CACHE_TTL";
 
 /// They go on in another conversation, headless too. Those that a headless Claude doesn't take today are
@@ -116,14 +118,14 @@ impl Harness for Claude {
             let carried: Vec<_> = carried.filter(is_new).collect();
             plan.env.extend(carried);
         }
-        let mut asked = plan.env.iter().rev();
-        if asked
-            .find(|(name, _)| name == CACHE_VARIABLE)
-            .is_some_and(|(_, lifetime)| lifetime == "1h")
-        {
-            plan.cache_lifetime_secs = Some(3600);
-        }
+        plan.env.push((EAGER_VARIABLE.into(), "1".into()));
+        plan.cache_lifetime_secs = self.cache_lifetime(&plan.env).or(plan.cache_lifetime_secs);
         Ok(plan)
+    }
+
+    fn cache_lifetime(&self, env: &[(OsString, OsString)]) -> Option<u64> {
+        let mut asked = env.iter().rev().filter(|(name, _)| name == CACHE_VARIABLE);
+        (asked.next()?.1 == "1h").then_some(3600)
     }
 
     fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter> {
@@ -230,6 +232,8 @@ struct Execution {
     /// It started after background work ended, so it is the one that answers it.
     follows_background: bool,
     interrupting: bool,
+    /// Messages it carries that Claude may not have written down yet.
+    unsaved: Vec<String>,
     /// The model call being streamed.
     response: Option<Usage>,
     any_response: bool,
@@ -383,12 +387,16 @@ impl ClaudeAdapter {
     /// An execution starts, or the running one takes the message.
     fn enter(&mut self, message: Option<String>, out: &mut AdapterStep) {
         let message_ids: Vec<_> = message.into_iter().collect();
-        if self.execution.is_some() {
+        if let Some(execution) = &mut self.execution {
+            execution.unsaved.extend_from_slice(&message_ids);
             out.events
                 .push(HarnessEvent::ExecutionJoined { message_ids });
             return;
         }
-        let mut execution = Execution::default();
+        let mut execution = Execution {
+            unsaved: message_ids.clone(),
+            ..Execution::default()
+        };
         if let Background::Settling(timer) = &mut self.background {
             *timer = Timer::Off;
             execution.follows_background = true;
@@ -405,6 +413,8 @@ impl ClaudeAdapter {
         match text(event, "/type") {
             Some("message_start") => {
                 execution.finish_response(out);
+                // It answers everything that came before it began.
+                out.saved(std::mem::take(&mut execution.unsaved));
                 execution.streamed = None;
                 let mut usage = Usage::default();
                 usage.update(&event["message"]["usage"], USAGE);
@@ -576,6 +586,8 @@ impl ClaudeAdapter {
             return;
         };
         execution.finish_response(out);
+        // A call that failed has no model event, and its message is written all the same.
+        out.saved(std::mem::take(&mut execution.unsaved));
         if !execution.any_response && line["usage"].is_object() {
             let mut usage = Usage::default();
             usage.update(&line["usage"], USAGE);

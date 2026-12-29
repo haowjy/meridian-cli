@@ -25,6 +25,10 @@ pub enum HarnessEvent {
     /// It can no longer start, and nothing says whether it was read. Never sent again.
     #[serde(rename = "message.unknown")]
     MessageUnknown { id: String },
+    /// The CLI has these in its own conversation, whatever becomes of its process. Before that a message can be lost
+    /// although an execution carries it.
+    #[serde(rename = "message.saved")]
+    MessageSaved { ids: Vec<String> },
     /// It was never sent.
     #[serde(rename = "message.withdrawn")]
     MessageWithdrawn { id: String },

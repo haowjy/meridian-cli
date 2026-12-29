@@ -97,7 +97,7 @@ pub async fn chat(
         _ => handle.clone(),
     };
     if io::stdout().is_terminal() {
-        eprintln!("\n{}", how_to_continue(&shown));
+        aside(&format!("\n{}", how_to_continue(&shown)));
     }
     let code = exit.code.or(exit.signal.map(|signal| 128 + signal));
     // Windows has codes that don't fit.

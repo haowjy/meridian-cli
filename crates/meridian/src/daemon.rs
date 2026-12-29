@@ -3,11 +3,14 @@
 
 mod callers;
 mod context;
+mod converse;
 mod courier;
+mod deliver;
 mod fork;
 mod forward;
 mod guests;
 mod heard;
+pub mod held;
 mod hub_files;
 mod hub_problems;
 mod hub_requests;
@@ -17,8 +20,10 @@ mod launch;
 mod link;
 mod live;
 mod peers;
+mod permissions;
 mod place;
 mod process;
+pub mod receipts;
 mod remote;
 mod requests;
 mod room;
@@ -29,6 +34,7 @@ mod silence;
 pub mod state;
 mod thread;
 mod views;
+mod waits;
 
 use crate::ShimLock;
 use crate::config::snapshot::ConfigStore;
@@ -47,7 +53,7 @@ use index::{Found, Index};
 use link::Link;
 use remote::Via;
 use silence::Unmet;
-use state::{Fact, ProcessState, State};
+use state::ProcessState;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fs;
@@ -60,12 +66,14 @@ use thread::Thread;
 use tokio::sync::{Mutex, Notify};
 use tokio::task::{LocalSet, spawn_local, yield_now};
 use tokio::time::{Instant, interval, sleep};
+use waits::Waits;
 
 type Shared = Rc<RefCell<Thread>>;
 
 /// Of everything under `state/`, and of where the daemon's key is. A daemon refuses a home with a higher one, so raise it
-/// for whatever an earlier build would get wrong. In 1 the key was `run/key`.
-const STATE_VERSION: u32 = 2;
+/// for whatever an earlier build would get wrong. In 1 the key was `run/key`. In 2 no journal said what a thread is owed or
+/// was given, and a build of then takes one that does for damaged.
+const STATE_VERSION: u32 = 3;
 
 /// Of a thread outside of any project.
 const PROJECT: &str = "default";
@@ -91,6 +99,7 @@ struct Daemon {
     reading: Mutex<()>,
     /// Something [`follow_up`](Self::follow_up) should have written couldn't be.
     unwritten: Cell<bool>,
+    waits: Waits,
     stop: Notify,
     link: Link,
     guests: Guests,
@@ -208,6 +217,7 @@ fn hold(home: Home, _lock: ShimLock, supervised: bool) -> io::Result<Left> {
         last_told: Cell::default(),
         reading: Mutex::default(),
         unwritten: Cell::new(false),
+        waits: Waits::default(),
         stop: Notify::new(),
         link: Link::new()?,
         guests: Guests::default(),
@@ -299,7 +309,13 @@ impl Daemon {
     }
 
     async fn answer(self: Rc<Self>, mut connection: Connection<ServerStream>) -> io::Result<()> {
-        match connection.receive().await {
+        let mut opening = connection.receive().await;
+        if let Ok(Some(Opening::Client(hello))) = &mut opening
+            && let Err(error) = self.must_show_token(hello, connection.stream())
+        {
+            return connection.send(&refusal(&error)).await;
+        }
+        match opening {
             Ok(Some(Opening::Client(hello))) => match hello.request {
                 ClientRequest::ReportConversation {
                     native_id,
@@ -392,7 +408,10 @@ impl Daemon {
     /// Never while someone holds it: a second copy would write the same journal.
     fn forget_closed(&self) {
         let mut threads = self.threads.borrow_mut();
-        threads.retain(|_, it| Rc::strong_count(it) > 1 || it.borrow().state.is_open());
+        threads.retain(|_, it| {
+            let is_needed = |it: &Thread| it.state.is_open() || it.is_unindexed();
+            Rc::strong_count(it) > 1 || is_needed(&it.borrow())
+        });
     }
 
     /// Reads only the journals of threads that a killed or stopped daemon left open. What their logs
@@ -446,76 +465,6 @@ impl Daemon {
         self.follow_up();
         self.forget_closed();
         Ok(())
-    }
-
-    /// For each thread that waits for reports, the running spawns they come from.
-    fn waits(&self) -> HashMap<String, Vec<String>> {
-        let mut waits: HashMap<_, Vec<_>> = HashMap::new();
-        for thread in self.threads.borrow().values() {
-            let thread = thread.borrow();
-            for asker in thread
-                .state
-                .open_assignment()
-                .into_iter()
-                .flat_map(State::owed_to)
-            {
-                let holding = waits.entry(asker.to_owned()).or_default();
-                if !holding.contains(&thread.handle) {
-                    holding.push(thread.handle.clone());
-                }
-            }
-        }
-        waits.values_mut().for_each(|holding| holding.sort());
-        waits
-    }
-
-    /// The running spawns whose reports a thread waits for.
-    fn holding(&self, handle: &str) -> Vec<String> {
-        self.waits().remove(handle).unwrap_or_default()
-    }
-
-    /// End every assignment that nothing keeps open, then complete every cancel whose CLIs are gone. Called
-    /// after any change. It goes by how things stand, not by what changed, so the next call also does
-    /// what an earlier one couldn't write.
-    fn follow_up(&self) {
-        let failed = Cell::new(false);
-        let record = |thread: &mut Thread, fact| {
-            let written = thread.record(vec![fact]);
-            if let Err(error) = &written {
-                failed.set(true);
-                if !self.unwritten.get() {
-                    daemon_log!("can't write {}'s journal: {error}", thread.handle);
-                }
-            }
-            written.is_ok()
-        };
-        // The end of one may be what another waits for.
-        let mut more = true;
-        while std::mem::take(&mut more) {
-            let mut waits = self.waits();
-            for thread in self.in_memory() {
-                let mut thread = thread.borrow_mut();
-                if thread.behind {
-                    continue;
-                }
-                let running = waits.remove(&thread.handle).unwrap_or_default();
-                if let Some((outcome, reason)) = thread.state.ending(&running) {
-                    let ended = Fact::AssignmentEnded {
-                        outcome,
-                        reason,
-                        running,
-                    };
-                    more |= record(&mut thread, ended);
-                }
-            }
-        }
-        for thread in self.in_memory() {
-            let covers = thread.borrow().state.cancel.clone();
-            if covers.is_some_and(|covers| !covers.iter().any(|it| self.is_running(&it.0, it.1))) {
-                record(&mut thread.borrow_mut(), Fact::CancelCompleted);
-            }
-        }
-        self.unwritten.set(failed.get());
     }
 
     fn is_running(&self, handle: &str, proc_num: u32) -> bool {

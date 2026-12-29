@@ -87,6 +87,10 @@ leaves behind. Then the CLI goes into `CLIS` in `tests/live_sandbox.rs`.
   doesn't send it again.
 - **`execution.started` waits while a message is on its way that may be part of that execution**, since it names its
   messages. Once that message was taken, refused or given up, the adapter reports the start in its `finish`.
+- **`message.saved` alone says that a CLI has a message for good**, and each adapter reports it at the event after which its
+  CLI has written it down. A CLI that is killed right after `execution.started` mostly loses the message, so a message
+  whose execution failed before it was saved is unknown. Only a completed or a cancelled execution proves it too. To find
+  the event for a new CLI, kill it with SIGKILL at each and look for the message in the resumed conversation.
 - **An answer that the CLI refuses goes into `refused_answers`.** The engine then denies the request by the same rules as
   any answer. An adapter that sends its own denial would send it while it is behind.
 - **An adapter that catches up settles first what became of the execution it knew**, which runs on, ended or is gone, and
@@ -195,3 +199,18 @@ and what it takes for proof that a message arrived is in `Session` in `codex.rs`
 modes of `tests/support/fake_cli.rs`, and each ends by itself within 30 seconds. The
 `MERIDIAN_ENGINE_PAUSE_*` variables, which hold a launch still, work in debug builds only. So does
 `MERIDIAN_ENGINE_KILL_AT_STEP`, with which `tests/stand_ins.rs` kills a program after each change that it makes to the stand-ins.
+
+## Whose tool a process is
+
+`agent_behind` says which CLI's agent runs a process, and `platform::is_persons` whether a person does.
+
+- **Parents tell** (`platform::lineage`), and what isn't found that way has detached itself. A CLI's job on Windows
+  doesn't tell: Git Bash takes its programs out of a job that lets them go, as a TUI's does.
+- **On Unix a parent's number is believed only when the child still names it after the parent was read.** Start times
+  can't stand in for that: macOS takes them from a clock that people set. Windows names a dead parent for ever, so there
+  the start times have to do.
+- **On Windows a parent that has ended still counts while it can be opened.** `env -i` in Git Bash always leaves one in
+  between, and Git Bash holds on to it.
+- **A terminal alone doesn't show a person**: Codex and `agy` open one for each of their tools. What counts is who opened
+  it, the CLI or a terminal program. On Windows that is the parent of the console's host, and an ordinary console, such as
+  the hidden one a tool gets, is nobody's terminal.

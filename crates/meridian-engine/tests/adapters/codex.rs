@@ -57,9 +57,12 @@ fn codex_opens_joins_and_loses_a_message_accepted_just_before_an_interrupt() {
     run.expect(&[&format!("joined {b}"), "completed done pear"]);
 
     run.input(message(c, true));
-    run.until(&format!("\"id\": \"{c}\", \"result\""));
+    run.until(&format!("\"clientId\": \"{c}\""));
     run.input(message(d, true));
     run.input(interrupt(Some(c)));
+    // The recorded one came earlier, when the reply to `turn/start` still counted as a start.
+    let turn = "01a2afb0-19e7-7121-aa4a-6148568e59c7";
+    run.feed(json!({ "id": d, "result": { "turnId": turn } }));
     assert_eq!(run.written().pop().unwrap()["method"], "turn/interrupt");
     run.until("turn/completed");
     run.input(message(e, true));
@@ -127,7 +130,12 @@ fn codex_execution() -> Run {
     run.feed(json!({ "id": "engine:initialize", "result": {} }));
     run.feed(json!({ "id": "engine:thread", "result": { "thread": { "id": "th" } } }));
     run.feed(json!({ "id": "a", "result": { "turn": { "id": "t" } } }));
-    run.expect(&["bound", "sending a", "started a"]);
+    // Codex takes it before it has written it down.
+    run.expect(&["bound", "sending a"]);
+    let item = json!({ "type": "userMessage", "id": "u", "clientId": "a" });
+    let params = json!({ "threadId": "th", "turnId": "t", "item": item });
+    run.feed(json!({ "method": "item/started", "params": params }));
+    run.expect(&["started a"]);
     run.written();
     run
 }
