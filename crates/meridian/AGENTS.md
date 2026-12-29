@@ -382,6 +382,7 @@ to either belongs there too):
 - **The way to wake `agy` is known to `meridian-next chat` alone** (`chat/agy/way.rs`), and never on disk, in a log, an argument or the daemon. On Linux `agy`
   tells nobody its token, so it gets one at its start, in the environment, in the place of any that the person has there. Elsewhere it writes its own into a
   file, and would write ours too, so there it is read from that. `command.rs::environment` leaves all of these variables out of whatever it hands on.
+  It doesn't go by `for_itself`, which would lay a hash of the token beside it for all that `agy` runs.
 - **Whoever connects to the hook's socket gets what is held for the conversation on the screen, once, and proves nothing by it.** The report then waits for the
   person's next prompt. The same user's programs can connect, a sandboxed agent's shell too, as they can to the daemon's socket, which already gives them any
   spawn's report. A shell in `agy`'s sandbox reaches neither the token nor `agy`'s server.
