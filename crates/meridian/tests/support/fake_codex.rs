@@ -188,7 +188,7 @@ fn open_thread(method: &str, params: &Value, number: u32) -> Value {
         "forkedFromId": from,
         "status": { "type": "idle" },
         "told": opened_with,
-    }})
+    }, "activePermissionProfile": { "id": params["config"]["default_permissions"] } })
 }
 
 fn add_to_history(params: &Value) -> Value {
@@ -214,8 +214,10 @@ pub fn headless() {
         let (params, thread) = (&asked["params"], &asked["params"]["threadId"]);
         let result = match asked["method"].as_str().unwrap() {
             "initialized" => continue,
-            "initialize" => json!({}),
-            "config/read" => json!({ "config": {} }),
+            "initialize" => json!({ "userAgent": "meridian/0.180.0 (a stand-in)" }),
+            "configRequirements/read" => json!({ "requirements": null }),
+            "config/read" => json!({ "config": {}, "layers": [] }),
+            "thread/read" => json!({ "thread": { "id": thread, "model": "of-the-parent" } }),
             method @ ("thread/start" | "thread/resume" | "thread/fork") => {
                 open_thread(method, params, number)
             }
@@ -227,6 +229,7 @@ pub fn headless() {
                 added
             }
             "turn/start" => json!({ "turn": { "id": "turn" } }),
+            "thread/settings/update" => json!({}),
             other => panic!("{other}"),
         };
         say(json!({ "id": asked["id"], "result": result }));

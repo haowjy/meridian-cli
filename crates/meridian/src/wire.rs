@@ -10,6 +10,7 @@ pub use hub::*;
 pub use listed::*;
 
 use crate::limits::{Origin, Sandbox};
+use crate::sandbox::Confinement;
 use meridian_engine::adapter::{HarnessKind, HookedInstructions, NetworkPolicy, RootMode};
 use meridian_engine::events::HarnessEvent;
 use schemars::JsonSchema;
@@ -127,6 +128,9 @@ pub struct ShimLaunch {
     /// Of such a server: what lets a TUI in. Never in `env`, which everything the agent runs gets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_secret: Option<String>,
+    /// Of a limited agent: its CLI starts with this policy, or not at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confinement: Option<Box<Confinement>>,
 }
 
 /// The first line of every connection to the daemon.
@@ -195,7 +199,10 @@ pub struct ShimCommand {
 }
 
 /// The names in [`CommandKind`], for a shim's greeting.
-pub const COMMANDS: &[&str] = &["start", "message", "answer", "interrupt", "close"];
+pub const COMMANDS: &[&str] = &["start", "message", "answer", "interrupt", "close", CONFINES];
+/// Not a command: the shim holds its CLI to [`ShimLaunch::confinement`]. One that doesn't say so has skipped that, and its
+/// CLI isn't let start.
+pub const CONFINES: &str = "confine";
 pub const SERVER_COMMANDS: &[&str] = &["start", "close"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1157,6 +1164,8 @@ pub enum HeldBecause {
     NoClient,
     /// It is on a chat's screen, and only the person's next prompt brings it, however the message was sent.
     WaitsForPerson,
+    /// It has ended, and may do more than its sender, who is held to a sandbox. No message of theirs wakes it.
+    WiderLimits,
 }
 
 /// One assignment of a spawn, whose report somebody waits for.

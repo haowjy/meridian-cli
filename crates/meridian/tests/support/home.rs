@@ -29,6 +29,19 @@ pub struct Home {
     pub program: PathBuf,
 }
 
+/// A program of these tests under another name. Not as a copy where a link does: a process that another test starts meanwhile holds
+/// the copy open for writing for a moment, and nothing can run it then.
+#[allow(dead_code, reason = "not every test needs one")]
+pub fn put_program(program: &Path, at: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(program, at).unwrap();
+    // It is large, and may be on another disk.
+    #[cfg(windows)]
+    if std::fs::hard_link(program, at).is_err() {
+        std::fs::copy(program, at).unwrap();
+    }
+}
+
 impl Home {
     pub fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
@@ -92,11 +105,15 @@ impl Home {
             .join(format!("mars{}", std::env::consts::EXE_SUFFIX));
         if !mars.exists() {
             std::fs::create_dir(self.mars()).unwrap();
-            // It is large, and may be on another disk.
-            if std::fs::hard_link(program, &mars).is_err() {
-                std::fs::copy(program, &mars).unwrap();
-            }
+            put_program(program, &mars);
         }
+    }
+
+    /// The next profile that is asked for holds its agent to where it works.
+    #[allow(dead_code, reason = "not every test needs one")]
+    pub fn hold_agent(&self, root: &Path, sandbox: Option<&str>) {
+        let policy = serde_json::json!({ "sandbox": sandbox });
+        std::fs::write(root.join("policy.json"), policy.to_string()).unwrap();
     }
 
     /// As a session that Python Meridian holds to its workspace runs it, with variables of its own.
@@ -125,7 +142,7 @@ impl Home {
     }
 
     #[track_caller]
-    fn output_in(&self, directory: &Path, args: &[&str]) -> Output {
+    pub fn output_in(&self, directory: &Path, args: &[&str]) -> Output {
         // In a closure the panic would name this line.
         match self.output_within(directory, args) {
             Ok(output) => output,

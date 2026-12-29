@@ -159,16 +159,22 @@ impl Denied {
 
     /// Why roots can't be used as the policy says, and what to do.
     fn conflicts(&self, request: &LaunchRequest, policy: &SandboxPolicy) -> Vec<(String, String)> {
-        let worktrees = request.cwd.join(".git").join("worktrees");
+        let repository = request.cwd.join(".git");
+        let worktrees = repository.join("worktrees");
         let conflict = |root: &ExtraRoot| {
             let path = &root.real_path;
             let shown = path.display();
-            if root.mode == RootMode::Rw && path.starts_with(&worktrees) {
+            // One reason for all that a commit writes, though the main checkout around it may be closed as well.
+            let is_closed = || self.write.iter().any(|it| repository.starts_with(it));
+            let is_gits =
+                path.starts_with(&worktrees) || path.starts_with(&repository) && is_closed();
+            if root.mode == RootMode::Rw && is_gits {
+                let repository = repository.display();
                 return Some((
                     format!(
-                        "Claude's sandbox keeps {shown} read-only, so nothing can be committed in that worktree"
+                        "Claude's sandbox keeps {repository} read-only for a task in a linked worktree, so nothing can be committed there"
                     ),
-                    "Commit there yourself, or let Codex do it.".into(),
+                    "Commit it yourself, or let Codex do it.".into(),
                 ));
             }
             let (action, closed) = match root.mode {

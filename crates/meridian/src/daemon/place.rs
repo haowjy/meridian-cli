@@ -9,6 +9,7 @@ use crate::grants::{Grant, Grants};
 use crate::limits::refused;
 use crate::wire::{PortableGrant, refused_as};
 use meridian_engine::plain_path;
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
@@ -76,13 +77,18 @@ pub fn directory_at(root: &Path, place: &str) -> io::Result<PathBuf> {
     }
 }
 
-/// What an agent was given in the project of this root. A linked worktree is the main checkout there.
+/// What an agent was given in the project of this root. A linked worktree is the main checkout there, and what can be written in
+/// one of the two can be in that, whatever the other says.
 pub fn places_of(grants: &Grants, root: &Path) -> io::Result<Vec<PortableGrant>> {
-    let all = grants.iter().map(|(path, mode)| {
-        let place = place_of(path, root)?;
-        Ok(PortableGrant { place, mode })
-    });
-    all.collect()
+    let mut all = BTreeMap::new();
+    for (path, mode) in grants.iter() {
+        let widest = all.entry(place_of(path, root)?).or_insert(mode);
+        *widest = mode.max(*widest);
+    }
+    let all = all.into_iter();
+    Ok(all
+        .map(|(place, mode)| PortableGrant { place, mode })
+        .collect())
 }
 
 /// The same in the project here.
@@ -101,16 +107,33 @@ impl Daemon {
     /// The project that has this ID on every machine, with its root. Only the threads that this one has had say where that
     /// is.
     pub fn project_called(&self, project: &str) -> io::Result<(Project, PathBuf)> {
-        let find = |root: PathBuf| {
+        let mut unconfirmed = None;
+        let mut find = |root: PathBuf| {
             let found = self.project_at(&root).ok()?;
             let is_it = found.shared && found.id == project && found.root.as_ref() == Some(&root);
-            is_it.then_some((found, root))
+            if !is_it {
+                return None;
+            }
+            // A sandboxed agent that works there may have given it this ID.
+            if !self.may_be(&root, project).ok()? {
+                unconfirmed = Some(root);
+                return None;
+            }
+            Some((found, root))
         };
         let found: Vec<_> = self.index.roots_of(project)?;
-        let mut found: Vec<_> = found.into_iter().filter_map(find).collect();
-        match &found[..] {
-            [_] => Ok(found.remove(0)),
-            [] => Err(refused_as(
+        let mut found: Vec<_> = found.into_iter().filter_map(&mut find).collect();
+        match (&found[..], unconfirmed) {
+            ([_], _) => Ok(found.remove(0)),
+            ([], Some(root)) => Err(refused_as(
+                "project_unknown",
+                format!(
+                    "{} there says that it is this project, but it said something else when a sandboxed agent was first started in it, \
+                     which may have written that. If it is right, its user runs `meridian-next config reload` in it",
+                    plain_path(&root).display()
+                ),
+            )),
+            ([], None) => Err(refused_as(
                 "project_unknown",
                 "Meridian doesn't know where this project is on this machine, as nothing was started in it here yet. Only \
                  a person can say where, with --task-dir and the absolute path of its directory here: an agent asks its own. \

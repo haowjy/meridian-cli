@@ -3,7 +3,7 @@
 //! directory.
 
 use crate::platform::end_left_by;
-use meridian_engine::{AttemptSpec, EngineError, LaunchMode, start_cli};
+use meridian_engine::{AttemptSpec, EngineError, LaunchMode, cleanup_attempt, start_cli};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read};
@@ -14,6 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The first run of a program can take that long where a virus scanner reads it.
 const LIMIT: Duration = Duration::from_secs(30);
+const PREFIX: &str = "version-";
 
 /// `None` where the program doesn't say it. It runs as the CLI will: in its directory,
 /// with its environment, and nothing it started outlives it. `records` is where that is written down meanwhile.
@@ -27,7 +28,7 @@ pub fn ask(
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let now = now.map_or(0, |it| it.as_nanos());
     let count = ASKED.fetch_add(1, Ordering::Relaxed);
-    let attempt_id = format!("version-{}-{now}-{count}", std::process::id());
+    let attempt_id = format!("{PREFIX}{}-{now}-{count}", std::process::id());
     let record_path = records.join(&attempt_id);
     let started = start_cli(AttemptSpec {
         attempt_id,
@@ -69,4 +70,22 @@ pub fn ask(
     Ok(said
         .map(|it| it.trim().to_owned())
         .filter(|it| !it.is_empty()))
+}
+
+/// End what a program that was killed while it asked has left, and delete its records. Whoever wrote one of the last minute may
+/// still be asking.
+pub fn clean_up(records: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(records)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(attempt_id) = name.to_str().filter(|it| it.starts_with(PREFIX)) else {
+            continue;
+        };
+        let age = entry.metadata()?.modified()?.elapsed();
+        if age.is_ok_and(|it| it > 2 * LIMIT) {
+            cleanup_attempt(attempt_id, &entry.path(), LIMIT).map_err(io::Error::other)?;
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
 }

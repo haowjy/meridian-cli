@@ -159,7 +159,7 @@ fn a_report_says_each_cause_once_and_the_worst_of_them_counts() {
     let said = |axes: &[Axis], enough| {
         let lines = report.weaknesses(axes, enough).map(|it| it.to_string());
         // Claude can't commit there either way.
-        let lines = lines.filter(|it| !it.contains("can't write in"));
+        let lines = lines.filter(|it| !it.contains("can be committed there"));
         lines.collect::<Vec<_>>()
     };
     let switch = "Not enforced (all limits): a switch. Do this.";
