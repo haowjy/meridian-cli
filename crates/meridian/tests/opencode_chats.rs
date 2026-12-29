@@ -176,7 +176,10 @@ fn an_opencode_conversation_is_on_record_before_its_agent_does_anything() {
 fn keep(home: &Home, session: &str, waits: bool) {
     let kept = json!({ "id": session, "waits": waits });
     let file = home.root.path().join(format!("{session}.session"));
-    std::fs::write(file, kept.to_string()).unwrap();
+    // In one step, as the server reads it at any time.
+    let new = file.with_extension("new");
+    std::fs::write(&new, kept.to_string()).unwrap();
+    std::fs::rename(new, file).unwrap();
 }
 
 #[test]
@@ -582,8 +585,10 @@ fn an_esc_stops_the_prompt_that_was_held_before_it() {
     lead.chat.send(&prompt, json!({ "id": "msg_held" }));
     std::thread::sleep(Duration::from_millis(80));
     lead.chat.send(&esc, json!({}));
-    let answers = [(); 2].map(|()| lead.chat.answer()["status"].take());
-    assert_eq!(answers, ["200", "204"]);
+    // Their order says little here, as the TUI hears each on a connection of its own.
+    let mut answers = [(); 2].map(|()| lead.chat.answer()["status"].take().to_string());
+    answers.sort();
+    assert_eq!(answers, [r#""200""#, r#""204""#]);
     assert!(!lead.works(), "the prompt came after the Esc");
     drop(silence);
     wait_for(|| lead.held_up() == Some(HeldUp::WaitsForPerson));
@@ -698,9 +703,11 @@ fn an_esc_waits_no_longer_behind_many() {
     std::thread::sleep(Duration::from_millis(15));
     let began = Instant::now();
     lead.chat.send(&esc, json!({}));
-    let answers = [(); 2].map(|()| lead.chat.answer()["status"].take());
+    // Their order says little here, as the TUI hears each on a connection of its own.
+    let mut answers = [(); 2].map(|()| lead.chat.answer()["status"].take().to_string());
+    answers.sort();
     let took = began.elapsed();
-    assert_eq!(answers, ["200", "204"]);
+    assert_eq!(answers, [r#""200""#, r#""204""#]);
     assert!(took < LIMIT, "{took:?}");
     assert!(!lead.works(), "the prompt came after the Esc");
     lead.chat.send("/test/exit_shell", json!({}));

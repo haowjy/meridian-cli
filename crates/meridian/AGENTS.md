@@ -319,8 +319,8 @@ What it doesn't hold, and a person has to be told:
 - **What the person sends to an OpenCode conversation passes in the order in which it came, and waits for half a second in all** (`Client::let_in`).
   It comes to the gate once its whole body is here: an Esc once waited for good behind a prompt that was still being sent. From then on one deadline counts
   for all that it waits for, so never give a step in there a limit of its own. A prompt is held up while something is to go along with it, and whatever comes
-  behind it ends that: an Esc once overtook the prompt, which then began a turn after it. Only the answer to a prompt or a `/command` that was still here is
-  waited for, as an Esc needs its turn. Never wait for any other: a `!command` is answered only at its end.
+  behind it ends that: an Esc once overtook the prompt, which then began a turn after it. Only the answer to a prompt or a `/command` is
+  waited for, as an Esc needs its turn, also if that was sent before the Esc came. Never wait for any other: a `!command` is answered only at its end.
 - **A prompt on its way to OpenCode has an owner** (`Theirs` in `shim/opencode/client.rs`), which tells the chat if OpenCode doesn't take it, however that
   comes. Without that the chat counted as running for good.
 - **After a post without an answer that may begin a turn, an OpenCode chat starts nothing by itself until it has a new server** (`Talk::lost_one`):

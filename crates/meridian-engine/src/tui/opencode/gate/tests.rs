@@ -19,8 +19,6 @@ fn the_persons_requests_pass_in_order_and_no_turn_of_ours_begins_beside_them() {
         sent: Vec<u64>,
         answered: Vec<u64>,
         open: Vec<u64>,
-        /// Of each, those that were still here as it came.
-        after: Vec<Vec<u64>>,
         given: usize,
         /// The offer that is on its way, whether it was sent, and the prompt that it goes along with.
         ours: Option<(String, bool, Option<u64>)>,
@@ -42,8 +40,6 @@ fn the_persons_requests_pass_in_order_and_no_turn_of_ours_begins_beside_them() {
         };
         if world.came < 3 {
             then("came".into(), &|it| {
-                let is_here = |of: &u64| !it.sent.contains(of) && !it.answered.contains(of);
-                it.after.push((1..=it.came).filter(is_here).collect());
                 let begins_a_turn = it.came != 1;
                 it.came = it.gate.came(begins_a_turn);
             });
@@ -54,13 +50,19 @@ fn the_persons_requests_pass_in_order_and_no_turn_of_ours_begins_beside_them() {
             let is_held = world.gate.is_held(number);
             assert!(!is_held || number == world.came, "{world:?}");
             // At its deadline it goes on in any case, but for what goes before it and a turn of ours.
-            let after = &world.after[usize::try_from(number).unwrap() - 1];
-            let is_first = after
-                .iter()
-                .all(|it| world.sent.contains(it) || world.answered.contains(it));
-            let is_free = after
-                .iter()
-                .all(|it| world.answered.contains(it) || (*it == 2 && world.sent.contains(it)));
+            let is_first = (1..number).all(|it| {
+                [&world.sent, &world.answered]
+                    .iter()
+                    .any(|at| at.contains(&it))
+            });
+            // The second begins no turn, so nobody waits for its answer.
+            let is_past = |it| {
+                it == 2
+                    || [&world.open, &world.answered]
+                        .iter()
+                        .any(|at| at.contains(&it))
+            };
+            let is_free = is_first && (1..number).all(is_past);
             let may = [false, true].map(|is_late| world.gate.may_pass(number, is_late));
             if !is_answered {
                 let is_open = !world.gate.is_shut();
@@ -166,7 +168,7 @@ fn a_shell_command_keeps_only_turns_of_ours_away() {
     let shell = gate.came(false);
     gate.sent(shell);
     let next = gate.came(true);
-    assert!(gate.may_pass(next, false), "it was there first anyway");
+    assert!(gate.may_pass(next, false));
     gate.answered(next);
     gate.leave_open(shell);
     assert!(gate.has_open() && !gate.ask("a", None));
