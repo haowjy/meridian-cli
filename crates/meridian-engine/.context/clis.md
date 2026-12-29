@@ -230,7 +230,17 @@ and the CLI starts from that. So a host gives its canonical path.
 
 What no policy promises, whatever the report says: a protected name deeper down (`sub/.claude/`), a script in a writable
 directory that a committed hook runs, a hard link into a denied directory from before the launch, and the hooks and MCP
-servers of the user or of a project that they trust, which run outside of the sandbox.
+servers of the user or of a project that they trust, which run outside of the sandbox. **Nor a repository that the agent makes
+further in and adds with `git add`:** their owner's next `git status` in the checkout around it goes into it, and obeys its
+`config`, so a program named in `core.fsmonitor` runs (git 2.43.0).
+
+**A path that is itself a link isn't held**, so a host refuses one: in Claude's sandbox on Linux an agent can put a directory in the
+place of a protected link, and Codex on Linux runs no command at all then. On macOS both hold it.
+
+**On Linux a closed file that is replaced is open to a command that runs then**, with either CLI, and so is one that is made
+meanwhile: the sandbox lies over the file that was there when the command began. The next command finds it closed. A closed
+directory stays closed whatever is replaced in it, and on macOS a file does too. `tests/live_confinement.rs` in
+`crates/meridian` shows it.
 
 ### Claude's sandbox
 

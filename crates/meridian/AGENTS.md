@@ -111,6 +111,23 @@ is said at its head: read that before you change it.
   JSON has it as it came. `command.rs` returns its answer instead of printing it, because the MCP server
   (`mcp.rs`) runs the same code, and its stdout is a protocol.
 
+## What a sandboxed agent may touch
+
+Nothing starts one yet: `Limits::enforceable` still refuses. `grants.rs`, `sandbox.rs` and `git.rs` are what will.
+
+- **Grants say where an agent may work, and the policy what its CLI's sandbox is told** (`Confinement::new`). Whoever
+  starts a CLI calls `Confinement::plan` with the request that it runs, and takes the plan from there: a report from
+  `plan_launch` with a policy of your own would be about another launch.
+- **An agent may be given less than its caller has, never more**: `Grants::and` narrows, and `covers` is defined by it.
+- **A new file in the home is closed to agents by itself.** To open one, name it in `OPEN` in `sandbox.rs`, with the
+  reason. No grant may lie in a closed directory, since neither Claude nor Codex can reliably open one inside it.
+- **A secret that is a file by itself isn't safe on Linux**, `config.toml` among them: once it is replaced, a command
+  that already runs can read the new one. In `secrets/` it is.
+- **What an agent can write is never proof.** A `.git` file opens a repository only if that repository has the worktree
+  at this place, and the agent was given it (`Making::open_worktree`).
+- **After a change to a policy, or an update of a CLI, run `tests/live_confinement.rs`** on Linux and macOS. It runs the real
+  CLIs on a scripted model.
+
 ## Chats
 
 - **A chat has no assignment, and its TUI no shim** (`State::is_chat`): `meridian-next` starts it and relays nothing
