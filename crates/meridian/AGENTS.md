@@ -98,12 +98,17 @@ is said at its head: read that before you change it.
   the thread's own `Places`: most CLIs find a session only from the directory it began in. Threads from before `cwd` and
   `task_dir` were two have one directory for both, and stay there.
 - **An agent's own shell stands in `cwd`, so its directory never says where the agent works.** A request carries it as
-  `caller_dir`. `Daemon::base` says which project an agent is in and where what it starts works by default: both of the
-  process that it is in, as its limits are, whichever conversation is on the screen. `Daemon::placed` adds what the
-  request names. The project never follows from `--task-dir`. The one exception is a start from another machine that names a directory, as nothing else says there
-  which project is meant.
-- **`look_at` in `places.rs` is the only place that looks at such a directory.** A saved one that is gone, or that now leads
-  somewhere else, is refused (`Places::must_be_there`): never follow it, as the agent was told of the old one.
+  `caller_dir`. `Daemon::base` says which project an agent is in and where what it starts works by default, and
+  `Daemon::placed` adds what the request names. The project never follows from `--task-dir`. The one exception is a start
+  from another machine that names a directory, as nothing else says there which project is meant.
+- **Whoever told an agent where it works says where its children go, and `Daemon::told_by` alone says who that is.** For
+  Claude it is the process, which tells it once for all of its conversations. For a Codex chat it is the conversation's own
+  thread, whichever TUI shows it: its history keeps what it was told first, so the proxy asks for that same text before a
+  conversation goes on there (`chat.instructions`), and a copy made in a TUI takes its parent's recipe
+  (`Recipe::of_copy`). Limits are always the process's, so a child may be refused where the agent works.
+- **`places.rs` alone looks at such a directory.** A saved one that is gone, or that now leads somewhere else, is refused:
+  never follow it, as the agent was told of the old one. So a path stays a `Place`, saved or named just now, until it is
+  looked at for the last time. Don't take the bare path out before that, and don't look at one that the request doesn't use.
 - **An agent whose two directories differ is told so** (`Places::instructions`). The text is kept in `inputs/`, so that a fork
   gets the same bytes. It names the instruction files of the task directory and doesn't quote them: in a worktree the CLI
   has mostly loaded the same file from the main checkout, and a quote would leave out imports and rules.

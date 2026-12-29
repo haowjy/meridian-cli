@@ -3,7 +3,7 @@
 //!
 //! **Every call from a TUI names its conversation** (`Origin::conversations`), and one that names none is refused,
 //! even when the TUI has been in only one: hooks may be off, and then nobody knows that it moved. Limits come from
-//! the process, whichever conversation is named.
+//! the process, whichever conversation is named, and where a spawn works from who told the agent (`Daemon::told_by`).
 //!
 //! **A Python session inside one of our processes calls as that process's own thread**, since the conversations its
 //! harness names are its own and not ours.
@@ -260,14 +260,10 @@ impl Daemon {
         // It may have begun in another TUI just now.
         self.catch_up_chats().await?;
         let (thread, proc_num) = self.token_process(token)?;
-        let harness = {
-            let thread = thread.borrow();
-            let process = thread.state.running_process(proc_num);
-            let recipe = process.and_then(ProcessState::recipe);
-            recipe.map(|it| it.harness)
-        };
-        let harness = harness.ok_or_else(|| refused("this session's process has ended"))?;
-        let found = self.index.find_by_native(harness.name(), native_id)?;
+        let (_, process) = self.told_by(&thread, proc_num, None)?;
+        let found = self
+            .index
+            .find_by_native(process.harness.name(), native_id)?;
         let conversation = found.map(|it| it.handle);
         let (teller, recipe) = self.told_by(&thread, proc_num, conversation.as_deref())?;
         let file = recipe.system_prompt_hash;
@@ -275,8 +271,8 @@ impl Daemon {
         Ok(ClientResponse::ChatInstructions { file })
     }
 
-    /// **An agent's is what it was told** (`Daemon::told_by`), and only its limits are always its process's. Never the directory that its shell is in: it can change what is there, and with that
-    /// which project the directory seems to be in.
+    /// **An agent's is what it was told** (`Daemon::told_by`); only its limits are always its process's. Never the directory
+    /// that its shell is in: it can change what is there, and with that which project the directory seems to be in.
     pub fn base(&self, asked: &Asked) -> io::Result<Base> {
         let (token, session) = match &asked.origin.claim {
             Claim::Owner | Claim::Elsewhere(_) => return Ok(Base::default()),
@@ -446,13 +442,14 @@ impl Daemon {
                     native_id,
                 }
             }
+            // This thread is being changed just now, and has the process's recipe anyway.
             None => match copied.filter(|it| it.handle != thread.handle) {
                 None => self.conversation(thread, native_id, recipe)?,
                 Some(copied) => {
                     let copied = self.thread(&copied.handle)?;
                     let copied = copied.borrow();
                     let parent = copied.state.process.recipe().cloned();
-                    let recipe = parent.map_or_else(|| recipe.clone(), |it| recipe.of_copy(it));
+                    let recipe = recipe.of_copy(parent.ok_or_else(gone)?);
                     self.conversation(&copied, native_id, recipe)?
                 }
             },

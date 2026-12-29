@@ -110,7 +110,7 @@ pub struct HarnessCapabilities {
     /// each new conversation itself, and what it says tells where the TUI is.
     pub tui_has_server: bool,
     /// Whether a TUI's agent can be given instructions without taking a setting of the person's away: as an argument, or by
-    /// [`crate::adapter::TuiLink::asks`].
+    /// [`crate::adapter::TuiLink::open`].
     pub tui_takes_instructions: bool,
     /// Whether an assignment's report is checked against the request once, before it ends.
     pub closing_check: bool,
