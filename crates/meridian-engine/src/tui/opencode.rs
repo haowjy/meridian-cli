@@ -1,5 +1,8 @@
 //! OpenCode's TUI, the server behind it, and what the requests between the two mean for Meridian.
 
+mod gate;
+mod talk;
+
 use super::{
     Instructions, Telling, Tui, TuiConnection, TuiRequest, TuiServerPlan, TuiServerRequest,
 };
@@ -10,6 +13,11 @@ use crate::opencode::{
 use serde_json::{Value, json};
 
 pub use crate::opencode::{REST_LIMIT_MS, Rest, Said};
+pub use gate::{
+    Gate, Gift, Posted, Room, ask_for_active, ask_for_inbox, ask_for_message, give, is_there,
+    posted,
+};
+pub use talk::{Heard, News, Talk};
 
 /// Whose password it is, for the server and for its TUI.
 pub const USER: &str = "opencode";
@@ -98,34 +106,66 @@ pub enum FromTui<'a> {
     /// Has the agent or the model of this one do something, as far as anybody knows.
     Use {
         native_id: &'a str,
-        /// The person writes to it, so this is where they are. No other request says that, as the TUI also sends some for the
-        /// tabs behind.
-        is_prompt: bool,
+        asks: Asks,
     },
+}
+
+/// What the person wants of a conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asks {
+    /// The body says more. This and a command are all that says where the person is, as the TUI also sends some requests for
+    /// the tabs behind.
+    Prompt,
+    /// It begins a turn, too.
+    Command,
+    /// To end the turn, to take it back, or to leave a question of the agent's open.
+    Stop,
+    /// Whether something is permitted. The body says it.
+    Answer,
+    Other,
+}
+
+/// The conversation that a request names, unless it only reads there, and what comes after the name.
+fn named<'a>(method: &str, path: &'a str) -> Option<(&'a str, Option<&'a str>)> {
+    let below = path.strip_prefix("/api/session/");
+    let below = below.or_else(|| path.strip_prefix("/api/experimental/session/"));
+    let below = below.filter(|_| !matches!(method, "GET" | "HEAD"))?;
+    let (native_id, rest) = match below.split_once('/') {
+        Some((native_id, rest)) => (native_id, Some(rest)),
+        None => (below, None),
+    };
+    // OpenCode takes no other ID.
+    native_id.starts_with("ses").then_some((native_id, rest))
+}
+
+/// Whose [`Gate`] a request goes through.
+pub fn conversation<'a>(method: &str, path: &'a str) -> Option<&'a str> {
+    named(method, path).map(|(native_id, _)| native_id)
 }
 
 /// Whatever isn't a read and names a conversation may have its agent or its model do something, a request of a later OpenCode
 /// too. Of what does nothing there, only two are let by: to delete one, for which it needn't be taken on first, and to say that it
 /// was looked at, which the TUI does by itself for each tab that the person comes past.
 pub fn from_tui<'a>(method: &str, path: &'a str) -> FromTui<'a> {
-    let below = path.strip_prefix("/api/session");
-    let below = below.or_else(|| path.strip_prefix("/api/experimental/session"));
-    if (method, below) == ("POST", Some("")) {
+    if let ("POST", "/api/session" | "/api/experimental/session") = (method, path) {
         return FromTui::Begin;
     }
-    let mut parts = below.unwrap_or_default().split('/').skip(1);
-    // OpenCode takes no other ID.
-    let Some(native_id) = parts.next().filter(|it| it.starts_with("ses")) else {
+    let Some((native_id, rest)) = named(method, path) else {
         return FromTui::Pass;
     };
-    match (method, parts.next(), parts.next()) {
-        ("GET" | "HEAD", ..) | ("DELETE", None, _) | (_, Some("view"), None) => FromTui::Pass,
-        ("POST", Some("fork"), None) => FromTui::Copy(native_id),
-        (_, action, rest) => FromTui::Use {
-            native_id,
-            is_prompt: matches!((action, rest), (Some("prompt" | "command" | "skill"), None)),
-        },
-    }
+    let rest = rest.unwrap_or_default();
+    let (first, last) = (rest.split('/').next(), rest.rsplit('/').next());
+    let asks = match (method, rest) {
+        ("DELETE", "") | (_, "view") => return FromTui::Pass,
+        ("POST", "fork") => return FromTui::Copy(native_id),
+        ("POST", "prompt") => Asks::Prompt,
+        ("POST", "command" | "skill") => Asks::Command,
+        ("POST", "interrupt" | "revert/stage") => Asks::Stop,
+        ("DELETE", _) if first == Some("form") => Asks::Stop,
+        ("POST", _) if (first, last) == (Some("permission"), Some("reply")) => Asks::Answer,
+        _ => Asks::Other,
+    };
+    FromTui::Use { native_id, asks }
 }
 
 /// Whether this opens the built-in terminal. The TUI then has no password with it, but a ticket in the address that it was
@@ -179,6 +219,18 @@ fn request(method: &str, native_id: &str, rest: &str, body: Option<Value>) -> Ht
         path: format!("/api/session/{}{rest}", encoded(native_id)),
         body,
     }
+}
+
+/// An event that has the TUI show these lines in a corner, until the time is over or the next one comes. It does so only if the
+/// tab in front belongs to this directory.
+pub fn notice(directory: &str, lines: &str, now_ms: u64, for_ms: u64) -> Value {
+    json!({
+        "id": format!("evt_meridian_{now_ms}"),
+        "created": now_ms,
+        "type": "tui.toast.show",
+        "location": { "directory": directory },
+        "data": { "message": lines, "variant": "warning", "duration": for_ms },
+    })
 }
 
 /// In the form of an error of OpenCode's own, whose message the TUI shows.
