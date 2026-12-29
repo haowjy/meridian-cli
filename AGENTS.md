@@ -65,7 +65,7 @@ uv run pytest tests/                             # full automated suite
 uv run ruff check . && uv run ruff format .      # lint, format
 uv run --extra dev python -m pyright --warnings  # types: 0 errors, 0 warnings
 uv run python -m meridian.dev.lints              # source-tree rules
-node tools/atlas/check.mjs docs/atlas/atlas.config.mjs   # the system atlas
+tools/atlas check docs/atlas/atlas.config.mjs   # the system atlas
 cargo xtask check          # the four below
 cargo xtask check-layers   # Rust crates: dependencies, purity, layers (xtask/src/layers.rs)
 cargo xtask check-context  # Rust guides: links, and names the branch removed
