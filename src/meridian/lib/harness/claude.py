@@ -254,7 +254,13 @@ def _bind_claude_runtime(
     if policy is None or not policy.forked_session:
         return spec
     version = claude_version(env)
-    if version is None or version < _PROMPT_SNAPSHOT_MIN_VERSION:
+    if version is None:
+        logger.warning(
+            "Omitting --system-prompt-snapshot off on forked Claude session: "
+            "claude version is missing or unreadable"
+        )
+        return spec
+    if version < _PROMPT_SNAPSHOT_MIN_VERSION:
         return spec
     return spec.model_copy(
         update={"claude_runtime": replace(spec.claude_runtime, ignore_recorded_prompt=True)}
