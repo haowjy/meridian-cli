@@ -7,7 +7,7 @@ mod machines;
 #[path = "support/hub.rs"]
 mod serving;
 
-use home::{Home, LIMIT, kill, text};
+use home::{Home, LIMIT, kill, output_of, text};
 use machines::{Relay, error_of, machine, trusting, until};
 use meridian::limits::{Claim, Origin, Who};
 use meridian::wire::{ClientRequest, ClientResponse, Status};
@@ -322,7 +322,7 @@ fn attach_shows_another_machines_spawn_and_passes_on_what_is_typed() {
     desk.until(&["status"], |it| it["connection"] == "connected");
     writeln!(typed, "/allow {}", asking.permissions[0].id).unwrap();
     drop(typed);
-    let output = attach.wait_with_output().unwrap();
+    let output = output_of(attach);
     assert!(output.status.success(), "{output:?}");
     assert!(text(&output.stdout).contains("echo: one"), "{output:?}");
 
@@ -332,7 +332,7 @@ fn attach_shows_another_machines_spawn_and_passes_on_what_is_typed() {
     let attach = attach.stdin(Stdio::piped()).stdout(Stdio::piped());
     let mut attach = attach.stderr(Stdio::piped()).spawn().unwrap();
     writeln!(attach.stdin.take().unwrap(), "/interrupt").unwrap();
-    let output = attach.wait_with_output().unwrap();
+    let output = output_of(attach);
     assert!(text(&output.stderr).contains("desk/p2"), "{output:?}");
     assert_eq!(desk.end("p2").reason.as_deref(), Some("interrupted"));
 }
@@ -395,6 +395,8 @@ fn an_agent_looks_and_sends_notes_and_nobody_takes_it_for_another_of_its_name() 
         handle: "p1".to_owned(),
         text: text.to_owned(),
         may_join: true,
+        wake: false,
+        held: None,
         env: Vec::new(),
     };
     let sent = |answer| match answer {
@@ -439,7 +441,7 @@ fn what_others_may_do_is_as_the_owner_has_it_now() {
     }
     assert_eq!(desk.show("p1").status, Status::Running);
     desk.output(&["spawn", "cancel", "p1"]);
-    let waited = error_of(&waiting.wait_with_output().unwrap());
+    let waited = error_of(&output_of(waiting));
     assert_eq!(waited.0, "remote_policy_denied");
 
     // What a fake agent runs in counts as the widest.
@@ -489,7 +491,7 @@ fn whoever_loses_its_trust_gets_no_answer_any_more() {
     std::thread::sleep(Duration::from_millis(500));
     desk.hub(&["trust", "--remove", "laptop"]);
     let begun = Instant::now();
-    let (code, message) = error_of(&waiting.wait_with_output().unwrap());
+    let (code, message) = error_of(&output_of(waiting));
     assert_eq!(code, "machine_unreachable", "{message}");
     assert!(begun.elapsed() < Duration::from_secs(5), "{begun:?}");
     assert_eq!(
@@ -576,7 +578,7 @@ fn kill_at_each_step(killed: Killed) -> usize {
         }
         relay.let_all_pass();
         relay.cut();
-        let output = send.wait_with_output().unwrap();
+        let output = output_of(send);
         let journal = std::fs::read_to_string(desk.journal("p1")).unwrap();
         let arrived = journal.matches(&words).count();
         if output.status.success() {

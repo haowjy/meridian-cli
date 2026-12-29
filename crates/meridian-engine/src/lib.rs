@@ -353,6 +353,15 @@ pub fn is_child_of(pid: u32, record: &AttemptRecord) -> io::Result<bool> {
     platform::is_child_of(pid, record)
 }
 
+/// Which of these CLIs the process with this PID works for as a tool of its agent, by its place in `clis`. That
+/// is the nearest one that it runs below, unless a person works there at a terminal: see
+/// `platform::is_persons`. `None` for a process that has detached itself, since the system no longer shows
+/// where it came from. An error of the kind `NotFound` when it has ended. It costs a few system calls for each
+/// process above this one, however many others run.
+pub fn agent_behind(pid: u32, clis: &[AttemptRecord]) -> io::Result<Option<usize>> {
+    platform::agent_behind(pid, clis)
+}
+
 /// This process's own birth, in the terms of [`AttemptRecord::birth`].
 pub fn own_birth() -> io::Result<String> {
     platform::own_birth()

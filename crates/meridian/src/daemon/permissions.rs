@@ -1,0 +1,181 @@
+//! What a spawn asks permission for, and who decides: its parent, or else the person.
+//!
+//! **Only an agent that could do the same itself, unasked, decides for another** ([`may_allow`]). Everything
+//! else is for the person, who sees it in `spawn list`, `live`, `spawn show` and `attach`.
+//!
+//! **Nobody owes a request.** An answer or [`super::process`]'s limit ends it, so a notice that was lost isn't given
+//! again. The parent is told of each once: by a message, or by the answer to a `spawn wait`.
+//!
+//! **A request goes by its process and its line in that process's log** ([`Permission::id`]). A harness may give its
+//! own ID again.
+
+use super::process::ANSWER_LIMIT_MS;
+use super::requests::{Asked, invalid};
+use super::state::{Ask, Fact, Recipe};
+use super::thread::Thread;
+use super::{Daemon, Shared};
+use crate::limits::{Audience, refused};
+use crate::wire::{ClientResponse, CommandKind, Permission, now_ms, utc};
+use meridian_engine::adapter::may_hold_back;
+use std::io;
+
+/// Of what one is asked for.
+const LONGEST_DETAIL: usize = 4 << 10;
+
+/// The answer of whoever decides.
+pub struct Decision {
+    pub handle: String,
+    pub id: String,
+    pub allow: bool,
+    pub message: Option<String>,
+}
+
+pub fn text_of(asks: &[(String, Permission)]) -> String {
+    let mut text = "[Meridian] A spawn of yours asks for permission. Decide as you would for a step of your own."
+        .to_owned();
+    let program = Audience::Agent.program();
+    for (
+        spawn,
+        Permission {
+            id,
+            tool,
+            detail,
+            opened_ms,
+            ..
+        },
+    ) in asks.iter().map(|(spawn, it)| (spawn, it))
+    {
+        let mut detail = detail.to_string();
+        if detail.len() > LONGEST_DETAIL {
+            detail.truncate(detail.floor_char_boundary(LONGEST_DETAIL));
+            detail += &format!("… [cut here. All of it: {program} spawn show {spawn}]");
+        }
+        let until = utc(opened_ms + ANSWER_LIMIT_MS);
+        text += &format!(
+            "\n\n## {spawn} asks to use {tool}\n{detail}\n{program} spawn answer {spawn} {id} --allow\n\
+             {program} spawn answer {spawn} {id} --deny \"<why>\"\nUnanswered, it is declined at {until}."
+        );
+    }
+    text
+}
+
+/// Whether an agent whose CLI was started like this may allow what this spawn asks for: only what it could do itself,
+/// with nobody asked. That a CLI never asks isn't enough. It may refuse instead, and its agent must not get
+/// a spawn to do what is outside its own limits.
+fn may_allow(parent: &Recipe, spawn: &Thread) -> bool {
+    let own = &parent.limits;
+    let its = spawn.state.process.limits();
+    let is_within = its
+        .is_some_and(|its| own.sandbox >= its.sandbox && its.workspace.starts_with(&own.workspace));
+    is_within && !may_hold_back(parent.harness, &parent.args)
+}
+
+impl Daemon {
+    fn may_agent_allow(&self, agent: &str, spawn: &Thread) -> io::Result<bool> {
+        let agent = self.thread(agent)?;
+        let agent = agent.borrow();
+        let recipe = agent.state.process.recipe();
+        Ok(recipe.is_some_and(|it| may_allow(it, spawn)))
+    }
+
+    /// What an agent is to decide of this spawn's requests: those of its own spawns that it could do itself.
+    pub fn to_decide(&self, agent: &str, spawn: &Thread) -> io::Result<Vec<Permission>> {
+        let open = spawn.permissions();
+        let is_its = !open.is_empty() && spawn.state.parent.as_deref() == Some(agent);
+        match is_its && self.may_agent_allow(agent, spawn)? {
+            true => Ok(open.to_vec()),
+            false => Ok(Vec::new()),
+        }
+    }
+
+    /// Whether whoever asks this may answer for a spawn that is theirs.
+    pub fn must_decide(&self, asked: &Asked, spawn: &Thread) -> io::Result<()> {
+        // Another machine has looked at its own agents.
+        if asked.caller.is_owner() || asked.caller.machine.is_some() {
+            return Ok(());
+        }
+        let agent = asked.caller.handle();
+        let may_allow = agent
+            .map(|it| self.may_agent_allow(it, spawn))
+            .transpose()?;
+        match may_allow {
+            Some(true) => Ok(()),
+            _ => Err(refused(format!(
+                "what {} asks for is for the person to allow: this session might have to ask for it itself. They answer \
+                 with `{} spawn answer` or `attach`, and unanswered it is declined after 4 minutes",
+                spawn.handle,
+                Audience::Person.program()
+            ))),
+        }
+    }
+
+    pub fn decide(
+        &self,
+        asked: &Asked,
+        spawn: &Shared,
+        decision: Decision,
+    ) -> io::Result<ClientResponse> {
+        let mut spawn = spawn.borrow_mut();
+        self.must_decide(asked, &spawn)?;
+        let Decision {
+            handle,
+            id,
+            allow,
+            message,
+        } = decision;
+        let mut open = spawn.state.process.permissions.iter();
+        // One that nobody answered in time may still be there: its shim can be away, or paused.
+        let is_open = |it: &&Permission| it.id == id && now_ms() < it.opened_ms + ANSWER_LIMIT_MS;
+        let request = open.find(is_open).ok_or_else(|| {
+            invalid(format!(
+                "{handle} has no open permission request {id}. One is over once it was answered, or after 4 minutes: \
+                 `{} spawn show {handle}` shows what it asks for now",
+                asked.caller.program()
+            ))
+        })?;
+        let command = CommandKind::Answer {
+            request_id: request.harness_id.clone(),
+            allow,
+            message,
+        };
+        let done = ClientResponse::Done;
+        spawn.record_request(vec![Fact::Command { command }], asked.record(&done)?)?;
+        Ok(done)
+    }
+
+    /// What a thread that works on something is to be told that its spawns ask for. One that is busy reads it in its
+    /// running execution, and an idle one begins another. `asking` are the threads with an open request.
+    ///
+    /// Only while its shim is there, so that nothing waits on the way: the request may be over before that is back.
+    pub fn next_asks(
+        &self,
+        thread: &Thread,
+        asking: &[Shared],
+    ) -> io::Result<Vec<(String, Permission)>> {
+        let proc_num = thread.state.process.proc_num;
+        let assignment = thread.state.open_assignment();
+        let assignment = assignment.filter(|_| thread.connections.contains_key(&proc_num));
+        let Some(assignment) = assignment else {
+            return Ok(Vec::new());
+        };
+        let mut asks = Vec::new();
+        for spawn in asking {
+            let spawn = spawn.borrow();
+            if self.waits.is_waited_on(&thread.handle, &spawn.handle) {
+                continue;
+            }
+            let new = self.to_decide(&thread.handle, &spawn)?.into_iter();
+            let new = new.filter(|it| !assignment.is_told_of(&spawn.handle, &it.id));
+            asks.extend(new.map(|it| (spawn.handle.clone(), it)));
+        }
+        Ok(asks)
+    }
+}
+
+pub fn asks_of(asks: &[(String, Permission)]) -> Vec<Ask> {
+    let asks = asks.iter().map(|(spawn, it)| Ask {
+        spawn: spawn.clone(),
+        id: it.id.clone(),
+    });
+    asks.collect()
+}

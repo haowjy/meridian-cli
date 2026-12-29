@@ -331,6 +331,11 @@ fn access_to(object: &impl AsRawHandle, kind: SE_OBJECT_TYPE) -> io::Result<Acce
     }
 }
 
+/// Windows hides no process of this user's.
+pub fn pid_namespace() -> Option<(String, String)> {
+    None
+}
+
 /// Agents of a daemon in a desktop's session end with that session, whatever they do. Over ssh there is none.
 pub fn ends_at_logout(_supervised: bool) -> Option<(&'static str, &'static str)> {
     let mut session = 0;

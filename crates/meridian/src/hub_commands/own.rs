@@ -7,7 +7,7 @@
 //! **`hub join` installs the service and `hub leave` removes it from here**, because the daemon that answers is
 //! stopped for the service's. Joining succeeds without a service, and says why there is none.
 
-use crate::client::{Client, Preferences, unexpected};
+use crate::client::{Client, Preferences, program, unexpected};
 use crate::command::{Args, Reply, absolute};
 use crate::listing::describe_presence;
 use crate::plain::aside;
@@ -746,8 +746,10 @@ fn describe_machines(list: &HubMachines) -> String {
                 .to_owned(),
         ),
         HubConnection::Waiting | HubConnection::Unusable => lines.push(
-            "There is no connection to the hub, so nobody can say who is there. `meridian-next hub status` says why."
-                .to_owned(),
+            format!(
+                "There is no connection to the hub, so nobody can say who is there. `{} hub status` says why.",
+                program()
+            ),
         ),
     }
     if list.machines.is_empty() {

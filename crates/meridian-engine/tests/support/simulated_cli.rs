@@ -13,6 +13,8 @@ pub enum Move {
     Carry,
     /// An execution starts by itself.
     Begin,
+    /// It has written down all that its execution carries.
+    Save,
     Refuse,
     /// Where it holds none, the next that waits.
     Fail,
@@ -37,6 +39,7 @@ pub fn moment() -> impl Strategy<Value = Vec<Move>> {
     let one = prop_oneof![
         12 => Just(Move::Carry),
         4 => Just(Move::Begin),
+        8 => Just(Move::Save),
         4 => Just(Move::Refuse),
         1 => Just(Move::Fail),
         1 => Just(Move::Lose),
@@ -65,6 +68,7 @@ pub struct Cli {
     given: Option<String>,
     refuses_next: bool,
     in_execution: bool,
+    unsaved: Vec<String>,
     working: bool,
     asking: BTreeSet<String>,
     said: u32,
@@ -115,6 +119,7 @@ impl Cli {
         match it {
             Move::Carry => {
                 let Some(id) = self.given.take() else { return };
+                self.unsaved.push(id.clone());
                 let message_ids = vec![id];
                 out.push(match std::mem::replace(&mut self.in_execution, true) {
                     true => Event::ExecutionJoined { message_ids },
@@ -125,6 +130,10 @@ impl Cli {
                 self.in_execution = true;
                 let message_ids = Vec::new();
                 out.push(Event::ExecutionStarted { message_ids });
+            }
+            Move::Save if !self.unsaved.is_empty() => {
+                let ids = std::mem::take(&mut self.unsaved);
+                out.push(Event::MessageSaved { ids });
             }
             Move::Refuse => out.extend(self.given.take().map(|id| Event::MessageRefused { id })),
             Move::Fail => match self.given.take() {
@@ -137,6 +146,7 @@ impl Cli {
             Move::Lose => out.extend(self.given.take().map(|id| Event::MessageUnknown { id })),
             Move::Complete | Move::Cancel | Move::Break if self.in_execution => {
                 self.in_execution = false;
+                self.unsaved.clear();
                 while self.questions_end_with_execution && !self.asking.is_empty() {
                     self.withdraw(out);
                 }

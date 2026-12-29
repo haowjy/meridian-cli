@@ -4,6 +4,7 @@ use super::Daemon;
 use super::index::{SpawnListFilter, ThreadRow};
 use super::requests::{Asked, invalid};
 use super::settings::cache_ttl_ms;
+use super::state::Debt;
 use crate::config::load::CompiledConfig;
 use crate::machine;
 use crate::wire::{IdleSummary, SpawnView, Status, ThreadList, ThreadSummary, now_ms, utc};
@@ -121,6 +122,14 @@ impl Daemon {
         Ok(self.thread_list(&scope, rows, Some(count)))
     }
 
+    /// Which spawns whoever asks was given a report of, of which nobody can tell whether it arrived.
+    pub fn mark_unsure(&self, asked: &Asked, list: &mut ThreadList) {
+        for row in &mut list.threads {
+            let is_of = |it: &Debt| it.spawn == row.handle;
+            row.may_not_have_arrived = self.is_unsure_of(&asked.caller, is_of);
+        }
+    }
+
     fn said_seconds_ago(&self, handle: &str) -> Option<u64> {
         let threads = self.threads.borrow();
         let thread = threads.get(handle)?.borrow();
@@ -213,6 +222,7 @@ fn summarize(row: ThreadRow, ttl_ms: u64, now: u64) -> ThreadSummary {
         kind: row.kind,
         idle,
         waiting_permission: row.waiting_permission,
+        may_not_have_arrived: false,
         harness: row.harness,
         agent: row.agent,
         model: row.model,

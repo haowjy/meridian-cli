@@ -3,6 +3,8 @@ module shim_scenarios {
   import shim_delivery.* from "./shim_delivery"
   import shim_protocol.* from "./shim_protocol"
 
+  def delivery(d: int): Delivery = s.debts.get(d).delivery
+
   action boot(i: int, asks: bool): bool =
     journal(i, asks).then(spawn(i)).then(lockLog(i)).then(connect(i)).then(authorize(i))
   action receive(i: int, n: int): bool =
@@ -10,6 +12,7 @@ module shim_scenarios {
   action launch(i: int, asks: bool): bool = boot(i, asks).then(receive(i, 0)).then(releaseCli(i))
   action starts(i: int, k: int): bool =
     offer(i, k).then(writeCli(i)).then(member(i)).then(read(i)).then(read(i))
+  action saved(i: int): bool = saves(i).then(read(i))
   action finishes(i: int, o: Outcome): bool = executionEnd(i, o).then(saveAnswer(i)).then(read(i))
   action openA(mode: Mode, check: bool): bool =
     initAs(mode, check).then(launch(1, true)).then(receive(1, 1)).then(starts(1, 1))
@@ -175,13 +178,13 @@ module shim_scenarios {
       .expect(at(1).view.mail.get(1).answered and at(1).answers.get(5) == Set(6, 8)
         and at(1).assignment == Ok and safety)
 
-  run doneDoesNotWaiveMessagesTest =
+  run doneWaivesReportsButNoMessagesTest =
     openA(Claude, false).then(setRearm(1, true)).then(background(1, true)).then(read(1))
       .then(launch(2, true)).then(launch(3, true))
       .then(enqueue(1, Give(ordinary(Request)))).then(receive(1, 2)).then(done)
       .expect(not(mayEnd(1)) and s.covered == Set(2, 3) and hasClose(at(2)) and hasClose(at(3)))
       .then(finishes(1, Completed)).then(starts(1, 2)).then(finishes(1, Completed))
-      .then(finishAssignment(1)).expect(at(1).assignment == Ok and held(s.debt) and safety)
+      .then(finishAssignment(1)).expect(at(1).assignment == Ok and delivery(CHILD) == Waived and safety)
 
   action checkUnderway: bool =
     followA(Codex, true).then(closingCheck(1)).then(receive(1, 2)).then(starts(1, 2))
@@ -200,62 +203,123 @@ module shim_scenarios {
       .then(background(1, false)).then(read(1)).then(finishAssignment(1))
       .expect(at(1).assignment == Ok and safety)
 
-  run waitSuppressesPushAndRetriesTest =
-    debtReady(true).then(openWait(OwedWait))
-      .expect(not(mayPlan(s.debt)))
-      .then(settleWait).expect(s.debt.reply == Pending and s.debt.receipt == WaitTook)
-      .then(daemonDies).then(restart).then(recovered).then(retryWait(false))
-      .expect(s.debt.reply == KeyConflict)
-      .then(retryWait(true)).expect(s.debt.reply == WaitTook and s.debt.submissions == 0 and safety)
+  run askedAfterDoneHoldsAgainTest =
+    debtReady(true).then(done).then(askNeighbour)
+      .expect(not(mayEnd(1)) and delivery(CHILD) == Waived).then(neighbourEnds)
+      .expect(dueNow == Set(NEIGHBOUR) and safety)
+
+  action restarted: bool = daemonDies.then(restart).then(recovered)
+  action waitFor(which: Set[int]): bool = openWait(which, true).then(answerWait)
+
+  run waitTakesWhatIsConfirmedTest =
+    debtReady(true).then(openWait(Set(CHILD), true)).expect(dueNow == Set())
+      .then(answerWait).expect(delivery(CHILD) == Given and dueNow == Set() and not(mayEnd(1)))
+      .then(confirmWait).expect(delivery(CHILD) == Consumed and dueNow == Set() and mayEnd(1) and safety)
+
+  // Killed before it answered, while it answered and after it.
+  run waitThatDiesTakesNothingTest =
+    debtReady(true).then(openWait(Set(CHILD), true)).then(leaveWait).expect(dueNow == Set(CHILD) and safety)
+  run answerThatNobodyConfirmsIsSentOnceMoreTest =
+    debtReady(true).then(waitFor(Set(CHILD))).then(restarted)
+      .expect(dueNow == Set() and not(mayEnd(1)))
+      .then(countLostWait).expect(delivery(CHILD) == UnknownOnce and dueNow == Set(CHILD))
+      .then(giveReports)
+      .expect(at(1).commands[2] == Give({ purpose: Reports({ of: Set(CHILD), again: Set(CHILD) }), mayJoin: false })
+        and safety)
+  run theSameWaitAgainGetsTheSameAnswerTest =
+    debtReady(true).then(waitFor(Set(CHILD))).then(restarted).then(retryWait)
+      .expect(s.wait.given == Set(CHILD) and delivery(CHILD) == Given)
+      .then(confirmWait).expect(delivery(CHILD) == Consumed and at(1).commands.length() == 2 and safety)
 
   run lateWaitDoesNotStealTest =
-    debtReady(true).then(planDelivery).then(send(1, 2))
-      .then(daemonDies).then(restart).then(recovered)
-      .then(openWait(OwedWait)).then(settleWait).expect(s.debt.reply == OnItsWay and held(s.debt))
+    debtReady(true).then(giveReports).then(send(1, 2))
+      .then(restarted).then(waitFor(Set(CHILD)))
+      .expect(s.wait.given == Set() and delivery(CHILD) == Reserved)
       .then(take(1)).then(act(1)).then(read(1)).then(read(1)).then(starts(1, 2))
-      .expect(s.debt.delivery == Consumed and s.debt.receipt == Pending and safety)
+      .expect(delivery(CHILD) == Reserved).then(saved(1))
+      .expect(delivery(CHILD) == Consumed and safety)
+
+  action cutOff: bool = shimDies(1).then(cleanup(1)).then(saveAnswer(1)).then(finishDead(1))
+  run reportCutOffBeforeItIsSavedIsUnknownTest =
+    debtReady(true).then(giveReports).then(receive(1, 2)).then(starts(1, 2)).then(cutOff)
+      .expect(at(1).view.mail.get(2).status == Unknown and delivery(CHILD) == UnknownOnce and safety)
+  run reportCutOffAfterItIsSavedArrivedTest =
+    debtReady(true).then(giveReports).then(receive(1, 2)).then(starts(1, 2)).then(saved(1)).then(cutOff)
+      .expect(at(1).view.mail.get(2).status == Ended and delivery(CHILD) == Consumed and safety)
+  run reportNeverSentIsOwedAsBeforeTest =
+    debtReady(true).then(giveReports).then(shimDies(1)).then(cleanup(1)).then(finishDead(1))
+      .expect(delivery(CHILD) == NotSent and s.debts.get(CHILD).sent == 0 and safety)
 
   run nonOwedWaitAndExactAssignmentTest =
-    debtReady(true).then(openWait(ReadOnly)).then(journal(4, false))
-      .then(planDelivery).then(settleWait)
-      .expect(s.debt.reply == Read and s.debt.resolved == 2 and held(s.debt) and safety)
+    debtReady(true).then(openWait(Set(CHILD), false)).then(journal(4, false))
+      .then(giveReports).then(answerWait)
+      .expect(s.wait.given == Set() and delivery(CHILD) == Reserved and safety)
 
   run noteDoesNotEarnDebtTest =
-    debtReady(false).then(openWait(ReadOnly)).then(settleWait)
-      .expect(s.debt.reply == Read and not(s.debt.owed) and not(mayPlan(s.debt)) and safety)
+    debtReady(false).then(waitFor(Set(CHILD)))
+      .expect(s.wait.given == Set() and dueNow == Set() and safety)
 
   action unknownReport(k: int): bool =
     receive(1, k).then(offer(1, k)).then(writeCli(1))
-      .then(failedWrite(1, true)).then(read(1)).then(read(1)).then(resolveDelivery(1, k))
+      .then(failedWrite(1, true)).then(read(1)).then(read(1))
+  action twiceUnknown: bool =
+    debtReady(true).then(giveReports).then(unknownReport(2)).then(giveReports).then(unknownReport(3))
+  // It releases the parent at once, and is sent no third time.
   run reportUnknownTwiceTest =
-    debtReady(true).then(planDelivery).then(unknownReport(2))
-      .expect(s.debt.delivery == UnknownOnce)
-      .then(planDelivery).then(unknownReport(3))
-      .expect(at(1).commands[3] == Give({ ...ordinary(Report(1)), mayJoin: false })
-        and s.debt.delivery == Uncertain and s.debt.submissions == 2 and not(mayPlan(s.debt)) and safety)
-
-  run secondUnknownReleasesParentAndStaysMarkedTest =
-    debtReady(true).then(planDelivery).then(unknownReport(2))
-      .then(openWait(OwedWait)).then(settleWait)
-      .expect(s.debt.reply == OnItsWay and s.debt.receipt == Pending and not(mayEnd(1)))
-      .then(planDelivery).then(unknownReport(3))
-      .expect(mayEnd(1) and marked(s.debt) and not(mayPlan(s.debt)))
-      .then(daemonDies).then(restart).then(recovered)
-      .expect(mayEnd(1) and marked(s.debt))
-      .then(openWait(OwedWait)).then(settleWait)
-      .expect(s.debt.reply == MayHaveArrived and s.debt.receipt == Pending and not(marked(s.debt)))
-      .then(finishAssignment(1)).expect(at(1).assignment == Ok and safety)
+    twiceUnknown.expect(delivery(CHILD) == Uncertain and dueNow == Set() and mayEnd(1))
+      .then(restarted).then(finishAssignment(1))
+      .expect(delivery(CHILD) == Uncertain and at(1).assignment == Ok and safety)
+  run waitStillTakesAReportUnknownOnceOrTwiceTest =
+    debtReady(true).then(giveReports).then(unknownReport(2)).then(waitFor(Set(CHILD))).then(confirmWait)
+      .expect(delivery(CHILD) == Consumed and mayEnd(1) and safety)
+      .then(twiceUnknown).then(waitFor(Set(CHILD))).then(confirmWait)
+      .expect(delivery(CHILD) == Consumed and safety)
 
   run waitAfterIntentBeforeAnySocketByteTest =
-    debtReady(true).then(planDelivery).then(daemonDies).then(restart).then(recovered)
-      .then(openWait(OwedWait)).then(settleWait)
-      .expect(at(1).wire == [] and s.debt.reply == OnItsWay and s.debt.receipt == Pending and safety)
+    debtReady(true).then(giveReports).then(restarted).then(waitFor(Set(CHILD)))
+      .expect(at(1).wire == [] and s.wait.given == Set() and safety)
 
-  run provedNonArrivalAllowsConsumingWaitTest =
-    debtReady(true).then(planDelivery).then(receive(1, 2)).then(offer(1, 2)).then(writeCli(1))
-      .then(failedWrite(1, false)).then(read(1)).then(read(1)).then(resolveDelivery(1, 2))
-      .then(openWait(OwedWait)).then(settleWait).then(replyWait)
-      .expect(s.debt.reply == WaitTook and s.debt.submissions == 1 and safety)
+  // Otherwise it would be given the same again at once, for ever.
+  run aCliThatRefusesReportsEndsTheAssignmentTest =
+    debtReady(true).then(giveReports).then(receive(1, 2)).then(offer(1, 2)).then(writeCli(1))
+      .then(failedWrite(1, false)).then(read(1)).then(read(1))
+      .expect(delivery(CHILD) == NotSent and dueNow == Set() and mayEnd(1))
+      .then(finishAssignment(1)).expect(at(1).assignment == AssignmentFailed and safety)
+
+  action two(mode: Mode): bool = openA(mode, false).then(journal(2, true)).then(askNeighbour)
+  // Ready before the parent had nothing to do: it goes at once, and the other by itself later.
+  run oneReadyBeforeIdleGoesAloneTest =
+    two(Claude).then(startTimeout(2)).then(finishes(1, Completed)).then(restarted)
+      .expect(s.early == Set(CHILD) and dueNow == Set(CHILD))
+      .then(connect(1)).then(giveReports).then(neighbourEnds).expect(dueNow == Set())
+      .then(receive(1, 2)).then(starts(1, 2)).then(saved(1)).expect(dueNow == Set())
+      .then(finishes(1, Completed)).expect(dueNow == Set(NEIGHBOUR) and not(mayEnd(1)) and safety)
+  run oneReadyAfterIdleWaitsForTheOtherTest =
+    two(Claude).then(finishes(1, Completed)).then(startTimeout(2)).then(restarted)
+      .expect(s.early == Set() and dueNow == Set()).then(neighbourEnds)
+      .expect(dueNow == Set(CHILD, NEIGHBOUR) and safety)
+
+  // One was given by a wait that nobody confirmed, and the other never.
+  action mixed: bool =
+    two(Claude).then(finishes(1, Completed)).then(startTimeout(2)).then(waitFor(Set(CHILD))).then(leaveWait)
+      .then(countLostWait).then(neighbourEnds).then(giveReports)
+  run aBatchMarksOnlyWhatMayHaveArrivedTest =
+    mixed.expect(at(1).commands[2] == Give({
+        purpose: Reports({ of: Set(CHILD, NEIGHBOUR), again: Set(CHILD) }), mayJoin: false }) and safety)
+  run aLostBatchIsUnknownForEachAsOftenAsItWasSentTest =
+    mixed.then(unknownReport(2))
+      .expect(delivery(CHILD) == Uncertain and delivery(NEIGHBOUR) == UnknownOnce)
+      .expect(dueNow == Set(NEIGHBOUR) and not(mayEnd(1)) and safety)
+  run aWaitForOneLeavesTheOtherTest =
+    two(Claude).then(finishes(1, Completed)).then(startTimeout(2)).then(neighbourEnds)
+      .then(openWait(Set(NEIGHBOUR), true)).expect(dueNow == Set())
+      .then(answerWait).then(confirmWait)
+      .expect(delivery(NEIGHBOUR) == Consumed and dueNow == Set(CHILD) and safety)
+
+  run anInterruptEndsAnAssignmentThatWaitsTest =
+    openA(Claude, false).then(askNeighbour).then(enqueue(1, Interrupt(1))).then(receive(1, 2))
+      .then(finishes(1, Cancelled)).then(finishAssignment(1))
+      .expect(at(1).assignment == AssignmentCancelled and safety)
 
   run newRequestGetsNewCheckTest =
     checkUnderway.then(enqueue(1, Give(ordinary(Request)))).then(receive(1, 3))
@@ -290,12 +354,13 @@ module shim_scenarios {
       .expect(at(2).assignment == AssignmentCancelled and not(reportReady(2)))
       .then(closeDeadline(2)).then(read(2)).then(saveAnswer(2)).then(read(2))
       .then(cleanup(2)).then(finishCancel).expect(not(reportReady(2)))
-      .then(finishDead(2)).then(planDelivery)
+      .then(finishDead(2)).then(giveReports)
       .expect(at(2).assignment == AssignmentCancelled and at(2).answers.get(5) == Set(6) and safety)
 
   run reportDoesNotJoinAutonomousExecutionTest =
-    debtReady(true).then(planDelivery).then(receive(1, 2))
+    debtReady(true).then(giveReports).then(receive(1, 2))
       .then(autonomous(1)).then(read(1)).expect(not(canOffer(at(1).engine, 2)))
       .then(finishes(1, Completed)).then(starts(1, 2))
-      .expect(at(1).log[at(1).cursor - 1] == ExecutionStarted(2) and s.debt.delivery == Consumed and safety)
+      .expect(at(1).log[at(1).cursor - 1] == ExecutionStarted(2)).then(saved(1))
+      .expect(delivery(CHILD) == Consumed and safety)
 }

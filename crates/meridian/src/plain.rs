@@ -13,7 +13,7 @@ pub fn plain_line(text: &str) -> String {
     plain(&text.replace(['\n', '\t'], " "))
 }
 
-/// To stderr, by a command that goes on after it. `eprintln!` would end that when nobody reads it any more.
+/// To stderr. When nobody reads that any more, `eprintln!` would end the command, with an exit code of its own.
 pub fn aside(text: &str) {
     let _ = writeln!(std::io::stderr(), "{text}");
 }

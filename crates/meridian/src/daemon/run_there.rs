@@ -12,15 +12,16 @@
 //! Which of two states is the later, that machine says (`ThreadState::sequence`).
 //! The thread here is over only once its report is on disk here, whatever that machine has said.
 
+use super::converse::first_message;
 use super::courier::{Turns, until};
 use super::forward::{answered, not_trusted, with_names};
 use super::place::place_of;
 use super::requests::{Asked, invalid};
 use super::run_for::is_final;
-use super::state::{Created, Fact, Message, Outcome, ProcessEnd, ProcessState, There};
+use super::state::{Created, Fact, Outcome, ProcessEnd, ProcessState, There};
 use super::thread::Thread;
 use super::{Daemon, Shared};
-use crate::limits::{Limits, is_handle, refused};
+use crate::limits::{Audience, Limits, is_handle, refused};
 use crate::machine::{self, is_machine_id};
 use crate::transport::random_id;
 use crate::wire::{
@@ -239,14 +240,7 @@ impl Daemon {
                 attempt_id,
                 there: Box::new(there),
             },
-            Fact::Message(Message::new(
-                message_id,
-                caller.key(),
-                !is_owner,
-                prompt,
-                None,
-                true,
-            )),
+            Fact::Message(first_message(message_id, caller, prompt, None)),
         ];
         let record = asked.record(&ClientResponse::Accepted(accepted.clone()))?;
         thread.borrow_mut().record_request(facts, record)?;
@@ -350,20 +344,15 @@ impl Daemon {
                 (Some(_), false) => Some(turns.again()),
                 (Some(_), true) => turn,
             };
-            let tell = self.tell_at(&thread, away.filter(|_| runs));
-            if tell.is_some_and(|it| it <= Instant::now()) {
-                let told = thread.borrow_mut().record(vec![Fact::ToldThere]);
-                if told.is_err() {
-                    away = Some(Instant::now());
-                }
-                continue;
-            }
+            let out_of_reach = self.out_of_reach_at(&thread, away.filter(|_| runs));
+            let is_out_of_reach = out_of_reach.is_some_and(|it| it <= Instant::now());
+            thread.borrow_mut().set_out_of_reach(is_out_of_reach);
             let Some(due) = due.filter(|_| turn.is_some_and(|it| it <= Instant::now())) else {
                 tokio::select! {
                     () = change => {}
                     () = news => {}
                     () = until(turn) => {}
-                    () = until(tell) => {}
+                    () = until(out_of_reach), if !is_out_of_reach => {}
                 }
                 continue;
             };
@@ -497,13 +486,10 @@ impl Daemon {
         Ok(Told::Heard)
     }
 
-    /// When whoever waits is to be told that the machine can't be reached. Once for each spawn.
-    fn tell_at(&self, thread: &Shared, away: Option<Instant>) -> Option<Instant> {
+    /// From when on whoever waits is to be told that the machine can't be reached. The wait that tells it writes that down
+    /// (`waits.rs`), as there may be none by then.
+    fn out_of_reach_at(&self, thread: &Shared, away: Option<Instant>) -> Option<Instant> {
         let away = away?;
-        let is_told = |it: &Thread| it.state.process.remote().is_none_or(|it| it.is_told);
-        if is_told(&thread.borrow()) {
-            return None;
-        }
         let project = self.project_of(thread).ok()?;
         let limit = project
             .config
@@ -556,9 +542,7 @@ impl Daemon {
             // It wouldn't ask this one if it didn't trust it.
             self.note_met(machine, None);
         }
-        if is_over {
-            self.follow_up();
-        }
+        self.follow_up();
         Ok(ClientResponse::Done)
     }
 
@@ -649,6 +633,7 @@ impl Daemon {
         let answer = self.ask_machine(&machine, &who, None, request, &sent);
         if let Ok(Ok(Some(ClientResponse::Thread(state)))) = timeout(LOOK_LIMIT, answer).await {
             thread.borrow_mut().hear(state);
+            self.follow_up();
         }
         Ok(())
     }
@@ -719,8 +704,9 @@ impl Daemon {
                 "{name} has nothing of {handle}, so there is nothing to continue"
             )),
             (Some(there), _) => invalid(format!(
-                "{handle} ran on {name}, and so far only a command there goes on with it. On {name}: meridian-next spawn \
-                 --continue {there} --prompt <text>"
+                "{handle} ran on {name}, and so far only a command there goes on with it. On {name}: {} spawn --continue \
+                 {there} --prompt <text>",
+                Audience::Person.program()
             )),
         })
     }

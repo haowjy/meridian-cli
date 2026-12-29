@@ -4,13 +4,16 @@
 //! `--hold-ms N` keeps each execution open that long, using no CPU. `--alloc-mb N` holds that much
 //! memory. `--permission` asks in the middle of each execution. `--background-ms N` runs work of its own
 //! after the first execution, then says so in one of its own. `--lose-messages` never says that it read
-//! one. `--interrupt-ms N` takes that long to stop when it is interrupted, and `--linger-ms N` keeps it
+//! one, and `--save-nothing` that it wrote one down. `--interrupt-ms N` takes that long to stop when it is interrupted, and `--linger-ms N` keeps it
 //! running that long after stdin closes.
 //!
 //! What it does in each execution needs no shell, so that it is the same on every system.
 //! `--run-meridian [...]` runs the `meridian` on its `PATH` with these arguments, a JSON array, and adds what
-//! that prints; several run one after the other. `--set-env NAME=VALUE` is for those. `--meridian-tool [...]` gives
-//! them to the `meridian` tool instead, and adds what that answers. `--show-env` adds the
+//! that prints; several run one after the other. Not when it is told something by Meridian, or it would start spawns for ever.
+//! `--allow-spawns` then allows what its spawns ask for, with the commands that it is told.
+//! `--set-env NAME=VALUE` is for those. `--meridian-tool [...]` gives
+//! them to the `meridian` tool instead, and adds what that answers. `--run-shell LINE` has the system's shell run
+//! this, which the test then writes for each system, and adds what that prints. `--show-env` adds the
 //! names of Meridian's variables, and `--fill N` that many letters. `--leave-sleep-ms N` starts, once, a
 //! command that outlives this and does nothing for that long, which is this program with `--sleep-ms N`.
 //!
@@ -44,6 +47,18 @@ use std::time::{Duration, Instant};
 fn emit(event: &HarnessEvent) {
     let line = serde_json::to_string(event).expect("an event is JSON");
     writeln!(stdout(), "{line}").expect("the shim reads this");
+}
+
+/// An execution takes up these messages, and unless `--save-nothing` has them for good at once.
+fn carry(options: &Options, ids: Vec<String>, joins: bool) {
+    let message_ids = ids.clone();
+    emit(&match joins {
+        true => HarnessEvent::ExecutionJoined { message_ids },
+        false => HarnessEvent::ExecutionStarted { message_ids },
+    });
+    if !ids.is_empty() && !options.has("--save-nothing") {
+        emit(&HarnessEvent::MessageSaved { ids });
+    }
 }
 
 fn say(text: &str) {
@@ -113,8 +128,11 @@ impl Agent {
             Some(message) => format!("echo: {}", message.text),
             None => "the background work is done".to_owned(),
         };
-        let message_ids = message.into_iter().map(|message| message.id).collect();
-        emit(&HarnessEvent::ExecutionStarted { message_ids });
+        let is_told = message
+            .as_ref()
+            .is_some_and(|it| it.text.starts_with("[Meridian] "));
+        let ids = message.into_iter().map(|message| message.id).collect();
+        carry(&self.options, ids, false);
         say(&text);
         let mut asking = self.options.has("--permission").then(|| "ask-1".to_owned());
         if let Some(id) = asking.clone() {
@@ -124,12 +142,30 @@ impl Agent {
                 detail: serde_json::json!({"path": "/etc/hosts"}),
             });
         }
-        for args in self.options.values("--run-meridian") {
+        let commands = |name| self.options.values(name).filter(|_| !is_told);
+        for args in commands("--run-meridian") {
             let part = format!("\n{}", self.run_meridian(args));
             say(&part);
             text += &part;
         }
-        for args in self.options.values("--meridian-tool") {
+        if is_told && self.options.has("--allow-spawns") {
+            let lines: Vec<_> = text.lines().map(str::to_owned).collect();
+            let allow = |line: &String| {
+                line.starts_with("meridian spawn answer") && line.ends_with("--allow")
+            };
+            for line in lines.iter().filter(|it| allow(it)) {
+                let words: Vec<_> = line.split(' ').skip(1).collect();
+                let part = format!("\n{}", self.run_meridian(&json!(words).to_string()));
+                say(&part);
+                text += &part;
+            }
+        }
+        for line in commands("--run-shell") {
+            let part = format!("\n{}", run_shell(line));
+            say(&part);
+            text += &part;
+        }
+        for args in commands("--meridian-tool") {
             let part = format!("\n{}", call_meridian_tool(args));
             say(&part);
             text += &part;
@@ -169,8 +205,7 @@ impl Agent {
                     text,
                     join: true,
                 }) => {
-                    let message_ids = vec![id];
-                    emit(&HarnessEvent::ExecutionJoined { message_ids });
+                    carry(&self.options, vec![id], true);
                     format!(" + {text}")
                 }
                 Some(FakeLine::Message { id, text, .. }) => {
@@ -235,6 +270,17 @@ impl Agent {
             }
         }
     }
+}
+
+fn run_shell(line: &str) -> String {
+    let (shell, option) = match cfg!(windows) {
+        true => ("cmd", "/C"),
+        false => ("sh", "-c"),
+    };
+    let output = Command::new(shell).args([option, line]).output();
+    let output = output.expect("the system has a shell");
+    let text = [output.stdout, output.stderr].concat();
+    String::from_utf8_lossy(&text).trim().to_owned()
 }
 
 /// One call at an MCP server of its own, which ends with its stdin.

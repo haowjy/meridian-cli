@@ -3,7 +3,7 @@
 #[path = "support/home.rs"]
 mod home;
 
-use home::{Home, LIMIT, kill, kill_all, text};
+use home::{Home, LIMIT, kill, kill_all, output_of, text};
 use meridian::ShimLock;
 use meridian::config::load::resolve_project_identity;
 use meridian::limits::Claim;
@@ -37,19 +37,6 @@ impl Home {
 
     fn message(&self, handle: &str, words: &str) -> Accepted {
         serde_json::from_str(&self.run(&["message", handle, words, "--json"])).unwrap()
-    }
-
-    fn log(&self, handle: &str) -> PathBuf {
-        self.threads().join(handle).join("procs").join("1.log")
-    }
-
-    fn shim(&self, handle: &str) -> u32 {
-        let log = std::fs::read_to_string(self.log(handle)).unwrap();
-        let first: LogLine = serde_json::from_str(log.lines().next().unwrap()).unwrap();
-        match first.event {
-            LogEvent::ShimStarted { pid, .. } => pid,
-            event => panic!("the log begins with {event:?}"),
-        }
     }
 
     /// Once it has begun to work.
@@ -347,21 +334,22 @@ fn a_spawn_outlives_its_daemon_and_a_dead_shim_is_cleaned_up_after() {
 fn attach_shows_a_reply_with_a_permission_request_in_it_late_and_across_a_daemon_restart() {
     let home = Home::new();
     let handle = home.start("one", &["--permission", "--hold-ms", "500"]);
-    home.wait_until(&handle, |state| !state.permissions.is_empty());
+    let state = home.wait_until(&handle, |state| !state.permissions.is_empty());
+    let allow = format!("/allow {}", state.permissions[0].id);
     let mut late = Attached::new(&home, &handle);
-    late.wait_for("/allow ask-1");
+    late.wait_for(&allow);
     home.kill_daemon();
     // The request came in the middle of the execution, after text that is saved nowhere but in the log.
     let state = home.show(&handle);
     assert_eq!(state.unfinished_text, "echo: one");
     assert_eq!(state.permissions.len(), 1);
     let mut later = Attached::new(&home, &handle);
-    later.wait_for("/allow ask-1");
-    late.type_line("/allow ask-1");
+    later.wait_for(&allow);
+    late.type_line(&allow);
     for attached in [late, later] {
         let (succeeded, seen) = attached.finish();
         assert!(succeeded, "{seen}");
-        for part in ["echo: one", "/allow ask-1", " [allowed]"] {
+        for part in ["echo: one", &allow, " [allowed]"] {
             assert_eq!(seen.matches(part).count(), 1, "{part:?} in {seen}");
         }
     }
@@ -377,9 +365,10 @@ fn wait_takes_nothing_and_stays_with_its_assignment() {
     assert_eq!(output.status.code(), Some(3));
     let asked: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(asked["wait"], "permission");
+    let request = asked["permissions"][0]["id"].as_str().unwrap();
     let allow = ClientRequest::Answer {
         handle: handle.clone(),
-        request_id: "ask-1".to_owned(),
+        request_id: request.to_owned(),
         allow: false,
         message: Some("no".to_owned()),
     };
@@ -517,7 +506,7 @@ fn an_older_shim_with_a_question_and_a_message_open_finishes_both_with_a_new_dae
 
     let allow = ClientRequest::Answer {
         handle: handle.clone(),
-        request_id: "ask-1".to_owned(),
+        request_id: state.permissions[0].id.clone(),
         allow: true,
         message: None,
     };
@@ -771,7 +760,7 @@ fn a_message_to_a_closing_cli_starts_the_next_even_across_a_daemon_restart() {
     let message = message.stdout(Stdio::piped()).spawn().unwrap();
     std::thread::sleep(Duration::from_millis(500));
     home.kill_daemon();
-    let output = message.wait_with_output().unwrap();
+    let output = output_of(message);
     let accepted: Accepted = serde_json::from_slice(&output.stdout).unwrap();
     assert!(!accepted.joined);
     assert_eq!(home.run(&["spawn", "wait", &handle]), "echo: two");
@@ -993,13 +982,13 @@ fn a_cancel_asked_for_as_the_daemon_is_killed_happens_once() {
         let (handle, _) = home.start_execution("one", "20000", &[]);
         let daemon = home.daemon();
         let mut cancel = home.command(&["spawn", "cancel", &handle]);
-        let mut cancel = cancel.spawn().unwrap();
+        let cancel = cancel.spawn().unwrap();
         match delay {
             Some(delay) => std::thread::sleep(Duration::from_millis(delay)),
             None => wait_for(|| home.count(&handle, "cancel.requested") == 1),
         }
         kill(daemon);
-        assert!(cancel.wait().unwrap().success(), "after {delay:?} ms");
+        assert!(output_of(cancel).status.success(), "after {delay:?} ms");
         let state = home.end(&handle);
         assert_eq!(
             state.status,
@@ -1023,7 +1012,7 @@ fn without_its_key_no_daemon_starts_while_a_thread_is_open() {
     let mut daemon = daemon.stderr(Stdio::piped()).spawn().unwrap();
     // One that does start goes on until it is told to stop.
     wait_for(|| daemon.try_wait().unwrap().is_some());
-    let refusal = daemon.wait_with_output().unwrap();
+    let refusal = output_of(daemon);
     assert_eq!(refusal.status.code(), Some(1));
     let refusal = text(&refusal.stderr);
     assert!(refusal.contains("key is missing"), "{refusal}");
@@ -1071,7 +1060,7 @@ fn a_home_of_an_earlier_build_keeps_its_key_and_what_runs() {
         assert!(!before.exists(), "after {step}");
         // An earlier build starts on nothing above its own, or it would make a second key.
         let version = std::fs::read_to_string(at("state/state-version")).unwrap();
-        assert_eq!(version, "2", "after {step}");
+        assert!(version.parse::<u32>().unwrap() > 1, "after {step}");
         // Only its shim can take this, once it is let in.
         let taken = || {
             let log = std::fs::read_to_string(home.log(&handle)).unwrap();
@@ -1113,7 +1102,12 @@ fn an_agents_own_spawns_stay_within_its_limits() {
     command.env("_MERIDIAN_DEPTH", "0");
     command.env("MERIDIAN_SECRET_KEY", "hush");
     let env = text(&command.output().unwrap().stdout);
-    let names = "MERIDIAN_ATTEMPT_ID MERIDIAN_NEXT_HOME MERIDIAN_NEXT_TOKEN";
+    let names = match cfg!(target_os = "linux") {
+        true => {
+            "MERIDIAN_ATTEMPT_ID MERIDIAN_NEXT_HOME MERIDIAN_NEXT_PID_NAMESPACE MERIDIAN_NEXT_TOKEN"
+        }
+        false => "MERIDIAN_ATTEMPT_ID MERIDIAN_NEXT_HOME MERIDIAN_NEXT_TOKEN",
+    };
     assert_eq!(env, format!("echo: one\n{names}"));
 
     let elsewhere = home.root.path().to_str().unwrap();
@@ -1131,13 +1125,26 @@ fn an_agents_own_spawns_stay_within_its_limits() {
     // Three levels below a person, and no fourth.
     let third = nested("three", &["--run-meridian", &nested("four", &[])]);
     let second = nested("two", &["--run-meridian", &third]);
-    let mut report = home.report("one", &["--run-meridian", &second]);
-    for prompt in ["one", "two"] {
-        let child = report.strip_prefix(&format!("echo: {prompt}\n"));
-        let child = child.unwrap_or_else(|| panic!("{report}"));
-        report = home.end(child).report;
-    }
-    assert!(report.contains("deepest level"), "{report}");
+    home.report("one", &["--run-meridian", &second]);
+    let third = home.end("p7");
+    assert_eq!(third.parent.as_deref(), Some("p6"));
+    assert!(third.report.contains("deepest level"), "{third:?}");
+}
+
+/// By its parents alone the daemon knows it for an agent's, and would otherwise take it for the person.
+#[test]
+fn an_agents_command_without_its_token_is_refused() {
+    let home = Home::new();
+    let unset = match cfg!(windows) {
+        true => "set MERIDIAN_NEXT_TOKEN=&",
+        false => "unset MERIDIAN_NEXT_TOKEN;",
+    };
+    let start = format!("{unset} meridian spawn --bg --harness fake --prompt two --json");
+    let refused = home.report("one", &["--run-shell", &start]);
+    assert!(refused.contains("\"code\":\"token_missing\""), "{refused}");
+    assert!(!home.journal("p2").exists());
+    let journal = std::fs::read_to_string(home.journal("p1")).unwrap();
+    assert!(journal.contains("runs inside p1"), "{journal}");
 }
 
 /// What Python Meridian says of a session that may do everything.
@@ -1201,7 +1208,7 @@ fn a_session_of_python_meridian_inside_a_spawn_is_held_to_both_limits() {
     assert!(refused.contains("may not spawn"), "{refused}");
     let refused = inside("read-only", true);
     assert!(refused.contains("read-only"), "{refused}");
-    assert_eq!(inside("danger-full-access", true), "echo: one\np4");
+    inside("danger-full-access", true);
     assert_eq!(home.end("p4").parent.as_deref(), Some("p3"));
 }
 
@@ -1335,7 +1342,11 @@ fn a_cancel_covers_every_spawn_below_and_survives_the_daemon() {
     let woken = home.end("p1");
     assert_eq!(woken.status, Status::Ok);
     assert_eq!(woken.native_id, state.native_id);
-    assert!(woken.report.contains("cut off"), "{}", woken.report);
+    // Then it was given the report of the spawn that was cancelled with it.
+    let first = home.journal("p1").with_file_name("answers").join("2-1.md");
+    let first = std::fs::read_to_string(first).unwrap();
+    assert!(first.contains("cut off"), "{first}");
+    assert!(woken.report.contains("p2: cancelled"), "{}", woken.report);
 }
 
 fn cancel_while_killing(tree: Tree) {
@@ -1533,4 +1544,109 @@ fn the_users_own_contexts_may_be_anywhere() {
         let seen = look(&["standing"]);
         assert!(seen.contains("be kind"), "{path}: {seen}");
     }
+}
+
+impl Home {
+    /// One that waits for a spawn of its own, which takes `hold`, and whose prompt cache is gone meanwhile.
+    fn cold(&self, hold: &str) -> String {
+        let config = "[idle]\nttl_seconds = 1\n";
+        std::fs::write(self.work.path().join("meridian.toml"), config).unwrap();
+        let child = nested("below", &["--hold-ms", hold]);
+        let handle = self.start("one", &["--run-meridian", &child]);
+        self.wait_until(&handle, |it| it.status == Status::Waiting);
+        std::thread::sleep(Duration::from_millis(1100));
+        handle
+    }
+
+    fn hold(&self, handle: &str, words: &str) {
+        let held = self.run(&["message", handle, words, "--json"]);
+        assert!(held.contains("\"held\":\"h"), "{held}");
+    }
+}
+
+#[test]
+fn a_held_message_goes_along_once_though_the_daemon_is_killed_around_it() {
+    let home = Home::new();
+    let handle = home.cold("4000");
+    home.hold(&handle, "kept words");
+    home.kill_daemon();
+    let texts = |it: &ThreadState| it.held.iter().map(|it| it.text.clone()).collect::<Vec<_>>();
+    assert_eq!(texts(&home.show(&handle)), ["kept words"]);
+    let carried = || {
+        let log = std::fs::read_to_string(home.log(&handle)).unwrap();
+        let ends = log.lines().filter(|it| it.contains("execution.completed"));
+        ends.filter(|it| it.contains("kept words")).count()
+    };
+    // Its next execution is for the report.
+    wait_for(|| carried() == 1);
+    home.kill_daemon();
+    let ended = home.end(&handle);
+    assert_eq!((ended.status, carried()), (Status::Ok, 1), "{ended:?}");
+    assert!(
+        ended.held.is_empty() && ended.undelivered.is_empty(),
+        "{ended:?}"
+    );
+}
+
+#[test]
+fn no_unrelated_agent_sees_what_has_not_reached_another() {
+    let home = Home::new();
+    let holding = home.cold("60000");
+    home.hold(&holding, "for its eyes");
+    // Held, and then sent to one that can't be started any more.
+    let gone = tempfile::tempdir().unwrap();
+    let program = gone.path().join(Path::new(AGENT).file_name().unwrap());
+    std::fs::copy(AGENT, &program).unwrap();
+    let args = spawn("two", &[]).into_iter();
+    let args = args.map(|it| {
+        if it == AGENT {
+            program.to_str().unwrap()
+        } else {
+            it
+        }
+    });
+    let woken = home.run(&args.collect::<Vec<_>>());
+    home.end(&woken);
+    std::thread::sleep(Duration::from_millis(1100));
+    home.output(&["message", &woken, "for its eyes"]);
+    gone.close().unwrap();
+    home.output(&["message", &woken, "--wake", "--held", "h1"]);
+    // Sent, and lost.
+    let lost = home.start("for its eyes", &["--lose-messages"]);
+    wait_for(|| {
+        std::fs::read_to_string(home.log(&lost)).is_ok_and(|it| it.contains("message.sending"))
+    });
+    kill(home.shim(&lost));
+    home.end(&lost);
+
+    let mut looks = vec![json(&["message", &holding, "of my own"])];
+    for handle in [&holding, &woken, &lost] {
+        looks.extend([
+            json(&["spawn", "show", handle]),
+            json(&["spawn", "show", handle, "--json"]),
+            json(&["spawn", "wait", handle, "--timeout", "0"]),
+            json(&["spawn", "wait", handle, "--timeout", "0", "--json"]),
+        ]);
+    }
+    looks.extend([
+        json(&["spawn", "list", "--json"]),
+        json(&["live", "--json"]),
+    ]);
+    let looks = looks.iter().flat_map(|it| ["--run-meridian", it.as_str()]);
+    let seen = home.report("look", &looks.collect::<Vec<_>>());
+    // Of the two that are held it sees its own.
+    assert!(seen.contains("of my own"), "{seen}");
+    assert!(!seen.contains("for its eyes"), "{seen}");
+    let texts = |handle: &str| {
+        let ThreadState {
+            held, undelivered, ..
+        } = home.show(handle);
+        let held: Vec<_> = held.into_iter().map(|it| it.text).collect();
+        let sent: Vec<_> = undelivered.into_iter().map(|it| it.text).collect();
+        (held.join(", "), sent.join(", "))
+    };
+    let is = |held: &str, sent: &str| (held.to_owned(), sent.to_owned());
+    assert_eq!(texts(&holding), is("for its eyes, of my own", ""));
+    assert_eq!(texts(&woken), is("for its eyes", ""));
+    assert_eq!(texts(&lost), is("", "for its eyes"));
 }

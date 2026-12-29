@@ -69,19 +69,23 @@ fn json_of(output: &Output) -> Value {
 
 impl Home {
     /// Whatever its exit code says of how that went.
+    #[track_caller]
     pub fn json(&self, args: &[&str]) -> Value {
         json_of(&self.output(&[args, &["--json"]].concat()))
     }
 
+    #[track_caller]
     pub fn error(&self, args: &[&str]) -> (String, String) {
         error_of(&self.output(&[args, &["--json"]].concat()))
     }
 
+    #[track_caller]
     pub fn hub(&self, args: &[&str]) -> Value {
         let args = [&["hub"], args, &["--json"]].concat();
         serde_json::from_str(&self.run(&args)).unwrap()
     }
 
+    #[track_caller]
     pub fn hub_refusal(&self, args: &[&str]) -> String {
         self.refusal(&[&["hub"], args].concat())
     }

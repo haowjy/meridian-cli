@@ -44,25 +44,33 @@ npx --yes @informalsystems/quint run specs/shim_protocol.qnt \
 ```
 
 Use `--init=initRunning --step=runningStep` to start the search in an
-open execution, or `--init=initOwed --step=owedStep` to start with an owed
-report. The seeded states are reachable prefixes of the scenario tests.
+open execution, or `--init=initOwed --step=owedStep` to start with one or two owed
+reports. The seeded states are reachable prefixes of the scenario tests.
 
 - `shim_protocol.qnt`: the daemon journal, socket, shim log and lock,
   native process, cancel coverage, answers and assignment outcomes.
 - `shim_engine.qnt`: message and execution events interpreted by both log
   writer and log reader.
-- `shim_delivery.qnt`: debt, delivery and keyed wait consumption.
+- `shim_delivery.qnt`: what is owed, what became of each report, and which are due (`receipts.rs` and `due` in
+  `deliver.rs`). The root's second child has only a report that is ready or not, which is enough for a batch whose
+  members meet different fates.
 - `shim_scenarios.qnt`: exact interleavings, including regressions for D48.
 
-D48 makes the journaled delivery intent the reservation, numbers its
-command in the same append, and gives headless push reports
-`may_join = false`. This bit says whether the message can join a running
-execution, not whether later messages can join the one it starts. Only the
-frozen events decide an outcome, so a reader skips one it doesn't know, in
-the middle of an execution too. A report whose fate is unknown twice releases the
-parent's assignment at that moment and shows as one that may not have arrived
-until someone reads it. A cancelled report becomes ready only after final log
-reconciliation; physical cancellation can complete first.
+The journaled intent is the reservation: which reports go together, by a numbered command or by the answer to a wait,
+is written in one append before anything is sent. Each report's fate is its own. The command has `may_join = false`,
+which says whether the message can join a running execution, not whether later ones can join the one that it starts.
+Only the frozen events decide an outcome, so a reader skips one it doesn't know, in the middle of an execution too.
+
+A report has arrived once the CLI has saved the message with it, or once a client has said that it printed the answer to
+its wait. When nobody can tell, it is sent once more and marked. A second unknown fate releases the parent's assignment
+at that moment, and the report shows as one that may not have arrived until a wait takes it.
+
+A cancelled report becomes ready only after final log reconciliation; physical cancellation can complete first.
+
+Coarser than the code: one wait at a time, no limit to a batch's size, and no other thread that takes over a child.
+Permission requests and held messages (`permissions.rs`, `held.rs`) aren't in it: neither is sent again when its fate is
+unknown. They put off the end of an assignment only while there is one to send (`Daemon::next_step`), and each is sent
+once.
 
 Simulations check safety for bounded histories, not liveness or the
 OS/filesystem implementation.
@@ -165,5 +173,7 @@ Coarser than the code, so not checked here:
   that is set back to between accepting and starting does start the CLI again: what the first run changed there is gone too,
   except outside of the copy.
 - Time is absent: being unreachable, forgetting and giving up can happen at any moment.
+- That a machine can't be reached is told and written down in one step. The code writes it once the answer to a wait is
+  out, so a daemon killed in between tells it again. While nobody waits, nobody is told.
 - From the end on, the report goes to the parent's agent as a local one does (`shim_delivery.qnt`).
 - Trust that is removed while a CLI runs doesn't end it. `hub.remote_access` and limits are left out.
