@@ -390,9 +390,8 @@ impl Talk {
             });
         }
         let Some(told) = told.filter(|_| seen.is_whole()) else {
-            if let Some(gift) = &self.held {
-                let offer = gift.offer.clone();
-                self.give_up(&offer);
+            if let Some(gift) = self.held.take() {
+                self.settle(gift.offer, Fate::NotArrived);
             }
             return Answer::Nothing;
         };

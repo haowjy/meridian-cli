@@ -648,7 +648,7 @@ fn a_report_that_nobody_can_look_for_doesnt_stay_on_its_way() {
     let mut lead = Lead::new(&person);
     lead.work("the work", "normal");
     assert!(lead.model()[0].contains("echo: the work"));
-    lead.enter("rename step_payload content");
+    lead.enter("rename steps step_payload content");
     lead.enter("end normal");
     lead.wait_settled();
     wait_for(|| lead.held_up() == Some(HeldUp::NotWithThisCli));
@@ -657,7 +657,7 @@ fn a_report_that_nobody_can_look_for_doesnt_stay_on_its_way() {
     assert_eq!(lead.turn("go on"), ["go on"]);
     assert_eq!(lead.turn("again"), ["again"]);
     assert_eq!(lead.home.count("c1", "reports.given"), 1);
-    lead.enter("rename content step_payload");
+    lead.enter("rename steps content step_payload");
     let asked = lead.model();
     assert!(
         asked[0].contains("echo: the work") && is_marked(&asked[0]),
@@ -667,11 +667,86 @@ fn a_report_that_nobody_can_look_for_doesnt_stay_on_its_way() {
     lead.enter("end normal");
     lead.wait_settled();
     // Nor is anything given while it can't be known whether the person has written.
-    lead.enter("rename step_type kind");
+    lead.enter("rename steps step_type kind");
     assert_eq!(lead.turn("once more"), ["once more"]);
     wait_for(|| lead.held_up() == Some(HeldUp::NotWithThisCli));
-    lead.enter("rename kind step_type");
+    lead.enter("rename steps kind step_type");
     wait_for(|| lead.held_up() != Some(HeldUp::NotWithThisCli));
+    lead.chat.exit();
+}
+
+/// Whether a turn runs may be unknown then, and is not made up.
+#[test]
+fn a_chat_that_cant_read_the_turns_says_so_whatever_runs() {
+    let person = Person::new();
+    let mut lead = Lead::new(&person);
+    let takes_nothing = |lead: &Lead| {
+        let live = lead.home.run(&["live"]);
+        lead.held_up() == Some(HeldUp::NotWithThisCli)
+            && live.contains("open, takes no reports or messages")
+            && !live.contains(" idle")
+            && !live.contains("running")
+    };
+    for (table, column) in [("executor_metadata", "data"), ("steps", "step_type")] {
+        let hide = format!("rename {table} {column} other");
+        let show = format!("rename {table} other {column}");
+        // During a turn, whose end nobody may ever read.
+        lead.prompt("work");
+        lead.spawn("the work");
+        lead.enter(&hide);
+        wait_for(|| takes_nothing(&lead));
+        lead.enter(&show);
+        wait_for(|| lead.held_up().is_none());
+        wait_for(|| !lead.home.run(&["live"]).contains("takes no"));
+        lead.enter(&hide);
+        lead.enter("end normal");
+        wait_for(|| lead.held_up() == Some(HeldUp::NotWithThisCli));
+        lead.home.kill_daemon();
+        wait_for(|| lead.held_up() == Some(HeldUp::NotWithThisCli));
+        assert!(
+            !lead
+                .home
+                .show("c1")
+                .chat_reports
+                .unwrap()
+                .come_by_themselves
+        );
+        lead.enter(&show);
+        let asked = lead.model();
+        assert!(asked[0].contains("echo: the work"), "{asked:?}");
+        assert!(!is_marked(&asked[0]));
+        lead.enter("end normal");
+        lead.wait_settled();
+
+        // At rest it is noticed by the next turn.
+        wait_for(|| lead.home.run(&["live"]).contains(" idle"));
+        lead.enter(&hide);
+        lead.home.run(&["message", "c1", "a word"]);
+        let asked = lead.model();
+        assert!(asked[0].starts_with(WAKE) && asked.len() == 1, "{asked:?}");
+        wait_for(|| takes_nothing(&lead));
+        lead.enter("end normal");
+        assert_eq!(lead.turn("go on"), ["go on"]);
+        wait_for(|| lead.held_up() == Some(HeldUp::NotWithThisCli));
+        lead.enter(&show);
+        assert!(lead.model()[0].contains("a word"));
+        lead.enter("end normal");
+        lead.wait_settled();
+        wait_for(|| lead.held_up().is_none());
+
+        // Nor does the end of a turn that failed say that none runs now.
+        lead.prompt("work");
+        lead.enter("end fail");
+        wait_for(|| lead.held_up() == Some(HeldUp::WaitsForPerson));
+        lead.enter(&hide);
+        lead.prompt("go on");
+        wait_for(|| takes_nothing(&lead));
+        lead.enter("end normal");
+        lead.enter(&show);
+        wait_for(|| lead.held_up() != Some(HeldUp::NotWithThisCli));
+        lead.turn("again");
+        wait_for(|| lead.held_up().is_none());
+    }
     lead.chat.exit();
 }
 

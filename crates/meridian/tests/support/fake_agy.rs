@@ -11,7 +11,7 @@
 //! more call, `late TEXT` a prompt beside a message that was left from before, and `end HOW` ends the turn: `normal`, `esc`, `fail` or `compact`. All of that is in its database, in the order in which the real one saves it.
 //! With `FAKE_UNREACHABLE` nobody finds the server for that message.
 //! `lose` has it ignore what the next hook says, `summarize` gives the model a summary in the place of the next that is put in, `unread` leaves the next message where it is and says so,
-//! and `later` takes it in only once a turn has ended. `rename FROM TO` is what a new version may do to a column of the steps.
+//! and `later` takes it in only once a turn has ended. `rename TABLE FROM TO` is what a new version may do to a column.
 //!
 //! It begins, as `agents` too, by moving what an older `agy` kept elsewhere into `config` of its home, unless it did so before.
 //! `FAKE_NEVER_SET_UP` keeps `agents` from that.
@@ -124,8 +124,11 @@ pub fn tui(directory: &Path, args: &[String]) {
             "unread" => chat.leaves_unread = true,
             "later" => chat.comes_later = true,
             "rename" => {
-                let (from, to) = rest.split_once(' ').expect("two names");
-                let ask = format!("ALTER TABLE steps RENAME COLUMN {from} TO {to}");
+                let names: Vec<_> = rest.split(' ').collect();
+                let [table, from, to] = names[..] else {
+                    panic!("{rest}");
+                };
+                let ask = format!("ALTER TABLE {table} RENAME COLUMN {from} TO {to}");
                 chat.saved().execute_batch(&ask).expect("another name");
             }
             "tool" => {

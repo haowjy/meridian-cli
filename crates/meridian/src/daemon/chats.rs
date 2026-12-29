@@ -53,7 +53,7 @@ struct Ready {
 
 /// What may start a turn there now, by the client's word.
 enum Turn {
-    /// One is under way, or the client hasn't said yet.
+    /// One is under way, or the client hasn't said yet or can't tell.
     Works,
     /// None is under way, and the person is at the box.
     Rests,
@@ -97,7 +97,9 @@ impl Chats {
                 return None;
             };
             let (shown, _) = client.shows.as_ref()?;
-            let is_it = shown.thread == handle && shown.native_id == ready.native_id;
+            let is_it = shown.thread == handle
+                && shown.native_id == ready.native_id
+                && client.refuses.as_ref() != Some(&ready.native_id);
             is_it.then(|| Opening {
                 kind: OpeningKind::Idle {
                     since_ms: ready.since_ms,
@@ -128,7 +130,7 @@ impl Chats {
         showing.flat_map(|it| it.asked.iter().cloned()).collect()
     }
 
-    /// Whether the client of this chat says that a turn is under way, or hasn't said otherwise yet.
+    /// Whether the client of this chat says that a turn is under way, or hasn't said otherwise.
     fn is_at_work(&self, process: &Process) -> bool {
         let clients = self.clients.borrow();
         let client = clients.get(process);
@@ -461,10 +463,14 @@ impl Daemon {
                 since_ms,
                 context_tokens,
                 why,
+                only_why,
             } => {
                 let why = why.unwrap_or(HeldUp::WaitsForPerson);
                 if let Some(client) = self.chats.clients.borrow_mut().get_mut(process) {
                     client.refuses = (why == HeldUp::NotWithThisCli).then(|| native_id.clone());
+                }
+                if only_why {
+                    return self.follow_up();
                 }
                 let Some(thread) = self.on_screen(process, &native_id) else {
                     return self.answer_chat(process, ChatAnswer::Nothing { to: id });
@@ -472,7 +478,11 @@ impl Daemon {
                 if let Some(since_ms) = since_ms {
                     self.mark_idle(process, &thread, since_ms.min(now_ms()), context_tokens);
                 }
-                self.set_turn(process, Turn::Waits { native_id, why });
+                let turn = match (since_ms, why) {
+                    (None, HeldUp::NotWithThisCli) => Turn::Works,
+                    _ => Turn::Waits { native_id, why },
+                };
+                self.set_turn(process, turn);
                 None
             }
             ChatWord::Prompt { id, native_id } => {

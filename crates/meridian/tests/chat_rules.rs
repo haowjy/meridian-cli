@@ -166,7 +166,7 @@ fn play_all(cases: &str) {
     }
 }
 
-/// Only a CLI with a server says this of itself while it runs.
+/// It isn't among the cases, as `chat.ts` can't come into it: a plugin is told of turns by its CLI, and has the text put in by it.
 #[test]
 fn once_the_cli_takes_nothing_no_prompt_waits_for_an_offer() {
     let mut chat = Chat::new("copy".to_owned());
@@ -175,7 +175,15 @@ fn once_the_cli_takes_nothing_no_prompt_waits_for_an_offer() {
     chat.prompt("A".to_owned());
     chat.acts();
     chat.lacks("A", Some(HeldUp::NotWithThisCli));
-    assert!(matches!(chat.acts()[..], [Act::LetGo(None)]));
+    let acts = chat.acts();
+    let is_told = matches!(
+        acts[..],
+        [
+            Act::Say(ChatWord::Waits { only_why: true, .. }),
+            Act::LetGo(None)
+        ]
+    );
+    assert!(is_told, "{acts:?}");
     chat.prompt("A".to_owned());
     let acts = chat.acts();
     let [Act::LetGo(None), Act::Say(ChatWord::Prompt { id, .. })] = &acts[..] else {

@@ -390,6 +390,11 @@ to either belongs there too):
 - **The client's rules are written twice, and one list of cases holds both to them**: `chat.ts` in the engine's `clients/`, as a plugin
   runs in the CLI, and `shim/chat.rs`. Change both, and add the case to `clients/cases.json`. `cargo xtask check-clients` also plays
   2000 made-up orders of events in both.
+- **That a chat takes nothing of ours, and that it does again, is told when it changes, whatever goes on** (`Chat::set_lack`, `Waits` with `only_why`).
+  It depends on no turn, and an `agy` whose ends of turns can't be read never says that one is over: while it was told only at rest, `spawn show` promised
+  reports for good. Whether a turn runs there may be unknown, so `Waits` without `since_ms` claims no rest, and `live` says "open". What else a chat lacks
+  is told at rest: until then its person's next prompt brings everything, as `spawn show` says. `chat.ts` has no such word, as a plugin is told of turns
+  by its CLI, which also puts the text in.
 - **Whatever changes how a chat stands names its conversation, and does nothing for one that isn't on the screen** (`Chat`, and
   `News` of `tui/codex/talk.rs`): a late answer in one conversation once stopped the reports of another.
 - **What a plugin submits is a line without content**, and the text goes in when the CLI stores the row: look at `insert` before you

@@ -310,7 +310,7 @@ fn what_cant_be_read_is_said_until_it_can() {
         assert_eq!(talk.called(&call(""), &look, &seen), Answer::Nothing);
         let news_then = news(&mut talk);
         assert_eq!(news_then[0], "unreadable");
-        assert_eq!(news_then[news_then.len() - 2..], ["o NotArrived", "waits"]);
+        assert_eq!(news_then.last().unwrap(), "o NotArrived");
         for look in talk.looks() {
             talk.saw(&look, &seen, false);
         }
@@ -337,7 +337,7 @@ fn every_way_out_settles_what_is_held() {
         left(|it| {
             it.called(&call(""), &it.look(HERE), &Seen::default());
         }),
-        ["unreadable", "o NotArrived", "waits"]
+        ["unreadable", "o NotArrived"]
     );
     // One at a time, and only for the one on the screen.
     let mut talk = talk();
