@@ -341,15 +341,22 @@ pub type ClientStream = UnixStream;
 const LONGEST_SOCKET_PATH: usize = 100;
 
 fn socket(home: &Path, id: &str) -> io::Result<PathBuf> {
-    let mut directory = home.join("s");
     let name = format!("{id}.sock");
-    if directory.join(&name).as_os_str().len() > LONGEST_SOCKET_PATH {
+    Ok(socket_directory(home, id)?
+        .expect("there is one")
+        .join(name))
+}
+
+/// Where the daemon's socket is. It is made if it isn't there.
+pub fn socket_directory(home: &Path, id: &str) -> io::Result<Option<PathBuf>> {
+    let mut directory = home.join("s");
+    if directory.join(format!("{id}.sock")).as_os_str().len() > LONGEST_SOCKET_PATH {
         // SAFETY: it only reads this process's user.
         directory = format!("/tmp/meridian-next-{}", unsafe { libc::geteuid() }).into();
     }
     let is_in_home = directory.starts_with(home);
     private_directory(&directory, if is_in_home { home } else { &directory })?;
-    Ok(directory.join(name))
+    Ok(Some(directory))
 }
 
 pub struct Listener {

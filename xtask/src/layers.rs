@@ -137,7 +137,7 @@ pub const RULES: Rules = Rules {
                 ("config and mars", &["config", "mars"]),
                 (
                     "callers, this machine and the running file",
-                    &["image", "limits", "machine"],
+                    &["image", "limits", "machine", "sandbox"],
                 ),
                 ("grants and git's files", &["git", "grants"]),
                 ("connections and the home", &["transport"]),

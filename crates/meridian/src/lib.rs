@@ -11,6 +11,7 @@ pub mod limits;
 pub mod machine;
 mod mars;
 pub mod registry;
+pub mod sandbox;
 pub mod service;
 pub mod shim;
 pub mod transport;
