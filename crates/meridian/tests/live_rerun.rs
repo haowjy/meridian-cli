@@ -230,7 +230,8 @@ fn live_rerun_of_a_closed_opencode_chat() {
     let scene = Scene::new();
     let open = |args: &[&str]| {
         let window = Window::open(scene.person.join("tmux"), &scene.meridian(args));
-        window.sees("ctrl+p");
+        // A server that has just started has no models at first, and a prompt then opens a dialog to sign in.
+        window.sees("m fake");
         window
     };
     let environment = scene.person.join("environment");

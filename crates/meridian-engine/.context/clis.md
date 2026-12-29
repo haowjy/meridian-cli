@@ -454,6 +454,8 @@ What each CLI does with another text for a conversation that is there, by `crate
   (`has_ticket`). It is the one route on which OpenCode takes a ticket, and it answers 400 for a bad one.
 - **`opencode --server` has no option for the model.** A new conversation takes the one of the server's configuration, and one that goes on
   is told by `POST …/model`. The TUI needs `provider/model`.
+- **A server that has just started has no models for half a second or so**, and answers `/api/model` with an empty list. A prompt
+  sent then opens the TUI's dialog "Connect an integration", with the text kept. The proxy adds nothing to it.
 - **For an unknown `--session` the TUI begins a new session by that ID**, without an error. So the shim asks for the session first.
 - **`!command` and the built-in terminal get no `OPENCODE_SESSION_ID`**, though what the agent runs does.
 - **OpenCode keeps the open tabs by the server's address**, and ours has another port each time. So they aren't there the next time, and
