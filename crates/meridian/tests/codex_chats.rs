@@ -107,18 +107,13 @@ fn is_marked(text: &str) -> bool {
 }
 
 #[test]
-fn a_report_begins_a_turn_in_which_nobody_is_asked() {
+fn a_report_begins_a_turn_in_which_the_person_is_asked() {
     let home = Home::new();
     let mut lead = Lead::new(&home);
     lead.spawn("the work");
     lead.wait_given(1);
     let given = lead.given();
     assert!(given[0].contains("echo: the work") && !is_marked(&given[0]));
-    let answer = lead.done("ask", json!({ "method": APPROVAL }));
-    assert_eq!(answer, json!({ "decision": "decline" }));
-
-    // The person joins it.
-    lead.prompt();
     let id = lead.ask("ask", json!({ "method": APPROVAL }));
     let asked = lead.codex.asked();
     assert_eq!(asked["method"], APPROVAL);
@@ -126,7 +121,17 @@ fn a_report_begins_a_turn_in_which_nobody_is_asked() {
     let allows = json!({ "id": asked["id"], "result": answer });
     lead.codex.chat.enter(&allows.to_string());
     assert_eq!(lead.codex.answer(&id), answer);
+
+    // A "no" from the person stops reports until their next prompt.
+    let id = lead.ask("ask", json!({ "method": APPROVAL }));
+    let asked = lead.codex.asked();
+    assert_eq!(asked["method"], APPROVAL);
+    let answer = json!({ "decision": "decline" });
+    let denies = json!({ "id": asked["id"], "result": answer });
+    lead.codex.chat.enter(&denies.to_string());
+    assert_eq!(lead.codex.answer(&id), answer);
     lead.done("finish", json!({}));
+    wait_for(|| lead.held_up() == Some(HeldUp::WaitsForPerson));
 
     // Only the person may allow what a spawn asks for, and the agent isn't told.
     let args = [
