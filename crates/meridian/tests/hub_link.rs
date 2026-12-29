@@ -579,19 +579,30 @@ fn lying_hub(frames: Vec<HubFrame>) -> (String, Token) {
 struct Late {
     came: Receiver<&'static str>,
     may_answer: Arc<Semaphore>,
+    /// For what it says later to whoever is connected.
+    #[cfg_attr(
+        windows,
+        expect(dead_code, reason = "only a test at a terminal needs it")
+    )]
+    may_go_on: Arc<Semaphore>,
 }
 
 fn late_hub(frames: Vec<HubFrame>) -> (String, Token, Late) {
-    hub_calling(None, frames)
+    hub_calling(None, frames, Vec::new())
 }
 
 /// It calls every machine so, or as each of them wants.
-fn hub_calling(called: Option<&'static str>, frames: Vec<HubFrame>) -> (String, Token, Late) {
+fn hub_calling(
+    called: Option<&'static str>,
+    frames: Vec<HubFrame>,
+    later: Vec<HubFrame>,
+) -> (String, Token, Late) {
     let (say, came) = channel();
-    let may_answer = Arc::new(Semaphore::new(0));
+    let [may_answer, may_go_on] = [(); 2].map(|()| Arc::new(Semaphore::new(0)));
     let late = Late {
         came,
         may_answer: may_answer.clone(),
+        may_go_on: may_go_on.clone(),
     };
     let key = Arc::new(SigningKey::generate());
     let token = Token::generate(key.hub_id());
@@ -605,7 +616,8 @@ fn hub_calling(called: Option<&'static str>, frames: Vec<HubFrame>) -> (String, 
             loop {
                 let (tcp, _) = listener.accept().await.unwrap();
                 let late = (say.clone(), may_answer.clone());
-                spawn_local(lie(tcp, key.clone(), frames.clone(), called, late));
+                let later = (may_go_on.clone(), later.clone());
+                spawn_local(lie(tcp, key.clone(), frames.clone(), called, late, later));
             }
         });
     });
@@ -618,6 +630,7 @@ async fn lie(
     frames: Vec<HubFrame>,
     called: Option<&str>,
     (say, may_answer): (Sender<&'static str>, Arc<Semaphore>),
+    (may_go_on, later): (Arc<Semaphore>, Vec<HubFrame>),
 ) {
     let mut socket = socket::accept(tcp, None).await.unwrap();
     let Ok(MachineFrame::Open {
@@ -672,7 +685,19 @@ async fn lie(
                 }
                 socket.sender.send(frame).await.unwrap();
             }
-            while socket.receiver.receive::<MachineFrame>().await.is_ok() {}
+            let (sender, receiver) = (&mut socket.sender, &mut socket.receiver);
+            let go_on = async {
+                may_go_on.acquire().await.unwrap().forget();
+                for frame in &later {
+                    sender.send(frame).await.unwrap();
+                }
+                std::future::pending().await
+            };
+            let listen = async { while receiver.receive::<MachineFrame>().await.is_ok() {} };
+            tokio::select! {
+                () = go_on => {}
+                () = listen => {}
+            }
         }
         _ => {}
     }
@@ -701,7 +726,7 @@ fn a_hub_that_calls_this_machine_by_anothers_name_has_nothing_done_here() {
     desk.join(&hub);
     laptop.trust(&desk);
     laptop.hub(&["leave"]);
-    let (url, token, _) = hub_calling(Some("desk"), vec![HubFrame::PeersEnd]);
+    let (url, token, _) = hub_calling(Some("desk"), vec![HubFrame::PeersEnd], Vec::new());
     assert_eq!(laptop.join_with(&url, &token)["name"], "desk");
     let mut args = vec!["spawn", "--bg", "--harness", "fake", "--program", AGENT];
     args.extend(["--prompt", "x", "--arg", "--hold-ms", "--arg", "600000"]);
@@ -888,6 +913,122 @@ fn however_many_have_left_keep_nobody_out() {
     assert_eq!(list[0]["machine_id"], desk);
 }
 
+impl Home {
+    /// Answered at a terminal, once `before` has been done. Returns the exit code, the answer, and what was asked.
+    #[cfg(unix)]
+    fn at_terminal(
+        &self,
+        args: &[&str],
+        answers: &str,
+        before: impl FnOnce(),
+    ) -> (i32, Value, String) {
+        use std::fs::File;
+        use std::io::Read;
+        use std::os::fd::FromRawFd;
+        let (mut screen, mut keyboard) = (0, 0);
+        let none = std::ptr::null_mut();
+        // SAFETY: both are written to, and it takes null for all else.
+        let opened = unsafe {
+            libc::openpty(
+                &raw mut screen,
+                &raw mut keyboard,
+                none,
+                none.cast(),
+                none.cast(),
+            )
+        };
+        assert_eq!(opened, 0);
+        // SAFETY: they were just opened, and nobody else has them.
+        let [mut screen, keyboard] = [screen, keyboard].map(|it| unsafe { File::from_raw_fd(it) });
+        let mut command = self.command(&[args, &["--json"]].concat());
+        command
+            .stdin(keyboard.try_clone().unwrap())
+            .stderr(keyboard)
+            .stdout(Stdio::piped());
+        let child = command.spawn().unwrap();
+        // It has the other end open too.
+        drop(command);
+        let (mut shown, mut piece) = (Vec::new(), [0; 4096]);
+        let mut before = Some(before);
+        // At its end the terminal gives an error on Linux and nothing on macOS.
+        while let Ok(length @ 1..) = screen.read(&mut piece) {
+            shown.extend(&piece[..length]);
+            if String::from_utf8_lossy(&shown).contains("Type yes")
+                && let Some(before) = before.take()
+            {
+                before();
+                screen.write_all(answers.as_bytes()).unwrap();
+            }
+        }
+        let output = child.wait_with_output().unwrap();
+        let answer = serde_json::from_slice(&output.stdout).unwrap();
+        let shown = String::from_utf8(shown).unwrap();
+        (output.status.code().unwrap(), answer, shown)
+    }
+}
+
+/// Whatever the hub makes of its list while the question is open.
+#[cfg(unix)]
+#[test]
+fn trust_all_trusts_what_was_shown_to_a_person_who_says_yes_and_nothing_else() {
+    let [changed, renamed, same, new] = ["a", "b", "c", "d"].map(|it| it.repeat(12));
+    let twins = ["e", "f"].map(|it| it.repeat(12));
+    let sign = |id: &str| Identity::sign(&SigningKey::generate(), id, Kind::Machine);
+    let (its, honest) = (sign(&renamed), sign(&same));
+    let first = vec![
+        peer(sign(&changed), "changed"),
+        peer(its.clone(), "renamed"),
+        peer(honest.clone(), "same"),
+        HubFrame::PeersEnd,
+    ];
+    let later = vec![
+        peer(sign(&changed), "changed"),
+        peer(its, "desk"),
+        peer(sign(&new), "new"),
+        peer(sign(&twins[0]), "twin"),
+        peer(sign(&twins[1]), "twin"),
+    ];
+    let (url, token, late) = hub_calling(None, first, later);
+    let home = machine("laptop");
+    home.join_with(&url, &token);
+    let refused = home.hub_refusal(&["trust", "--all"]);
+    assert!(refused.contains("--fingerprint"), "{refused}");
+    let all = ["hub", "trust", "--all"];
+    // The last is the end of the input.
+    for no in ["no\n", "\n", "y\n", "\u{4}"] {
+        let (code, answer, asked) = home.at_terminal(&all, no, || {});
+        assert_eq!((code, &answer["machines"]), (1, &json!([])), "{no:?}");
+        assert_eq!(answer["declined"].as_array().unwrap().len(), 3, "{answer}");
+        assert!(asked.contains("WARNING"), "{asked}");
+    }
+    assert!(!home.file("hub/trusted-peers.json").exists());
+
+    let (code, answer, _) = home.at_terminal(&all, "yes\n", || {
+        late.may_go_on.add_permits(1);
+        home.sees(&twins[1], |_| true);
+    });
+    assert_eq!(code, 1, "{answer}");
+    let trusted = answer["machines"].as_array().unwrap();
+    assert_eq!(trusted.len(), 1, "{answer}");
+    assert_eq!(
+        (&trusted[0]["machine_id"], &trusted[0]["fingerprint"]),
+        (&json!(same), &json!(honest.fingerprint().to_string()))
+    );
+    assert_eq!(answer["skipped"].as_array().unwrap().len(), 2, "{answer}");
+    assert_eq!(home.status()["trusted"], 1);
+
+    // By name, each is answered for on its own, and one that can't be trusted comes before all questions.
+    let refused = home.hub_refusal(&["trust", "new", "nobody"]);
+    assert!(refused.contains("nobody"), "{refused}");
+    let refused = home.hub_refusal(&["trust", &twins[0], &twins[1]]);
+    assert!(refused.contains("two machines"), "{refused}");
+    let each = ["hub", "trust", "new", "changed"];
+    let (code, answer, _) = home.at_terminal(&each, "no\nyes\n", || {});
+    assert_eq!(code, 1, "{answer}");
+    assert_eq!(answer["declined"][0]["machine_id"], new, "{answer}");
+    assert_eq!(answer["machines"][0]["machine_id"], changed, "{answer}");
+}
+
 /// Else `trust --all` trusts only some of them, and says that this was all.
 #[test]
 fn nobody_is_told_of_a_connection_before_all_machines_are_named() {
@@ -911,9 +1052,9 @@ fn nobody_is_told_of_a_connection_before_all_machines_are_named() {
         "{list}"
     );
     let refused = home.hub_refusal(&["trust", "--all"]);
-    assert!(refused.contains("hasn't named all"), "{refused}");
+    assert!(refused.contains("only being made"), "{refused}");
     home.hub(&["reconnect"]);
-    assert_eq!(count(&home.hub(&["trust", "--all"])), 2);
+    assert_eq!(count(&home.hub(&["list"])), 2);
 }
 
 #[test]

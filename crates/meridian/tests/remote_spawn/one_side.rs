@@ -6,7 +6,7 @@ use super::home::{Home, LIMIT, in_runtime, output_of, text};
 use super::machines::machine;
 use super::serving::Hub;
 use super::{AGENT, LONG, count, install_agent, start, until, zero};
-use meridian::hub::keys::Fingerprint;
+use meridian::hub::keys::{Fingerprint, Kind};
 use meridian::hub::peer::{self, Trusted};
 use meridian::limits::{Claim, Origin, Sandbox, Who};
 use meridian::transport::{Connection, is_random_id};
@@ -109,6 +109,10 @@ pub struct Hand {
 impl Hand {
     /// It and that home trust each other.
     pub fn start(hub: &Shared, name: &'static str, other: &Home) -> Self {
+        Self::of_kind(hub, name, Kind::Machine, other)
+    }
+
+    fn of_kind(hub: &Shared, name: &'static str, kind: Kind, other: &Home) -> Self {
         let trusted = Trusted {
             machine_id: other.id(),
             fingerprint: Fingerprint::parse(&other.fingerprint()).unwrap(),
@@ -120,7 +124,7 @@ impl Hand {
         let (its, takes_looks) = (hub.clone(), looks.clone());
         std::thread::spawn(move || {
             in_runtime(LocalSet::new().run_until(async {
-                let here = Here::new(&*its.lock().await, name).await;
+                let here = Here::of_kind(&*its.lock().await, name, kind).await;
                 say.send(here.mine.clone()).unwrap();
                 work(&its, here, &trusted, asked, hears, takes_looks).await;
             }));
@@ -718,18 +722,9 @@ fn a_ceiling_that_is_set_later_holds_for_an_agent_and_its_own_spawn_too() {
     let hub = hub();
     let desk = real(&hub, "desk");
     let laptop = Hand::start(&hub, "laptop", &desk);
-    let agent = || Who::Thread("p3".to_owned());
-    let mut start = asks_for(&LONG);
-    start.spawn.program = None;
-    start.limits = Some(PortableLimits {
-        may_spawn: true,
-        remaining_depth: 2,
-        sandbox: Sandbox::DangerFullAccess,
-        workspace: String::new(),
-    });
-    let start = ClientRequest::RemoteStart(Box::new(start));
+    let (agent, start) = asked_by_agent(&LONG);
     install_agent(&desk);
-    let handle = handle_of(laptop.ask_as(agent(), Some(K), start));
+    let handle = handle_of(laptop.ask_as(agent.clone(), Some(K), start));
     desk.wait_until(&handle, |it| it.status == Status::Running);
     let note = || {
         let request = ClientRequest::Message {
@@ -740,12 +735,136 @@ fn a_ceiling_that_is_set_later_holds_for_an_agent_and_its_own_spawn_too() {
             held: None,
             env: Vec::new(),
         };
-        laptop.ask_as(agent(), None, request)
+        laptop.ask_as(agent.clone(), None, request)
     };
     assert_eq!(handle_of(note()), handle);
     desk.configure("remote_sandbox_ceiling = \"read-only\"");
     let refused = note();
     assert_eq!(code_of(refused), "refused");
+}
+
+/// A start by an agent, and whom it is from.
+fn asked_by_agent(agent: &[&str]) -> (Who, ClientRequest) {
+    let mut start = asks_for(agent);
+    start.spawn.program = None;
+    start.limits = Some(PortableLimits {
+        may_spawn: true,
+        remaining_depth: 2,
+        sandbox: Sandbox::DangerFullAccess,
+        workspace: String::new(),
+    });
+    let who = Who::Thread("p3".to_owned());
+    (who, ClientRequest::RemoteStart(Box::new(start)))
+}
+
+#[test]
+fn an_agent_in_a_sandbox_makes_nothing_run_here_unless_the_owner_lets_it() {
+    let hub = hub();
+    let desk = real(&hub, "desk");
+    install_agent(&desk);
+    let sandbox = Hand::of_kind(&hub, "box", Kind::Sandbox, &desk);
+    let ask = |key: Option<&str>, request| sandbox.ask_as(asked_by_agent(&[]).0, key, request);
+    let start = |key: &str| ask(Some(key), asked_by_agent(&LONG).1);
+    let is_denied = |answer| match answer {
+        ClientResponse::Error { code, message } => {
+            assert_eq!(code.as_deref(), Some("remote_policy_denied"), "{message}");
+            assert!(message.contains("hub.sandbox_may_spawn"), "{message}");
+        }
+        other => panic!("{other:?}"),
+    };
+    let message = |handle: &str, wake| {
+        let request = ClientRequest::Message {
+            handle: handle.to_owned(),
+            text: "more".to_owned(),
+            may_join: true,
+            wake,
+            held: None,
+            env: Vec::new(),
+        };
+        ask(None, request)
+    };
+    let show = |handle: &str| {
+        let request = ClientRequest::Show {
+            handle: handle.to_owned(),
+            assignment: None,
+        };
+        assert!(matches!(ask(None, request), ClientResponse::Thread(_)));
+    };
+    let wakes_nothing = |handle: &str| {
+        for wake in [false, true] {
+            assert_eq!(code_of(message(handle, wake)), "invalid_request");
+        }
+        assert_eq!(count(&desk.said(handle), "process.started"), 1);
+    };
+
+    is_denied(start(K));
+    wakes_nothing("p1");
+    show("p1");
+    let args = ["spawn", "--bg", "--harness", "fake", "--prompt", "two"];
+    let own = desk.run(&[&args[..], &["--arg", "--hold-ms", "--arg", "600000"]].concat());
+    desk.wait_until(&own, |it| it.status == Status::Running);
+    assert!(matches!(message(&own, false), ClientResponse::Accepted(it) if it.note && it.joined));
+    assert_eq!(desk.spawns(), 2);
+
+    desk.configure("sandbox_may_spawn = true");
+    // The machine that asked was told no for good.
+    is_denied(start(K));
+    let there = handle_of(start(L));
+    desk.wait_for(&there, "cli.authorized");
+
+    // What it has here already stays its own.
+    desk.configure("");
+    is_denied(start(LATE));
+    assert_eq!(handle_of(start(L)), there);
+    show(L);
+    assert!(matches!(ask(None, known(L)), ClientResponse::Thread(_)));
+    assert!(matches!(message(L, false), ClientResponse::Accepted(it) if !it.note && it.joined));
+    assert!(matches!(ask(None, cancelled(L)), ClientResponse::Thread(_)));
+    let report = sandbox.next();
+    assert_eq!(report.report().status, Status::Cancelled);
+    report.done();
+    wakes_nothing(&there);
+    assert_eq!(desk.spawns(), 3);
+
+    // At the last moment: accepted, and the CLI not begun. The daemon and its shim are quicker sometimes.
+    for tries in 1.. {
+        assert!(tries < 40, "it was never forbidden in time");
+        desk.configure("sandbox_may_spawn = true");
+        let config = std::fs::read_to_string(desk.file("config.toml")).unwrap();
+        let config = config.replace("sandbox_may_spawn = true", "");
+        let reload = ClientRequest::ConfigReload {
+            project_root: None,
+            force: false,
+            dry_run: false,
+        };
+        let there = handle_of(start(&format!("{tries:032x}")));
+        std::fs::write(desk.file("config.toml"), config).unwrap();
+        let answer = desk.ask(Claim::Owner, None, reload);
+        assert!(
+            matches!(answer, ClientResponse::ConfigReloaded(_)),
+            "{answer:?}"
+        );
+        // The next daemon would know who asked from there.
+        assert!(desk.said(&there).contains(r#""kind":"sandbox""#));
+        let had_begun = desk.said(&there).contains("cli.authorized");
+        if !had_begun {
+            eprintln!("[SANDBOX] forbidden in time at try {tries}");
+            let state = desk.end(&there);
+            assert_eq!(state.status, Status::Failed);
+            let why = state.reason.unwrap();
+            assert!(why.contains("hub.sandbox_may_spawn"), "{why}");
+            assert!(!desk.said(&there).contains("cli.authorized"));
+            break;
+        }
+        desk.output(&["spawn", "cancel", &there]);
+    }
+    // And the machine that asked hears it, instead of waiting.
+    until("the failure", || {
+        let heard = sandbox.next();
+        let status = heard.report().status;
+        heard.done();
+        status == Status::Failed
+    });
 }
 
 #[test]
