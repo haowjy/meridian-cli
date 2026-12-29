@@ -1459,6 +1459,10 @@ fn live_sandbox_leaves_the_shell_as_it_is() {
             scene.configure(&model.url, false, "");
             let mut request = scene.request(&model, is_limited.then(|| scene.main_policy()));
             request.extra_env.push(("SHELL".into(), program.into()));
+            if cfg!(target_os = "macos") {
+                // As in a terminal. Without it the bash there reads `.bashrc` for a command, unless a sandbox is around it.
+                request.extra_env.push(("SHLVL".into(), "1".into()));
+            }
             if let Some(elsewhere) = elsewhere.filter(|it| *it == "home/given") {
                 let elsewhere = scene.at(elsewhere);
                 request.extra_env.push(("ZDOTDIR".into(), elsewhere.into()));

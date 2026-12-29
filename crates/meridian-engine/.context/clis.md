@@ -488,6 +488,11 @@ message:** Claude in its answer to `initialize` (`claude_code_version`), Codex i
 - **On macOS a program that asks the system about certificates, such as curl, fails inside the sandbox** at hosts that are
   allowed. `enableWeakerNetworkIsolation` would mend that and open a way out, so it stays off.
 - **`/tmp/claude-<uid>` is always writable**, and it is the shell's `TMPDIR`.
+- **On macOS a bash of a policy may miss what `.bashrc` exports**, if the host has no `SHLVL`, as a daemon that launchd or ssh started. A
+  bash reads that file for a plain command when its input is a socket and no other shell is around it, by `SHLVL`. The sandbox puts two
+  shells around it on macOS, and no `SHLVL` that we could set makes up for them: bash never counts below 0. Its functions,
+  aliases and `PATH` are there all the same. A host that gives its CLIs `SHLVL=1`, as a terminal does, has the same shell with a
+  policy and without: neither reads the file.
 
 #### What Claude leaves out, and gets from us
 
