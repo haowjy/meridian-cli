@@ -2102,9 +2102,7 @@ fn live_sandbox_hands_a_codex_thread_back() {
                 native_id = cli.native_id();
             } else {
                 cli.send("go on");
-                while !cli.has_sent("thread/read") {
-                    assert!(cli.listen(Duration::from_millis(1)));
-                }
+                cli.until_sent("thread/read");
             }
         }
         if case == "while it opens" {
