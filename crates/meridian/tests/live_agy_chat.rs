@@ -432,10 +432,25 @@ fn live_agy_chat_is_given_reports() {
         let asked = scene.model.asked().last().unwrap().to_string();
         assert_eq!(asked.matches("pressed Esc").count(), 1, "{asked}");
         wait_for("word that it arrived", &window, || arrived() == 2);
+        window.close();
+        scene.home.end("c1");
+
+        // Opened again it waits for the person, and what is there comes along with their prompt, behind it.
+        let window = scene.chat(&[&["chat", "--continue", "c1"], args].concat());
+        scene.home.wait_until("c1", |it| !it.ended);
+        scene.model.then(Vec::new());
+        scene.home.run(&["message", "c1", "for the next prompt"]);
+        sleep(Duration::from_secs(4));
+        assert!(scene.model.asked().is_empty());
+        scene.turn(&window, "here again", vec![]);
+        let asked = scene.model.asked().remove(0).to_string();
+        let at = |text: &str| asked.find(text).expect(text);
+        assert!(at("here again") < at("for the next prompt"), "{asked}");
+        wait_for("word that it arrived", &window, || arrived() == 3);
         assert_eq!(scene.home.count("c1", "reports.lost"), 0);
         window.close();
     }
     println!(
-        "[LIVE] agy: reports come by themselves, beside a draft and after an Esc, in its sandbox too"
+        "[LIVE] agy: reports come by themselves, beside a draft and after an Esc, and along with a prompt, in its sandbox too"
     );
 }
