@@ -169,6 +169,7 @@ class NativeRun:
                 key.native_store,
                 key.session_id,
                 spawn_id=str(self.attempt.spawn_id),
+                forked=observation.entry_operation == "fork",
             )
             assert observed_chat_id is not None  # Only post-exit proof can refuse.
             # The state seam materialized and published under its source locks.

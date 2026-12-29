@@ -78,6 +78,10 @@ class LaunchPolicySnapshot(BaseModel):
     # launch set out to change them and has not recorded that it did.
     instructions_digest: str | None = None
     held_instructions_digest: str | None = None
+    # The system prompt the harness recorded for this session is not this launch's: the session
+    # is a copy of another one, or its model changed to one with its own instructions. Claude
+    # reuses its record. It stays true on every continue, since the record is never replaced.
+    ignore_recorded_prompt: bool = False
 
     @model_validator(mode="before")
     @classmethod

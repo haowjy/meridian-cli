@@ -1439,6 +1439,7 @@ def get_or_create_observed_chat(
     *,
     spawn_id: str,
     native_exists: Callable[[], bool] | None = None,
+    forked: bool = False,
 ) -> str | None:
     from meridian.lib.state.spawn.model import SpawnRecord
     from meridian.lib.state.spawn.repository import (
@@ -1465,6 +1466,7 @@ def get_or_create_observed_chat(
                 native_store=native_store,
                 session_id=session_id,
                 spawn_id=spawn_id,
+                forked=forked,
             )
             return row.model_copy(update={"current_chat_id": chat_id})
 
@@ -1490,6 +1492,7 @@ def _get_or_create_observed_chat_locked(
     native_store: str,
     session_id: str,
     spawn_id: str | None = None,
+    forked: bool = False,
 ) -> str:
     source = chat_record(runtime_root, source_chat_id, require_supported=True)
     if source is None:
@@ -1512,13 +1515,22 @@ def _get_or_create_observed_chat_locked(
     now = utc_now_iso()
     settings = source.model_dump(include=set(SessionSettings.model_fields))
     settings["launch_policy_snapshot"] = None
-    if (
+    has_stored_policy = (
         source.launch_policy_hash is not None
         and read_policy(runtime_root, source.launch_policy_hash) is not None
-    ):
-        policy_hash: str | None = source.launch_policy_hash
+    )
+    source_snapshot = (
+        get_session_launch_policy_snapshot(runtime_root, source)
+        if forked or not has_stored_policy
+        else None
+    )
+    if forked and source_snapshot is not None and not source_snapshot.ignore_recorded_prompt:
+        policy_hash: str | None = write_policy(
+            runtime_root, source_snapshot.model_copy(update={"ignore_recorded_prompt": True})
+        )
+    elif has_stored_policy:
+        policy_hash = source.launch_policy_hash
     else:
-        source_snapshot = get_session_launch_policy_snapshot(runtime_root, source)
         policy_hash = (
             write_policy(runtime_root, source_snapshot)
             if source_snapshot is not None

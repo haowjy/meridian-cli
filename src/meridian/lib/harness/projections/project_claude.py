@@ -160,6 +160,8 @@ def project_claude_spec_to_cli_args(
             command.extend(("--append-system-prompt-file", spec.prompt_file_path))
         else:
             command.extend(("--append-system-prompt", spec.appended_system_prompt))
+    if spec.claude_runtime.ignore_recorded_prompt:
+        command.extend(("--system-prompt-snapshot", "off"))
     if spec.agents_payload:
         command.extend(("--agents", spec.agents_payload))
 

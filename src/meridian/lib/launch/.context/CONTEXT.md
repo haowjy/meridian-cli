@@ -157,6 +157,24 @@ prompt and reuses it on resume until compaction, even if Meridian passes differe
 text. Profile or launch-config edits therefore cannot reach that conversation until
 compaction.
 
+Two cases are the exception, and pass `--system-prompt-snapshot off` (`_bind_claude_runtime`):
+
+- **A fork.** `--fork-session` copies the source's record, so a fork left on the default runs its
+  source's agent, and a forked primary is told its source's chat and links. A chat born from
+  Claude's own `/fork` counts too.
+- **A continue on another model whose `append_instructions` block differs.** The model change has
+  lost the cache already. Models are compared by resolved ID, so an alias of the same model isn't
+  a change, and with no per-model text on either side the record is still right.
+
+Every later continue passes it too: `off` ignores the record without replacing it, and the next
+launch without it goes back to the old prompt. `LaunchPolicySnapshot.ignore_recorded_prompt`
+carries the fact; an older build drops it, and its continue reverts. `off` is
+passed on every fork, not only when the text changed: Claude renders the same bytes from the same
+text (checked on 2.1.358, across git changes, with and without an agent), so a fork that changes
+nothing keeps its cache. Ordinary sessions stay on the default, so a Meridian or Claude upgrade
+that rewords the prompt does not cost each of them its cache. Claude records a passed prompt from
+2.1.265, or 2.1.268 in a session that fetches no feature flags; the option itself is older.
+
 ## Prompt and skills
 
 Put `--from` prior output and reference files in the user turn, ahead of the current
