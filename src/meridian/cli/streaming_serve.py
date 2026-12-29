@@ -212,8 +212,8 @@ async def streaming_serve(
                                 observe_child(started_pid)
                             fold.bind_scope(connection.session_id)
                             native_run.connected(connection)
-                            if connection.append_instructions_refused:
-                                facts.warnings.append(connection.append_instructions_refused)
+                            if connection.instructions_refused:
+                                facts.warnings.append(connection.instructions_refused)
 
                         outcome = await run_streaming_spawn(
                             config=connection_config,

@@ -41,6 +41,14 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 
+def _held_once_accepted(policy: LaunchPolicySnapshot) -> dict[str, str | None]:
+    """What the policy records of the session's instructions once the harness has them."""
+    return {
+        "held_append_instructions": snapshot_append_instructions(policy),
+        "held_instructions_digest": policy.instructions_digest,
+    }
+
+
 @dataclass
 class NativeRun:
     attempt: SessionAttempt
@@ -74,17 +82,15 @@ class NativeRun:
         return self._connected
 
     def connected(self, connection: HarnessConnection[Any]) -> None:
-        """The harness accepted the session: record its ID and the per-model text it now holds."""
+        """The harness accepted the session: record its ID and the instructions it now holds."""
         self._connected = True
         if connection.session_id:
             self.observe(connection.session_id)
-        if self.policy is None or connection.append_instructions_refused is not None:
+        if self.policy is None or connection.instructions_refused is not None:
             return
-        held = snapshot_append_instructions(self.policy)
-        if held != self.policy.held_append_instructions:
-            self.attempt.own_policy(
-                self.policy.model_copy(update={"held_append_instructions": held})
-            )
+        accepted = self.policy.model_copy(update=_held_once_accepted(self.policy))
+        if accepted != self.policy:
+            self.attempt.own_policy(accepted)
 
     def observe(self, session_id: str) -> None:
         """Only first owned signals can contradict pre-exec facts."""
@@ -330,11 +336,13 @@ def _bind(
     source: BindSource,
 ) -> NativeRun:
     if policy is not None:
-        stored = policy
-        if snapshot_append_instructions(policy) != policy.held_append_instructions:
-            # The harness may take the new block and this process die before recording it.
-            stored = policy.model_copy(update={"held_append_instructions": None})
-        attempt.own_policy(stored)
+        # The harness may take new instructions and this process die before recording it.
+        changing = {
+            name: None
+            for name, value in _held_once_accepted(policy).items()
+            if value != getattr(policy, name)
+        }
+        attempt.own_policy(policy.model_copy(update=changing))
     if assigned:
         outcome = attempt.bind(entry, source)
         if isinstance(outcome, Conflict):
