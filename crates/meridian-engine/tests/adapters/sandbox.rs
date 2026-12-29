@@ -1,7 +1,7 @@
 //! What each CLI's settings and report make of a policy. What the settings do is `tests/live_sandbox.rs`'s.
 
 use meridian_engine::adapter::{
-    AcpProgram, Approvals, Axis, Enforcement, EnforcementReport, ExtraRoot, HarnessKind,
+    AcpProgram, Approvals, Axis, Carried, Enforcement, EnforcementReport, ExtraRoot, HarnessKind,
     LaunchPlan, LaunchRequest, NetworkPolicy, Opening, RootMode, SandboxPolicy, SessionMode,
     SymlinkPattern, System, UserSetup, plan_launch,
 };
@@ -43,7 +43,10 @@ fn request(kind: HarnessKind, system: System, policy: SandboxPolicy) -> LaunchRe
     request.sandbox = Some(policy);
     request.ledger = at("/ledger");
     request.system = system;
-    request.user = Some(UserSetup::default());
+    request.user = Some(UserSetup {
+        carried: Some(Carried::default()),
+        ..UserSetup::default()
+    });
     request.cli_version = Some("9.0.0".into());
     if kind == HarnessKind::Acp {
         request.cli_path = Some("agent".into());
@@ -135,17 +138,23 @@ fn claude_gets_no_message_where_managed_settings_open_what_they_didnt_before() {
     asked.user.as_mut().unwrap().opened = vec![opening(Enforcement::Reopened, "a list")];
     let off = json!({ "sandbox": { "enabled": false } });
     let known = "`sandbox.enabled` in the managed Claude settings";
-    for (managed, is_known, is_sent) in [
-        (&json!({}), false, true),
-        (&off, false, false),
-        (&off, true, true),
+    let ours = "flagSettings";
+    for (managed, other, is_known, is_sent) in [
+        (&json!({}), ours, false, true),
+        // Claude has to say that it loaded ours, and none of the user's.
+        (&json!({}), "policySettings", false, false),
+        (&json!({}), "userSettings", false, false),
+        (&off, ours, false, false),
+        (&off, ours, true, true),
     ] {
         if is_known {
             let known = opening(Enforcement::Unsupported, known);
             asked.user.as_mut().unwrap().opened.push(known);
         }
         let mut claude = opened(&asked);
-        let sources = json!([{ "source": "policySettings", "settings": managed }]);
+        let sources = json!([
+            { "source": "policySettings", "settings": managed }, { "source": other, "settings": {} },
+        ]);
         let answer = json!({
             "subtype": "success", "request_id": "engine:settings", "response": { "sources": sources },
         });
@@ -162,7 +171,7 @@ fn claude_gets_a_policy_for_its_shell_and_for_its_tools() {
     let plan = plan_launch(&asked).unwrap();
     let line = format!("{:?}", plan.args);
     assert!(line.contains(r#""--permission-mode", "dontAsk""#), "{line}");
-    assert!(line.contains(r#""--setting-sources", "user""#), "{line}");
+    assert!(line.contains(r#""--setting-sources", """#), "{line}");
     let settings = setting(&plan, "--settings").unwrap();
     if cfg!(unix) {
         let files = &settings["sandbox"]["filesystem"];
@@ -188,10 +197,6 @@ fn claude_gets_a_policy_for_its_shell_and_for_its_tools() {
     );
     let places = plan.mount_points.unwrap().stand_ins;
     assert_eq!(places.len(), 1, "{places:?}");
-
-    asked.user.as_mut().unwrap().is_project_trusted = true;
-    let line = format!("{:?}", plan_launch(&asked).unwrap().args);
-    assert!(!line.contains("--setting-sources"), "{line}");
 
     // It asks there too, and its rules spell a drive in their own way.
     asked.system = System::Windows;
@@ -347,35 +352,57 @@ fn the_users_files_say_whom_they_trust_and_what_they_open() {
     let account = scratch.path().join("account");
     std::fs::create_dir(&account).unwrap();
     let project = scratch.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::write(project.join("CLAUDE.md"), "be brief").unwrap();
+    // On macOS a link leads to the scratch directory, and Claude goes by where it really is.
+    let real = match cfg!(windows) {
+        true => project.clone(),
+        false => project.canonicalize().unwrap(),
+    };
     let home_variable = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     let environment = [(home_variable.into(), account.clone().into_os_string())];
     let read = |kind, project: &PathBuf| {
         let mut asked = LaunchRequest::new(kind, SessionMode::Fresh, project.clone());
         asked.account_dir = Some(account.clone());
+        asked.ledger = at("/ledger");
+        // Windows is given none that asks nobody.
+        asked.sandbox = Some(SandboxPolicy::read_and_ask());
         read_user_setup(&asked, &environment)
     };
     for kind in [HarnessKind::Claude, HarnessKind::Codex, HarnessKind::Pi] {
         let mut setup = read(kind, &project).unwrap();
         setup.account_dir = None;
+        setup.carried = None;
         assert_eq!(setup, UserSetup::default(), "{kind:?}");
     }
     let name = project.to_str().unwrap();
     let config = format!("[projects.{}]\ntrust_level = \"trusted\"\n", json!(name));
     std::fs::write(account.join("config.toml"), config).unwrap();
-    let state =
-        json!({ "projects": { name.replace('\\', "/"): { "hasTrustDialogAccepted": true } } });
+    let name = real.to_str().unwrap().replace('\\', "/");
+    let state = json!({ "projects": { name: { "hasTrustDialogAccepted": true } } });
     std::fs::write(account.join(".claude.json"), state.to_string()).unwrap();
-    let settings = json!({ "permissions": { "allow": ["Edit(src/**)", "Edit(//etc/**)"] } });
+    // What they allow is left out, and what they forbid is kept.
+    let settings = json!({
+        "permissions": { "allow": ["Edit(//etc/**)"], "deny": ["Read(//etc/**)", "Bash(/bin/rm *)"] },
+        "apiKeyHelper": "key",
+    });
     std::fs::write(account.join("settings.json"), settings.to_string()).unwrap();
     for kind in [HarnessKind::Claude, HarnessKind::Codex] {
         assert!(read(kind, &project).unwrap().is_project_trusted, "{kind:?}");
         // Neither takes a directory's trust for what is in it.
         assert!(!read(kind, &project.join("in")).unwrap().is_project_trusted);
     }
-    let opened = read(HarnessKind::Claude, &project).unwrap().opened;
+    let setup = read(HarnessKind::Claude, &project).unwrap();
+    let carried = setup.carried.unwrap();
+    assert!(carried.prompt.contains("be brief"), "{}", carried.prompt);
+    let kept = &carried.settings;
+    assert_eq!(kept["permissions"]["deny"], settings["permissions"]["deny"]);
+    assert_eq!(kept["permissions"]["allow"], Value::Null);
+    assert_eq!(kept["apiKeyHelper"], "key");
+    let opened = setup.opened;
     let named = &opened[0];
-    assert_eq!((opened.len(), named.axis), (1, Axis::ExtraRoots));
-    assert!(named.by.contains("Edit(//etc/**)"), "{named:?}");
+    assert_eq!((opened.len(), named.axis), (1, Axis::Sandbox));
+    assert!(named.by.contains("apiKeyHelper"), "{named:?}");
 
     // Where the CLI looks by itself, in the environment that it will have, and not in this process's.
     let home = [(
@@ -386,16 +413,36 @@ fn the_users_files_say_whom_they_trust_and_what_they_open() {
     std::fs::create_dir_all(&of_home).unwrap();
     std::fs::write(of_home.join("settings.json"), settings.to_string()).unwrap();
     let mut asked = LaunchRequest::new(HarnessKind::Claude, SessionMode::Fresh, project.clone());
+    asked.sandbox = Some(SandboxPolicy::read_and_ask());
+    assert!(read_user_setup(&asked, &home).is_err());
+    asked.ledger = at("/ledger");
     assert_eq!(read_user_setup(&asked, &home).unwrap().opened, opened);
     let elsewhere = scratch.path().join("elsewhere").into_os_string();
     asked.extra_env = vec![("CLAUDE_CONFIG_DIR".into(), elsewhere)];
     assert_eq!(read_user_setup(&asked, &home).unwrap().opened, []);
     assert!(read_user_setup(&asked, &[]).is_err());
 
+    // A provider may sign in by a command that its own files name, whoever turns it on. Claude's state counts in its place of
+    // old, if it is there. It reads over a byte order mark.
+    let state = json!({ "env": { "CLAUDE_CODE_USE_BEDROCK": "1", "OTHER": "the-text" } });
+    std::fs::write(account.join(".config.json"), format!("\u{feff}{state}")).unwrap();
+    std::fs::write(account.join("settings.json"), "").unwrap();
+    let setup = read(HarnessKind::Claude, &project).unwrap();
+    assert!(!setup.is_project_trusted);
+    assert_eq!(setup.opened.len(), 1, "{:?}", setup.opened);
+    assert!(setup.opened[0].by.contains("CLAUDE_CODE_USE_BEDROCK"));
+    let carried = setup.carried.unwrap();
+    assert_eq!(carried.settings["env"]["OTHER"], "");
+    assert_eq!(carried.notes, [""; 0]);
+
+    // What the user forbids may not get lost on the way.
+    asked.extra_env.clear();
+    asked.user = None;
+    assert!(plan_launch(&asked).is_err());
+
     std::fs::write(account.join("settings.json"), "{ broken").unwrap();
     let why = read(HarnessKind::Claude, &project).unwrap_err().to_string();
-    let path = account.join("settings.json").display().to_string();
-    assert!(why.contains(&path), "{why}");
+    assert!(why.contains("settings.json"), "{why}");
 }
 
 #[test]

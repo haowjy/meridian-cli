@@ -6,6 +6,38 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.44.22] - 2026-12-29
+
+### Fixed
+- A launch that has to sync your Mars packages first now says so, instead of showing a blank screen while it waits for a slow or dead package source.
+- When a project's first sync fails, the launch says that the sync failed and why. It used to say it was using agents from an earlier sync, or only that the agent was not found.
+- A spawn whose sync failed no longer runs the same sync again before it starts.
+
+## [0.44.21] - 2026-12-29
+
+### Fixed
+- Forking a Claude session onto another agent (`--fork-fresh REF -a AGENT`) now runs that agent's profile and skills instead of the source's, and a forked interactive session is told its own chat ID and work and task directories. Forks made before this release keep the old agent; fork again. See [Claude keeps its own copy of the system prompt](https://github.com/haowjy/meridian-cli/blob/main/docs/harnesses.md#claude-keeps-its-own-copy-of-the-system-prompt).
+- `--continue -m MODEL` on a Claude session now delivers the new model's `append_instructions`, and later continues keep them.
+
+## [0.44.20] - 2026-12-29
+
+### Fixed
+- Pi: a finished spawn's report no longer starts a turn after you press Esc or a turn fails. It arrives once a turn you prompt for, or type into, ends normally.
+- Pi: a report is no longer lost when Pi dies just before saving it, or when Esc drops it from Pi's queue.
+- Pi: a prompt you just sent is no longer refused because a report or a `meridian message` arrived right after it. The message joins your turn.
+
+## [0.44.19] - 2026-12-29
+
+### Fixed
+- Forking a Codex session to another agent now gives it that agent's skills and guidance, not only its profile. A forked `meridian codex` session is also told its own chat ID, work directory and task directory instead of the original's. Codex sessions from earlier versions get their current instructions once, on the next continue or fork. See [Changing the agent or model of a Codex session](https://github.com/haowjy/meridian-cli/blob/main/docs/harnesses.md#changing-the-agent-or-model-of-a-codex-session).
+
+## [0.44.18] - 2026-12-29
+
+### Changed
+- A spawn is told to message the session that launched it only to answer it, to get a decision, or for something it must act on before the spawn finishes. Progress and results go in its report, so a lead is woken less often for news it is about to get anyway.
+- An `[agents]` table in `meridian.toml`, and a `failure_policy` key on a hook, are now ignored with an "unknown Meridian config key" warning. Before, `[agents]` stopped the command and `failure_policy` stopped the hook from loading.
+- A hook that names an event removed long ago, such as `spawn.start`, now gets the same error as any unknown event name. It lists the valid events instead of naming the replacement.
+
 ## [0.44.17] - 2026-12-28
 
 ### Changed

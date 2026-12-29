@@ -389,8 +389,8 @@ class HarnessConnection(Generic[SpecT], ABC):
         return None
 
     @property
-    def append_instructions_refused(self) -> str | None:
-        """Why the harness session lacks the run's per-model instructions; None when it has them."""
+    def instructions_refused(self) -> str | None:
+        """Why the harness session lacks the run's instructions; None when it has them."""
         return None
 
     @abstractmethod

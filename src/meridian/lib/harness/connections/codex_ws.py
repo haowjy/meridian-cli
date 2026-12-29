@@ -200,7 +200,7 @@ class CodexConnection(HarnessConnection[ResolvedLaunchSpec]):
         self._helper_thread_ids: set[str] = set()
         self._startup_emitter: StartupPhaseEmitter | None = None
         self._event_stream_ended = False
-        self._append_instructions_refused: str | None = None
+        self._instructions_refused: str | None = None
 
     @property
     def state(self) -> ConnectionState:
@@ -215,8 +215,8 @@ class CodexConnection(HarnessConnection[ResolvedLaunchSpec]):
         return self._spawn_id
 
     @property
-    def append_instructions_refused(self) -> str | None:
-        return self._append_instructions_refused
+    def instructions_refused(self) -> str | None:
+        return self._instructions_refused
 
     @property
     def capabilities(self) -> ConnectionCapabilities:
@@ -321,6 +321,7 @@ class CodexConnection(HarnessConnection[ResolvedLaunchSpec]):
         self._thread_id = None
         self._liveness.reset()
         self._cancel_requested = False
+        self._instructions_refused = None
 
         host = config.ws_bind_host
         port = config.ws_port if config.ws_port > 0 else _reserve_port(host)
@@ -385,10 +386,8 @@ class CodexConnection(HarnessConnection[ResolvedLaunchSpec]):
             thread_result = await self._bootstrap_thread(spec)
             self._thread_id = _extract_thread_id(thread_result)
 
-            if spec.codex_runtime and spec.codex_runtime.resume_append_instructions:
-                await self._inject_append_instructions(
-                    spec.codex_runtime.resume_append_instructions
-                )
+            if spec.codex_runtime and spec.codex_runtime.replacement_instructions:
+                await self._inject_instructions(spec.codex_runtime.replacement_instructions)
 
             if not self._primary_observer_mode:
                 await self._request(
@@ -412,7 +411,7 @@ class CodexConnection(HarnessConnection[ResolvedLaunchSpec]):
             await reap_on_ownership_transfer_failure(self._cleanup_start_failure)
             raise
 
-    async def _inject_append_instructions(self, text: str) -> None:
+    async def _inject_instructions(self, text: str) -> None:
         """Append one developer message: a continued thread ignores new
         ``developerInstructions`` until its next compaction. The call is experimental, so a
         refusal is reported and the launch goes on.
@@ -423,11 +422,12 @@ class CodexConnection(HarnessConnection[ResolvedLaunchSpec]):
                 *project_codex_inject_request(self._require_thread_id("thread/inject_items"), text),
                 timeout_seconds=self._connect_timeout(),
             )
-        except Exception as exc:
+        except _CodexRpcError as exc:
             reason = shorten(str(exc), 200)
-            self._append_instructions_refused = (
-                "Codex refused the update to this session's per-model instructions, so the "
-                f"model ran without it; the next continue sends it again. ({reason})"
+            self._instructions_refused = (
+                "Codex refused the update to this session's instructions, so the model ran with "
+                "the skills and guidance the session had before; the next continue sends the "
+                f"update again. ({reason})"
             )
 
     async def _require_tool_hook(self, spec: ResolvedLaunchSpec, cwd: Path) -> None:

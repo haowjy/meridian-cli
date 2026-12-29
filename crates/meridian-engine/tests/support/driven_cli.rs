@@ -161,7 +161,7 @@ impl DrivenCli {
         self.take(step);
     }
 
-    pub fn has_sent(&self, method: &str) -> bool {
+    fn has_sent(&self, method: &str) -> bool {
         self.lines
             .iter()
             .any(|it| it.contains(" > ") && it.contains(method))
@@ -184,6 +184,18 @@ impl DrivenCli {
 
     /// Take in what the CLI writes in this time. False once its output has ended.
     pub fn listen(&mut self, time: Duration) -> bool {
+        self.listen_until(time, |_| false)
+    }
+
+    /// Up to the very line after which this went out. The CLI may answer it at once, and the next would go out then.
+    pub fn until_sent(&mut self, method: &str) {
+        let is_sent = |it: &Self| it.has_sent(method);
+        while !is_sent(self) {
+            assert!(self.listen_until(Duration::from_millis(50), is_sent));
+        }
+    }
+
+    fn listen_until(&mut self, time: Duration, is_enough: impl Fn(&Self) -> bool) -> bool {
         let until = Instant::now() + time;
         loop {
             let left = until.saturating_duration_since(Instant::now());
@@ -192,6 +204,9 @@ impl DrivenCli {
                     self.note('<', &line);
                     let step = self.engine.stdout_line(&line);
                     self.take(step);
+                    if is_enough(self) {
+                        return true;
+                    }
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     let now_ms = self.started.elapsed().as_millis() as u64;

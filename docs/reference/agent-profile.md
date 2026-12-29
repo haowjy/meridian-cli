@@ -310,8 +310,9 @@ skill stays on that list, where any agent can load it, while an agent there list
 An exact `--continue` recomposes the system prompt from the launch snapshot, so edits to a profile
 or skill apply on the next fresh launch, not mid-conversation. `--fork` keeps that identity too,
 except the experimental skill delivery mode, which every fork takes from the current setting;
-`--fork-fresh` is the branching form that picks up edits. Claude's default
-`--system-prompt-snapshot on` keeps the prompt it recorded until the conversation compacts.
+`--fork-fresh` is the branching form that picks up edits. Claude also
+[keeps its own copy of the prompt](../harnesses.md#claude-keeps-its-own-copy-of-the-system-prompt),
+which a fork does not reuse.
 
 **Bundled skills.** Meridian's own guidance ships with the binary, and a launch reads it in
 place. Every launch gets a compact `# Meridian skills` trigger list; the agent reads a skill with
@@ -371,7 +372,7 @@ override = { append_instructions = "Verify each edit with a targeted test." }
 **Resume and model changes.** The launch snapshot stores the resolved pieces:
 
 - `--continue` on the same model replays the stored pieces. Sessions where `append_instructions` were not recorded (older builds, untracked sessions, or rows created by the `agy` plugin) resolve them on the next continue and store the result, using the alias the session was launched with while it still names the same model.
-- `--continue -m MODEL` resolves `append_instructions` again with the recorded agent and the new model, and stores the result. A continued or forked Codex session keeps the instructions it started with, so Meridian sends it one message with the new block, worded as replacing the earlier one, which stays in history until a compaction. If Codex refuses that message, the run goes on without the new text, its report says so (`meridian spawn wait` and `spawn show` print it; an interactive session prints it when it closes), and the next `--continue` sends it again. On `agy`, the append-only transcript keeps earlier blocks alongside the new model's block, and the `# Instructions for <model>` heading distinguishes them; `/new` conversations in the same `meridian agy` process also receive the launch's text, and a conversation that runs as another agent doesn't.
+- `--continue -m MODEL` resolves `append_instructions` again with the recorded agent and the new model, and stores the result. A continued or forked Codex session keeps the instructions it started with, so Meridian [sends it the new ones](../harnesses.md#changing-the-agent-or-model-of-a-codex-session) as a message. On `agy`, the append-only transcript keeps earlier blocks alongside the new model's block, and the `# Instructions for <model>` heading distinguishes them; `/new` conversations in the same `meridian agy` process also receive the launch's text, and a conversation that runs as another agent doesn't.
 - `--fork`, `--fork-fresh`, `--from` and fallback to a backup model resolve for the model finally chosen.
 - Switching models inside a running harness (`/model`) does not change `append_instructions` mid-session.
 
@@ -774,8 +775,8 @@ are in `src/meridian/lib/launch/.context/permissions-platform.md`.
 An overlay changes an agent's runtime policy for one project or for you, without editing the
 installed profile. It lives in Mars config, lowest layer first: `~/.mars/config.toml` (every
 project), `mars.toml` (this project, committed), `mars.local.toml` (this project, your machine).
-Legacy `[agents]` sections in `meridian.toml` or `meridian.local.toml` are unsupported and fail
-with migration guidance.
+`[agents]` in `meridian.toml` or `meridian.local.toml` is ignored with an unknown-key
+warning. Move it to `mars.toml`.
 
 ```toml
 [settings]

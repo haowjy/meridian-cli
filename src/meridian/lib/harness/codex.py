@@ -93,7 +93,7 @@ from meridian.lib.launch.composition import (
     join_content_blocks,
     render_system_instruction_blocks,
     render_task_context,
-    snapshot_append_instructions,
+    standing_instructions_digest,
 )
 from meridian.lib.launch.launch_types import (
     CodexRuntimeResolution,
@@ -191,9 +191,9 @@ def project_codex_spawn_requests(
     spec = _previewed_session(spec)
     thread_id = spec.continue_session_id or "<thread>"
     requests = [project_codex_spec_to_thread_request_for_project(spec, project_root=project_root)]
-    if spec.codex_runtime is not None and spec.codex_runtime.resume_append_instructions:
+    if spec.codex_runtime is not None and spec.codex_runtime.replacement_instructions:
         requests.append(
-            project_codex_inject_request(thread_id, spec.codex_runtime.resume_append_instructions)
+            project_codex_inject_request(thread_id, spec.codex_runtime.replacement_instructions)
         )
     requests.append(project_codex_turn_request(thread_id, spec.prompt))
     return tuple(OutgoingRequest(method=method, params=params) for method, params in requests)
@@ -216,8 +216,11 @@ def project_codex_primary_preview(
         "Start the owned Codex app-server and wait for its WebSocket endpoint.",
         "Bootstrap or resume the native thread over JSON-RPC.",
     ]
-    if spec.codex_runtime is not None and spec.codex_runtime.resume_append_instructions:
-        steps.append("Deliver replacement per-model instructions via thread/inject_items.")
+    if spec.codex_runtime is not None and spec.codex_runtime.replacement_instructions:
+        inject, params = project_codex_inject_request(
+            session_id, spec.codex_runtime.replacement_instructions
+        )
+        steps.append(f"Replace the instructions the thread holds: {inject} {json.dumps(params)}")
     steps.append("Attach the Codex TUI to the managed thread; no black-box fallback.")
     return ManagedPrimaryPreview(
         backend_command=tuple(backend),
@@ -546,6 +549,7 @@ class CodexAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
                 user_task_prompt="user-turn",
                 task_context="user-turn",
             ),
+            instructions_digest=standing_instructions_digest(content),
         )
 
     def resolve_session_file(
@@ -760,16 +764,25 @@ CODEX_SEMANTICS = _CodexSemantics(
 )
 
 
-def _replacement_append_instructions(policy: LaunchPolicySnapshot) -> str | None:
-    """What a resumed or forked thread must be told, or None when it holds the run's block."""
+_REPLACES_EARLIER_INSTRUCTIONS = """\
+Meridian has updated this session's instructions. The ones below replace all of those it gave
+you before: the developer message that begins `# Session Context`, and every later message that
+replaced all or part of it. Nothing in those messages applies any more unless it is repeated
+below. That includes the skills loaded in them, their rules, and the chat IDs and paths they
+name. The conversation still stands, and so do developer messages from Codex, such as its
+permissions."""
 
-    current = snapshot_append_instructions(policy)
-    if current == policy.held_append_instructions:
+
+def _replacement_instructions(
+    spec: ResolvedLaunchSpec, policy: LaunchPolicySnapshot | None
+) -> str | None:
+    """What a resumed or forked thread must be told, or None when it holds the run's text."""
+
+    if policy is None or not spec.continue_session_id or not spec.developer_instructions:
         return None
-    earlier = "any earlier ones under a heading that starts `# Instructions for`"
-    if not current:
-        return f"Your per-model instructions no longer apply: disregard {earlier}."
-    return f"The instructions below replace {earlier}.\n\n{current}"
+    if policy.instructions_digest == policy.held_instructions_digest:
+        return None
+    return f"{_REPLACES_EARLIER_INSTRUCTIONS}\n\n{spec.developer_instructions}"
 
 
 def _bind_codex_runtime(
@@ -779,11 +792,7 @@ def _bind_codex_runtime(
         update={
             "codex_runtime": CodexRuntimeResolution(
                 mcp_env_vars=tuple(sorted(env)),
-                resume_append_instructions=(
-                    _replacement_append_instructions(policy)
-                    if policy is not None and spec.continue_session_id
-                    else None
-                ),
+                replacement_instructions=_replacement_instructions(spec, policy),
             )
         }
     )

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from enum import IntEnum
@@ -47,6 +48,8 @@ class CompositionBlock:
     phase: GuidancePhase
     priority: int = 0
     content: str = ""
+    one_time: bool = False
+    """News for this launch only: a session that has it lacks nothing once it is gone."""
 
 
 @dataclass(frozen=True)
@@ -158,6 +161,9 @@ class ProjectedContent:
 
     channels: ProjectionChannels
     """Per-category routing decisions for projection-manifest.json."""
+
+    instructions_digest: str | None = None
+    """Set by a harness whose sessions keep the instructions they started with."""
 
 
 def build_reference_routing(
@@ -352,6 +358,16 @@ def render_system_instruction_blocks(content: ComposedLaunchContent) -> str:
     return join_content_blocks(*ordered_blocks, *content.passthrough_system_fragments)
 
 
+def standing_instructions_digest(content: ComposedLaunchContent) -> str:
+    """Names the system instructions a session must hold, leaving out one-time blocks."""
+
+    standing = replace(
+        content,
+        guidance_blocks=tuple(block for block in content.guidance_blocks if not block.one_time),
+    )
+    return hashlib.sha256(render_system_instruction_blocks(standing).encode()).hexdigest()
+
+
 def render_task_context(
     reference_items: tuple[ReferenceItem, ...],
     reference_routing: tuple[ReferenceRouting, ...],
@@ -420,4 +436,5 @@ __all__ = [
     "render_task_context",
     "replace_capabilities_block",
     "snapshot_append_instructions",
+    "standing_instructions_digest",
 ]

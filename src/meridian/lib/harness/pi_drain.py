@@ -156,13 +156,8 @@ class PiCompletionEvidence:
                     cast("dict[str, object]", raw_details) if isinstance(raw_details, dict) else {}
                 )
                 delivery_id = details.get("delivery_id")
-                work_ids = details.get("work_ids")
-                if isinstance(delivery_id, str) and isinstance(work_ids, list):
-                    members = cast("list[object]", work_ids)
-                    if all(isinstance(item, str) for item in members):
-                        self.quiescence_tracker.observe_delivery_message(
-                            delivery_id, cast("list[str]", members)
-                        )
+                if isinstance(delivery_id, str):
+                    self.quiescence_tracker.observe_delivery_message(delivery_id)
         profile = self._profile
         if profile is not None:
             activity = transition

@@ -2,7 +2,9 @@ import { chmodSync, lstatSync, mkdirSync, unlinkSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, InputEvent } from "@earendil-works/pi-coding-agent";
+
+import { PromptInFlight } from "../../shared/prompt_in_flight";
 
 // Path computed by the launcher (`control_socket_path`), so the hash lives in one language.
 const CONTROL_SOCKET_ENV = "_MERIDIAN_PI_CONTROL_SOCKET";
@@ -76,6 +78,9 @@ class MessageListener {
   private stopped = false;
   private readonly connections = new Set<net.Socket>();
   private compacting = false;
+  private readonly prompt = new PromptInFlight();
+  /** Messages waiting for a prompt's run to start. Their senders have no answer yet. */
+  private readonly held = new Set<() => void>();
 
   constructor(
     private readonly pi: ExtensionAPI,
@@ -84,6 +89,15 @@ class MessageListener {
 
   setCompacting(value: boolean): void {
     this.compacting = value;
+  }
+
+  inputReceived(event: InputEvent): void {
+    this.prompt.inputReceived(event);
+  }
+
+  runStarted(): void {
+    this.prompt.runStarted();
+    this.releaseHeld();
   }
 
   // A listener is single-use: Pi builds a new extension instance for every runtime.
@@ -108,6 +122,8 @@ class MessageListener {
     this.stopped = true;
     const server = this.server;
     this.server = null;
+    // Refused by `deliver`: these never reached Pi, and their senders keep the text.
+    this.releaseHeld();
     for (const socket of this.connections) socket.destroy();
     // Closing a unix server unlinks its path.
     server?.close();
@@ -126,6 +142,7 @@ class MessageListener {
     const chunks: Buffer[] = [];
     let size = 0;
     let finished = false;
+    let received = false;
     const timer = setTimeout(
       () => finish(refusal("no request received")),
       REQUEST_READ_TIMEOUT_MS,
@@ -137,12 +154,31 @@ class MessageListener {
       socket.end(`${JSON.stringify(response)}\n`);
     };
     const handle = (raw: Buffer): void => {
+      received = true;
       const request = decodeRequest(raw);
-      finish("error" in request ? refusal(request.error) : this.deliver(request.text));
+      if ("error" in request) {
+        finish(refusal(request.error));
+        return;
+      }
+      // Holding outlasts the read timeout, and the request is complete.
+      clearTimeout(timer);
+      const deliver = (): void => finish(this.deliver(request.text));
+      const delay = this.prompt.msLeft();
+      if (!delay) return deliver();
+      // A newer prompt can be in flight when this one's deadline expires. Neither
+      // take its run nor extend the wait past the sender's 35 s response timeout.
+      const release = (expired = false): void => {
+        clearTimeout(deadline);
+        this.held.delete(release);
+        if (expired && this.prompt.msLeft() > 0) finish(refusal("Pi is still starting a prompt; send the message again"));
+        else deliver();
+      };
+      const deadline = setTimeout(() => release(true), delay);
+      this.held.add(release);
     };
 
     socket.on("data", (chunk: Buffer) => {
-      if (finished) return;
+      if (finished || received) return;
       const newline = chunk.indexOf(0x0a);
       chunks.push(newline === -1 ? chunk : chunk.subarray(0, newline));
       size += chunks[chunks.length - 1].length;
@@ -154,12 +190,17 @@ class MessageListener {
     });
     // A client that closes after its last byte without a newline still sent a request.
     socket.on("end", () => {
-      if (!finished) handle(Buffer.concat(chunks));
+      if (!finished && !received) handle(Buffer.concat(chunks));
     });
     socket.on("close", () => clearTimeout(timer));
   }
 
+  private releaseHeld(): void {
+    for (const release of this.held) release();
+  }
+
   private deliver(text: string): Response {
+    if (this.stopped) return refusal("the Pi session closed before it took the message");
     if (this.compacting) {
       // Pi rejects a prompt during a manual /compact, and only as an extension error in
       // the transcript, so refuse here where the sender can see it. Auto-compaction
@@ -209,6 +250,8 @@ export default function meridianMessageExtension(pi: ExtensionAPI): void {
       bind(ctx);
     }
   });
+  pi.on("input", (event) => listener.inputReceived(event));
+  pi.on("agent_start", () => listener.runStarted());
   pi.on("session_before_compact", (event) => {
     if (event.reason === "manual") listener.setCompacting(true);
   });

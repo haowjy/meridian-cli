@@ -92,7 +92,6 @@ def static_guidance(agent: ConversationAgent) -> str:
         offer=offer,
         project_root=project_root,
         control_root=project_root,
-        task_dir=project_root,
         session_facts_follow=True,
         standing_context=agent.profile is None or agent.profile.standing_context,
         policy=policy,

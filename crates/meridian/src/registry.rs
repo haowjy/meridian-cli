@@ -259,14 +259,6 @@ pub static OPERATIONS: &[OperationSpec] = &[
     asked_for_by("hub trust", "hub.trust", "hub.trust", &["hub_trust"])
         .by(OWNER_DECIDES_ON_HUBS)
         .repeatable(),
-    asked_for_by(
-        "hub trust",
-        "hub.trust_all",
-        "hub.trust_all",
-        &["hub_trust"],
-    )
-    .by(OWNER_DECIDES_ON_HUBS)
-    .repeatable(),
     asked_for_by("hub trust", "hub.distrust", "hub.distrust", &["hub_trust"])
         .by(OWNER_DECIDES_ON_HUBS)
         .repeatable(),
@@ -503,9 +495,8 @@ mod tests {
             {"op": "hub.status"},
             {"op": "hub.list"},
             {"op": "hub.reconnect"},
-            {"op": "hub.candidate", "machine": "x"},
-            {"op": "hub.trust", "machine": "x", "fingerprint": "x", "replace": true},
-            {"op": "hub.trust_all"},
+            {"op": "hub.candidate", "machine": "x", "replace": true},
+            {"op": "hub.trust", "machine": "x", "name": "x", "fingerprint": "x", "replace": true},
             {"op": "hub.distrust", "machine": "x"},
             {"op": "hub.drain", "retire_at": 1},
             {"op": "hub.cancel_drain"},

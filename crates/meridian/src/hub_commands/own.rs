@@ -7,7 +7,8 @@
 //! **`hub join` installs the service and `hub leave` removes it from here**, because the daemon that answers is
 //! stopped for the service's. Joining succeeds without a service, and says why there is none.
 
-use crate::client::{Client, Preferences, program, unexpected};
+use super::trust::{Trust, grouped, why_unknown};
+use crate::client::{Client, Preferences, unexpected};
 use crate::command::{Args, Reply, absolute};
 use crate::listing::describe_presence;
 use crate::plain::aside;
@@ -17,13 +18,12 @@ use meridian::image::Image;
 use meridian::service::{self, Description};
 use meridian::transport::{Home, error};
 use meridian::wire::{
-    ClientRequest, ClientResponse, HubAdmission, HubCandidate, HubChange, HubConnection,
-    HubEnrolled, HubLeft, HubMachine, HubMachines, HubPresence, HubProblem, HubStatus, HubTrust,
-    ago, duration, unix,
+    ClientRequest, ClientResponse, HubAdmission, HubConnection, HubEnrolled, HubLeft, HubMachine,
+    HubMachines, HubPresence, HubProblem, HubStatus, ago, duration, unix,
 };
 use serde::Serialize;
 use serde_json::json;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use tokio::time::sleep;
@@ -50,22 +50,26 @@ pub const USAGE: &str = "\
       How the connection stands, what is wrong and what to do about it, and this machine's fingerprint.
   meridian-next hub list
       The other machines: whether each is there, and whether it is trusted.
-  meridian-next hub trust <machine> [--fingerprint <fingerprint>]
-      Trust another machine, given by its name or ID, once you have compared its fingerprint with what
-      `hub status` shows there. Whoever controls it can then have agents run here as you. A person there can
-      do here what you can: start agents, and follow, message and end any that run here. An agent there can
-      start agents here in a project that both machines have, and follow, message and end those. It can look
-      at all others and send them notes. From a machine that joined as a sandbox only its agents can ask, and
-      they can do the same. You can do all this there once it trusts this one.
-      `hub.remote_access` in config.toml limits it for every machine: read-only lets others only look, and
-      off lets them ask for nothing new.
-      --fingerprint <fingerprint>  the one `hub status` shows there, instead of comparing here. Needed
-                                   without a terminal
+  meridian-next hub trust <machine>... [--replace]
+  meridian-next hub trust <machine> --fingerprint <fingerprint> [--replace]
+      Trust other machines, given by name or ID, once you have compared the fingerprint of each with what
+      `hub status` shows there. You are asked about each on its own, and a no leaves the others. Whoever
+      controls a machine that you trust can then have agents run here as you. A person there can do here what
+      you can: start agents, and follow, message and end any that run here. An agent there can start agents
+      here in a project that both machines have, and follow, message and end those. It can look at all others
+      and send them notes. You can do all this there once it trusts this one.
+      From a machine that joined as a sandbox only its agents can ask. They can look and send notes, but
+      start nothing here, unless you set `sandbox_may_spawn = true` under [hub] in config.toml.
+      `hub.remote_access` in the same file limits every machine: read-only lets others only look, and off
+      lets them ask for nothing new.
+      --fingerprint <fingerprint>  the one `hub status` shows there, instead of comparing here. For one
+                                   machine, and needed without a terminal
       --replace                    trust its new key in place of the old one, after it has joined again.
                                    With --fingerprint this works without the hub
   meridian-next hub trust --all
       Trust every machine the hub shows now, without comparing. This believes the hub, this once: whoever
-      controls it could show a machine of their own, which could then start agents here as you.
+      controls it could show a machine of their own, which could then start agents here as you. It shows them
+      and asks once whether you are sure, so it needs a terminal. Prefer to name the machines.
   meridian-next hub trust --remove <machine>
       Trust it no longer. It works without the hub, and for a machine the hub no longer knows.
   meridian-next hub drain [--retire-at <time>]
@@ -107,11 +111,7 @@ enum Action {
     },
     Leave,
     Ask(Box<ClientRequest>),
-    /// Show the fingerprint, and ask the person whether it is the same there.
-    Compare {
-        machine: String,
-        replace: bool,
-    },
+    Trust(Trust),
 }
 
 pub struct Command {
@@ -346,43 +346,15 @@ impl Command {
                     }
                 }
             }
-            _ => return Self::parse_trust(args, json),
+            _ => {
+                let action = Action::Trust(Trust::parse(args)?);
+                return Ok(Self { action, json });
+            }
         };
         Ok(Self {
             action: Action::Ask(Box::new(request)),
             json,
         })
-    }
-
-    fn parse_trust(mut args: Args, json: bool) -> Result<Self, String> {
-        let (all, replace, remove) = (
-            args.flag("--all"),
-            args.flag("--replace"),
-            args.flag("--remove"),
-        );
-        let fingerprint = args.value("--fingerprint")?;
-        if [all, replace, remove].iter().filter(|it| **it).count() > 1 {
-            return Err("--all, --replace and --remove don't go together".to_owned());
-        }
-        if (all || remove) && fingerprint.is_some() {
-            return Err("--fingerprint is for trusting one machine".to_owned());
-        }
-        let action = if all {
-            let [] = args.positional("no machine with --all")?;
-            Action::Ask(Box::new(ClientRequest::HubTrustAll))
-        } else {
-            let [machine] = args.positional("one machine, or --all")?;
-            match fingerprint {
-                _ if remove => Action::Ask(Box::new(ClientRequest::HubDistrust { machine })),
-                None => Action::Compare { machine, replace },
-                Some(fingerprint) => Action::Ask(Box::new(ClientRequest::HubTrust {
-                    machine,
-                    fingerprint,
-                    replace,
-                })),
-            }
-        };
-        Ok(Self { action, json })
     }
 
     /// The daemon refuses an agent the others too. This says so before anything is asked of a person.
@@ -430,37 +402,15 @@ impl Command {
                 code = (must_be_there && !is_there).into();
                 either(json, &standing, |it| describe_status(it).join("\n"))
             }
-            Action::Ask(request) => {
-                let is_all = matches!(*request, ClientRequest::HubTrustAll);
-                match client.ask(*request).await? {
-                    // Of draining, which has nothing to do with the service.
-                    ClientResponse::HubStatus { status, .. } => {
-                        either(json, &status, |it| describe_admission(it))
-                    }
-                    ClientResponse::HubMachines(machines) => {
-                        either(json, &machines, describe_machines)
-                    }
-                    ClientResponse::HubTrust(trust) => {
-                        either(json, &trust, |it| describe_trust(is_all, it))
-                    }
-                    other => return Err(unexpected(&other)),
+            Action::Ask(request) => match client.ask(*request).await? {
+                // Of draining, which has nothing to do with the service.
+                ClientResponse::HubStatus { status, .. } => {
+                    either(json, &status, |it| describe_admission(it))
                 }
-            }
-            Action::Compare { machine, replace } => {
-                match compare(client, machine, replace).await? {
-                    Some(request) => match client.ask(request).await? {
-                        ClientResponse::HubTrust(trust) => {
-                            either(json, &trust, |it| describe_trust(false, it))
-                        }
-                        other => return Err(unexpected(&other)),
-                    },
-                    None => {
-                        code = 1;
-                        let nothing = json!({"machines": [], "skipped": []});
-                        either(json, &nothing, |_| "Nothing was changed.".to_owned())
-                    }
-                }
-            }
+                ClientResponse::HubMachines(machines) => either(json, &machines, describe_machines),
+                other => return Err(unexpected(&other)),
+            },
+            Action::Trust(trust) => return trust.perform(client, json).await,
         };
         Ok(Reply::new(text, json, code))
     }
@@ -473,73 +423,6 @@ fn either<T: Serialize>(json: bool, answer: &T, describe: impl FnOnce(&T) -> Str
     }
 }
 
-/// `None` when the person says that it isn't the same.
-async fn compare(
-    client: &Client,
-    machine: String,
-    replace: bool,
-) -> io::Result<Option<ClientRequest>> {
-    let request = ClientRequest::HubCandidate {
-        machine: machine.clone(),
-    };
-    let answer = client.ask(request).await?;
-    let ClientResponse::HubCandidate(HubCandidate {
-        machine_id,
-        name,
-        kind,
-        fingerprint,
-        trusted_fingerprint,
-    }) = answer
-    else {
-        return Err(unexpected(&answer));
-    };
-    // Nothing to compare, or nothing that this may change: the daemon says which.
-    let is_new = trusted_fingerprint.is_none();
-    if trusted_fingerprint.as_ref() == Some(&fingerprint) || is_new == replace {
-        return Ok(Some(ClientRequest::HubTrust {
-            machine,
-            fingerprint,
-            replace,
-        }));
-    }
-    if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
-        let option = if replace { " --replace" } else { "" };
-        return Err(io::Error::other(format!(
-            "without a terminal nobody can compare fingerprints here. Run `meridian-next hub status` on {name}, and \
-             give what it shows: `meridian-next hub trust{option} {machine} --fingerprint <fingerprint>`"
-        )));
-    }
-    let mut out = io::stderr();
-    writeln!(out, "{name} ({} {machine_id})", kind.name())?;
-    if let Some(old) = &trusted_fingerprint {
-        writeln!(out, "Trusted until now: {}", grouped(old))?;
-    }
-    writeln!(out, "Fingerprint:       {}", grouped(&fingerprint))?;
-    write!(
-        out,
-        "\nThe hub passed this on, and could have passed on another machine's. Run `meridian-next hub status`\n\
-         on {name} itself and compare the whole fingerprint with the one it shows there.\n\
-         Is it the same? Type yes to trust it: "
-    )?;
-    out.flush()?;
-    let mut answer = String::new();
-    io::stdin().read_line(&mut answer)?;
-    let is_same = answer.trim().eq_ignore_ascii_case("yes");
-    Ok(is_same.then_some(ClientRequest::HubTrust {
-        // The name could mean another one by now.
-        machine: machine_id,
-        fingerprint,
-        replace,
-    }))
-}
-
-/// In groups that people can compare, and still one word to copy.
-pub fn grouped(fingerprint: &str) -> String {
-    let groups = fingerprint.as_bytes().chunks(4);
-    let groups: Vec<_> = groups.map(String::from_utf8_lossy).collect();
-    groups.join("-")
-}
-
 /// Of something that is about to happen, however late it is.
 fn from_now(at: u64) -> String {
     match at.checked_sub(unix()) {
@@ -548,7 +431,7 @@ fn from_now(at: u64) -> String {
     }
 }
 
-fn add_problem(lines: &mut Vec<String>, problem: &HubProblem) {
+pub fn add_problem(lines: &mut Vec<String>, problem: &HubProblem) {
     lines.push(format!("Problem: {}", problem.message));
     if !problem.next_step.is_empty() {
         lines.push(format!("  {}", problem.next_step));
@@ -597,7 +480,7 @@ fn describe_joined(standing: &Standing) -> String {
             .to_owned(),
     });
     lines.push(
-        "Next, on this machine and the others: `meridian-next hub list`, then `meridian-next hub trust <machine>`."
+        "Next, on this machine and the others: `meridian-next hub list`, then `meridian-next hub trust <machine>...`."
             .to_owned(),
     );
     lines.join("\n")
@@ -734,24 +617,7 @@ fn describe_standing(machine: &HubMachine) -> String {
 }
 
 fn describe_machines(list: &HubMachines) -> String {
-    let mut lines = Vec::new();
-    match list.connection {
-        HubConnection::Connected => {}
-        HubConnection::NotJoined => lines.push(
-            "This machine is in no hub. `meridian-next hub join <address>` joins one."
-                .to_owned(),
-        ),
-        HubConnection::Connecting => lines.push(
-            "The connection to the hub is only being made, so nobody can say yet who is there. Ask again in a moment."
-                .to_owned(),
-        ),
-        HubConnection::Waiting | HubConnection::Unusable => lines.push(
-            format!(
-                "There is no connection to the hub, so nobody can say who is there. `{} hub status` says why.",
-                program()
-            ),
-        ),
-    }
+    let mut lines: Vec<_> = why_unknown(list.connection).into_iter().collect();
     if list.machines.is_empty() {
         if list.connection == HubConnection::Connected {
             lines.push(
@@ -798,63 +664,7 @@ fn describe_machines(list: &HubMachines) -> String {
         .iter()
         .any(|it| !it.trusted && it.problem.is_none())
     {
-        lines.push("To trust one: meridian-next hub trust <machine>".to_owned());
-    }
-    lines.join("\n")
-}
-
-fn describe_trust(is_all: bool, trust: &HubTrust) -> String {
-    let mut lines = Vec::new();
-    for machine in &trust.machines {
-        let (name, id) = (&machine.name, &machine.machine_id);
-        lines.push(match machine.change {
-            HubChange::Trusted if is_all => {
-                format!("Trusted {name} ({id}): {}", grouped(&machine.fingerprint))
-            }
-            HubChange::Trusted => format!("Trusted {name} ({id})."),
-            HubChange::Replaced => format!("Trusted {name} ({id}) with its new key, and no longer the old one."),
-            HubChange::Removed => format!(
-                "{name} ({id}) is trusted no longer. It may still trust this machine: that is up to its owner there."
-            ),
-            HubChange::Unchanged => format!("{name} ({id}) was trusted already, with this key."),
-        });
-    }
-    if !trust.runs_here.is_empty() {
-        lines.push(format!(
-            "Still running here for it: {}. To end one: meridian-next spawn cancel <handle>. Its report can't be sent",
-            trust.runs_here.join(", ")
-        ));
-    }
-    if !trust.runs_there.is_empty() {
-        lines.push(format!(
-            "Still running there for this machine: {}. Nothing is heard of them until it is trusted again. To end one \
-             here without waiting for that: meridian-next spawn cancel <handle> --give-up",
-            trust.runs_there.join(", ")
-        ));
-    }
-    if is_all {
-        lines.push(match trust.machines.is_empty() {
-            true => "There was no other machine to trust.".to_owned(),
-            false => {
-                "This believed the hub, this once, that each key is that machine's. To check one, compare its \
-                 fingerprint with what `meridian-next hub status` shows there."
-                    .to_owned()
-            }
-        });
-    }
-    trust
-        .skipped
-        .iter()
-        .for_each(|it| add_problem(&mut lines, it));
-    if trust
-        .machines
-        .iter()
-        .any(|it| matches!(it.change, HubChange::Trusted | HubChange::Replaced))
-    {
-        lines.push(
-            "Trust goes one way. If you haven't yet, trust this machine on the other one too."
-                .to_owned(),
-        );
+        lines.push("To trust some: meridian-next hub trust <machine>...".to_owned());
     }
     lines.join("\n")
 }

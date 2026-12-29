@@ -1,6 +1,8 @@
-//! `meridian-next hub`: running a hub and what its owner asks of it, and in `own.rs` a machine's own place at one.
+//! `meridian-next hub`: running a hub and what its owner asks of it, in `own.rs` a machine's own place at one, and
+//! in `trust.rs` whom it trusts there.
 
 mod own;
+mod trust;
 
 use crate::client::{Client, Preferences};
 use crate::command::{Args, Reply, absolute};
@@ -330,7 +332,7 @@ fn describe_several(name: &str, machines: &[Meant]) -> String {
         format!(
             "  {}  {standing}{at}{quarantined}, fingerprint {}",
             it.machine_id,
-            own::grouped(&it.fingerprint.to_string())
+            trust::grouped(&it.fingerprint.to_string())
         )
     }));
     lines.join("\n")

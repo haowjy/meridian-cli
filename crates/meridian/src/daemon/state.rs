@@ -8,6 +8,7 @@ use super::held::{HeldMessage, HeldMessages};
 use super::offers::{ChatOffer, Offers};
 use super::permissions::Told;
 use super::receipts::{Fate, Receipts};
+use crate::hub::keys::Kind;
 use crate::limits::{Audience, Limits, Who, is_handle};
 use crate::wire::{
     Awaited, CommandKind, LeftoverProcess, Permission, RemoteStart, ShimCommand, Status,
@@ -578,11 +579,18 @@ pub enum Purpose {
     Held,
 }
 
+fn sandbox() -> Kind {
+    Kind::Sandbox
+}
+
 /// A start as the machine that asked for it knows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReportTo {
     /// Its ID.
     pub machine: String,
+    /// What it was when it asked. A journal from before this was kept doesn't say, and then the one that may do less counts.
+    #[serde(default = "sandbox")]
+    pub kind: Kind,
     pub key: String,
     /// What the spawn is called there.
     pub handle: String,

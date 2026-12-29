@@ -165,10 +165,19 @@ pub fn wait_for_exit(pid: u32, started: u64) -> io::Result<()> {
 
 /// To start in, or for what is in it, by `/proc/self/fd`. Fails where a link is anywhere in the path.
 pub fn open_directory(path: &Path) -> io::Result<File> {
+    open_without_links(path, libc::O_PATH | libc::O_DIRECTORY)
+}
+
+/// To read. Fails where a link is anywhere in the path, and doesn't wait for whoever writes a pipe.
+pub fn open_file(path: &Path) -> io::Result<File> {
+    open_without_links(path, libc::O_RDONLY | libc::O_NONBLOCK)
+}
+
+fn open_without_links(path: &Path, flags: i32) -> io::Result<File> {
     let path = CString::new(path.as_os_str().as_bytes())?;
     // SAFETY: plain numbers, of which zero means nothing.
     let mut how: libc::open_how = unsafe { std::mem::zeroed() };
-    how.flags = (libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC) as u64;
+    how.flags = (flags | libc::O_CLOEXEC) as u64;
     how.resolve = libc::RESOLVE_NO_SYMLINKS;
     let (here, size) = (libc::AT_FDCWD, size_of_val(&how));
     // SAFETY: the string ends in NUL, the kernel reads `size` bytes of `how`, and a descriptor returned is new.

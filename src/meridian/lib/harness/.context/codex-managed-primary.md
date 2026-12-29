@@ -16,18 +16,26 @@ Spawns use the same `app-server` command and thread request, so Codex, like Open
 subprocess projection (`subprocess_cli_args=None`), and its dry run calls the request builders the
 connection calls. A fork is a `thread/resume`: Meridian writes the forked rollout first.
 
-A resumed or forked thread keeps the `developerInstructions` it was started with and ignores new ones until its next compaction (observed on `codex-cli 0.179.0`). So a change of model or agent would leave the old per-model `append_instructions` in force. Meridian keeps two records in the session's `LaunchPolicySnapshot`:
+A resumed or forked thread keeps the `developerInstructions` it was started with and ignores new ones until its next compaction (`codex-cli` 0.179.0 and 0.180.0). It does take a new `baseInstructions` at once. Left alone, a fork to another agent runs the new body with the old agent's skills and guidance, and a plain fork is told its source's chat ID, work directory and task directory. So Meridian tracks the whole text, in the session's `LaunchPolicySnapshot`:
 
-- `append_instructions`: what the run should have. Written before Codex starts, never cleared.
-- `held_append_instructions`: the block the thread holds. A launch about to change it writes `None`, unknown, before Codex starts (`native_run._bind`), and writes the block only after Codex accepted the start, resume, fork or injection (`NativeRun.connected`). A fork starts with its source's.
+- `instructions_digest`: the text this launch composed. Only an adapter whose sessions keep their first text sets it, in `project_content`; for the others it stays `None` and nothing below applies.
+- `held_instructions_digest`: the text the thread holds. `None` is unknown. A launch about to change it writes `None` before Codex starts (`native_run._bind`), and writes the digest only after Codex accepted the start, resume, fork or injection (`NativeRun.connected`). A fork starts with its source's.
 
-When the two differ, unknown included, `_bind_codex_runtime` words a replacement and the connection sends it with `thread/inject_items`, as one developer message holding only the per-model block. That needs `capabilities.experimentalApi` on `initialize`. If Codex refuses it, the launch goes on, the run's report carries a warning, and the next continue sends it again, because the held record stays unknown. One field for both lost the text silently when a start failed and was retried.
+When the two differ, unknown included, `_bind_codex_runtime` words a replacement and the connection sends it with `thread/inject_items`: one developer message that voids Meridian's earlier ones and repeats the whole text. That needs `capabilities.experimentalApi` on `initialize`. If Codex refuses it, the launch goes on, the run's report carries a warning, and the next continue sends it again, because the held record stays unknown.
 
-Unknown covers a launch that died, or was refused, partway through a change: the thread may hold the old block or the new one, so the next continue sends even when its block equals the old one. The cost is a repeated message.
+**The whole text, not the parts that changed.** One rule covers skills, guidance, paths and per-model text, and one sentence can say what is void. The cost is the size of the text, once per change; the old copy stays in the thread until a compaction.
 
-A session from an older build has no held record, which reads as holding none: it is sent nothing unless it now has a block. The one gap: an older build drops the record when it continues or forks a newer build's session. A later continue on a model with no text then sends nothing, and the thread's old text stays.
+**What counts as a change.** Anything in the composed text: another agent, a primary's new chat on a fork, a model with its own `append_instructions`, a spawn opened as a primary, or a Meridian upgrade that reworded the guidance. A spawn's IDs and paths ride the user turn, so its plain fork sends nothing. A block marked `one_time` (the inbox line) is left out of the digest, or every primary that had one would be sent everything again on its first continue.
 
-Compaction needs no record of its own: it drops the earlier developer messages and re-adds the latest launch's `developerInstructions`, which contain the block the run should have.
+**Unknown** covers a launch that died, or was refused, partway through a change: the thread may hold either text. It also covers a session an older build started, continued or forked, since that build records no digest, and may have forked it onto the wrong skills. Each such session is sent the text once.
+
+`held_append_instructions` is the older record of the per-model block alone. Nothing in this build decides by it; it is kept true for an older build that continues the session.
+
+Compaction needs no record of its own: it drops the earlier developer messages, the injected one included, and re-adds the latest launch's `developerInstructions`.
+
+A dry run composes the same text, with `<chat>` for a chat ID not issued yet, so it shows the replacement exactly when the launch would send one.
+
+A fork to no agent (`-a ""`) still keeps the old agent's body: the launch has no `baseInstructions` to replace it with.
 
 ## Fresh Session Bootstrap
 
@@ -41,7 +49,8 @@ Meridian handles that by sending a minimal bootstrap turn, then waiting until:
 The bootstrap turn text is `Meridian started (agent: reviewer, chat: c123)`; the agent is left out when
 no profile is active. Codex names an untitled thread after its first message, so the line is also what the
 TUI's `thread-name` status-line item shows. Codex's status line takes only built-in items, so this is the
-only way to put the chat ID there. A fork keeps its source's first line, and with it the source's chat ID.
+only way to put the chat ID there. A fork keeps its source's first line, and with it the source's chat ID; the replacement
+instructions give the model the fork's own.
 
 This bootstrap is intentionally small and deterministic. Meridian does **not** temporarily override Codex model/reasoning defaults for the bootstrap turn. The session should preserve Codex's own default or last-used settings.
 

@@ -136,7 +136,7 @@ is said at its head: read that before you change it.
   don't check that again in a handler, which adds only what follows from the limits of a running process. That is
   `may_control` for everything done to a spawn, whichever machine runs it.
 - **After an `await` ask again who asks and what they may do**: `identify_again`, or `admit` where a local caller
-  needs no second look. Trust and `[hub]`, with its `remote_sandbox_ceiling`, may have changed.
+  needs no second look. Trust and `[hub]`, with what it lets other machines do, may have changed.
 - **A message from an agent is marked with its sender** (`Caller::introduction`). Nothing else tells an agent that it
   isn't its user speaking.
 - **What an agent can write decides nothing about its rights.** Its project is the one its thread was started in
@@ -217,7 +217,10 @@ is said at its head: read that before you change it.
   `remote_scope`. Before you give it one, take out in `make_portable` what means something on one machine only, such
   as a directory, or an environment, which is also secret.
 - **Whom a request is from is settled by the connection** (`Via`). What such a caller may do is said by `Policy` in
-  `daemon/remote.rs` and nowhere else. Another machine's agent that starts nothing is `Authority::Stranger`: never
+  `daemon/remote.rs` and nowhere else. **What makes an agent run here for another machine asks it in the scope `Spawn`**,
+  and once more right before the CLI begins (`may_run_for`): by default a sandbox's agents start nothing here
+  (`hub.sandbox_may_spawn`). A message from another machine wakes no ended thread at all. Whoever changes that has to
+  ask the same. Another machine's agent that starts nothing is `Authority::Stranger`: never
   read "no limits came with it" as "it is the owner".
 - **Whether a machine is trusted is read when it matters and never remembered.** Whatever ends a trust also calls
   `Daemon::end_dealings`.
