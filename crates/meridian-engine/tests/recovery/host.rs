@@ -196,9 +196,10 @@ impl Host {
         }
         let runs = self.running().is_some();
         prop_assert_eq!(runs, self.engine.core.execution.is_some());
-        if step.request_signal_interrupt {
-            let why = format!("{:?}", self.engine.readiness());
+        if let Readiness::Never(why) = self.engine.readiness() {
+            // What it still writes only stops what runs, ahead of the signal, and the simulation ends here.
             self.gave_up.get_or_insert(why);
+            return Ok(Vec::new());
         }
         let lines = step.lines_to_write.iter();
         let lines: Vec<Value> = lines.map(|it| serde_json::from_str(it).unwrap()).collect();

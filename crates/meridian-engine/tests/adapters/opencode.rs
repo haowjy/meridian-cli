@@ -900,6 +900,61 @@ fn opencode_change_that_matters_ends_the_execution() {
     assert!(failure(&run).starts_with("protocol_changed: "));
 }
 
+/// Answers what the adapter asks before its server is ended.
+fn runs(run: &mut Run, jobs: Value, active: Value) {
+    reply(run, "rest:jobs", 200, json!({ "data": jobs }));
+    reply(run, "rest:active", 200, json!({ "data": active }));
+}
+
+#[test]
+fn opencode_server_ends_only_once_nothing_runs_in_it() {
+    const ASKS: [&str; 2] = [
+        "GET /api/experimental/job?sessionID=s&descendants=true",
+        "GET /api/session/active",
+    ];
+    let mut run = working();
+    let close = run.engine.input(Input::Close);
+    assert!(!close.close_stdin);
+    run.take(close);
+    assert_eq!(paths(&mut run), ASKS);
+    let running = json!([
+        { "id": "j", "sessionID": "s", "status": "running" },
+        { "id": "k", "sessionID": "s", "status": "completed" },
+    ]);
+    runs(&mut run, running, json!({ "child": {}, "s": {} }));
+    let stops = [
+        "POST /api/experimental/job/j/cancel?quiet=true",
+        "POST /api/session/child/interrupt",
+        "POST /api/session/s/interrupt",
+        "POST /api/experimental/session/child/wait",
+        "POST /api/experimental/session/s/wait",
+    ];
+    assert_eq!(paths(&mut run), [&stops[..], &ASKS].concat());
+    event(
+        &mut run,
+        "session.execution.interrupted",
+        json!({ "reason": "user" }),
+    );
+    run.expect(&["cancelled by itself"]);
+
+    // Something began meanwhile, and what can't be read isn't nothing.
+    runs(&mut run, json!([]), json!({ "s": {} }));
+    assert_eq!(paths(&mut run), [""; 0]);
+    run.tick(1_000);
+    assert_eq!(paths(&mut run), ASKS);
+    runs(&mut run, json!([]), json!("<!doctype html>"));
+    let written = paths(&mut run);
+    assert_eq!(written[0], "POST /api/session/s/interrupt");
+    reply(&mut run, "rest:jobs", 200, json!({ "data": [] }));
+    let nothing = json!({ "reply": "rest:active", "status": 200, "body": { "data": {} } });
+    let step = run.engine.stdout_line(&nothing.to_string());
+    assert!(step.close_stdin && !step.request_signal_interrupt);
+
+    // One that asked for nothing yet has nothing to stop.
+    let mut run = Run::new(HarnessKind::OpenCode, SessionMode::Fresh, false, "");
+    assert!(run.engine.input(Input::Close).close_stdin);
+}
+
 #[test]
 fn opencode_never_waits_for_good() {
     let hour = 3_600_000;
@@ -956,6 +1011,11 @@ fn opencode_never_waits_for_good() {
     run.expect(&[]);
     run.tick(30_000);
     run.expect(&["error protocol_changed"]);
+    // Nor for what still runs then, which is stopped before the signal.
+    assert!(!run.signalled);
+    run.tick(30_001);
+    run.tick(40_001);
+    run.expect(&["reported session.interrupt"]);
     assert!(run.signalled);
     let mut run = working();
     for at in 0..6 {

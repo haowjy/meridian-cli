@@ -24,6 +24,9 @@ use std::ffi::OsString;
 /// stand.
 const REPLY_LIMIT_MS: u64 = 120_000;
 const INTERRUPT_LIMIT_MS: u64 = 30_000;
+/// For all that runs in the server to stop before it is ended. With the grace that the host gives its process, it has to be
+/// less than what the host allows for an end: Meridian's daemon 30 s. It takes milliseconds, unless OpenCode hangs.
+const REST_LIMIT_MS: u64 = 10_000;
 
 /// Our own requests' IDs. Those about a message end in its ID, and an answer's in the request's.
 const OPEN: &str = "open";
@@ -38,6 +41,9 @@ const PROMPT: &str = "prompt:";
 const ANSWER: &str = "answer:";
 const INTERRUPT: &str = "interrupt:";
 const LOOK: &str = "look:";
+const REST: &str = "rest:";
+const REST_JOBS: &str = "rest:jobs";
+const REST_ACTIVE: &str = "rest:active";
 /// Of a request whose reply tells nothing: what it brings about is an event.
 const NOTED: &str = "noted:";
 
@@ -264,6 +270,25 @@ struct OpenCodeAdapter {
     /// The requests without a reply.
     unanswered: BTreeSet<String>,
     owed: Owed,
+    rest: Rest,
+}
+
+/// How far the server is with stopping all that runs in it. OpenCode marks a session on the disk while it runs, and only an
+/// execution that ends or is interrupted takes the mark away. One that ends with its server keeps it, and the background
+/// service, which a bare `opencode` starts, then runs it on.
+enum Rest {
+    /// Nobody ends the server.
+    No,
+    /// It is asked what runs.
+    Asked {
+        /// The running jobs, once they are known.
+        jobs: Option<Vec<String>>,
+        /// It was told right before to stop all.
+        stopped: bool,
+    },
+    /// Something ran still. It is asked again at the next tick.
+    Again,
+    Over,
 }
 
 /// What of OpenCode's events the engine has.
@@ -468,6 +493,7 @@ impl OpenCodeAdapter {
             interrupts: 0,
             unanswered: BTreeSet::new(),
             owed: Owed::default(),
+            rest: Rest::No,
         }
     }
 
@@ -642,6 +668,12 @@ impl OpenCodeAdapter {
 
     fn on_reply(&mut self, id: &str, reply: &Reply, out: &mut AdapterStep) {
         self.unanswered.remove(id);
+        if id.starts_with(REST) {
+            return self.on_rest(id, reply, out);
+        }
+        if let Link::Broken(_) = self.link {
+            return;
+        }
         if id.starts_with(OPEN) {
             return self.on_opening(id, reply, out);
         }
@@ -1643,6 +1675,76 @@ impl OpenCodeAdapter {
         }
     }
 
+    /// Ends all that runs in this server, which is ours alone, before the server is ended.
+    fn bring_to_rest(&mut self, out: &mut AdapterStep) {
+        if let Rest::No = self.rest {
+            self.withdraw_sent(Withdrawal::SendAgain, out);
+            self.ask_what_runs(false, out);
+        }
+    }
+
+    fn ask_what_runs(&mut self, stopped: bool, out: &mut AdapterStep) {
+        self.rest = Rest::Asked {
+            jobs: None,
+            stopped,
+        };
+        self.call(REST_JOBS, "GET", self.jobs_path(), None, out);
+        self.call(REST_ACTIVE, "GET", "/api/session/active", None, out);
+    }
+
+    /// The jobs come first, since each cancelled one would otherwise tell its session, which runs again for that. The replies come
+    /// in the order of the requests, so what is asked last is how things stand after the stop.
+    fn on_rest(&mut self, id: &str, reply: &Reply, out: &mut AdapterStep) {
+        let Rest::Asked { jobs, stopped } = &mut self.rest else {
+            return;
+        };
+        if id == REST_JOBS {
+            let running = |jobs: &Vec<Value>| {
+                let running = jobs.iter().filter(|it| is_running(it));
+                running
+                    .filter_map(|it| text(it, "/id").map(str::to_owned))
+                    .collect()
+            };
+            *jobs = reply.data().and_then(Value::as_array).map(running);
+        }
+        if id != REST_ACTIVE {
+            return;
+        }
+        let (jobs, stopped) = (jobs.take(), *stopped);
+        let active = reply.data().and_then(Value::as_object);
+        let active = active.map(|it| it.keys().cloned().collect::<Vec<_>>());
+        let is_empty = |it: &Option<Vec<String>>| it.as_ref().is_some_and(Vec::is_empty);
+        if is_empty(&jobs) && is_empty(&active) && self.sending.is_none() {
+            return self.at_rest(out);
+        }
+        if stopped {
+            self.rest = Rest::Again;
+            return;
+        }
+        for job in jobs.unwrap_or_default() {
+            let path = format!("/api/experimental/job/{}/cancel?quiet=true", encoded(&job));
+            self.call(format!("{REST}cancel:{job}"), "POST", path, None, out);
+        }
+        // Subagents have sessions and marks of their own.
+        let sessions = active.unwrap_or_else(|| vec![self.session_id.clone()]);
+        for session in &sessions {
+            let path = format!("/api/session/{}/interrupt", encoded(session));
+            self.call(format!("{REST}stop:{session}"), "POST", path, None, out);
+        }
+        // An interrupt is answered before the execution has ended.
+        for session in &sessions {
+            let path = format!("/api/experimental/session/{}/wait", encoded(session));
+            self.call(format!("{REST}wait:{session}"), "POST", path, None, out);
+        }
+        self.ask_what_runs(true, out);
+    }
+
+    fn at_rest(&mut self, out: &mut AdapterStep) {
+        self.rest = Rest::Over;
+        // One that is being closed is ended by the host, once nothing holds it open.
+        out.request_signal_interrupt |= matches!(self.link, Link::Broken(_));
+    }
+
     /// End the execution as failed and take nothing more from this process.
     fn give_up(&mut self, reason: &str, detail: &str, out: &mut AdapterStep) {
         let broken = format!("{reason}: {detail}");
@@ -1657,8 +1759,14 @@ impl OpenCodeAdapter {
         self.model = Model::Unset;
         self.jobs.clear();
         self.results.clear();
+        let was_ready = matches!(self.link, Link::Ready);
         self.link = Link::Broken(broken);
-        out.request_signal_interrupt = true;
+        match (&self.rest, was_ready) {
+            (Rest::No, true) => self.bring_to_rest(out),
+            (Rest::No | Rest::Over, _) => self.at_rest(out),
+            // It goes on.
+            (Rest::Asked { .. } | Rest::Again, _) => {}
+        }
     }
 
     fn has_background(&self) -> bool {
@@ -1673,6 +1781,9 @@ impl OpenCodeAdapter {
     }
 
     fn owes(&self) -> Vec<(String, u64)> {
+        if let Rest::Asked { .. } | Rest::Again = self.rest {
+            return vec![("the end of all that runs".into(), REST_LIMIT_MS)];
+        }
         let mut owed = Vec::new();
         if let Link::Broken(_) = self.link {
             return owed;
@@ -1768,10 +1879,13 @@ impl CliAdapter for OpenCodeAdapter {
 
     fn on_stdout_line(&mut self, line: &str) -> AdapterStep {
         let mut out = AdapterStep::default();
-        if !matches!(self.link, Link::Broken(_))
+        let is_broken = matches!(self.link, Link::Broken(_));
+        if (!is_broken || self.holds_open())
             && let Some(line) = out.parse(line)
         {
             match serde_json::from_value(line.clone()) {
+                // Of a broken one only what tells whether it is at rest.
+                Ok(HttpLine::Event { .. } | HttpLine::Stream(_)) if is_broken => {}
                 Ok(line) => self.on_line(line, &mut out),
                 Err(_) => out.report("untyped", &line),
             }
@@ -1847,9 +1961,31 @@ impl CliAdapter for OpenCodeAdapter {
         self.finish(out)
     }
 
+    fn on_close(&mut self) -> AdapterStep {
+        let mut out = AdapterStep::default();
+        // Before it is ready no execution was asked for.
+        if let Link::Ready = self.link {
+            self.bring_to_rest(&mut out);
+        }
+        self.finish(out)
+    }
+
+    fn holds_open(&self) -> bool {
+        matches!(self.rest, Rest::Asked { .. } | Rest::Again)
+    }
+
     fn on_tick(&mut self, now_ms: u64) -> AdapterStep {
         let mut out = AdapterStep::default();
-        if let Some(owed) = self.owed.overdue(now_ms) {
+        let overdue = self.owed.overdue(now_ms);
+        if self.holds_open() {
+            if let Some(owed) = overdue {
+                let why = format!("{owed} never came, so a bare OpenCode may run it on");
+                out.report("session.interrupt", &json!(why));
+                self.at_rest(&mut out);
+            } else if let Rest::Again = self.rest {
+                self.ask_what_runs(false, &mut out);
+            }
+        } else if let Some(owed) = overdue {
             let why = match &self.stream {
                 Stream::Lost(Some(lost)) => format!("its events are lost: {lost}"),
                 Stream::Missed(why) => format!("{owed} never came: {why}"),
