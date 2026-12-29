@@ -75,6 +75,26 @@ impl Home {
         command
     }
 
+    /// As a session that Python Meridian holds to its workspace runs it, with variables of its own.
+    #[allow(dead_code, reason = "not every test needs one")]
+    #[track_caller]
+    pub fn as_limited(&self, args: &[&str], own: &[(&str, &OsStr)]) -> String {
+        let namespace = std::fs::read_link("/proc/self/ns/pid").ok();
+        let boundary = serde_json::json!({
+            "pid_namespace": namespace, "primary": false, "sandbox": "workspace-write", "spawn": true,
+        });
+        let mut command = self.command(args);
+        command
+            .env("_MERIDIAN_CALLER_BOUNDARY", boundary.to_string())
+            .env("MERIDIAN_SPAWN_ID", "p99")
+            .env("MERIDIAN_PROJECT_DIR", self.work.path())
+            .envs(own.iter().copied())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let output = output_of(command.spawn().unwrap());
+        text(&output.stdout) + &text(&output.stderr)
+    }
+
     #[track_caller]
     pub fn output(&self, args: &[&str]) -> Output {
         self.output_in(self.work.path(), args)

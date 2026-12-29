@@ -7,6 +7,7 @@ mod context;
 mod converse;
 mod courier;
 mod deliver;
+mod environment;
 mod fork;
 mod forward;
 mod guests;
@@ -79,8 +80,8 @@ type Shared = Rc<RefCell<Thread>>;
 /// for whatever an earlier build would get wrong. In 1 the key was `run/key`. In 2 no journal said what a thread is owed or
 /// was given, and a build of then takes one that does for damaged. In 3 a CLI started where its agent worked, and a
 /// build of then knows nothing of a task directory. In 4 no chat was offered anything, and a build of then would never
-/// settle an offer.
-const STATE_VERSION: u32 = 5;
+/// settle an offer. In 5 a process had one `workspace` and no grants, and a build of then takes these for damaged.
+const STATE_VERSION: u32 = 6;
 
 /// Of a thread outside of any project.
 const PROJECT: &str = "default";

@@ -3,7 +3,7 @@
 use super::deliver::Owed;
 use super::held::HeldMessage;
 use super::index::{Found, Index, Summary};
-use super::room::Room;
+use super::room::{Rest, Room};
 use super::state::{
     Answer, Assignment, Debt, Entry, Fact, MessageState, Outcome, Position, ProcessEnd,
     ProcessState, RequestRecord, Runs, State,
@@ -740,7 +740,7 @@ impl Thread {
     }
 
     /// The answer to the latest request, then each later one that followed work, whole. Every other
-    /// reply gets a line that says where it is.
+    /// reply gets a line that says where it is, or comes last if that line would be of no use.
     fn report(&self, assignment: &Assignment, room: &mut Room) -> io::Result<String> {
         let finished = assignment
             .answers
@@ -750,12 +750,20 @@ impl Thread {
         let main = finished.iter().rposition(|it| !it.message_ids.is_empty());
         let mut whole = Vec::new();
         let mut others = Vec::new();
+        let mut last = Vec::new();
         for (at, answer) in finished.into_iter().enumerate() {
             if main.is_none_or(|main| at == main || (at > main && answer.worked)) {
                 whole.push(self.read_answer(answer, room)?);
             } else {
-                let path = self.answer_path(answer);
-                others.push(format!("(Another reply: {})", path.display()));
+                let place = match room.rest() {
+                    Rest::InFiles => self.answer_path(answer).display().to_string(),
+                    Rest::By(command) => command.clone(),
+                    Rest::Nowhere => {
+                        last.push(answer);
+                        continue;
+                    }
+                };
+                others.push(format!("(Another reply: {place})"));
             }
         }
         let declined = assignment.declined.iter();
@@ -768,6 +776,10 @@ impl Thread {
         others.extend(running.map(|spawn| format!("(Still running: {spawn})")));
         if !others.is_empty() {
             whole.push(others.join("\n"));
+        }
+        for answer in last {
+            let text = self.read_answer(answer, room)?;
+            whole.push(format!("(Another reply:)\n{text}"));
         }
         Ok(whole.join("\n\n"))
     }
@@ -787,7 +799,12 @@ impl Thread {
     pub fn notice(&self, leftovers: &ProcessEnd) -> io::Result<Option<String>> {
         let mut parts = Vec::new();
         if let Some(assignment) = self.state.assignments.last() {
-            let text = self.unfinished_text(assignment, &mut Room::new(Room::NOTICE))?;
+            let own = Debt {
+                spawn: self.handle.clone(),
+                assignment: assignment.id.clone(),
+            };
+            let rest = Rest::told(&self.state.process, &own);
+            let text = self.unfinished_text(assignment, &mut Room::new(Room::NOTICE, rest))?;
             let cut_short = assignment.messages.iter().any(|message| {
                 matches!(
                     message.state,
@@ -870,7 +887,12 @@ impl Thread {
     }
 
     /// One assignment, by default the latest. `holds` are the reports that keep it open.
-    pub fn describe(&self, assignment: Option<&str>, holds: &[Debt]) -> io::Result<ThreadState> {
+    pub fn describe(
+        &self,
+        assignment: Option<&str>,
+        holds: &[Debt],
+        rest: Rest,
+    ) -> io::Result<ThreadState> {
         let state = &self.state;
         let found = match assignment {
             Some(id) => Some(self.assignment(id)?),
@@ -881,7 +903,7 @@ impl Thread {
         }
         let (ended, exit) = (state.process.ended.as_ref(), state.process.exit.as_ref());
         let settled = found.is_some_and(|it| it.outcome.is_some());
-        let mut room = Room::new(Room::REPLY);
+        let mut room = Room::new(Room::REPLY, rest);
         let reason = match found {
             Some(found) => found.outcome.as_ref().and_then(|(_, it)| it.clone()),
             None => state.chat_status().1,

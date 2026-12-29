@@ -14,7 +14,7 @@ mod scripted_model;
 use driven_cli::DrivenCli;
 use meridian::config::load::resolve_project_root;
 use meridian::grants::{Grant, Grants};
-use meridian::limits::Sandbox;
+use meridian::limits::{Limits, Sandbox};
 use meridian::sandbox::{Bounds, Confinement};
 use meridian::transport::Home;
 use meridian_engine::adapter::RootMode::{self, Ro, Rw};
@@ -179,12 +179,16 @@ impl Scene {
         });
         let start = self.at(start);
         let made = Confinement::new(&Bounds {
-            grants: &Grants::new(grants).unwrap(),
-            sandbox: Sandbox::WorkspaceWrite,
+            limits: &Limits::new(
+                true,
+                1,
+                Sandbox::WorkspaceWrite,
+                Grants::new(grants).unwrap(),
+                NetworkPolicy::Off,
+            ),
             project_root: Some(&start),
             task_dir: &self.at(task),
             cwd: &start,
-            network: NetworkPolicy::Off,
             home: &self.home,
             other_homes: &[self.at("all/python")],
             password_file: None,

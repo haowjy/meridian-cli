@@ -107,6 +107,15 @@ fn install_agent(home: &Home) {
 }
 
 #[test]
+fn a_limited_session_names_no_program_for_another_machine() {
+    let hub = Hub::start();
+    let [laptop, desk] = two(&hub);
+    let answer = laptop.as_limited(&start("one", &[]), &[]);
+    assert!(answer.contains("no program and no arguments"), "{answer}");
+    assert_eq!((laptop.spawns(), desk.spawns()), (0, 1));
+}
+
+#[test]
 fn a_person_starts_a_spawn_on_another_machine_and_gets_its_report() {
     let hub = Hub::start();
     let [laptop, desk] = two(&hub);

@@ -15,16 +15,17 @@
 
 mod version;
 
-use crate::config::load::UNTRACKED;
+use crate::config::load::{UNTRACKED, load};
+use crate::files;
 use crate::git::{Kind, Linked, Signs};
 use crate::grants::Grants;
-use crate::limits::{Sandbox, refused};
+use crate::limits::{Limits, refused};
 use crate::platform::{private_directory, socket_directory};
-use crate::transport::{Home, error};
+use crate::transport::{Home, error, other_homes};
 use meridian_engine::adapter::{
     Approvals, Axis, Enforcement, EnforcementReport, ExtraRoot, HarnessKind, LaunchPlan,
-    LaunchRequest, NetworkPolicy, RootMode, SandboxPolicy, System, follows_replaced_roots,
-    plan_launch, project_files,
+    LaunchRequest, RootMode, SandboxPolicy, System, follows_replaced_roots, plan_launch,
+    project_files,
 };
 use meridian_engine::plain_path;
 use meridian_engine::setup::{read_user_setup, users_places};
@@ -83,14 +84,12 @@ const SHARED: [&str; 4] = [
 /// What decides how far an agent's CLI is let. Every path is a real one.
 #[derive(Debug, Clone)]
 pub struct Bounds<'a> {
-    pub grants: &'a Grants,
-    pub sandbox: Sandbox,
+    pub limits: &'a Limits,
     /// The main checkout. `None` outside of a project.
     pub project_root: Option<&'a Path>,
     pub task_dir: &'a Path,
     /// Where the CLI starts.
     pub cwd: &'a Path,
-    pub network: NetworkPolicy,
     pub home: &'a Home,
     /// [`crate::transport::other_homes`].
     pub other_homes: &'a [PathBuf],
@@ -123,12 +122,8 @@ pub struct Confinement {
 impl Confinement {
     /// `None` for an agent that isn't sandboxed. It reads the disk as it is now, so it is made for each launch.
     pub fn new(bounds: &Bounds) -> io::Result<Option<Self>> {
-        if bounds.sandbox > Sandbox::WorkspaceWrite {
+        let Some(grants) = bounds.limits.held_to().cloned() else {
             return Ok(None);
-        }
-        let grants = match bounds.sandbox {
-            Sandbox::ReadOnly => bounds.grants.read_only(),
-            _ => bounds.grants.clone(),
         };
         let is_start = |it: &Path| bounds.project_root == Some(it) || bounds.cwd == it;
         let places = bounds.project_root.into_iter();
@@ -267,6 +262,69 @@ fn kept_everywhere() -> impl Iterator<Item = &'static str> {
     project_files().into_iter().chain(UNTRACKED)
 }
 
+/// What no sandboxed agent can read, by what is there now: of Meridian's home and Python's, and the owner's password.
+fn closed_to_agents(
+    home: &Home,
+    others: &[PathBuf],
+    password_file: Option<&Path>,
+) -> io::Result<BTreeSet<PathBuf>> {
+    let mut closed = all_but(&home.root, &OPEN, &[CONFIGURATION])?;
+    // A caller without a token counts as the owner. It may be outside of the home.
+    if let Some(sockets) = socket_directory(&home.root, &home.id)? {
+        closed.insert(fs::canonicalize(sockets)?);
+    }
+    for other in others {
+        match all_but(other, &OPEN_IN_PYTHONS, &[]) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            found => closed.extend(found?),
+        }
+    }
+    closed.extend(password_file.and_then(|it| fs::canonicalize(it).ok()));
+    Ok(closed)
+}
+
+/// `always` may be missing.
+fn all_but(home: &Path, open: &[&str], always: &[&str]) -> io::Result<BTreeSet<PathBuf>> {
+    let home = fs::canonicalize(home)?;
+    let mut names: BTreeSet<OsString> = always.iter().map(OsString::from).collect();
+    for entry in fs::read_dir(&home)? {
+        names.insert(entry?.file_name());
+    }
+    let closed = names
+        .into_iter()
+        .filter(|name| !open.iter().any(|it| name == *it));
+    let closed = closed.filter_map(|name| {
+        let path = home.join(name);
+        match fs::canonicalize(&path) {
+            Ok(real) => Some(real),
+            // A link to nothing.
+            Err(_) if fs::symlink_metadata(&path).is_ok() => None,
+            Err(_) => Some(path),
+        }
+    });
+    Ok(closed.collect())
+}
+
+/// The text of a file that an agent has named to a program outside of its sandbox. Such a program can't tell which agents are
+/// limited, so it reads for none what is closed to one that is.
+pub fn read_for_agent(path: &Path) -> io::Result<String> {
+    let home = Home::from_environment()?;
+    let config = load(&home.root, None, None).map_err(|why| {
+        let problem = format!("nothing says which files are closed to agents: {why}");
+        error(io::ErrorKind::InvalidData, problem)
+    })?;
+    let password_file = config.user_config.notify.smtp_password_file.as_deref();
+    let closed = closed_to_agents(&home, &other_homes(), password_file)?;
+    files::read_where(path, |real| {
+        match closed.iter().any(|it| real.starts_with(it)) {
+            false => Ok(()),
+            true => Err(refused(
+                "Meridian keeps this closed to agents. Give the text itself, or run the command in a shell that can read it",
+            )),
+        }
+    })
+}
+
 #[derive(Default)]
 struct Making {
     grants: Grants,
@@ -297,19 +355,24 @@ impl Making {
                 inside.display()
             )));
         }
-        self.close_all_but(home, &OPEN, &[CONFIGURATION])?;
-        self.kept.insert(home.clone());
-        // A caller without a token counts as the owner. It may be outside of the home.
-        if let Some(sockets) = socket_directory(home, &bounds.home.id)? {
-            self.closed.insert(fs::canonicalize(sockets)?);
+        for path in closed_to_agents(bounds.home, bounds.other_homes, bounds.password_file)? {
+            if let Some(inside) = self.used.iter().find(|it| it.starts_with(&path)) {
+                let (inside, path) = (plain_path(inside), plain_path(&path));
+                return Err(refused(format!(
+                    "a sandboxed agent can't work in {}: Meridian keeps {} closed to it",
+                    inside.display(),
+                    path.display()
+                )));
+            }
+            self.closed.insert(path);
         }
+        self.kept.insert(home.clone());
         for other in bounds.other_homes {
             // Nothing is made in that one: what is there tells Python Meridian how far it has moved to a new layout.
             let other = match fs::canonicalize(other) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 other => other?,
             };
-            self.close_all_but(&other, &OPEN_IN_PYTHONS, &[])?;
             // Else a `config.toml` could be put there, and that Meridian runs its hooks. Claude can't open something in it
             // again, and says so in its report. Where no grant is around the home, nothing has to be closed.
             if self.is_writable(&other) {
@@ -320,42 +383,6 @@ impl Making {
                 }
                 self.kept.insert(other);
             }
-        }
-        if let Some(file) = bounds
-            .password_file
-            .and_then(|it| fs::canonicalize(it).ok())
-        {
-            self.closed.insert(file);
-        }
-        Ok(())
-    }
-
-    /// `always` may be missing.
-    fn close_all_but(&mut self, home: &Path, open: &[&str], always: &[&str]) -> io::Result<()> {
-        let mut names: BTreeSet<OsString> = always.iter().map(OsString::from).collect();
-        for entry in fs::read_dir(home)? {
-            names.insert(entry?.file_name());
-        }
-        for name in names {
-            if open.iter().any(|it| name == *it) {
-                continue;
-            }
-            let path = home.join(name);
-            let path = match fs::canonicalize(&path) {
-                Ok(real) => real,
-                // A link to nothing.
-                Err(_) if fs::symlink_metadata(&path).is_ok() => continue,
-                Err(_) => path,
-            };
-            if let Some(inside) = self.used.iter().find(|it| it.starts_with(&path)) {
-                let (inside, path) = (plain_path(inside), plain_path(&path));
-                return Err(refused(format!(
-                    "a sandboxed agent can't work in {}: Meridian keeps {} closed to it",
-                    inside.display(),
-                    path.display()
-                )));
-            }
-            self.closed.insert(path);
         }
         Ok(())
     }
@@ -524,7 +551,7 @@ impl Making {
             allowed_symlink_patterns: Vec::new(),
             deny_read: self.closed.iter().cloned().collect(),
             deny_write: self.kept.union(&self.closed).cloned().collect(),
-            network: bounds.network.clone(),
+            network: bounds.limits.network.clone(),
         };
         Confinement {
             policy,

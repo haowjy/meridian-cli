@@ -3,6 +3,7 @@
 
 pub mod config;
 pub mod daemon;
+pub mod files;
 pub mod git;
 pub mod grants;
 pub mod hub;

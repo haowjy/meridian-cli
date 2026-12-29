@@ -43,8 +43,8 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, GetFileInformationByHandle, LOCKFILE_EXCLUSIVE_LOCK,
-    LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, READ_CONTROL,
+    FILE_SHARE_WRITE, GetFileInformationByHandle, GetFinalPathNameByHandleW,
+    LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, READ_CONTROL,
 };
 use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler};
 use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
@@ -64,6 +64,32 @@ use windows_sys::Win32::System::Threading::{
     OpenProcessToken, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
 };
 use windows_sys::Win32::System::WindowsProgramming::GetUserNameW;
+
+/// The metadata of a pipe can't be read, so whoever asks for it is told.
+pub fn open_without_waiting(path: &Path) -> io::Result<File> {
+    File::open(path)
+}
+
+/// Where an open file really is, as `canonicalize` has it. `None` once another one has its name, or none has: until it is
+/// closed the system keeps it in a directory of its own, `$Extend\$Deleted`.
+pub fn path_of(file: &File) -> io::Result<Option<PathBuf>> {
+    let mut path = vec![0_u16; 32 << 10];
+    let (handle, room) = (file.as_raw_handle(), path.len() as u32);
+    // SAFETY: it writes at most as much as there is room for, and the handle is open.
+    let length = unsafe { GetFinalPathNameByHandleW(handle, path.as_mut_ptr(), room, 0) } as usize;
+    match length {
+        0 => Err(io::Error::last_os_error()),
+        length if length >= path.len() => Err(io::ErrorKind::InvalidFilename.into()),
+        length => {
+            let path = PathBuf::from(OsString::from_wide(&path[..length]));
+            let is_gone = path
+                .components()
+                .nth(2)
+                .is_some_and(|it| it.as_os_str() == "$Extend");
+            Ok((!is_gone).then_some(path))
+        }
+    }
+}
 
 pub fn open_shared(path: &Path, create: bool) -> io::Result<File> {
     OpenOptions::new()

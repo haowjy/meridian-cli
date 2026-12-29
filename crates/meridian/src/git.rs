@@ -1,6 +1,7 @@
 //! What a directory is to git, and what git's own files say of a linked worktree, read without git. Agents write in worktrees, so nothing here follows
 //! what a file says without a second one that says the same.
 
+use crate::files;
 use crate::platform::can_enter;
 use std::fs;
 use std::io::Read;
@@ -174,13 +175,10 @@ fn path_of(bytes: &[u8]) -> PathBuf {
 }
 
 /// Of a short file, as git reads it: nothing says that it is UTF-8. A pipe in its place would never end.
-fn bytes(path: &Path) -> Option<Vec<u8>> {
+pub fn bytes(path: &Path) -> Option<Vec<u8>> {
     const LONGEST: u64 = 64 << 10;
-    if !fs::metadata(path).ok()?.is_file() {
-        return None;
-    }
     let mut bytes = Vec::new();
-    let file = fs::File::open(path).ok()?;
+    let file = files::open(path).ok()?;
     file.take(LONGEST).read_to_end(&mut bytes).ok()?;
     Some(bytes)
 }

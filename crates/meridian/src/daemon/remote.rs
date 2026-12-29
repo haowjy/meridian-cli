@@ -233,7 +233,7 @@ impl Policy {
     /// Whether what was accepted from such a machine, with these limits, may still begin.
     pub fn may_begin(&self, kind: Kind, limits: &Limits) -> io::Result<()> {
         self.lets(RemoteScope::Spawn, kind)?;
-        if self.ceiling.is_some_and(|it| it < limits.sandbox) {
+        if self.ceiling.is_some_and(|it| it < limits.sandbox()) {
             return Err(denied(
                 "this machine holds what others start to a narrower sandbox by now (`hub.remote_sandbox_ceiling`)",
             ));
@@ -252,7 +252,15 @@ fn readable(asked: Value) -> io::Result<ClientHello> {
         );
         return Err(refused_as("unknown_operation", message));
     }
-    let Opening::Client(mut hello) = serde_json::from_value(asked)? else {
+    let opening = serde_json::from_value(asked).map_err(|why| {
+        let message = format!(
+            "this machine's Meridian ({}) can't read what it is asked ({why}). The one that asks has another version of \
+             Meridian: update the older one",
+            crate::wire::BUILD
+        );
+        refused_as("version_mismatch", message)
+    })?;
+    let Opening::Client(mut hello) = opening else {
         return Err(refused("another machine only asks as a client"));
     };
     // They are kept here, so they are what every Meridian makes and nothing else.
@@ -277,6 +285,7 @@ fn readable(asked: Value) -> io::Result<ClientHello> {
 mod tests {
     use super::Policy;
     use crate::config::schema::{HubConfig, HubKind, RemoteAccess};
+    use crate::grants::Grants;
     use crate::hub::keys::Kind;
     use crate::limits::{Authority, Limits, Sandbox, Who};
     use crate::registry::lookup;
@@ -419,12 +428,13 @@ mod tests {
             );
         }
         // And again right before what was accepted begins.
-        let limits = Limits {
-            may_spawn: true,
-            remaining_depth: 1,
-            workspace: "/".into(),
-            sandbox: Sandbox::WorkspaceWrite,
-        };
+        let limits = Limits::new(
+            true,
+            1,
+            Sandbox::WorkspaceWrite,
+            Grants::to_write_in("/".into()).unwrap(),
+            Sandbox::WorkspaceWrite.network(),
+        );
         for (access, ceiling, sandbox_may_spawn, expected) in [
             (Full, None, false, [true, false]),
             (Full, writes, true, [true, true]),

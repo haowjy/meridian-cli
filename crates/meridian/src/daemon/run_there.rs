@@ -15,7 +15,7 @@
 use super::converse::first_message;
 use super::courier::{Turns, until};
 use super::forward::{answered, not_trusted, with_names};
-use super::place::place_of;
+use super::place::{place_of, places_of};
 use super::requests::{Asked, invalid};
 use super::run_for::is_final;
 use super::state::{Created, Fact, Outcome, ProcessEnd, ProcessState, There};
@@ -123,8 +123,9 @@ fn portable_limits(limits: &Limits, root: &Path) -> io::Result<PortableLimits> {
     Ok(PortableLimits {
         may_spawn: limits.may_spawn,
         remaining_depth: limits.remaining_depth,
-        sandbox: limits.sandbox,
-        workspace: place_of(&limits.workspace, root)?,
+        sandbox: limits.sandbox(),
+        grants: places_of(limits.grants(), root)?,
+        network: limits.network.clone(),
     })
 }
 
@@ -455,10 +456,16 @@ impl Daemon {
                 }])?;
             }
             (Due::Start, ClientResponse::Error { message, code }) => {
-                let why = match sent.get() {
+                let mut why = match sent.get() {
                     true => answered(&name, &message),
                     false => message,
                 };
+                // It couldn't read what it was sent.
+                if sent.get() && code.as_deref() == Some("invalid_data") {
+                    why += &format!(
+                        ". {name} may have another version of Meridian: update the older one"
+                    );
+                }
                 end_unstarted(&mut thread, why, code)?;
             }
             (Due::Known, ClientResponse::Thread(state)) => thread.hear(state),

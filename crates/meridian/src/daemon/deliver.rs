@@ -14,6 +14,7 @@ use super::offers::ChatOffer;
 use super::openings::{Opening, OpeningKind, Taker};
 use super::permissions::{self, asks_of};
 use super::receipts::Receipts;
+use super::room::Rest;
 use super::state::{Debt, Fact, Message, Outcome, State};
 use super::thread::Thread;
 use super::waits::is_of_wait;
@@ -554,7 +555,7 @@ impl Daemon {
         let fitting = texts.iter().take_while(|it| add(it)).count();
         ids.truncate(fitting);
         texts.truncate(fitting);
-        let parts = self.parts_of(&thread.state.receipts, &given.reports);
+        let parts = self.parts_of(thread, &given.reports);
         let open = Debt::spawns(&given.open);
         let left = room.saturating_sub(BETWEEN.len());
         let fitting = how_many_fit(&parts, &open, left);
@@ -615,28 +616,30 @@ impl Daemon {
         if !asks.is_empty() {
             Message::of_permissions(id, asks_of(&asks), permissions::text_of(&asks))
         } else {
-            let text = self.reports_text(&thread.state.receipts, &reports, &open);
+            let text = self.reports_text(thread, &reports, &open);
             Message::of_reports(id, reports, text)
         }
     }
 
-    fn reports_text(&self, receipts: &Receipts, given: &[Debt], open: &[Debt]) -> String {
-        let parts = self.parts_of(receipts, given);
+    fn reports_text(&self, thread: &Thread, given: &[Debt], open: &[Debt]) -> String {
+        let parts = self.parts_of(thread, given);
         put_together(&parts, &Debt::spawns(open), LONGEST)
     }
 
-    fn parts_of(&self, receipts: &Receipts, given: &[Debt]) -> Vec<Part> {
+    /// For that thread to read.
+    fn parts_of(&self, thread: &Thread, given: &[Debt]) -> Vec<Part> {
         let parts = given.iter().map(|debt| {
-            let may_have_arrived = receipts.may_have_arrived(debt);
-            Part::new(debt, self.report_of(debt), may_have_arrived)
+            let may_have_arrived = thread.state.receipts.may_have_arrived(debt);
+            let rest = Rest::told(&thread.state.process, debt);
+            Part::new(debt, self.report_of(debt, rest), may_have_arrived)
         });
         parts.collect()
     }
 
-    fn report_of(&self, debt: &Debt) -> io::Result<Box<ThreadState>> {
+    fn report_of(&self, debt: &Debt, rest: Rest) -> io::Result<Box<ThreadState>> {
         let is_known = self.threads.borrow().contains_key(&debt.spawn);
         let thread = self.thread(&debt.spawn)?;
-        let state = self.stands(&thread.borrow(), Some(&debt.assignment));
+        let state = self.stands(&thread.borrow(), Some(&debt.assignment), rest);
         if !is_known {
             self.threads.borrow_mut().remove(&debt.spawn);
         }

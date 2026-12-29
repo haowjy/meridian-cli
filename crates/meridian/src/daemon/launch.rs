@@ -1,7 +1,7 @@
 //! What a process is started with beyond what its caller says: an agent's profile, which Mars works out, and
 //! the settings that say what may be started at all.
 //!
-//! **Mars is asked only for a thread with an agent**, in the caller's environment and never the daemon's
+//! **Mars is asked only for a thread with an agent**, in the environment that the CLI gets (`environment.rs`) and never the daemon's
 //! (`daemon/launch.rs`). It may take seconds: afterwards the caller is identified, and a repeated request looked for,
 //! again. What it answers is kept in `inputs/` and stays the same until the model changes or `config reload --force`
 //! has asked for a new one, so that the prompt cache survives. The harness and the conversation never change with it.
@@ -199,7 +199,7 @@ fn mars_failed(problem: MarsError) -> io::Error {
 }
 
 impl Daemon {
-    /// Ask Mars, in the caller's environment, for an agent of this project's. Its answer may take seconds, so
+    /// Ask Mars, in the environment that the CLI gets, for an agent of this project's. Its answer may take seconds, so
     /// whoever calls this has to look again at who asks and at what it acts on.
     pub async fn profile(
         &self,

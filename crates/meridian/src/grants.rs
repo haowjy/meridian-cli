@@ -3,8 +3,10 @@
 //! the agent may be started to work there.
 
 use meridian_engine::adapter::RootMode;
+use meridian_engine::plain_path;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 /// Each has one form: an entry that says what the one above it says already isn't kept. So two that allow the same are
@@ -34,10 +36,7 @@ impl TryFrom<Written> for Grants {
     fn try_from(written: Written) -> Result<Self, String> {
         Self::new(match written {
             Written::Grants(grants) => grants,
-            Written::Workspace(path) => vec![Grant {
-                path,
-                mode: RootMode::Rw,
-            }],
+            Written::Workspace(path) => return Self::to_write_in(path),
         })
     }
 }
@@ -63,6 +62,12 @@ impl Grants {
             *entry = mode.min(*entry);
         }
         Ok(Self::in_one_form(grants))
+    }
+
+    /// The whole of one directory.
+    pub fn to_write_in(path: PathBuf) -> Result<Self, String> {
+        let mode = RootMode::Rw;
+        Self::new([Grant { path, mode }])
     }
 
     fn in_one_form(all: BTreeMap<PathBuf, RootMode>) -> Self {
@@ -112,6 +117,24 @@ impl Grants {
     /// A directory comes before what is in it.
     pub fn iter(&self) -> impl Iterator<Item = (&Path, RootMode)> {
         self.0.iter().map(|(path, mode)| (path.as_path(), *mode))
+    }
+}
+
+impl fmt::Display for Grants {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.is_empty() {
+            return f.write_str("nowhere");
+        }
+        for (at, (path, mode)) in self.iter().enumerate() {
+            let separator = if at == 0 { "" } else { ", " };
+            let only = if mode == RootMode::Ro {
+                " (only to read)"
+            } else {
+                ""
+            };
+            write!(f, "{separator}{}{only}", plain_path(path).display())?;
+        }
+        Ok(())
     }
 }
 

@@ -168,7 +168,7 @@ fn parse(mut args: Vec<String>, preferences: &Preferences) -> Result<Program, St
             let [] = args.positional("nothing more")?;
             Ok(Program::StopDaemon { json })
         }
-        _ => Ok(Program::Command(Command::parse(args, true, preferences)?)),
+        _ => Ok(Program::Command(Command::parse(args, preferences)?)),
     }
 }
 

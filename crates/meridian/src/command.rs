@@ -6,6 +6,7 @@ use crate::listing;
 use crate::plain::{aside, plain};
 use meridian::limits::Audience;
 use meridian::registry::describe as describe_operations;
+use meridian::sandbox::read_for_agent;
 use meridian::transport::{ClientStream, Connection, random_id};
 use meridian::wire::{
     Accepted, Awaited, ChatReports, ClientRequest, ClientResponse, Continued, ForkOf, HELD_DAYS,
@@ -15,7 +16,7 @@ use meridian::wire::{
 use meridian_engine::adapter::HarnessKind;
 use serde_json::{Value, json};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Of the commands here, which an agent can give through its `meridian` tool too.
@@ -296,7 +297,10 @@ impl Args {
 
 pub enum Action {
     Spawn {
+        /// Without what is in these files.
         request: Box<SpawnRequest>,
+        prompt_file: Option<String>,
+        system_prompt_file: Option<String>,
         background: bool,
     },
     Show {
@@ -367,11 +371,7 @@ impl Reply {
 }
 
 impl Command {
-    pub fn parse(
-        mut args: Vec<String>,
-        may_read_stdin: bool,
-        preferences: &Preferences,
-    ) -> Result<Self, String> {
+    pub fn parse(mut args: Vec<String>, preferences: &Preferences) -> Result<Self, String> {
         let words: Vec<&str> = args.iter().map(String::as_str).take(2).collect();
         let (name, length) = match words[..] {
             [
@@ -395,7 +395,7 @@ impl Command {
         let json = args.flag("--json") || preferences.json;
         let mut machine = args.value("--machine")?;
         let action = match name.as_str() {
-            "spawn" => parse_spawn(args, may_read_stdin, machine.is_some())?,
+            "spawn" => parse_spawn(args, machine.is_some())?,
             "wait" => {
                 let timeout = args.value("--timeout")?.map(|value| value.parse());
                 let timeout = timeout.transpose();
@@ -503,7 +503,9 @@ impl Command {
             Action::Look { request, details } => look(client, *request, details, json).await?,
             Action::Schema(name) => schema(name.as_deref(), json)?,
             Action::Spawn {
-                request,
+                mut request,
+                prompt_file,
+                system_prompt_file,
                 background,
             } => {
                 // It is there for a person and for tests. The agent may be in a sandbox, and its tool isn't.
@@ -514,6 +516,13 @@ impl Command {
                 };
                 if client.origin.from_mcp && program.is_some() {
                     return Err(io::Error::other("--program is not allowed over MCP"));
+                }
+                let read = |path| read_named(path, client.origin.from_mcp);
+                if let SpawnFrom::New(new) = &mut request.from {
+                    new.system_prompt = system_prompt_file.map(read).transpose()?;
+                }
+                if let Some(path) = prompt_file {
+                    request.task.prompt = read(path)?;
                 }
                 return spawn(client, *request, background, json).await;
             }
@@ -661,8 +670,19 @@ const FIXED_IN_A_FORK: &[&str] = &[
     "--system-prompt-file",
 ];
 
+/// The tool reads for an agent, and a shell's own commands read as that shell can.
+fn read_named(path: String, for_tool: bool) -> io::Result<String> {
+    let text = match path.as_str() {
+        "-" if for_tool => Err(io::Error::other("there is no stdin to read here")),
+        "-" => io::read_to_string(io::stdin()),
+        path if for_tool => read_for_agent(Path::new(path)),
+        path => std::fs::read_to_string(path),
+    };
+    text.map_err(|why| io::Error::new(why.kind(), format!("{path}: {why}")))
+}
+
 /// `is_elsewhere` when it is to run on another machine.
-fn parse_spawn(mut args: Args, may_read_stdin: bool, is_elsewhere: bool) -> Result<Action, String> {
+fn parse_spawn(mut args: Args, is_elsewhere: bool) -> Result<Action, String> {
     let fork = args.optional_value("--fork");
     if fork.is_some() {
         if is_elsewhere {
@@ -686,29 +706,21 @@ fn parse_spawn(mut args: Args, may_read_stdin: bool, is_elsewhere: bool) -> Resu
         }
     }
     let passed = args.values("--arg")?;
-    let read = |path: String| {
-        let text = match path.as_str() {
-            "-" if !may_read_stdin => return Err("there is no stdin to read here".to_owned()),
-            "-" => io::read_to_string(io::stdin()),
-            path => std::fs::read_to_string(path),
-        };
-        text.map_err(|error| format!("{path}: {error}"))
-    };
     let background = args.flag("--bg");
     let resume = args.value("--continue")?;
     let harness = parse_harness(&mut args)?;
     let agent = args.value("--agent")?;
     let task_dir = args.value("--task-dir")?;
-    let system_prompt = args.value("--system-prompt-file")?.map(read).transpose()?;
+    let system_prompt_file = args.value("--system-prompt-file")?;
     let description = args.value("--desc")?;
     let work = args.value("--work")?;
-    let keeps = [&agent, &task_dir, &system_prompt, &description];
+    let keeps = [&agent, &task_dir, &system_prompt_file, &description];
     if resume.is_some() && (harness.is_some() || keeps.iter().any(|it| it.is_some())) {
         let problem = "a continued spawn keeps its agent, harness, directory, instructions and \
                        description";
         return Err(problem.to_owned());
     }
-    if agent.is_some() && system_prompt.is_some() {
+    if agent.is_some() && system_prompt_file.is_some() {
         return Err("an --agent brings its own instructions".to_owned());
     }
     let program = match is_elsewhere {
@@ -721,9 +733,9 @@ fn parse_spawn(mut args: Args, may_read_stdin: bool, is_elsewhere: bool) -> Resu
         it => (it, None),
     };
     let model = args.value("--model")?;
-    let prompt = match (args.value("--prompt")?, args.value("--prompt-file")?) {
-        (Some(prompt), None) => prompt,
-        (None, Some(path)) => read(path)?,
+    let (prompt, prompt_file) = match (args.value("--prompt")?, args.value("--prompt-file")?) {
+        (Some(prompt), None) => (prompt, None),
+        (None, Some(path)) => (String::new(), Some(path)),
         (Some(_), Some(_)) => return Err("give --prompt or --prompt-file, not both".to_owned()),
         (None, None) => return Err("--prompt or --prompt-file is required".to_owned()),
     };
@@ -744,7 +756,7 @@ fn parse_spawn(mut args: Args, may_read_stdin: bool, is_elsewhere: bool) -> Resu
             program,
             args: passed,
             model,
-            system_prompt,
+            system_prompt: None,
             caller_dir: Some(absolute(".")?),
             task_dir: task_dir.map(absolute).transpose()?,
             agent,
@@ -762,6 +774,8 @@ fn parse_spawn(mut args: Args, may_read_stdin: bool, is_elsewhere: bool) -> Resu
     };
     Ok(Action::Spawn {
         request: Box::new(request),
+        prompt_file,
+        system_prompt_file,
         background,
     })
 }

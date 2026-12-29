@@ -12,6 +12,7 @@ use meridian::daemon::state::{
     Ask, Debt, Entry, Fact, Message, MessageState, Outcome, Position, ProcessEnd, Purpose, Recipe,
     State, first_message_id,
 };
+use meridian::grants::Grants;
 use meridian::limits::{Limits, Sandbox};
 use meridian::places::Places;
 use meridian::wire::{CommandKind, Status};
@@ -738,12 +739,13 @@ fn other_debt() -> Debt {
 }
 
 fn recipe() -> Recipe {
-    let limits = Limits {
-        may_spawn: true,
-        remaining_depth: 1,
-        workspace: "/work".into(),
-        sandbox: Sandbox::Default,
-    };
+    let limits = Limits::new(
+        true,
+        1,
+        Sandbox::Default,
+        Grants::to_write_in("/work".into()).unwrap(),
+        Sandbox::Default.network(),
+    );
     let mode = LaunchMode::Contained;
     Recipe::new(
         HarnessKind::Fake,

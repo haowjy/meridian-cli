@@ -7,13 +7,14 @@
 //! dropped, with nothing journaled.
 
 use super::deliver::{LONGEST, MOST_IN_CHAT};
+use super::environment::Environment;
 use super::held::HeldMessage;
 use super::launch::{Profile, check_headless};
 use super::openings::Opening;
 use super::process::Start;
 use super::requests::{Asked, Reader, change_model, invalid, may_control, must_be_takeable};
 use super::settings::Project;
-use super::state::{Fact, Message, ProcessEnd, Purpose, State};
+use super::state::{Fact, Message, ProcessEnd, Purpose, Recipe, State};
 use super::{Daemon, Shared};
 use crate::limits::{Audience, Caller, refused, with_configured};
 use crate::wire::{Accepted, ClientResponse, HeldBack, HeldBecause, HeldUp, now_ms, utc};
@@ -29,7 +30,7 @@ pub struct Delivery {
     pub wake: bool,
     /// The held message that `text` is taken from.
     pub held: Option<String>,
-    pub env: Vec<(String, String)>,
+    pub env: Environment,
     /// `spawn --continue`: it makes the caller the thread's parent. Absent for a message.
     pub takeover: Option<Takeover>,
 }
@@ -50,6 +51,7 @@ struct Readied {
     leftovers: ProcessEnd,
     project: Project,
     profile: Option<Profile>,
+    env: Vec<(String, String)>,
 }
 
 impl Delivery {
@@ -158,7 +160,10 @@ impl Daemon {
             } else if let Some(readied) = readied.take().filter(|it| it.after == last) {
                 return self.wake(asked, thread, delivery, readied);
             } else {
-                readied = Some(self.ready(asked, &thread, &delivery).await?);
+                // A login shell and Mars run only for what isn't refused already. A variable only ever narrows what it goes by.
+                let project = self.project_of(&thread)?;
+                self.woken(asked, &thread, delivery.takeover.is_some(), &project)?;
+                readied = Some(self.ready(asked, &thread, &delivery, project).await?);
             }
             self.identify_again(asked)?;
             if let Some(answer) = self.repeated(asked)? {
@@ -333,44 +338,39 @@ impl Daemon {
         asked: &Asked,
         thread: &Shared,
         delivery: &Delivery,
+        project: Project,
     ) -> io::Result<Readied> {
         let after = thread.borrow().state.process.proc_num;
         let leftovers = self.leftovers(thread).await?;
         let model = delivery.takeover.as_ref();
         let model = model.and_then(|it| it.model.as_deref());
-        let project = self.project_of(thread)?;
-        let project = project.with_variables(&asked.caller, &delivery.env)?;
-        let profile = self.profile_again(thread, &project, model, &delivery.env);
+        let env = delivery.env.read().await?;
+        let project = project.with_variables(&asked.caller, &env)?;
+        let profile = self.profile_again(thread, &project, model, &env);
         Ok(Readied {
             after,
             leftovers,
             profile: profile.await?,
             project,
+            env,
         })
     }
 
-    /// Start an ended thread's CLI again.
-    fn wake(
-        self: &Rc<Self>,
+    /// What an ended thread goes on by when this caller wakes it, if it may, and whether that is only for a note.
+    fn woken(
+        &self,
         asked: &Asked,
-        thread: Shared,
-        mut delivery: Delivery,
-        Readied {
-            leftovers,
-            project,
-            profile,
-            ..
-        }: Readied,
-    ) -> io::Result<ClientResponse> {
+        thread: &Shared,
+        is_takeover: bool,
+        project: &Project,
+    ) -> io::Result<(Recipe, bool)> {
         self.takes_new_work()?;
-        let takeover = delivery.takeover.take();
-        let is_takeover = takeover.is_some();
         let caller = &asked.caller;
         let handle = &thread.borrow().handle.clone();
         self.must_be_free(handle)?;
         let note = !is_takeover && !self.is_own(caller, handle)?;
         let config = &project.config.effective_config;
-        let mut recipe = {
+        let recipe = {
             let thread = thread.borrow();
             let state = &thread.state;
             if is_takeover && !caller.is_owner() && self.is_below(&caller.key(), handle)? {
@@ -393,6 +393,27 @@ impl Daemon {
             recipe.follow_model(state.model.clone());
             recipe
         };
+        Ok((recipe, note))
+    }
+
+    /// Start an ended thread's CLI again.
+    fn wake(
+        self: &Rc<Self>,
+        asked: &Asked,
+        thread: Shared,
+        mut delivery: Delivery,
+        Readied {
+            leftovers,
+            project,
+            profile,
+            env,
+            ..
+        }: Readied,
+    ) -> io::Result<ClientResponse> {
+        let takeover = delivery.takeover.take();
+        let caller = &asked.caller;
+        let handle = &thread.borrow().handle.clone();
+        let (mut recipe, note) = self.woken(asked, &thread, takeover.is_some(), &project)?;
         let mut facts = Vec::new();
         let mut model = None;
         if let Some(changes) = takeover {
@@ -419,7 +440,6 @@ impl Daemon {
             note,
             warnings,
         });
-        let env = std::mem::take(&mut delivery.env);
         let notice = thread.borrow().notice(&leftovers)?;
         let start = Start {
             facts,

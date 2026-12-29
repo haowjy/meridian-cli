@@ -12,9 +12,9 @@ use meridian::limits::{Claim, Origin, Sandbox, Who};
 use meridian::transport::{Connection, is_random_id};
 use meridian::wire::{
     Accepted, ClientHello, ClientRequest, ClientResponse, NEVER_STARTED, NewSpawn, Opening,
-    PortableLimits, RemoteStart, Status, Task, ThreadList, ThreadState,
+    PortableGrant, PortableLimits, RemoteStart, Status, Task, ThreadList, ThreadState,
 };
-use meridian_engine::adapter::HarnessKind;
+use meridian_engine::adapter::{HarnessKind, NetworkPolicy, RootMode};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -642,7 +642,8 @@ fn what_an_agent_may_give_its_spawn_goes_along() {
             may_spawn: true,
             remaining_depth: 2,
             sandbox: Sandbox::DangerFullAccess,
-            workspace: String::new(),
+            grants: whole_project(),
+            network: NetworkPolicy::Open,
         };
         change(&mut limits);
         limits
@@ -660,11 +661,15 @@ fn what_an_agent_may_give_its_spawn_goes_along() {
         other => panic!("{other:?}"),
     };
     let nothing = |_: &mut RemoteStart| {};
+    let no_argument = |it: &mut RemoteStart| it.spawn.args.clear();
     let all = limits(&|_| {});
     // No sandbox can be enforced yet, whoever wants one.
     for sandbox in [Sandbox::ReadOnly, Sandbox::WorkspaceWrite] {
         let narrow = limits(&|it| it.sandbox = sandbox);
-        says(asked(sandbox as u32, narrow, &nothing), "sandbox");
+        let answer = asked(sandbox as u32, narrow.clone(), &no_argument);
+        says(answer, "can't prove that its harness enforces one");
+        let answer = asked(4 + sandbox as u32, narrow, &nothing);
+        says(answer, "no program and no arguments");
     }
     says(
         asked(10, all.clone(), &|it| it.spawn.program = Some(AGENT.into())),
@@ -684,10 +689,13 @@ fn what_an_agent_may_give_its_spawn_goes_along() {
         }),
         "isn't a place below",
     );
-    let part = limits(&|it| it.workspace = "part".to_owned());
+    let part = limits(&|it| {
+        it.sandbox = Sandbox::WorkspaceWrite;
+        it.grants[0].place = "part".to_owned();
+    });
     says(
-        asked(14, part, &nothing),
-        "outside this session's workspace",
+        asked(14, part, &no_argument),
+        "outside of where this session may work",
     );
     assert_eq!(desk.spawns(), 1);
 
@@ -715,8 +723,10 @@ fn what_an_agent_may_give_its_spawn_goes_along() {
 
     // And an owner's to what this one's owner allows.
     desk.configure("remote_sandbox_ceiling = \"workspace-write\"");
-    says(laptop.ask(Some(K), started(&[])), "sandbox");
-    says(asked(23, all, &nothing), "sandbox");
+    let names_a_program = laptop.ask(Some(K), started(&[]));
+    says(names_a_program, "`hub.remote_sandbox_ceiling` is");
+    let answer = asked(23, all, &no_argument);
+    says(answer, "can't prove that its harness enforces one");
 }
 
 /// Only the agent's own limits are for the machine that it is on to know.
@@ -746,6 +756,13 @@ fn a_ceiling_that_is_set_later_holds_for_an_agent_and_its_own_spawn_too() {
     assert_eq!(code_of(refused), "refused");
 }
 
+fn whole_project() -> Vec<PortableGrant> {
+    vec![PortableGrant {
+        place: String::new(),
+        mode: RootMode::Rw,
+    }]
+}
+
 /// A start by an agent, and whom it is from.
 fn asked_by_agent(agent: &[&str]) -> (Who, ClientRequest) {
     let mut start = asks_for(agent);
@@ -754,7 +771,8 @@ fn asked_by_agent(agent: &[&str]) -> (Who, ClientRequest) {
         may_spawn: true,
         remaining_depth: 2,
         sandbox: Sandbox::DangerFullAccess,
-        workspace: String::new(),
+        grants: whole_project(),
+        network: NetworkPolicy::Open,
     });
     let who = Who::Thread("p3".to_owned());
     (who, ClientRequest::RemoteStart(Box::new(start)))

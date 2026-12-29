@@ -1,7 +1,7 @@
 //! The policy that is made of grants, on a real disk, against what it promises.
 
 use meridian::grants::{Grant, Grants};
-use meridian::limits::Sandbox;
+use meridian::limits::{Limits, Sandbox};
 use meridian::sandbox::{Bounds, Confinement};
 use meridian::transport::Home;
 use meridian_engine::adapter::RootMode::{self, Ro, Rw};
@@ -122,12 +122,16 @@ impl Disk {
     ) -> io::Result<Confinement> {
         let (root, task) = (self.at(root), self.at(task));
         let made = Confinement::new(&Bounds {
-            grants,
-            sandbox: Sandbox::WorkspaceWrite,
+            limits: &Limits::new(
+                true,
+                1,
+                Sandbox::WorkspaceWrite,
+                grants.clone(),
+                NetworkPolicy::Off,
+            ),
             project_root: Some(&root),
             task_dir: &task,
             cwd: &root,
-            network: NetworkPolicy::Off,
             home: &self.home,
             other_homes: &[self.python.clone(), self.at("nowhere")],
             password_file: None,

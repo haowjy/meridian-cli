@@ -8,20 +8,21 @@
 //! **An answer to a start that isn't meant to be final has to have a code that says so** (`is_final`): `not_trusted`
 //! or `not_now`. Every other refusal ends the spawn on the machine that asked.
 //!
-//! **The order of a start:** first the environment, then Mars, then the checks, so a lost connection repeats only
-//! that. Trust, `Policy` and drain are looked at right before the accepting line, and again right before
+//! **The order of a start:** first the checks, then the environment, then Mars, then the checks again, so a lost
+//! connection repeats only that. Trust, `Policy` and drain are looked at right before the accepting line, and again right before
 //! `cli.authorized` (`may_run_for`), with no `await` between looking and writing.
 //!
 //! **`remote.cancel`, `remote.known` and `remote.report` need trust and the matching key, and nothing else.** With
 //! `hub.remote_access` on `off`, the asking machine's thread would otherwise wait for ever while the other machine
 //! works on. A cancel ends only what its start began, never what this machine's owner has had the thread do since.
 //!
-//! **A spawn for another machine gets the environment of this user's login shell** (`platform::LoginShell`), never
+//! **A spawn for another machine gets the environment of this user's login shell** (`daemon/environment.rs`), never
 //! its caller's or the daemon's. The shell has 10 seconds and is ended with all it started; what else it prints is
 //! skipped.
 
 use super::courier::{Turns, until};
-use super::place::directory_at;
+use super::environment::Environment;
+use super::place::{directory_at, grants_at};
 use super::remote::Via;
 use super::requests::{Asked, Prepared, Reader, Source, invalid};
 use super::state::{Fact, ReportTo};
@@ -43,11 +44,7 @@ use std::cell::Cell;
 use std::ffi::OsStr;
 use std::io;
 use std::rc::Rc;
-use std::time::Duration;
-use tokio::task::{spawn_blocking, spawn_local};
-
-/// How long this user's start-up files may take.
-const SHELL_LIMIT: Duration = Duration::from_secs(10);
+use tokio::task::spawn_local;
 
 /// An answer that settles nothing: that machine asks again.
 fn not_yet(why: &io::Error) -> io::Error {
@@ -159,18 +156,18 @@ impl Daemon {
                  know by this where `{asked_in}` is: name its directory there with --task-dir once"
             )
         });
-        let shell = LoginShell::of_user()?;
-        let about_path = shell.about_path();
+        let about_path = LoginShell::of_user()?.about_path();
         let prepare = async {
-            let env = spawn_blocking(move || shell.environment(SHELL_LIMIT)).await??;
+            let place = Place::Named(task_dir);
+            let env = Environment::Login;
             let mut prepared = self
-                .prepare(&caller, project, Place::Named(task_dir), new, &env)
+                .prepare(&caller, project, place, &start.task, new, env)
                 .await?;
-            self.must_have_program(&caller, &env, &prepared, &about_path)?;
+            self.must_have_program(&caller, &prepared, &about_path)?;
             prepared.warnings.extend(elsewhere);
-            Ok::<_, io::Error>((env, prepared))
+            Ok::<_, io::Error>(prepared)
         };
-        let (env, prepared) = self
+        let prepared = self
             .guests
             .in_turn(&self.guests.get(&id.0), prepare)
             .await?;
@@ -187,7 +184,7 @@ impl Daemon {
             key: id.1.clone(),
             handle: start.handle,
         };
-        let answer = self.begin(asked, start.task, env, prepared, Some(report_to))?;
+        let answer = self.begin(asked, start.task, prepared, Some(report_to))?;
         if let ClientResponse::Accepted(accepted) = &answer {
             let thread = self.thread(&accepted.handle)?;
             spawn_local(
@@ -202,7 +199,6 @@ impl Daemon {
     fn must_have_program(
         &self,
         caller: &Caller,
-        env: &[(String, String)],
         prepared: &Prepared,
         about_path: &str,
     ) -> io::Result<()> {
@@ -222,7 +218,7 @@ impl Daemon {
         let Ok(plan) = plan_launch(&launch) else {
             return Ok(());
         };
-        let env = with_configured(env.to_vec(), prepared.project.env_for(caller));
+        let env = with_configured(prepared.env.clone(), prepared.project.env_for(caller));
         let env = child_environment(env, &self.home.root, &self.home.launchers(), String::new())?;
         let path = env.iter().find(|(name, _)| is_variable(name, "PATH"));
         let path = path.map(|(_, it)| OsStr::new(it));
@@ -258,13 +254,17 @@ impl Daemon {
                 let project = start.project.as_ref();
                 let project = project
                     .ok_or_else(|| refused("an agent starts spawns only in its own project"))?;
-                Authority::Agent(Limits {
-                    may_spawn: limits.may_spawn,
-                    // They are the spawn's own, and a caller has one level more.
-                    remaining_depth: limits.remaining_depth.saturating_add(1),
-                    workspace: directory_at(&self.project_called(project)?.1, &limits.workspace)?,
-                    sandbox: ceiling.map_or(limits.sandbox, |it| it.min(limits.sandbox)),
-                })
+                Authority::Agent(
+                    Limits::new(
+                        limits.may_spawn,
+                        // They are the spawn's own, and a caller has one level more.
+                        limits.remaining_depth.saturating_add(1),
+                        limits.sandbox,
+                        grants_at(&self.project_called(project)?.1, &limits.grants)?,
+                        limits.network.clone(),
+                    )
+                    .capped(ceiling.unwrap_or(limits.sandbox)),
+                )
             }
             _ => {
                 return Err(refused(
@@ -272,10 +272,13 @@ impl Daemon {
                 ));
             }
         };
-        Ok(Caller {
+        let caller = Caller {
             authority,
             ..asked.caller.clone()
-        })
+        };
+        let (program, args) = start.spawn.how();
+        caller.may_say_how(program, args)?;
+        Ok(caller)
     }
 
     /// Whether what was accepted for a machine may still begin: everything that could have changed since.

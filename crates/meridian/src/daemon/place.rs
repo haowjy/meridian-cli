@@ -5,8 +5,9 @@ use super::Daemon;
 use super::requests::invalid;
 use super::settings::Project;
 use crate::config::load::place_in_project;
+use crate::grants::{Grant, Grants};
 use crate::limits::refused;
-use crate::wire::refused_as;
+use crate::wire::{PortableGrant, refused_as};
 use meridian_engine::plain_path;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -73,6 +74,27 @@ pub fn directory_at(root: &Path, place: &str) -> io::Result<PathBuf> {
             plain_path(&directory).display()
         ))),
     }
+}
+
+/// What an agent was given in the project of this root. A linked worktree is the main checkout there.
+pub fn places_of(grants: &Grants, root: &Path) -> io::Result<Vec<PortableGrant>> {
+    let all = grants.iter().map(|(path, mode)| {
+        let place = place_of(path, root)?;
+        Ok(PortableGrant { place, mode })
+    });
+    all.collect()
+}
+
+/// The same in the project here.
+pub fn grants_at(root: &Path, all: &[PortableGrant]) -> io::Result<Grants> {
+    let all = all.iter().map(|it| {
+        let path = directory_at(root, &it.place)?;
+        Ok(Grant {
+            path,
+            mode: it.mode,
+        })
+    });
+    Grants::new(all.collect::<io::Result<Vec<_>>>()?).map_err(invalid)
 }
 
 impl Daemon {

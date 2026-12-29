@@ -110,31 +110,3 @@ proptest! {
         check(&a, &b);
     }
 }
-
-#[test]
-fn an_earlier_builds_workspace_is_one_grant() {
-    #[derive(serde::Deserialize)]
-    struct Limits {
-        #[serde(alias = "workspace")]
-        grants: Grants,
-    }
-    let read = |written: &str| serde_json::from_str::<Limits>(written).map(|it| it.grants);
-    let workspace = read(r#"{"workspace":"/w/root"}"#).unwrap();
-    assert_eq!(workspace, grants(&vec![("/w/root", Rw)]));
-    assert_eq!(
-        read(r#"{"grants":[{"path":"/w/root","mode":"rw"}]}"#).unwrap(),
-        workspace
-    );
-    // Another spelling is the same bytes too, since starts on other machines are compared by those.
-    let spelled = read(r#"{"workspace":"/w//root/"}"#).unwrap();
-    assert_eq!(
-        serde_json::to_string(&spelled).unwrap(),
-        serde_json::to_string(&workspace).unwrap()
-    );
-    for path in ["", "w", "/w/../x"] {
-        assert!(
-            read(&format!(r#"{{"workspace":"{path}"}}"#)).is_err(),
-            "{path}"
-        );
-    }
-}
