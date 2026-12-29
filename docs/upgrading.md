@@ -50,11 +50,15 @@ Meridian requires `mars-agents==0.57.0`, installed automatically with Meridian.
   server entries Mars writes for Codex, OpenCode and Pi, and in `.mcp.json`, the same on every
   machine (not on Windows), so a team can commit them.
 - **Who is affected.** A project that has a `mars.toml` stays as it is until someone writes
-  `min_mars_version = "0.57.0"` in it. A project that `meridian init` or `meridian mars add`
-  creates a `mars.toml` for starts switched.
+  `min_mars_version = "0.57.0"` in it. A project that `meridian init` creates a `mars.toml` for
+  starts switched.
 - **This breaks older versions.** In a switched project, everyone who shares it needs Meridian
-  0.46.0 or newer, and Mars 0.57.0 or newer if they run `mars` on its own. An older one stops with
-  an error that says to update, and changes nothing.
+  0.46.0 or newer, and Mars 0.57.0 or newer if they run `mars` on its own. An older Meridian can't
+  sync the project or start a session in it, and changes nothing. The error is one of these, and the
+  fix for each is to update Meridian:
+  - `this project requires mars >=0.57.0`, on a launch without an agent name.
+  - `mars.lock is lock version 4, written by a newer Mars`, on `meridian mars sync`.
+  - ``agent `<name>` not found``, on a launch or spawn that names an agent the project has.
 - **To switch a project.**
   1. Everyone updates to Meridian 0.46.0.
   2. Everyone runs `meridian mars sync` once in the project, before pulling the switch. It is needed
@@ -69,7 +73,8 @@ Meridian requires `mars-agents==0.57.0`, installed automatically with Meridian.
   4. If the project has Codex hooks, each person opens Codex once and runs `/hooks` to review and
      trust them. Their commands changed, and Codex skips them until then.
 - **Going back.** An older Meridian works in every project that hasn't switched. In a switched one,
-  take the line out, delete `mars.lock`, and sync; every package version is then picked again.
+  put the old `min_mars_version` back, delete `mars.lock`, and run `meridian mars sync`; every
+  package version is then picked again.
 
 See [Share a project with your team](getting-started.md#share-a-project-with-your-team).
 

@@ -199,10 +199,10 @@ you agree to upgrade or run `meridian mars sync` / `meridian mars repair`.
 ### Share a project with your team
 
 Commit `mars.toml` and `mars.lock`, and everyone who syncs gets the same package versions. In a
-project Meridian set up from 0.46.0 on, `mars.lock` holds only those versions, so git shows a change
-only when a dependency changes. In an older project the file also records what one machine
-installed, so it changes with whoever synced last and causes merge conflicts. To switch, set the
-line below in `mars.toml`, then run `meridian mars sync` and commit both files:
+project that `meridian init` set up in 0.46.0 or later, `mars.lock` holds only those versions, so
+git shows a change only when a dependency changes. In an older project the file also records what
+one machine installed, so it changes with whoever synced last and causes merge conflicts. To
+switch, set the line below in `mars.toml`, then run `meridian mars sync` and commit both files:
 
 ```toml
 [settings]

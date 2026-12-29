@@ -112,8 +112,8 @@ plain `mars sync` leaves it out too. `meridian skills` reads the skills from the
 One `mars sync` is one durable transaction under `.mars/sync.lock`. It loads the config and the
 lock, resolves and prepares every package, builds the target tree, plans installs, updates and
 conflicts against the lock and the disk, writes the canonical store, copies it to the targets,
-and writes `mars.lock` and `.mars/machine.lock`. Every phase before the apply is read-only. A kill mid-write leaves
-`.mars/pending-canonical.json` or `.mars/pending-targets.json`, which the next sync checks and finishes.
+and writes `mars.lock` and `.mars/machine.lock`. Every phase before the apply is read-only. A kill
+mid-write leaves `.mars/pending-canonical.json` or `.mars/pending-targets.json`, which the next sync checks and finishes.
 
 - Kind: service
 
