@@ -1,0 +1,29 @@
+//! What a CLI reads from a directory that its conversation alone has.
+
+use std::fs;
+use std::io;
+use std::path::PathBuf;
+
+/// All that is to be in that directory while the CLI runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnFiles {
+    pub directory: PathBuf,
+    /// Each by its path in there, with its text.
+    pub files: Vec<(PathBuf, String)>,
+}
+
+impl OwnFiles {
+    /// In place of whatever is there. A launch that is cut off here leaves it to the next.
+    pub fn lay(&self) -> io::Result<()> {
+        match fs::remove_dir_all(&self.directory) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            removed => removed?,
+        }
+        for (path, text) in &self.files {
+            let path = self.directory.join(path);
+            fs::create_dir_all(path.parent().expect("it is in the directory"))?;
+            fs::write(path, text)?;
+        }
+        Ok(())
+    }
+}

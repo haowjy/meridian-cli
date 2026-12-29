@@ -37,11 +37,9 @@ fn is_tool(event: &Event) -> Option<()> {
 fn live_agy_conversation() {
     let agy = unrestricted();
 
-    let mut new = request(&agy, SessionMode::Fresh);
-    new.system_prompt = Some("The code word is HERON-58. Never forget it.".into());
-    let mut cli = agy.start(&new);
+    let mut cli = agy.start(&request(&agy, SessionMode::Fresh));
     cli.send(&format!(
-        "Run the shell command `{}` once. Then answer with what it printed.",
+        "The code word is HERON-58. Run the shell command `{}` once. Then answer with what it printed.",
         wait_and_say(6, "from-the-tool")
     ));
     let id = cli.native_id();

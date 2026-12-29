@@ -80,6 +80,7 @@ impl DrivenCli {
             env,
             mode: LaunchMode::Contained,
             mount_points: plan.mount_points,
+            own_files: plan.own_files,
             stdin_piped: true,
             stdout_piped: true,
             stderr_piped: true,
