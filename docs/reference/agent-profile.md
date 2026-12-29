@@ -774,8 +774,8 @@ are in `src/meridian/lib/launch/.context/permissions-platform.md`.
 An overlay changes an agent's runtime policy for one project or for you, without editing the
 installed profile. It lives in Mars config, lowest layer first: `~/.mars/config.toml` (every
 project), `mars.toml` (this project, committed), `mars.local.toml` (this project, your machine).
-Legacy `[agents]` sections in `meridian.toml` or `meridian.local.toml` are unsupported and fail
-with migration guidance.
+`[agents]` in `meridian.toml` or `meridian.local.toml` is ignored with an unknown-key
+warning. Move it to `mars.toml`.
 
 ```toml
 [settings]
