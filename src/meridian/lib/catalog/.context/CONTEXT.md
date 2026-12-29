@@ -98,11 +98,12 @@ only when it changes, so the next `meridian mars sync` would not repeat it.
 A launch a person makes at a terminal first runs `update_packages` (`cli/package_update.py`), using
 `primary.auto_update` from the config of the Mars root the update would change, with Mars's output
 on stderr.
-The default is `off`: rewriting installed skill or agent files under sessions already open in the
-same checkout breaks the prompt cache in Antigravity and OpenCode, so a terminal launch by a person
-only syncs or upgrades packages when opted in (`sync` or `upgrade`). The host-row check above still
-runs in every mode so fresh clones, Meridian upgrades, and `spawn.builtin_agents` changes stay
-synced.
+The default is `sync`: a terminal launch by a person runs `meridian mars sync` to apply
+`mars.toml`, `mars.lock`, and `.mars-src/` without moving packages to newer versions. A sync or
+upgrade that changes skill or agent text costs already-open Antigravity sessions one uncached turn
+(and OpenCode on agent changes), so moving to newer releases (`upgrade`) is opt-in, and `off` skips
+`update_packages` altogether. The host-row check above still runs in every mode (including `off`)
+so fresh clones, Meridian upgrades, and `spawn.builtin_agents` changes stay synced.
 In `upgrade` mode one `mars upgrade --diff --json` decides: an upgrade they agree to, a sync when
 only other changes show, nothing when `has_changes` is false or the preview fails. "No" must keep the
 locked versions, so it asks only about the moves Mars marks `optional`, the ones a sync would not
@@ -114,7 +115,7 @@ added target and a changed `[settings.native_agents]`. The step sits in
 the CLI, before `begin_continue`, because a question open inside the launch pipeline would hold the
 continue lock. A dry run holds `.mars/sync.lock`, so the check runs behind a `LaunchGate`, which
 stops it when Meridian dies. Both the upgrade and the sync leave a current host row, so
-`host_sync_needed` finds nothing to do and the two paths need no coordination. Ctrl-C during an upgrade runs nothing more, so if
+`host_sync_needed` finds nothing to do and `update_packages` and `host_sync_needed` need no coordination. Ctrl-C during an upgrade runs nothing more, so if
 Mars was writing, that launch runs on part of the new release. The next launch asks again, and
 either answer recovers Mars's journal (`.mars/pending-canonical.json`): a yes finishes the upgrade,
 and a no's sync removes the half-installed new items but keeps an item Mars had already replaced, as

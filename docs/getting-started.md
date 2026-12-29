@@ -113,35 +113,42 @@ meridian mars add ../my-package
 
 ### Keep packages up to date
 
-By default, starting or continuing a primary session yourself does not check for package upgrades
-or sync project edits (`primary.auto_update = "off"`). Rewriting installed skill or agent files
-breaks the prompt cache in Antigravity and OpenCode (Pi and Claude Code keep their cache), so
-Meridian leaves package updates to you unless you turn them on. Every launch except `--dry-run`
-still runs `meridian mars sync` once when a project has not been synced yet, or when the last sync
-was made by another Meridian version or a different `spawn.builtin_agents` setting.
+By default, starting or continuing a primary session yourself runs `meridian mars sync` first
+(`primary.auto_update = "sync"`). That installs what `mars.toml`, `mars.lock`, and your own agents
+and skills in `.mars-src/` already say and restores deleted files in linked harness directories,
+without moving packages to newer versions or asking. A sync or upgrade that changes skill or agent
+text costs already-open Antigravity sessions one uncached turn (and OpenCode on agent changes; Pi
+and Claude Code keep their cache). Rewriting unchanged files keeps the cache, whereas pulling newer
+releases on every launch would pay that cost repeatedly, so moving packages to newer versions is
+opt-in. Run `meridian mars upgrade` when you want newer versions, or choose `off` if you want
+launches to leave installed files alone.
 
-To have a launch by hand check for updates or sync automatically, set `primary.auto_update` in a
-`meridian.toml` beside the project's `mars.toml` (or run
-`meridian config set primary.auto_update upgrade`):
+To change what a launch by hand does, set `primary.auto_update` in a `meridian.toml` beside the
+project's `mars.toml` (or run `meridian config set primary.auto_update upgrade`):
 
 ```toml
 [primary]
 auto_update = "upgrade"    # or "sync", "off"
 ```
 
-- `off` (the default) leaves installed files alone at launch and skips network checks on a slow
-  connection. Run `meridian mars sync` or `meridian mars upgrade` when you want them.
+- `sync` (the default) suits a project where you decide when versions move, while keeping every
+  terminal launch aligned with edits to `mars.toml` or `.mars-src/` and restoring deleted files in
+  linked harness directories. Each primary launch you make at a terminal runs `meridian mars sync`
+  and shows what it prints, without asking.
 - `upgrade` suits a project where you want new releases as they come out without running
   `meridian mars upgrade` yourself. An upgrade updates `mars.lock` beside `mars.toml`; commit it if
   the project tracks it.
-- `sync` suits a project where you decide when versions move, but want every launch to install
-  edits to `mars.toml` or `.mars-src/` and restore deleted target files automatically. Every launch
-  runs `meridian mars sync` and shows what it prints, and you are never asked.
+- `off` suits a project where you want no package changes at launch — to protect the prompt cache of
+  other open Antigravity or OpenCode sessions from any sync edits, manage installed files yourself,
+  or skip sync work on a slow connection. Run `meridian mars sync` or `meridian mars upgrade` when
+  you want them. Even with `off`, any launch except `--dry-run`, including spawns, still runs
+  `meridian mars sync` once when a project has not been synced yet, or when its `.mars/machine.lock`
+  host row no longer matches the current Meridian version or `spawn.builtin_agents` setting.
 
 The setting holds in the project's subfolders too. To set it for all your projects, put the same
-lines in `~/.meridian/config.toml`; a project's own value wins. `primary.auto_update` does not
-check packages you installed with `--user` (see below); run `meridian mars --user upgrade` for
-those.
+lines in `~/.meridian/config.toml`; a project's own value wins. Launch-time `upgrade` checks skip
+packages you installed with `--user` (see below); run `meridian mars --user upgrade` for those. A
+launch sync still installs your user-level items.
 
 With `auto_update = "upgrade"`, when you launch a session in a project and a package has a newer
 release that its constraint in `mars.toml` allows, Meridian asks first:
