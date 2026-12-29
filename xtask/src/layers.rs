@@ -73,6 +73,8 @@ pub const RULES: Rules = Rules {
         "crates/meridian-engine/src/tui/codex.rs",
         "crates/meridian-engine/src/tui/codex/talk.rs",
         "crates/meridian-engine/src/tui/opencode.rs",
+        "crates/meridian-engine/src/tui/opencode/gate.rs",
+        "crates/meridian-engine/src/tui/opencode/talk.rs",
         "crates/meridian-engine/src/tui/pi.rs",
         "crates/meridian/src/config/schema.rs",
         "crates/meridian/src/daemon/peers.rs",

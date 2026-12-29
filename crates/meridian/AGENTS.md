@@ -316,8 +316,24 @@ What it doesn't hold, and a person has to be told:
   which has neither, it is `meridian-next chat` itself (`chat/agy.rs`), with the same client. **Which of the three a CLI has is said once**,
   in `HarnessCapabilities::chat_client`, and the daemon hears nobody else for that chat, whatever they can prove (`Daemon::chat_of_shim`,
   `Daemon::own_tui`).
-- **OpenCode's and `agy`'s chats are given nothing yet**, and say so by `Chat::takes_nothing` for each conversation that comes on the screen: the
-  daemon then offers nothing, and whoever asks reads why (`HeldUp::NotWithThisCli`).
+- **OpenCode takes a turn of ours in beside the person's**, where Codex refuses it. So all of the person's requests to a conversation pass
+  its `Gate` (engine, `tui/opencode/gate.rs`): no turn of ours begins while one of them is unanswered, and they wait while OpenCode owes the
+  answer to a post that may begin one. It goes by requests and answers. Events come too late for that.
+- **What the person sends to an OpenCode conversation passes in the order in which it came, and waits for half a second in all** (`Client::let_in`).
+  It comes to the gate once its whole body is here: an Esc once waited for good behind a prompt that was still being sent. From then on one deadline counts
+  for all that it waits for, so never give a step in there a limit of its own. A prompt is held up while something is to go along with it, and whatever comes
+  behind it ends that: an Esc once overtook the prompt, which then began a turn after it. Only the answer to a prompt or a `/command` is
+  waited for, as an Esc needs its turn, also if that was sent before the Esc came. Never wait for any other: a `!command` is answered only at its end.
+- **A prompt on its way to OpenCode has an owner** (`Theirs` in `shim/opencode/client.rs`), which tells the chat if OpenCode doesn't take it, however that
+  comes. Without that the chat counted as running for good.
+- **After a post without an answer that may begin a turn, an OpenCode chat starts nothing by itself until it has a new server** (`Talk::lost_one`):
+  OpenCode may begin that turn at any time. Reports go along with the person's prompts then, and `live` and `spawn show` say so. One that only
+  went along with a prompt begins nothing, so it changes nothing.
+- **What runs in an OpenCode server the shim reads from a stream of events of its own** (`Link::listen`), from before the first TUI until the server ends. A
+  TUI's stream only passes: one that read slowly and then closed once hid that a turn ran, and the conversation was opened a second time beside
+  it. While the shim's own is broken off, `activity.known` says so in its log, and `must_be_free` refuses whatever may be at work there.
+- **`agy`'s chats are given nothing yet**, and say so by `Chat::lacks` for each conversation that comes on the screen: the daemon then offers
+  nothing, and whoever asks reads why (`HeldUp::NotWithThisCli`).
 - **The client's rules are written twice, and one list of cases holds both to them**: `chat.ts` in the engine's `clients/`, as a plugin
   runs in the CLI, and `shim/chat.rs`. Change both, and add the case to `clients/cases.json`. `cargo xtask check-clients` also plays
   2000 made-up orders of events in both.
@@ -339,7 +355,8 @@ What it doesn't hold, and a person has to be told:
   person has gone to another one.
 - **What a plugin shows the person** (`Cli.show`) **is in no conversation, stays until it is taken away, and takes no key.** It gets
   text without control characters and decides nothing but the look and the person's own time of day. Codex has no such place: there a
-  request is shown once, as an item that only the TUI hears of (`Talk::notice`), and it scrolls away.
+  request is shown once, as an item that only the TUI hears of (`Talk::notice`), and it scrolls away. In OpenCode it is a box in the
+  corner, put into the TUI's events, which the person can close.
 - **Which row or turn is Meridian's a plugin knows by where it came from, never by its text.** A person may quote our line, and
   such a prompt was once taken for ours and swallowed.
 - **A client says `not_arrived` only after a look that would have found the last write of whoever had the offer.** What a CLI

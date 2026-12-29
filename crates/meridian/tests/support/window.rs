@@ -54,14 +54,23 @@ impl Window {
         }
     }
 
-    pub fn enter(&self, text: &str) {
+    pub fn write(&self, text: &str) {
         self.tmux(&["send-keys", "-l", text]).status().unwrap();
         self.sees(text);
-        // Right behind the text it would be taken for a part of a paste.
+        // Right behind the text a key would be taken for a part of a paste.
         sleep(Duration::from_millis(500));
-        self.tmux(&["send-keys", "Enter"]).status().unwrap();
     }
 
+    pub fn press(&self, key: &str) {
+        self.tmux(&["send-keys", key]).status().unwrap();
+    }
+
+    pub fn enter(&self, text: &str) {
+        self.write(text);
+        self.press("Enter");
+    }
+
+    #[allow(dead_code, reason = "not every test needs it")]
     pub fn close(&self) {
         self.tmux(&["kill-server"]).status().unwrap();
     }

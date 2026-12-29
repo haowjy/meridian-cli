@@ -114,6 +114,9 @@ pub enum HarnessEvent {
     /// Whether an execution of it runs there, on the screen or not.
     #[serde(rename = "conversation.active")]
     ConversationActive { native_id: String, active: bool },
+    /// Of the server of a person's TUI. While it isn't known, what was last said to be active proves nothing.
+    #[serde(rename = "activity.known")]
+    ActivityKnown { is_known: bool },
     /// Always the last event.
     #[serde(rename = "harness.exited")]
     HarnessExited {
