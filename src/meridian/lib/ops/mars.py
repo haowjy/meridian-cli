@@ -4,6 +4,7 @@ import io
 import json
 import logging
 import subprocess
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -585,6 +586,7 @@ def sync_mars_project(project_root: Path) -> MarsSyncOutcome:
     request = parse_mars_passthrough(
         ["--root", project_root.as_posix(), "sync"], executable=executable, output_format="json"
     )
+    print(f"Syncing Mars packages in {project_root}...", file=sys.stderr, flush=True)
     # The passthrough reports its own refusals and a missing binary on stderr, then exits.
     refusal = io.StringIO()
     try:
@@ -632,17 +634,21 @@ def try_mars_agent_inventory(
         except ValueError:
             needs_sync = False
         if needs_sync:
+            has_prior_sync = (inventory.root.store / "machine.lock").is_file()
             outcome = sync_mars_project(inventory.root.path)
             if outcome.error is not None:
-                return inventory.model_copy(
-                    update={
-                        "sync_error": (
-                            "This project's last Mars sync predates this Meridian build or its "
-                            f"spawn.builtin_agents, and '{outcome.command}' failed, so this "
-                            f"launch uses the agents that sync recorded: {outcome.error}"
-                        )
-                    }
-                )
+                if has_prior_sync:
+                    sync_error = (
+                        "This project's last Mars sync predates this Meridian build or its "
+                        f"spawn.builtin_agents, and '{outcome.command}' failed, so this "
+                        f"launch uses the agents that sync recorded: {outcome.error}"
+                    )
+                else:
+                    sync_error = (
+                        f"This project has not been synced with Mars yet, and '{outcome.command}' "
+                        f"failed, so the agents its packages provide are missing: {outcome.error}"
+                    )
+                return inventory.model_copy(update={"sync_error": sync_error})
             elif outcome.ran:
                 try:
                     inventory = mars_agent_inventory(project_root)
