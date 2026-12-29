@@ -1,16 +1,18 @@
 //! One thread on disk: its journal, which is its record, its answers, and its process's log.
 
+use super::deliver::Owed;
+use super::held::HeldMessage;
 use super::index::{Found, Index, Summary};
 use super::room::Room;
 use super::state::{
-    Answer, Assignment, Entry, Fact, MessageState, Outcome, Position, ProcessEnd, ProcessState,
-    RequestRecord, Runs, State,
+    Answer, Assignment, Debt, Entry, Fact, MessageState, Outcome, Position, ProcessEnd,
+    ProcessState, RequestRecord, Runs, State,
 };
 use crate::platform::create_private;
 use crate::transport::{error, hash, replace_private};
 use crate::wire::{
-    Cursor, LastMessage, LogEvent, LogLine, Permission, Status, TerminalInfo, ThreadState, now_ms,
-    utc,
+    Awaited, Cursor, LastMessage, LogEvent, LogLine, Permission, Status, TerminalInfo, ThreadState,
+    now_ms, utc,
 };
 use meridian_engine::adapter::HarnessKind;
 use meridian_engine::events::HarnessEvent;
@@ -63,10 +65,14 @@ pub struct Thread {
     rereading: Option<u64>,
     /// Of one that another machine runs, while it does.
     pub said: Option<Said>,
-    /// The permission requests of that spawn that were answered from here. No harness gives an ID twice in one process.
+    /// Nothing has come from that machine for so long that whoever waits is to be told.
+    is_out_of_reach: bool,
+    /// The permission requests of that spawn that were answered from here.
     answered_there: Vec<String>,
     /// As the index has it.
     indexed: Option<Unjournaled>,
+    /// How many of its assignments the index has the reports of.
+    indexed_reports: usize,
 
     /// The processes whose shims aren't let in any more.
     /// With why, when that isn't in the journal.
@@ -92,8 +98,10 @@ impl Thread {
             stuck: false,
             rereading: None,
             said: None,
+            is_out_of_reach: false,
             answered_there: Vec::new(),
             indexed: None,
+            indexed_reports: 0,
             given_up: BTreeMap::new(),
             connections: BTreeMap::new(),
             changed: Rc::default(),
@@ -135,8 +143,18 @@ impl Thread {
         let is_indexed =
             |it: &Found| it.offset == self.journal_length && it.open == self.marked_open;
         let runs_there = self.state.process.remote().is_some() && self.state.is_alive();
-        if runs_there || !indexed.is_some_and(is_indexed) {
-            self.summarize(&requests)?;
+        let is_indexed = indexed.is_some_and(is_indexed);
+        if is_indexed {
+            self.indexed_reports = self.ready_reports();
+        }
+        if (runs_there || !is_indexed)
+            && let Err(error) = self.summarize(&requests)
+        {
+            // A thread that its reader can't find again is worse than an index that lags behind.
+            if indexed.is_none() {
+                return Err(error);
+            }
+            super::daemon_log!("can't index {}: {error}", self.handle);
         }
         let execution = self.state.process.execution.as_ref();
         self.rereading = execution.map(|execution| execution.started.offset);
@@ -249,9 +267,14 @@ impl Thread {
         };
         self.journal_length = append_line(&self.journal_path(), self.journal_length, &entry)?;
         let requests: Vec<_> = entry.request.clone().into_iter().collect();
+        let changes_debts =
+            |it: &Fact| matches!(it, Fact::ReportOwedTo { .. } | Fact::ReportNotOwedTo { .. });
+        if entry.facts.iter().any(changes_debts) {
+            self.indexed_reports = 0;
+        }
         self.state.apply(entry);
         if let Err(error) = self.summarize(&requests) {
-            // It stays marked as open there, so the next start reads it again.
+            // It stays marked as open there, so the next start reads it again. Until then `index_again` tries.
             super::daemon_log!("can't index {}: {error}", self.handle);
         }
         self.wake();
@@ -314,10 +337,58 @@ impl Thread {
         }
     }
 
+    pub fn is_out_of_reach(&self) -> bool {
+        self.is_out_of_reach
+    }
+
+    pub fn set_out_of_reach(&mut self, is_it: bool) {
+        if std::mem::replace(&mut self.is_out_of_reach, is_it) != is_it {
+            self.wake();
+        }
+    }
+
     /// Whoever waits for it, watches it or serves its shim looks at it again.
     pub fn wake(&self) {
         self.changed.notify_waiters();
         self.connections.values().for_each(|it| it.notify_one());
+    }
+
+    /// How many of its reports are ready: all but that of the last assignment, while it is open or a spawn below it is
+    /// still being cancelled with it.
+    fn ready_reports(&self) -> usize {
+        let is_open = self.state.open_assignment().is_some() || self.state.cancel.is_some();
+        let assignments = self.state.assignments.len();
+        assignments.saturating_sub(usize::from(is_open))
+    }
+
+    /// The reports of its latest assignment, and of those before it that the index may have otherwise, each with all who
+    /// are owed it.
+    pub fn reports_owed(&self) -> impl Iterator<Item = (Owed, Vec<String>)> {
+        let assignments = &self.state.assignments;
+        let last = assignments.len().saturating_sub(1);
+        let from = self.indexed_reports.min(last);
+        let ready = self.ready_reports();
+        let assignments = assignments.iter().enumerate().skip(from);
+        assignments.map(move |(at, assignment)| {
+            let owed = Owed {
+                debt: Debt {
+                    spawn: self.handle.clone(),
+                    assignment: assignment.id.clone(),
+                },
+                ready_ms: assignment.ended_ms.filter(|_| at < ready),
+            };
+            let recipients = State::owed_to(assignment).into_iter();
+            (owed, recipients.map(str::to_owned).collect())
+        })
+    }
+
+    /// The index doesn't know of a report of it, so that only the thread in memory says that somebody is owed it.
+    pub fn is_unindexed(&self) -> bool {
+        self.indexed_reports < self.ready_reports()
+    }
+
+    pub fn index_again(&mut self) -> io::Result<()> {
+        self.summarize(&[])
     }
 
     fn summarize(&mut self, requests: &[RequestRecord]) -> io::Result<()> {
@@ -330,6 +401,13 @@ impl Thread {
         let started_for = assignment.and_then(Assignment::report_to);
         let open = self.is_open();
         let terminal = recipe.and_then(|it| it.terminal.as_ref());
+        let debts = match self.is_unindexed() {
+            true => self
+                .reports_owed()
+                .filter(|it| it.0.ready_ms.is_some())
+                .collect(),
+            false => Vec::new(),
+        };
         let shows = state.is_chat().then(|| {
             let shown = state.running().map(|it| it.shown.as_ref());
             let shown = shown.map(|it| it.map_or(&self.handle, |it| &it.thread));
@@ -370,6 +448,7 @@ impl Thread {
                     .or(remote.map(|it| &it.asked.key))
                     .map(String::as_str),
                 old_ids: &state.old_ids,
+                debts,
                 shows,
             },
             requests,
@@ -379,6 +458,7 @@ impl Thread {
             return Err(error);
         }
         self.marked_open = open;
+        self.indexed_reports = self.ready_reports();
         self.indexed = Some(unjournaled);
         Ok(())
     }
@@ -435,7 +515,7 @@ impl Thread {
                         && let LogEvent::Harness(event) = line.event
                         && !is_kept(&event)
                     {
-                        self.state.see(event, line.ts_ms);
+                        self.state.see(event, line.ts_ms, line.ts_ms);
                     }
                     continue;
                 }
@@ -455,7 +535,7 @@ impl Thread {
                         kept = visit(self, proc_num, &native_id, true)?;
                     }
                     LogEvent::Harness(event) if is_kept(&event) => {
-                        kept = self.kept_facts(event)?;
+                        kept = self.kept_facts(event, line.ts_ms)?;
                     }
                     LogEvent::Harness(event) => seen = Some((event, line.ts_ms)),
                     LogEvent::ProxyReady { url } => kept = vec![Fact::ServerReady { url }],
@@ -473,7 +553,7 @@ impl Thread {
             self.state.with_process(proc_num, |state| {
                 state.advance(read);
                 if let Some((event, ts_ms)) = seen {
-                    state.see(event, ts_ms);
+                    state.see(event, ts_ms, ts_ms);
                 }
             });
         }
@@ -481,7 +561,7 @@ impl Thread {
     }
 
     /// What the journal keeps of an event, whose text goes to its own file first and is only named there.
-    fn kept_facts(&mut self, mut event: HarnessEvent) -> io::Result<Vec<Fact>> {
+    fn kept_facts(&mut self, mut event: HarnessEvent, ts_ms: u64) -> io::Result<Vec<Fact>> {
         let ended = match &mut event {
             HarnessEvent::ExecutionCompleted { text } => Some((text, false)),
             HarnessEvent::ExecutionCancelled { text, .. }
@@ -489,11 +569,19 @@ impl Thread {
             _ => None,
         };
         let mut facts = Vec::new();
-        if let Some((text, unfinished)) = ended {
-            let answer = self.save_answer(std::mem::take(text), unfinished)?;
-            facts.extend(answer.map(Fact::Answer));
+        let ended = match ended {
+            Some((text, is_unfinished)) => {
+                let answer = self.save_answer(std::mem::take(text), is_unfinished)?;
+                facts.extend(answer.map(Fact::Answer));
+                Some(is_unfinished)
+            }
+            None => None,
+        };
+        let at_ms = Some(ts_ms);
+        facts.push(Fact::Log { event, at_ms });
+        if let Some(is_unfinished) = ended {
+            facts.extend(self.state.idle_from(ts_ms, !is_unfinished));
         }
-        facts.push(Fact::Log { event });
         Ok(facts)
     }
 
@@ -529,6 +617,7 @@ impl Thread {
     pub fn end_process(&mut self, proc_num: u32, end: ProcessEnd) -> io::Result<()> {
         let mut facts = Vec::new();
         facts.extend(self.save_answer(String::new(), true)?.map(Fact::Answer));
+        facts.extend(self.state.idle_from(now_ms(), false));
         facts.push(Fact::ProcessEnded(end));
         self.record_of(proc_num, facts)
     }
@@ -761,12 +850,8 @@ impl Thread {
         }
     }
 
-    /// One assignment, by default the latest, and `holding` the spawns it waits for.
-    pub fn describe(
-        &self,
-        assignment: Option<&str>,
-        holding: Vec<String>,
-    ) -> io::Result<ThreadState> {
+    /// One assignment, by default the latest. `holds` are the reports that keep it open.
+    pub fn describe(&self, assignment: Option<&str>, holds: &[Debt]) -> io::Result<ThreadState> {
         let state = &self.state;
         let found = match assignment {
             Some(id) => Some(self.assignment(id)?),
@@ -806,6 +891,13 @@ impl Thread {
         for message in &mut undelivered {
             message.text = room.fit(&message.text, &self.journal_path());
         }
+        // They are no part of an earlier assignment.
+        let is_last = found.map(|it| &it.id) == state.assignments.last().map(|it| &it.id);
+        let held = state.held.listed().filter(|_| is_last);
+        let mut held: Vec<_> = held.map(HeldMessage::state).collect();
+        for message in &mut held {
+            message.text = room.fit(&message.text, &self.journal_path());
+        }
         Ok(ThreadState {
             handle: self.handle.clone(),
             machine: None,
@@ -816,7 +908,7 @@ impl Thread {
                 None => None,
             },
             model: state.model.clone(),
-            native_id: state.native_id.clone(),
+            native_id: state.conversation().cloned(),
             assignment: found.map_or(String::new(), |it| it.id.clone()),
             status: self.status(found),
             reason,
@@ -826,14 +918,21 @@ impl Thread {
             exit_code: exit.and_then(|it| it.code),
             exit_signal: exit.and_then(|it| it.signal),
             permissions,
-            waiting_for: if settled { Vec::new() } else { holding },
+            waiting_for: if settled {
+                Vec::new()
+            } else {
+                Debt::spawns(holds)
+            },
             last_message: found
-                .and_then(|it| it.messages.last())
+                .and_then(|it| it.messages.iter().rfind(|it| it.is_from_someone()))
                 .map(|it| LastMessage {
                     from: it.from.clone(),
                     at: utc(it.taken_ms),
                 }),
             undelivered,
+            held,
+            may_not_have_arrived: false,
+            uncertain_reports: state.receipts.uncertain().map(Awaited::from).collect(),
             leftovers: ended.map_or(Vec::new(), |it| it.leftovers.clone()),
             leftovers_may_be_incomplete: ended.is_some_and(|it| it.leftovers_may_be_incomplete),
             cursor: self.cursor(),

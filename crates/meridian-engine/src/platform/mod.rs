@@ -1,5 +1,5 @@
 //! What differs between the systems. Each side offers `launch`, `cleanup`, `wait_for_exit`,
-//! `is_child_of` and `Process`; nothing outside this module asks which system it is on.
+//! `lineage`, `is_recorded`, `seat` and `Process`; nothing outside this module asks which system it is on.
 
 #[cfg(unix)]
 mod unix;
@@ -28,7 +28,7 @@ mod mount_points;
 pub(crate) use mount_points::sweep;
 
 use crate::record::{AttemptFile, AttemptRecord, PublishResult, publish_once};
-use crate::{AttemptSpec, EngineError};
+use crate::{AttemptSpec, EngineError, LaunchMode};
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -59,6 +59,47 @@ fn poll<T>(
             return Ok(answer);
         }
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+pub fn is_child_of(pid: u32, record: &AttemptRecord) -> io::Result<bool> {
+    match lineage(pid)?.get(1) {
+        Some(parent) => is_recorded(parent, record),
+        None => Ok(false),
+    }
+}
+
+pub fn agent_behind(pid: u32, clis: &[AttemptRecord]) -> io::Result<Option<usize>> {
+    let lineage = lineage(pid)?;
+    for (above, process) in lineage.iter().enumerate() {
+        for (place, record) in clis.iter().enumerate() {
+            if is_recorded(process, record)? {
+                let seat = seat(&lineage[..=above])?;
+                return Ok((!is_persons(seat, record.mode)).then_some(place));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Where a process below a CLI has its terminal, or its console on Windows.
+pub(crate) enum Seat {
+    /// It has none that anybody could sit at.
+    Nowhere,
+    /// The CLI's own.
+    AtTheCli,
+    /// Another one.
+    Own { opened_by_cli: bool },
+}
+
+/// Whether it is a person who works there. An agent's tools get no terminal, or one that the CLI itself
+/// opened. A person has the terminal of a TUI, as in an editor that the TUI started, or one that some
+/// terminal program opened, such as tmux.
+fn is_persons(seat: Seat, mode: LaunchMode) -> bool {
+    match seat {
+        Seat::Nowhere => false,
+        Seat::AtTheCli => mode == LaunchMode::NativeTui,
+        Seat::Own { opened_by_cli } => !opened_by_cli,
     }
 }
 

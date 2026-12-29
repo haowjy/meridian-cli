@@ -132,6 +132,9 @@ async fn act(
             handle,
             text: text.to_owned(),
             may_join: true,
+            // A person who types into it means it to go on.
+            wake: true,
+            held: None,
             env: env.to_vec(),
         },
     };
@@ -218,7 +221,10 @@ impl View {
                 reasoning: false,
             } => self.say(&text),
             HarnessEvent::ToolStart { name, .. } => self.note(&name),
-            HarnessEvent::PermissionOpened { id, tool, detail } => self.ask(&id, &tool, &detail),
+            HarnessEvent::PermissionOpened { tool, detail, .. } => {
+                let id = format!("{proc_num}.{}", line.line);
+                self.ask(&id, &tool, &detail)
+            }
             HarnessEvent::PermissionClosed { decision, .. } => self.note(&decision),
             HarnessEvent::ResponseCompleted { .. } | HarnessEvent::ExecutionCompleted { .. } => {
                 self.end_line()

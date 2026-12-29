@@ -154,7 +154,11 @@ fn check(live: LiveCli, agent: &[&str], bare: &[&str]) {
         after.report,
         forks.usage(&parent, 2)
     );
-    assert!(after.report.contains("FINISHED-42"), "{after:?}");
+    // Not its last reply where the fork's report came after it.
+    let has_waited = forks.events(&parent, 2).into_iter().any(|event| {
+        matches!(event, HarnessEvent::ExecutionCompleted { text } if text.contains("FINISHED-42"))
+    });
+    assert!(has_waited, "{after:?}");
     assert_eq!(after.native_id, before.native_id);
     let own = forks.end("p3");
     println!(

@@ -52,6 +52,15 @@ pub trait Harness: Sync {
     /// Most of it is [`LaunchPlan::new`]'s.
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError>;
     fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter>;
+    /// Whether this CLI, started with these arguments of its user's, may ask before it does something or refuse to. By
+    /// their own settings all of them may.
+    fn may_hold_back(&self, _args: &[String]) -> bool {
+        true
+    }
+    /// How many seconds its provider keeps the prompt cache, where what it is started with says so.
+    fn cache_lifetime(&self, _env: &[(OsString, OsString)]) -> Option<u64> {
+        None
+    }
     /// What the user's files say of the directory of this launch, and what they let the CLI do.
     fn read_setup(&self, _: &LaunchRequest, _: &UserFiles) -> Result<UserSetup, String> {
         Ok(UserSetup::default())
@@ -102,7 +111,7 @@ pub struct HarnessCapabilities {
     pub tui_has_server: bool,
     /// Whether an assignment's report is checked against the request once, before it ends.
     pub closing_check: bool,
-    /// Absent where nothing says how long the CLI's cache lives.
+    /// An estimate, for when the launch says nothing. Absent where there is none for the CLI.
     pub default_cache_lifetime_secs: Option<u64>,
     /// The oldest version it was recorded with.
     pub min_version: &'static str,
@@ -555,6 +564,12 @@ impl AdapterStep {
 
     pub(crate) fn write(&mut self, line: Value) {
         self.lines_to_write.push(line.to_string());
+    }
+
+    pub(crate) fn saved(&mut self, ids: Vec<String>) {
+        if !ids.is_empty() {
+            self.events.push(HarnessEvent::MessageSaved { ids });
+        }
     }
 
     pub(crate) fn stream(&mut self, piece: Option<&str>, reasoning: bool) {

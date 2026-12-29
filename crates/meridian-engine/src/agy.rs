@@ -59,7 +59,7 @@ impl Harness for Agy {
             late_results_follow_the_screen: false,
             tui_has_server: false,
             closing_check: false,
-            default_cache_lifetime_secs: None,
+            default_cache_lifetime_secs: Some(1800),
             min_version: "1.6.4",
         }
     }
@@ -282,8 +282,10 @@ impl AgyAdapter {
         self.preamble.arrived();
         self.execution = Some(Execution::default());
         let message_ids = vec![id];
+        let saved = message_ids.clone();
         out.events
             .push(HarnessEvent::ExecutionStarted { message_ids });
+        out.saved(saved);
         // Not when it opened: a conversation without a message can be resumed, and would then never get the
         // system prompt.
         if !std::mem::replace(&mut self.is_bound, true) {

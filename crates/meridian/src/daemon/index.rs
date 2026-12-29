@@ -5,7 +5,8 @@
 //! **`tool_calls` is the one thing only the index has.** A call is asked for once, right after its hook, or when the
 //! person has answered its permission prompt. Losing the table refuses that call and nothing else.
 
-use super::state::RequestRecord;
+use super::deliver::Owed;
+use super::state::{Debt, RequestRecord};
 use crate::platform;
 use crate::wire::SpawnView;
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, params, params_from_iter};
@@ -16,7 +17,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// In the file's name, so a new version starts a new file.
-const VERSION: u32 = 8;
+const VERSION: u32 = 10;
 
 const SCHEMA: &str = "
 CREATE TABLE threads (
@@ -101,6 +102,15 @@ CREATE TABLE requests (
     answer TEXT NOT NULL,
     PRIMARY KEY (caller, key)
 ) WITHOUT ROWID;
+-- The reports that are ready, by who is owed them. What became of each is in that one's journal.
+CREATE TABLE debts (
+    recipient TEXT NOT NULL,
+    spawn TEXT NOT NULL,
+    assignment TEXT NOT NULL,
+    ready_ms INTEGER NOT NULL,
+    PRIMARY KEY (spawn, assignment, recipient)
+) WITHOUT ROWID;
+CREATE INDEX debts_by_recipient ON debts (recipient);
 CREATE TABLE tool_calls (
     handle TEXT NOT NULL,
     proc_num INTEGER NOT NULL,
@@ -126,6 +136,9 @@ pub struct Index {
     /// Request keys written to a journal whose index update failed (e.g. full disk), so retries
     /// are still deduplicated until SQLite catches up.
     unindexed_requests: RefCell<HashMap<(String, String), (String, String)>>,
+    /// The rows of `debts` that may not be over yet, for whoever they were asked of. They are looked at after every
+    /// change, and a long-lived lead has a thousand that are over.
+    owed: RefCell<HashMap<String, Vec<Owed>>>,
 }
 
 /// Where a thread is, and how much of its journal is indexed.
@@ -179,6 +192,8 @@ pub struct Summary<'a> {
     /// The key of the start in either case.
     pub start: Option<&'a str>,
     pub old_ids: &'a [String],
+    /// Its reports that the index may have otherwise, each with all who are owed it.
+    pub debts: Vec<(Owed, Vec<String>)>,
     /// The chats on the screens of its own TUIs. Absent for a spawn, which has none.
     pub shows: Option<Vec<&'a str>>,
 }
@@ -289,6 +304,7 @@ impl Index {
         let index = Self {
             database,
             unindexed_requests: RefCell::default(),
+            owed: RefCell::default(),
         };
         // Only the holder of `daemon.lock` opens it, so it is locked once and for all, and other programs
         // ask the daemon: `meridian doctor` may open the file itself only while that lock is free. The order
@@ -382,6 +398,37 @@ impl Index {
         let values = [harness, native_id];
         let found = self.database.query_row(query, values, Self::found);
         found.optional().map_err(failed)
+    }
+
+    /// The reports that are ready for a thread, without those that are over, which stay so.
+    pub fn owed_to(
+        &self,
+        recipient: &str,
+        is_over: impl Fn(&Debt) -> bool,
+    ) -> io::Result<Vec<Owed>> {
+        let mut owed = self.owed.borrow_mut();
+        if !owed.contains_key(recipient) {
+            owed.insert(recipient.to_owned(), self.ever_owed_to(recipient)?);
+        }
+        let owed = owed.get_mut(recipient).expect("it was only just put there");
+        owed.retain(|it| !is_over(&it.debt));
+        Ok(owed.clone())
+    }
+
+    fn ever_owed_to(&self, recipient: &str) -> io::Result<Vec<Owed>> {
+        let query = "SELECT spawn, assignment, ready_ms FROM debts WHERE recipient = ?";
+        let mut query = self.database.prepare_cached(query).map_err(failed)?;
+        let rows = query.query_map([recipient], |row| {
+            Ok(Owed {
+                debt: Debt {
+                    spawn: row.get(0)?,
+                    assignment: row.get(1)?,
+                },
+                ready_ms: Some(row.get(2)?),
+            })
+        });
+        let rows = rows.map_err(failed)?;
+        rows.collect::<Result<_, _>>().map_err(failed)
     }
 
     pub fn open_threads(&self) -> io::Result<Vec<Found>> {
@@ -532,6 +579,18 @@ impl Index {
             let done = self.database.execute(statement, [old_id, thread.handle]);
             done.map_err(failed)?;
         }
+        for (Owed { debt, ready_ms }, recipients) in &thread.debts {
+            let statement = "DELETE FROM debts WHERE spawn = ? AND assignment = ?";
+            let mut statement = self.database.prepare_cached(statement).map_err(failed)?;
+            let done = statement.execute([&debt.spawn, &debt.assignment]);
+            done.map_err(failed)?;
+            let statement = "INSERT INTO debts VALUES (?, ?, ?, ?)";
+            let mut statement = self.database.prepare_cached(statement).map_err(failed)?;
+            for recipient in recipients {
+                let values = params![recipient, debt.spawn, debt.assignment, ready_ms];
+                statement.execute(values).map_err(failed)?;
+            }
+        }
         if let Some(shows) = &thread.shows {
             let statement = "DELETE FROM screens WHERE shown_by = ?";
             let done = self.database.execute(statement, [thread.handle]);
@@ -543,6 +602,15 @@ impl Index {
             }
         }
         transaction.map_or(Ok(()), |it| it.commit().map_err(failed))?;
+        let mut owed = self.owed.borrow_mut();
+        for (it, recipients) in &thread.debts {
+            for (recipient, owed) in &mut *owed {
+                owed.retain(|known| known.debt != it.debt);
+                if recipients.contains(recipient) {
+                    owed.push(it.clone());
+                }
+            }
+        }
         if !requests.is_empty() {
             let mut cache = self.unindexed_requests.borrow_mut();
             for request in requests {
@@ -738,6 +806,7 @@ mod tests {
             started_for: None,
             start: None,
             old_ids: &[],
+            debts: Vec::new(),
             shows: None,
         }
     }
@@ -780,6 +849,37 @@ mod tests {
             .collect();
         open.sort();
         assert_eq!(open, vec!["c1", "p1"]);
+    }
+
+    #[test]
+    fn a_report_is_owed_to_those_that_the_thread_named_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let (index, _) = Index::open(dir.path()).unwrap();
+        let debt = Debt {
+            spawn: "p3".to_owned(),
+            assignment: "a".to_owned(),
+        };
+        let owed = Owed {
+            debt,
+            ready_ms: Some(1),
+        };
+        let names = |recipients: &[&str]| {
+            let recipients = recipients.iter().map(|it| (*it).to_owned()).collect();
+            let mut summary = summary("p3", false, 10);
+            summary.debts = vec![(owed.clone(), recipients)];
+            index.update(&summary, &[]).unwrap();
+        };
+        index.owed_to("p1", |_| false).unwrap();
+        for recipients in [&["p1", "p2"][..], &["p2"], &["p1"], &[]] {
+            names(recipients);
+            for recipient in ["p1", "p2"] {
+                let expected = recipients.contains(&recipient).then(|| owed.clone());
+                let in_memory = index.owed_to(recipient, |_| false).unwrap();
+                assert_eq!(in_memory, Vec::from_iter(expected.clone()));
+                let on_disk = index.ever_owed_to(recipient).unwrap();
+                assert_eq!(on_disk, Vec::from_iter(expected));
+            }
+        }
     }
 
     #[test]

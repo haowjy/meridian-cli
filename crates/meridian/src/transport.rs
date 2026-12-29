@@ -5,7 +5,8 @@
 //!
 //! **One program at a time starts a daemon** (`run/start.lock`), and whoever else needs one waits for that, so slow
 //! starts don't pile up. It is also all that a client in an agent's job on Windows has to go by: that job lets no
-//! daemon out, so the client starts none and the agent's shim does. A shim must therefore begin within the 5 seconds
+//! daemon out, so the client starts none and the agent's shim does. The same goes for a client in a sandbox on Linux from
+//! which a daemon wouldn't see the CLIs (`platform::pid_namespace`). A shim must therefore begin within the 5 seconds
 //! after which a client gives up, and it does so 1 to 3 seconds after it lost a daemon, also one that left before the
 //! shim had reached it.
 //!

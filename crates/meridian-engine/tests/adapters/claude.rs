@@ -26,7 +26,9 @@ fn claude_joins_a_message_into_the_running_execution() {
     ]);
     run.rest();
     assert_eq!(run.usage(), [(4, 86)]);
-    run.expect(&[&format!("joined {b}"), "completed pear"]);
+    // It was recorded without the partial messages that say when a reply begins.
+    let saved = format!("saved {a}+{b}");
+    run.expect(&[&format!("joined {b}"), &saved, "completed pear"]);
 }
 
 #[test]
@@ -54,6 +56,7 @@ fn claude_asks_and_an_interrupt_withdraws_the_request() {
         "bound",
         "asks Write",
         "closed withdrawn",
+        "saved u-turn-1",
         "cancelled the-interrupt",
         "sending u-turn-2",
         "started u-turn-2",
@@ -104,6 +107,7 @@ fn claude_starts_the_message_an_interrupted_execution_never_read() {
         &format!("sending {}", ids[2]),
         &format!("started {}", ids[2]),
         &format!("sending {}", ids[3]),
+        &format!("saved {}", ids[2]),
         "cancelled the-interrupt",
         &format!("started {}", ids[3]),
         "completed joined-late",
@@ -136,6 +140,9 @@ fn claude_execution() -> Run {
     run.feed(json!({ "type": "command_lifecycle", "command_uuid": "a", "state": "started" }));
     run.feed(json!({ "type": "system", "subtype": "init", "session_id": "s" }));
     run.expect(&["sending a", "started a", "bound"]);
+    let begins = json!({ "type": "message_start", "message": { "id": "r" } });
+    run.feed(json!({ "type": "stream_event", "event": begins }));
+    run.expect(&["saved a"]);
     run.written();
     run
 }

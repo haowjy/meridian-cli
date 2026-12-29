@@ -134,6 +134,17 @@ pub(crate) fn for_cli(request: &LaunchRequest) -> LaunchRequest {
     }
 }
 
+/// Whether this CLI, started with these arguments, may ask before it does something or refuse to.
+pub fn may_hold_back(kind: HarnessKind, args: &[String]) -> bool {
+    kind.harness().may_hold_back(args)
+}
+
+/// How many seconds this CLI's provider keeps the prompt cache, where what it is started with says so.
+pub fn cache_lifetime(kind: HarnessKind, env: &[(String, String)]) -> Option<u64> {
+    let env = env.iter().map(|(name, value)| (name.into(), value.into()));
+    kind.harness().cache_lifetime(&env.collect::<Vec<_>>())
+}
+
 pub(crate) fn harness(kind: HarnessKind) -> &'static dyn Harness {
     kind.harness()
 }

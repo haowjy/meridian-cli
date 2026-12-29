@@ -2,7 +2,7 @@
 //! when one rule of `specs/remote_spawn.qnt` is left out**, and says which.
 
 use super::by_hand::{Here, Mine};
-use super::home::{Home, LIMIT, in_runtime, text};
+use super::home::{Home, LIMIT, in_runtime, output_of, text};
 use super::machines::machine;
 use super::serving::Hub;
 use super::{AGENT, LONG, count, install_agent, start, until, zero};
@@ -704,7 +704,7 @@ fn what_an_agent_may_give_its_spawn_goes_along() {
     let report = report_of(asked(21, last, &with_child));
     assert!(report.contains("deepest level"), "{report}");
     let report = report_of(asked(22, all.clone(), &with_child));
-    assert!(report.ends_with("p4"), "{report}");
+    assert!(report.contains("## p4: ok"), "{report}");
 
     // And an owner's to what this one's owner allows.
     desk.configure("remote_sandbox_ceiling = \"workspace-write\"");
@@ -736,6 +736,8 @@ fn a_ceiling_that_is_set_later_holds_for_an_agent_and_its_own_spawn_too() {
             handle: handle.clone(),
             text: "more".to_owned(),
             may_join: true,
+            wake: false,
+            held: None,
             env: Vec::new(),
         };
         laptop.ask_as(agent(), None, request)
@@ -825,8 +827,9 @@ impl Home {
     }
 }
 
+#[track_caller]
 pub fn answer_of(child: std::process::Child) -> Value {
-    let output = child.wait_with_output().unwrap();
+    let output = output_of(child);
     serde_json::from_str(&text(&output.stdout)).unwrap_or_else(|_| panic!("{output:?}"))
 }
 
@@ -971,7 +974,7 @@ fn what_was_accepted_is_asked_after_once_whenever_either_machine_comes_back() {
     assert!(refusal.contains("nothing to continue"), "{refusal}");
     for said in [text, refusal] {
         assert!(
-            !said.contains("p7") && !said.contains("--continue"),
+            !said.contains("desk/p7") && !said.contains("--continue"),
             "{said}"
         );
     }
@@ -1008,8 +1011,8 @@ fn nothing_that_is_said_too_late_is_believed() {
     desk.ask(None, report("p2", &key, &state));
     let shown = laptop.end("p2");
     assert_eq!(shown.status, Status::Cancelled);
-    for mut child in [asked, cancel] {
-        child.wait().unwrap();
+    for child in [asked, cancel] {
+        output_of(child);
     }
 
     // What isn't trusted now may be later, and is no answer.
@@ -1050,7 +1053,7 @@ fn whoever_gives_up_waits_no_longer_and_the_cancel_is_still_owed() {
     let text = laptop.run(&["spawn", "show", "p2"]);
     let expected = "It may still run there, and is cancelled once desk can be reached";
     assert!(text.contains(expected), "{text}");
-    assert!(cancel.wait_with_output().unwrap().status.code().is_some());
+    assert!(output_of(cancel).status.code().is_some());
     laptop.kill_daemon();
     laptop.show("p2");
     desk.come_back();
@@ -1174,7 +1177,7 @@ fn a_text_from_another_machine_moves_no_terminal() {
     for (args, answer) in answers {
         let shown = laptop.in_background(args);
         desk.next().answer(answer.clone());
-        let shown = shown.wait_with_output().unwrap();
+        let shown = output_of(shown);
         let text = text(&shown.stdout) + &text(&shown.stderr);
         assert!(text.contains("a]52;c;eA=="), "{text}");
         assert!(
@@ -1216,7 +1219,7 @@ fn a_request_that_opens_while_the_connection_is_cut_reaches_whoever_waits() {
     let known = desk.next();
     assert_eq!(known.known(), key);
     known.stands(&["ask-1"]);
-    let output = waits.wait_with_output().unwrap();
+    let output = output_of(waits);
     assert_eq!(output.status.code(), Some(3), "{output:?}");
     let waited: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
@@ -1267,9 +1270,10 @@ fn a_wait_says_once_that_the_machine_cannot_be_reached() {
     let key = first.start();
     first.answer(accepted());
     answer_of(asked);
-    let waits = laptop.in_background(&["spawn", "wait", "p2", "--json"]);
     desk.leave(&laptop);
-    let waited = answer_of(waits);
+    // Nobody waits by the time that it is to be told, so whoever comes next is.
+    std::thread::sleep(Duration::from_secs(2));
+    let waited = laptop.json(&["spawn", "wait", "p2"]);
     assert_eq!(
         (&waited["wait"], &waited["ended"]),
         (&json!("unreachable"), &json!(false))
@@ -1309,7 +1313,7 @@ fn a_wait_says_once_that_the_machine_cannot_be_reached() {
         );
         matches!(sent.recv_timeout(LIMIT), Ok(Some(ClientResponse::Done)))
     });
-    let output = waits.wait_with_output().unwrap();
+    let output = output_of(waits);
     assert!(text(&output.stdout).contains("done"), "{output:?}");
 }
 

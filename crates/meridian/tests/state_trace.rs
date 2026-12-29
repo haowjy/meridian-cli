@@ -5,9 +5,10 @@
 #[path = "../../meridian-engine/tests/support/simulated_cli.rs"]
 mod simulated_cli;
 
+use meridian::daemon::receipts::Receipts;
 use meridian::daemon::state::{
-    Entry, Fact, Message, MessageState, Outcome, Position, ProcessEnd, Recipe, State,
-    first_message_id,
+    Debt, Entry, Fact, Message, MessageState, Outcome, Position, ProcessEnd, Purpose, Recipe,
+    State, first_message_id,
 };
 use meridian::limits::{Limits, Sandbox};
 use meridian::wire::{CommandKind, Status};
@@ -38,6 +39,18 @@ enum Op {
         allow: bool,
     },
     Waive,
+    /// What it is owed and isn't on its way: one report, or both.
+    Report {
+        both: bool,
+    },
+    /// The answer to a wait takes them instead.
+    Wait {
+        both: bool,
+    },
+    /// The client says that it printed the answer, or is gone.
+    Printed {
+        confirmed: bool,
+    },
     Cancel,
     /// The next command goes to the shim, which takes it.
     Send,
@@ -63,6 +76,9 @@ fn life() -> impl Strategy<Value = Vec<Op>> {
         2 => Just(Op::Interrupt),
         2 => any::<bool>().prop_map(|allow| Op::Answer { allow }),
         1 => Just(Op::Waive),
+        3 => any::<bool>().prop_map(|both| Op::Report { both }),
+        1 => any::<bool>().prop_map(|both| Op::Wait { both }),
+        2 => any::<bool>().prop_map(|confirmed| Op::Printed { confirmed }),
         1 => Just(Op::Cancel),
         12 => Just(Op::Send),
         14 => moment().prop_map(Op::Cli),
@@ -136,12 +152,27 @@ impl World {
     fn message(&self, id: String, may_join: bool, owed: bool) -> Fact {
         let (from, text) = ("t0".to_owned(), format!("text of {id}"));
         let notice = owed.then(|| "from another agent".to_owned());
-        Fact::Message(Message::new(id, from, owed, text, notice, may_join))
+        let purpose = match owed {
+            true => Purpose::Request,
+            false => Purpose::Note,
+        };
+        Fact::Message(Message::new(
+            id, from, purpose, owed, text, notice, may_join,
+        ))
     }
 
     /// A process of the thread's that isn't proved gone.
     fn runs(&self) -> bool {
         self.state.process.runs.is_some() && self.state.process.ended.is_none()
+    }
+
+    /// As the daemon finds them for either.
+    fn owed(&self, both: bool, is_due: fn(&Receipts, &Debt) -> bool) -> Vec<Debt> {
+        let debts = [debt(), other_debt()];
+        let debts = debts.into_iter().take(1 + usize::from(both));
+        debts
+            .filter(|it| is_due(&self.state.receipts, it))
+            .collect()
     }
 
     fn has_read_all(&self) -> bool {
@@ -196,7 +227,7 @@ impl World {
                 let Some(asked) = self.state.process.permissions.first() else {
                     return;
                 };
-                let request_id = asked.id.clone();
+                let request_id = asked.harness_id.clone();
                 self.answered.insert(request_id.clone());
                 let command = CommandKind::Answer {
                     request_id,
@@ -207,8 +238,38 @@ impl World {
             }
             Op::Waive => {
                 if self.state.open_assignment().is_some() {
-                    self.record(vec![Fact::AssignmentWaived]);
+                    let debts = vec![debt()];
+                    self.record(vec![Fact::AssignmentWaived { debts }]);
                 }
+            }
+            Op::Report { both } => {
+                let is_due = |receipts: &Receipts, debt: &Debt| {
+                    receipts.keeps_open(debt) && receipts.is_free(debt)
+                };
+                let reports = self.owed(both, is_due);
+                if self.runs() && self.state.open_assignment().is_some() && !reports.is_empty() {
+                    let id = self.state.next_id();
+                    let message = Message::of_reports(id, reports, "reports".to_owned());
+                    self.record(vec![Fact::Message(message)]);
+                }
+            }
+            Op::Wait { both } => {
+                let debts = self.owed(both, Receipts::is_free);
+                if !debts.is_empty() {
+                    let id = format!("wait.{}", self.clock);
+                    self.record(vec![Fact::ReportsGiven { id, debts }]);
+                }
+            }
+            Op::Printed { confirmed } => {
+                let open = self.state.receipts.open_intents();
+                let wait = open.map(str::to_owned).find(|it| it.starts_with("wait."));
+                let Some(id) = wait else {
+                    return;
+                };
+                self.record(vec![match confirmed {
+                    true => Fact::ReportsConfirmed { id },
+                    false => Fact::ReportsLost { id },
+                }]);
             }
             Op::Cancel => {
                 if self.runs() && self.state.cancel.is_none() {
@@ -241,8 +302,13 @@ impl World {
                 }
             }
             Op::FollowUp { holding } => {
-                let running = Vec::from_iter(holding.then(|| "t2".to_owned()));
-                if let Some((outcome, reason)) = self.state.ending(&running) {
+                let holds = Vec::from_iter(holding.then(debt));
+                let holds: Vec<_> = holds
+                    .into_iter()
+                    .filter(|it| self.state.receipts.keeps_open(it))
+                    .collect();
+                if let Some((outcome, reason)) = self.state.ending(&holds) {
+                    let running = Debt::spawns(&holds);
                     self.record(vec![Fact::AssignmentEnded {
                         outcome,
                         reason,
@@ -317,7 +383,7 @@ impl World {
         match line {
             Logged::Harness(event) if is_kept(event) => {
                 let event = event.clone();
-                self.append(Some(position), vec![Fact::Log { event }]);
+                self.append(Some(position), vec![Fact::Log { event, at_ms: None }]);
             }
             line => skim(&mut self.state, position, line),
         }
@@ -346,6 +412,7 @@ impl World {
         );
         self.check_commands()?;
         self.check_ending()?;
+        self.check_reports()?;
         if self.runs() && self.has_read_all() {
             self.check_lockstep()?;
         }
@@ -385,6 +452,30 @@ impl World {
         Ok(())
     }
 
+    /// A report that may have reached it, or still may, is sent once more and no third time.
+    fn check_reports(&self) -> Result<(), TestCaseError> {
+        let assignments = self.state.assignments.iter();
+        let messages: Vec<_> = assignments.flat_map(|it| &it.messages).collect();
+        for debt in [debt(), other_debt()] {
+            let with_it = messages.iter().filter(|it| it.reports.contains(&debt));
+            let may_have_it = with_it.filter(|it| {
+                let is_unsettled = !it.state.is_settled();
+                it.is_saved || is_unsettled || it.state == MessageState::Unknown
+            });
+            prop_assert!(may_have_it.count() <= 2);
+            let receipts = &self.state.receipts;
+            let is_coming = receipts.is_on_its_way(&debt) || receipts.is_free(&debt);
+            prop_assert!(!receipts.keeps_open(&debt) || is_coming);
+        }
+        let open = self.state.receipts.open_intents();
+        let is_settled = |id: &str| {
+            let message = messages.iter().find(|it| it.id == id);
+            message.is_some_and(|it| it.is_saved || it.state.is_settled())
+        };
+        prop_assert_eq!(open.filter(|it| is_settled(it)).count(), 0);
+        Ok(())
+    }
+
     fn check_ending(&self) -> Result<(), TestCaseError> {
         let state = &self.state;
         let process = &state.process;
@@ -413,7 +504,8 @@ impl World {
                 MessageState::Waiting | MessageState::Sending | MessageState::InExecution
             )
         });
-        for holding in [vec![], vec!["t2".to_owned()]] {
+        prop_assert!(!assignment.waived || !state.receipts.keeps_open(&debt()));
+        for holding in [vec![], vec![debt()]] {
             let ending = state.ending(&holding);
             if process.ended.is_some() {
                 prop_assert!(!unsettled && ending.is_some());
@@ -424,7 +516,8 @@ impl World {
             }
             if let Some((outcome, _)) = ending {
                 prop_assert!(process.execution.is_none() && !unsettled);
-                let held = !assignment.waived && (process.background || !holding.is_empty());
+                let background = process.background && !assignment.waived;
+                let held = background || !holding.is_empty();
                 // An interrupt ends one that still waits, even when all it interrupted was a note.
                 let interrupted = assignment.messages.iter();
                 let interrupted = interrupted.filter(|it| it.state == MessageState::Interrupted);
@@ -467,6 +560,7 @@ impl World {
                 ),
             };
             prop_assert!(same, "{:?} is {:?}", entry, message.state);
+            prop_assert_eq!(entry.is_saved, message.is_saved);
         }
         prop_assert_eq!(told, core.messages.len());
         // In the order they were sent there, and joined it here.
@@ -485,6 +579,21 @@ impl World {
             prop_assert_eq!(state.process.background, core.background_running);
         }
         Ok(())
+    }
+}
+
+/// The report of another thread that this one may wait for.
+fn debt() -> Debt {
+    Debt {
+        spawn: "t2".to_owned(),
+        assignment: "t2-1.2".to_owned(),
+    }
+}
+
+fn other_debt() -> Debt {
+    Debt {
+        spawn: "t3".to_owned(),
+        assignment: "t3-1.2".to_owned(),
     }
 }
 
@@ -527,7 +636,7 @@ fn skim(state: &mut State, position: Position, line: &Logged) {
     state.advance(position);
     if let Logged::Harness(event) = line {
         assert!(!is_kept(event), "the journal should name {event:?}");
-        state.see(event.clone(), 0);
+        state.see(event.clone(), 0, 0);
     }
 }
 
@@ -544,13 +653,20 @@ fn last_seq(state: &State) -> u64 {
 }
 
 fn permissions(state: &State) -> impl Iterator<Item = String> {
-    state.process.permissions.iter().map(|it| it.id.clone())
+    state
+        .process
+        .permissions
+        .iter()
+        .map(|it| it.harness_id.clone())
 }
 
 /// All that the daemon would say and do.
 fn view(state: &State, sent: u64) -> String {
     let assignments = state.assignments.iter().map(|assignment| {
-        let messages = assignment.messages.iter().map(|it| (&it.id, &it.state));
+        let messages = assignment
+            .messages
+            .iter()
+            .map(|it| (&it.id, &it.state, it.is_saved));
         (
             state.status(assignment),
             messages.collect::<Vec<_>>(),
@@ -562,7 +678,18 @@ fn view(state: &State, sent: u64) -> String {
         "{:#?}",
         (
             assignments.collect::<Vec<_>>(),
-            [state.ending(&[]), state.ending(&["t2".to_owned()])],
+            (
+                [state.ending(&[]), state.ending(&[debt()])],
+                [debt(), other_debt()].map(|it| {
+                    let receipts = &state.receipts;
+                    let is_free = receipts.is_free(&it);
+                    (
+                        receipts.keeps_open(&it),
+                        is_free,
+                        receipts.may_have_arrived(&it),
+                    )
+                }),
+            ),
             [
                 state.next_command(&state.process, 0),
                 state.next_command(&state.process, sent)

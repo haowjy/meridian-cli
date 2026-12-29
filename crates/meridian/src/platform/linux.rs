@@ -22,6 +22,22 @@ pub fn ends_at_logout() -> Option<(&'static str, &'static str)> {
     ))
 }
 
+/// The PID namespace that a CLI was started in. Its sandbox may run commands in another.
+pub const PID_NAMESPACE_VARIABLE: &str = "MERIDIAN_NEXT_PID_NAMESPACE";
+
+/// Which processes this one can see: those of its PID namespace and of the ones inside it.
+pub fn pid_namespace() -> Option<String> {
+    let namespace = std::fs::read_link("/proc/self/ns/pid").ok()?;
+    Some(namespace.to_string_lossy().into_owned())
+}
+
+/// Whether an agent's CLI runs its commands where they don't see that CLI, as `agy` does in its sandbox. A daemon there
+/// would take every CLI for dead and every caller for gone, and would end with the sandbox.
+pub fn is_walled_in() -> bool {
+    std::env::var_os(PID_NAMESPACE_VARIABLE)
+        .is_some_and(|clis| pid_namespace().is_some_and(|own| clis != OsStr::new(&own)))
+}
+
 /// Start the daemon as a transient user service, so that it isn't in the control group of whoever
 /// started it and doesn't end with that. Returns the service's name, and `None` when no user service manager took it.
 pub fn start_service(

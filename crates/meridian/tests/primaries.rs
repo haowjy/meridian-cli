@@ -4,7 +4,7 @@
 #[path = "support/home.rs"]
 mod home;
 
-use home::{Home, kill, text};
+use home::{Home, kill, output_of, text};
 use meridian::limits::{Claim, Origin};
 use meridian::wire::{ClientRequest, ClientResponse, Status};
 use serde_json::{Value, json};
@@ -340,7 +340,7 @@ fn only_the_tui_itself_says_where_it_is() {
     let mut stdin = nested.stdin.take().unwrap();
     writeln!(stdin, "move session-x").unwrap();
     drop(stdin);
-    let refused = text(&nested.wait_with_output().unwrap().stderr);
+    let refused = text(&output_of(nested).stderr);
     assert!(refused.contains("from a program inside it"), "{refused}");
     let (refused, _) = chat.cli("session-x", &SPAWN);
     assert!(refused.contains("does not hold"), "{refused}");
