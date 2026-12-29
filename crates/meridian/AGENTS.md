@@ -169,11 +169,16 @@ is said at its head: read that before you change it.
 - **Meridian's plugin in a person's CLI may never cost the person anything**: their prompt waits less than 500 ms for it,
   their draft is left alone, no turn begins after an interrupt, an error or a "no", and when it breaks the CLI goes on
   without it. `chat.ts` in the engine's `clients/` decides all of that for every CLI (`cargo xtask check-clients`), and the
-  plugin beside it only says what its CLI does. What it submits is a line without content, and the text goes in when the CLI stores the
-  row: look at `insert` before you give a text to a CLI any earlier.
+  plugin beside it only says what its CLI does. What it submits is a line without content, and the text goes in when the CLI
+  stores the row: look at `insert` before you give a text to a CLI any earlier.
+- **Which row or turn is Meridian's a plugin knows by where it came from, never by its text.** A person may quote our line, and
+  such a prompt was once taken for ours and swallowed.
+- **A client says `not_arrived` only after a look that would have found the last write of whoever had the offer.** What a CLI
+  has in memory is what it loaded, so read what it saved afresh, or say `unknown`. The report goes again without a mark after that
+  word.
 - **A plugin is an argument of each launch, and nothing is installed** (`daemon/plugins.rs` writes out what the engine's
-  `tui_plugin` has for the CLI), so a conversation that is
-  resumed without Meridian runs nothing of ours. A written-out directory never changes.
+  `tui_plugin` has for the CLI), so a conversation that is resumed without Meridian runs nothing of ours. A written-out
+  directory never changes.
 - **A plugin reaches the daemon through `meridian-next chat-bridge`** (`bridge.rs`), its own child and so the TUI's, by
   which the daemon knows it (`Daemon::own_tui`). The token is in its environment alone.
 - **A chat has no assignment, and its TUI no shim** (`State::is_chat`): `meridian-next` starts it and relays nothing

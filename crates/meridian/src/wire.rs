@@ -810,8 +810,12 @@ pub enum ChatAnswer {
     },
     /// Nothing goes along with this prompt, or that conversation isn't the one that the chat shows.
     Nothing { to: String },
-    /// What became of these offers to the conversation that is shown?
-    Ask { offers: Vec<String> },
+    /// What became of these offers to this conversation, which is shown? Only while it is, is that to be answered: whenever
+    /// it comes back this is asked again.
+    Ask {
+        native_id: String,
+        offers: Vec<String>,
+    },
     /// What the client said of this offer is on disk, so it can forget it.
     Settled { offer: String },
     /// The connection ends here, for good.
@@ -1155,7 +1159,7 @@ pub struct Held {
     pub from: String,
     pub at: String,
     pub text: String,
-    /// With the next turn that something else begins. Otherwise only when it is asked for by its ID.
+    /// It goes by itself, with the person's next prompt at the latest. Otherwise only when it is asked for by its ID.
     pub goes_along: bool,
     /// It was held for a chat until its time was over ([`HELD_DAYS`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

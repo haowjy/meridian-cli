@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
-import { type Bridge, Chat, type Cli, type Fate, NOTHING, PROMPT_LIMIT, lineOf, offerIn, proofOf } from "./chat.ts";
+import { type Bridge, Chat, type Cli, type Fate, NOTHING, PROMPT_LIMIT, fill, lineOf, proofOf } from "./chat.ts";
 
 interface Row {
 	conversation: string;
@@ -14,7 +14,7 @@ interface Row {
 class Stand implements Cli {
 	conversation = "A";
 	rows: Row[] = [];
-	queue: { line: string; from: "ready" | "prompt" }[] = [];
+	queue: { offer: string; from: "ready" | "prompt" }[] = [];
 	said: Record<string, any>[] = [];
 	box = "";
 	isRunning = false;
@@ -36,9 +36,12 @@ class Stand implements Cli {
 	isFree(): boolean {
 		return !this.isRunning && this.box === "";
 	}
-	submit(line: string): boolean {
-		if (this.canSubmit) this.queue.push({ line, from: "ready" });
+	submit(_: string, offer: string): boolean {
+		if (this.canSubmit) this.queue.push({ offer, from: "ready" });
 		return this.canSubmit;
+	}
+	shown(): string {
+		return this.conversation;
 	}
 	find(offer: string): Fate {
 		const isThere = (it: Row) => it.conversation === this.conversation && it.text.includes(proofOf(offer));
@@ -61,18 +64,18 @@ class Stand implements Cli {
 	begin(): void {
 		const next = this.queue.shift();
 		if (next === undefined) return;
-		const text = this.chat.insert(offerIn(next.line)!, this.conversation);
-		this.rows.push({ conversation: this.conversation, text: text ?? NOTHING });
-		if (text !== undefined) {
+		const text = fill(lineOf(next.offer), (it) => this.chat.insert(it, this.conversation) ?? NOTHING);
+		this.rows.push({ conversation: this.conversation, text });
+		if (text !== NOTHING) {
 			this.chat.turnBegan();
 			this.isRunning = true;
 		}
 	}
-	end(): void {
+	end(isByItself = true): void {
 		if (!this.isRunning) return;
 		this.isRunning = false;
 		for (const id of this.chat.inserted()) this.chat.settle(id, "arrived");
-		this.chat.turnEnded(this.conversation, true, 1000);
+		this.chat.turnEnded(this.conversation, isByItself, 1000);
 	}
 	reload(): void {
 		// The old copy is gone, and nobody hears it any more.
@@ -161,6 +164,79 @@ withClock("after a turn was stopped, one that something else began doesn't make 
 	assert.notEqual(stand.last("ready")!.id, after);
 });
 
+withClock("a ready that gets nothing is said again after a while", async () => {
+	const stand = await ready();
+	const { id, ...rest } = stand.last("ready")!;
+	stand.tell({ answer: "nothing", to: id });
+	assert.equal(stand.last("ready")!.id, id);
+	await pass(3_000);
+	const { id: next, ...same } = stand.last("ready")!;
+	assert.notEqual(next, id);
+	assert.deepEqual(same, rest);
+	// What comes for the first one is too late.
+	stand.offer(id, "c1.a");
+	assert.deepEqual(stand.queue, []);
+});
+
+withClock("when a turn is stopped, what starts one by itself is taken back, and what goes along isn't", async () => {
+	const stand = await ready();
+	stand.offer(stand.last("ready")!.id, "c1.a");
+	assert.equal(stand.queue.length, 1);
+	// Something else has begun a turn before it.
+	stand.chat.turnBegan();
+	stand.isRunning = true;
+	stand.end(false);
+	assert.equal(stand.last("not_arrived")!.offer, "c1.a");
+	stand.begin();
+	assert.deepEqual([stand.isRunning, stand.rows.at(-1)!.text], [false, NOTHING]);
+	const along = stand.chat.prompt("A");
+	stand.offer(stand.last("prompt")!.id, "c1.b");
+	assert.equal(await along, "c1.b");
+	stand.isRunning = true;
+	stand.end(false);
+	assert.equal(stand.last("not_arrived")!.offer, "c1.a");
+	assert.equal(stand.chat.insert("c1.b", "A"), `the report ${proofOf("c1.b")}`);
+});
+
+withClock("an offer is only looked for in the conversation that it was made to", async () => {
+	const stand = await ready();
+	stand.rows.push({ conversation: "A", text: `the report ${proofOf("c1.a")}` });
+	const ask = async (native_id: string) => {
+		stand.tell({ answer: "ask", native_id, offers: ["c1.a"] });
+		await pass(500);
+	};
+	const said = stand.said.length;
+	stand.conversation = "B";
+	await ask("A");
+	stand.chat.switched();
+	stand.conversation = "A";
+	await pass(5_000);
+	assert.equal(stand.said.length, said);
+	const find = stand.find.bind(stand);
+	// The person goes on to another one while it looks.
+	stand.find = (offer) => {
+		const fate = find(offer);
+		stand.chat.switched();
+		stand.conversation = "B";
+		return fate;
+	};
+	await ask("A");
+	assert.equal(stand.said.length, said);
+	stand.find = find;
+	// The daemon has heard that they are back before the CLI has made the switch.
+	stand.chat.switched();
+	await ask("A");
+	assert.equal(stand.said.length, said);
+	stand.conversation = "A";
+	await pass(2_500);
+	assert.deepEqual(stand.said.at(-1), { say: "arrived", offer: "c1.a" });
+});
+
+withClock("a line of ours is replaced only for who knows the offer in it", async () => {
+	const text = `${lineOf("c1.a")} and ${lineOf("c1.b")}`;
+	assert.equal(fill(text, (it) => (it === "c1.b" ? "$& the report" : undefined)), `${lineOf("c1.a")} and $& the report`);
+});
+
 withClock("a draft keeps it from being ready, and takes back an offer", async () => {
 	const stand = await ready();
 	const first = stand.last("ready")!.id;
@@ -247,7 +323,7 @@ withClock("a fate is said again until it is settled", async () => {
 	assert.equal(count(), 1);
 	stand.connect();
 	assert.equal(count(), 2);
-	stand.tell({ answer: "ask", offers: ["c1.a"] });
+	stand.tell({ answer: "ask", native_id: "B", offers: ["c1.a"] });
 	assert.equal(count(), 3);
 	stand.tell({ answer: "settled", offer: "c1.a" });
 	stand.connect();
@@ -282,7 +358,7 @@ const MOMENTS: Record<string, (stand: Stand) => void> = {
 	prompt: (it) => {
 		const { conversation, chat } = it;
 		void chat.prompt(conversation).then((offer) => {
-			if (offer !== undefined) it.queue.push({ line: lineOf(offer), from: "prompt" });
+			if (offer !== undefined) it.queue.push({ offer, from: "prompt" });
 		});
 		it.box = "";
 	},
@@ -299,6 +375,12 @@ const MOMENTS: Record<string, (stand: Stand) => void> = {
 	reload: (it) => it.reload(),
 	begin: (it) => it.begin(),
 	end: (it) => it.end(),
+	// The person's Esc, an error or a "no", in one of ours or in one that something else began.
+	stop: (it) => {
+		it.isRunning = true;
+		it.end(false);
+	},
+	nothing: (it) => it.tell({ answer: "nothing", to: it.last("ready")?.id }),
 	type: (it) => {
 		it.box = "x";
 		it.chat.touched();
@@ -340,10 +422,11 @@ withClock("whatever comes around an offer, it is only where it belongs, and what
 			const prompts = stand.said.filter((it) => it.say === "prompt").length;
 			MOMENTS[name](stand);
 			for (let i = 0; i < 6; i++) await Promise.resolve();
-			if (stand.said.filter((it) => it.say === "prompt").length > prompts) {
-				// Nothing begins by itself after that before a turn has ended.
-				const mine = stand.queue.filter((it) => it.from === "ready").map((it) => offerIn(it.line)!);
-				for (const id of mine) assert.equal(stand.chat.insert(id, "A"), undefined, `${id}: ${order}`);
+			const isSent = stand.said.filter((it) => it.say === "prompt").length > prompts;
+			if (isSent || name === "stop") {
+				// Nothing begins by itself after that before a turn has ended well.
+				const mine = stand.queue.filter((it) => it.from === "ready");
+				for (const { offer } of mine) assert.equal(stand.chat.insert(offer, "A"), undefined, `${offer}: ${order}`);
 			}
 		}
 		check(stand, offers, order.join(", "));
@@ -353,7 +436,7 @@ withClock("whatever comes around an offer, it is only where it belongs, and what
 		await pass(1_000);
 		for (const [offer, conversation] of offers) {
 			stand.conversation = conversation;
-			stand.tell({ answer: "ask", offers: [offer] });
+			stand.tell({ answer: "ask", native_id: conversation, offers: [offer] });
 			for (let i = 0; i < 6; i++) await Promise.resolve();
 		}
 		check(stand, offers, order.join(", "));

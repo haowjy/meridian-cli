@@ -8,7 +8,7 @@ module chat_delivery {
     // The daemon's.
     | JournalFirst | GiveOnlyFree | MarkRepeats | TwiceAtMost | EndIsUnknown | AskWhenConnected | AskOnlyOfShown
     // The client's.
-    | WatchedItEnd | ForgetUnwanted | CheckWhenItComes | SavedIsArrived | NotFoundIsUnknown
+    | WatchedItEnd | ForgetUnwanted | CheckWhenItComes | SavedIsArrived | NotFoundIsUnknown | LooksAfresh
 
   // Of one offer, or of the answer to a `spawn wait`. `marked`: those that it says may have arrived before.
   type Text = { n: int, reports: Set[int], marked: Set[int], along: bool, proc: int }
@@ -149,8 +149,10 @@ module chat_delivery {
       made.map(m => m.text).exclude(known)
     else Set()
   }
+  // What another process saved may have come after this one had loaded the conversation.
   pure def look(t: State, it: Text): State = {
-    val isFound = t.seen.rows.contains((it, t.chat.shown)) and not(t.seen.hidden.contains(it.n))
+    val isInView = keeps(t, LooksAfresh) or it.proc == t.chat.proc
+    val isFound = isInView and t.seen.rows.contains((it, t.chat.shown)) and not(t.seen.hidden.contains(it.n))
     say(t, it.n, if (isFound) Arrived else if (t.isSure or not(keeps(t, NotFoundIsUnknown))) NotArrived else Lost)
   }
   action isAsked(it: Text): bool = all { s.up, s.connected, asked(s).contains(it), s' = look(s, it) }

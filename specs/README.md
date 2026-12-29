@@ -83,8 +83,9 @@ The model has one process for each start. Where a shim runs a CLI once more befo
 
 `chat_delivery.qnt` is about reports that go into a conversation in which a person types. It takes what is owed from
 `shim_delivery.qnt`, as the code takes it from `receipts.rs`; `offers.rs` is what comes with it. The client is Meridian's
-plugin inside the CLI. **The daemon's rules are tied to the code. The client's aren't yet**: they are what each plugin has
-to do, and whoever builds one compares it with them.
+plugin inside the CLI. **The daemon's rules are tied to the code. The client's aren't**: `clients/chat.ts` in the engine keeps
+them, and its own tests (`cargo xtask check-clients`) play short orders of events against it. Whoever changes one compares it with
+the other.
 
 What must hold: only a text that was saved in the conversation that asked consumes a report; no other conversation gets it;
 one that may have arrived is sent again only with a mark, and offered twice at most; nothing of ours starts a turn after Esc,
@@ -98,7 +99,10 @@ The random search has two reports, six texts and four processes of the CLI, TLC 
 
 - What the client says arrives at once or not at all. What the daemon says may be on its way for any time.
 - That the person has the box in use, and that a prompt has waited long enough, can happen at any moment.
-- A second TUI in the same conversation isn't in it: then neither is given anything.
+- A second TUI in the same conversation isn't in it: then neither is given anything. What stays of it is that the next one may
+  have loaded the conversation before the last one's rows were saved (`LooksAfresh`).
+- A question about an offer is answered at once. That one is still on its way when the person goes to another conversation isn't
+  in it: it names its conversation, and `clients/chat.ts` answers only while that is shown.
 - Held messages and permission requests aren't either. They go with an offer as its reports do, and none is sent again
   when its fate is unknown.
 - That an agent interrupts its own `spawn wait` is one that ends without `Printed`.

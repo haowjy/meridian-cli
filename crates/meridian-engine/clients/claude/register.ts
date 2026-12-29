@@ -4,12 +4,16 @@
 // Claude skips a hook that throws and goes on with what is beneath it. So nothing here may come after `next` that could
 // throw, and the person's prompt gets there either way.
 //
+// Our line is known by who sent it, never by its text: the person may write the same, and gets it answered.
+//
 // Claude refuses a module in which `$` is anything but the beginning of a call: it can't be passed or kept.
 
 import type { Register } from "claude-code";
-import { Chat, NOTHING, lineOf, offerIn, proofOf } from "./chat.ts";
+import { Chat, NOTHING, fill, lineOf, proofOf } from "./chat.ts";
 import { MERIDIAN } from "./program.ts";
 
+/** This plugin's, in `plugin.json`: what it submits is from that. */
+const NAME = "meridian-next";
 /** Where the person's own prompts come from. */
 const PERSONS = ["composer", "bridge"];
 /** Claude's last row of a turn that the person stopped, by Esc or by a "no". */
@@ -19,8 +23,10 @@ export const register: Register = (on) => {
 	let chat: Chat | undefined;
 	/** By which way the turn's last row came. After a refused permission that is a note. */
 	let door = "";
-	/** The turn that begins with our line. */
-	let ours: { turnId: string; offer: string } | undefined;
+	/** The last prompt is one of ours, and the turn that begins next is its. */
+	let ours: { isEmpty: boolean } | undefined;
+	/** The turn of ours that had nothing in it any more. */
+	let empty: string | undefined;
 
 	on("session.start", async ($, e, next) => {
 		const started = await next(e);
@@ -58,10 +64,15 @@ export const register: Register = (on) => {
 				async submit(line) {
 					return (await $.prompt.submit({ text: line })).drop === undefined;
 				},
-				/** A compaction may hide its row, so one that isn't there may have been. */
+				shown: () => $.session.id(),
+				/** A compaction may hide its row, and another process may have saved it, so one that isn't there may have been. */
 				async find(offer) {
-					const messages = await $.session.messages();
-					return messages.some((it) => it.text.includes(proofOf(offer))) ? "arrived" : "unknown";
+					// Only by these has it what went along with a prompt.
+					const messages = await $.session.messages({ as: "api" });
+					const blocks = messages.filter((it) => it.role === "user").flatMap((it) => it.content);
+					const texts = blocks.map((it) => (it.type === "text" ? String(it.text) : ""));
+					const isThere = texts.some((it) => it.split("\n").includes(proofOf(offer)));
+					return isThere ? "arrived" : "unknown";
 				},
 			});
 			chat.start();
@@ -71,7 +82,8 @@ export const register: Register = (on) => {
 			const readEnd = async () => {
 				const [id, rows] = await Promise.all([$.session.id(), $.session.messages({ last: 5 })]);
 				// Claude puts a reply of its own behind it when it opens the conversation.
-				if (rows.findLast((it) => it.role === "user")?.text.startsWith(STOPPED)) opened.turnEnded(id, false);
+				const last = Array.isArray(rows) ? rows.findLast((it) => it.role === "user") : undefined;
+				if (last?.text.startsWith(STOPPED)) opened.turnEnded(id, false);
 			};
 			void readEnd().catch(() => {});
 		}
@@ -105,36 +117,42 @@ export const register: Register = (on) => {
 	on("session.append", async ($, e, next) => {
 		if (chat === undefined || e.agentId !== undefined) return next(e);
 		if (e.door === "response") for (const offer of chat.inserted()) chat.settle(offer, "arrived");
-		if (["response", "tool-result", "note"].includes(e.door)) door = e.door;
-		// It may have waited behind a turn that was stopped after it was sent.
-		if (e.door === "prompt" && PERSONS.includes(e.origin.kind)) chat.wrote();
-		// Never in what the person wrote, whatever that says.
-		const isSubmitted = e.door === "prompt" && e.origin.kind === "plugin";
-		if (!isSubmitted && e.door !== "hook-context") return next(e);
-		let isChanged = false;
-		const content = [];
-		for (const block of e.message.content) {
-			const written = block.type === "text" ? String(block.text) : "";
-			const offer = offerIn(written);
-			if (offer === undefined || !written.includes(lineOf(offer))) {
-				content.push(block);
-				continue;
-			}
-			const text = chat.insert(offer, await $.session.id()) ?? NOTHING;
-			content.push({ ...block, text: written.split(lineOf(offer)).join(text) });
-			isChanged = true;
+		if (["response", "tool-result", "note"].includes(e.door)) {
+			door = e.door;
+			// It has joined a turn instead.
+			ours = undefined;
 		}
-		return next(isChanged ? { ...e, message: { ...e.message, content } } : e);
+		const { origin } = e;
+		const isPrompt = e.door === "prompt";
+		// It may have waited behind a turn that was stopped after it was sent.
+		if (isPrompt && PERSONS.includes(origin.kind)) chat.wrote();
+		const isPlugins = origin.kind === "plugin";
+		const isOurs = isPrompt && isPlugins && "name" in origin && origin.name === NAME;
+		if (isPrompt) ours = isOurs ? { isEmpty: true } : undefined;
+		// What went along with a prompt. Other plugins' texts may be in the same row.
+		const isAlong = e.door === "hook-context" && isPlugins && "event" in origin && origin.event === "prompt.submit";
+		if (!isOurs && !isAlong) return next(e);
+		const id = await $.session.id();
+		const held = chat;
+		const give = (offer: string) => {
+			if (isAlong && !held.knows(offer)) return undefined;
+			const text = held.insert(offer, id);
+			if (text !== undefined && ours !== undefined) ours.isEmpty = false;
+			return text ?? NOTHING;
+		};
+		const content = e.message.content.map((it) => (it.type === "text" ? { ...it, text: fill(String(it.text), give) } : it));
+		return next({ ...e, message: { ...e.message, content } });
 	});
 
 	on("turn.start", async ($, e, next) => {
 		if (chat === undefined || e.agentId !== undefined) return next(e);
 		door = "";
-		const offer = offerIn(e.text);
-		ours = offer !== undefined && e.text.includes(lineOf(offer)) ? { turnId: e.turnId, offer } : undefined;
-		if (ours === undefined) {
+		const isEmpty = ours?.isEmpty === true;
+		ours = undefined;
+		empty = isEmpty ? e.turnId : undefined;
+		if (!isEmpty) {
 			chat.turnBegan();
-		} else if (!chat.isWanted(ours.offer, await $.session.id())) {
+		} else {
 			// It may have ended by itself.
 			await $.turn.abort({ turnId: e.turnId }).catch(() => {});
 		}
@@ -142,28 +160,22 @@ export const register: Register = (on) => {
 	});
 
 	on("turn.step", async function* ($, e, next) {
-		if (ours !== undefined && ours.turnId === e.turnId && chat !== undefined) {
-			// By now its row is stored, with the text or without.
-			if (!chat.isInserted(ours.offer)) {
-				const { turnId, index } = e;
-				return { turnId, index, answer: "", toolUses: [], stopReason: null, usage: null };
-			}
-			chat.turnBegan();
-			ours = undefined;
+		if (empty !== undefined && empty === e.turnId) {
+			const { turnId, index } = e;
+			return { turnId, index, answer: "", toolUses: [], stopReason: null, usage: null };
 		}
 		return yield* next(e);
 	});
 
 	on("turn.complete", async ($, e, next) => {
 		if (chat === undefined || e.agentId !== undefined) return next(e);
-		// One of ours that had nothing for the model changes nothing.
-		const isEmpty = ours !== undefined && ours.turnId === e.turnId && !chat.isInserted(ours.offer);
 		for (const offer of chat.inserted()) chat.settle(offer, "arrived");
-		if (!isEmpty) {
+		// One of ours that had nothing for the model changes nothing.
+		if (empty !== e.turnId) {
 			const [id, usage] = await Promise.all([$.session.id(), $.session.usage()]);
 			chat.turnEnded(id, e.reason === "answer" && door === "response", usage.context.tokens);
 		}
-		ours = undefined;
+		empty = undefined;
 		return next(e);
 	});
 };

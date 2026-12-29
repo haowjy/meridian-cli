@@ -119,4 +119,9 @@ module chat_delivery_scenarios {
   run withoutNotFoundIsUnknownTest =
     started(false, Set(NotFoundIsUnknown)).then(saves).then(compacts).then(reloads).then(connects).then(isAsked(text(1)))
       .then(prompts).then(offered(2)).then(promptBegins).expect(not(repeatsAreMarked))
+
+  // The one that had it was killed after another had the conversation open too.
+  run withoutLooksAfreshTest =
+    started(true, Set(LooksAfresh)).then(saves).then(killChat).then(seesEnds).then(opens(1)).then(connects)
+      .then(isAsked(text(1))).then(prompts).then(offered(2)).then(promptBegins).expect(not(repeatsAreMarked))
 }

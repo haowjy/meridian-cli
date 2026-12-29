@@ -254,7 +254,7 @@ fn an_offer_outlives_the_daemon_and_its_client_is_asked_about_it() {
     lead.chat.follow(&session);
     assert_eq!(
         lead.chat.told(),
-        json!({"answer": "ask", "offers": [id]})
+        json!({"answer": "ask", "native_id": lead.session, "offers": [id]})
     );
     // Nothing says so, and no clock does.
     lead.has_nothing_for_a_prompt();
@@ -284,7 +284,7 @@ fn the_end_of_the_cli_leaves_its_offer_unknown_until_another_finds_it() {
         lead.session = session;
         assert_eq!(
             lead.chat.told(),
-            json!({"answer": "ask", "offers": [id]})
+            json!({"answer": "ask", "native_id": lead.session, "offers": [id]})
         );
         lead.settle(fate, &id);
         if fate == "arrived" {
@@ -398,6 +398,7 @@ fn only_the_newest_client_of_a_chat_counts_and_an_unknown_word_ends_it() {
     let home = Home::new();
     let mut lead = Lead::new(&home);
     lead.ready();
+    lead.is_heard();
     let session = lead.session.clone();
     lead.chat.enter(&format!("follow {session}"));
     let told = [lead.chat.told(), lead.chat.told(), lead.chat.told()];
@@ -460,7 +461,7 @@ fn a_bridge_finds_the_next_daemon_and_ends_once_it_is_refused() {
     assert_eq!(lead.chat.told(), json!({"bridge": "connected"}));
     assert_eq!(
         lead.chat.told(),
-        json!({"answer": "ask", "offers": [id]})
+        json!({"answer": "ask", "native_id": lead.session, "offers": [id]})
     );
     lead.settle("arrived", &id);
     lead.chat.enter("bridge");

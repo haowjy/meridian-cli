@@ -38,7 +38,7 @@ struct Client {
     ready: Option<Ready>,
     /// The conversation on its screen, whose thread this keeps in memory.
     shows: Option<(Conversation, Shared)>,
-    /// The offers it was sent or asked about. It says by itself what it learns of them.
+    /// The offers it was sent or asked about since it shows that one. It says by itself what it learns of them.
     knows: BTreeSet<String>,
 }
 
@@ -159,7 +159,8 @@ impl Daemon {
             those.map(Awaited::from).collect()
         };
         Ok(Some(ChatReports {
-            come_by_themselves: shown_in.is_some_and(|it| self.chats.has_client(&it)),
+            come_by_themselves: shown_in.is_some_and(|it| self.chats.has_client(&it))
+                && !self.is_shared(&thread.handle),
             ready: those(&|it| receipts.is_free(it) && receipts.keeps_open(it)),
             on_their_way: those(&|it| receipts.is_on_its_way(it)),
         }))
@@ -206,6 +207,10 @@ impl Daemon {
                 let state = &it.borrow().state;
                 state.running_process(process.1)?.shown.clone()
             });
+            let now = shown.as_ref().map(|it| it.native_id.as_str());
+            if client.shows.as_ref().map(|it| it.0.native_id.as_str()) != now {
+                client.knows.clear();
+            }
             client.shows = shown.and_then(|shown| match self.thread(&shown.thread) {
                 Ok(thread) => Some((shown, thread)),
                 Err(error) => {
@@ -213,7 +218,7 @@ impl Daemon {
                     None
                 }
             });
-            let Some((_, thread)) = &client.shows else {
+            let Some((shown, thread)) = &client.shows else {
                 continue;
             };
             let thread = thread.borrow();
@@ -222,7 +227,8 @@ impl Daemon {
             let offers: Vec<_> = unknown.map(str::to_owned).collect();
             if !offers.is_empty() {
                 client.knows.extend(offers.iter().cloned());
-                client.answer(ChatAnswer::Ask { offers });
+                let native_id = shown.native_id.clone();
+                client.answer(ChatAnswer::Ask { native_id, offers });
             }
         }
     }

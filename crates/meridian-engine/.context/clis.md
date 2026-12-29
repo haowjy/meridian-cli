@@ -36,8 +36,13 @@ What `clients/claude/register.ts` rests on, 2.1.358:
 - **A permission that is refused ends the turn as an answer does** (`turn.complete`, `answer`): only the last row, by the
   door `note`, tells it from one. The same for an edit, a question, a plan and in auto mode.
 - **`/clear` raises `session.end` and no new `session.start`**, and the module's variables stay. A reload starts them anew.
+- **On `/resume` the `SessionStart` hook runs before `$.session.id()` is the new one's**, so what follows from the hook comes too early for the module.
 - **A person's keys and pastes raise `prompt.edit`, and `prompt.change` only what that didn't carry**: a recalled prompt, a
   clear, a fill. Whoever wants to know that the box was touched hooks both.
+- **A row's `origin` says who wrote it**: `composer` for the person, `{ kind: "plugin", name }` for a plugin's submit, whose text Claude
+  wraps, and `{ kind: "plugin", event }` for what hooks added. **A turn's prompt is stored right before its `turn.start`**, also of a queued one,
+  and `turn.start` itself says nothing of where it came from.
+- **`$.session.messages()` leaves out what hooks added to a prompt; `{ as: "api" }` has it**, as text in the user's place.
 - **`$` can't be passed on or kept in an object**: a module in which it is anything but the beginning of a call isn't loaded.
 - **Claude writes its types into the directory of a mod** (`.claude-plugin/types`, `tsconfig.json`), which doesn't make it
   load the mod again.
@@ -136,6 +141,8 @@ What `clients/pi/meridian-next.ts` rests on, 1.12.0:
 - **`before_agent_start` is the last moment before a run's messages are made.** What it returns becomes an entry of its own behind
   the first, and `abort()` there ends the run before a request. No event says that the preparation failed.
 - **At `context` all of a run's messages are entries, and each entry is on disk**, written in the same call.
+- **`getEntries()` is what this copy loaded and added.** What another process saved since is only in the file (`getSessionFile()`), which
+  Pi makes with the first reply.
 - **A prompt during a run is queued into it** and raises no `before_agent_start`, so nothing can go along with it.
 - **`/new`, `/resume`, `/fork` and `/reload` end each extension and load it again.** Its `ctx` throws from then on.
 - **An extension that can't be loaded keeps Pi from starting.** What one throws later is shown in one line, and Pi goes on.

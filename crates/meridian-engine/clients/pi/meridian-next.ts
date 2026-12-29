@@ -4,9 +4,10 @@
 // Pi catches what an extension throws, shows it and goes on. A copy of this belongs to one conversation: `/new`, `/resume`,
 // `/fork` and `/reload` each end it and start another.
 
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { type ChildProcess, spawn } from "node:child_process";
-import { Chat, lineOf } from "./chat.ts";
+import { readFile } from "node:fs/promises";
+import { Chat, type Fate } from "./chat.ts";
 import { MERIDIAN } from "./program.ts";
 
 /** Python Meridian's extensions have other ones. */
@@ -45,8 +46,8 @@ export default function (pi: ExtensionAPI): void {
 				pi.sendMessage(message, { triggerTurn: true });
 				return true;
 			},
-			/** Pi keeps every entry, also behind a compaction and in another branch. */
-			find: (offer) => (isSaved(ctx, offer) ? "arrived" : "not_arrived"),
+			shown: () => ctx.sessionManager.getSessionId(),
+			find: (offer) => find(ctx, offer),
 		});
 		chat = copy;
 		if (["aborted", "error"].includes(lastStop(ctx) ?? "")) copy.turnEnded(ctx.sessionManager.getSessionId(), false);
@@ -135,7 +136,10 @@ export default function (pi: ExtensionAPI): void {
 				ctx.ui.notify("Meridian: reports don't come by themselves here, as its hook failed", "warning");
 				return;
 			}
-			for (const line of lines) ctx.ui.notify(JSON.parse(line).systemMessage, "warning");
+			for (const line of lines) {
+				const text = messageIn(line);
+				if (text !== undefined) ctx.ui.notify(text, "warning");
+			}
 			done();
 		});
 		child.stdin?.end(JSON.stringify({ session_id: ctx.sessionManager.getSessionId() }));
@@ -169,9 +173,45 @@ function whenOver(child: ChildProcess, run: (code: number | null) => void): void
 	child.on("error", () => over(null)).on("close", over);
 }
 
+/** What the hook has for the person. */
+function messageIn(line: string): string | undefined {
+	try {
+		return detail(JSON.parse(line), "systemMessage");
+	} catch {
+		return undefined;
+	}
+}
+
+/** Of what this copy was given itself: Pi's entries are those that it loaded, and those that it made since. */
 function isSaved(ctx: ExtensionContext, offer: string): boolean {
-	const entries = ctx.sessionManager.getEntries();
-	return entries.some((it) => it.type === "custom_message" && it.customType === TYPE && detail(it.details, "given") === offer);
+	return ctx.sessionManager.getEntries().some((it) => isGiven(it, offer));
+}
+
+/**
+ * Of what another process was given, that is dead when this is asked: it may have saved it after Pi had loaded the file.
+ * Pi keeps every entry in it, also behind a compaction and in another branch.
+ */
+async function find(ctx: ExtensionContext, offer: string): Promise<Fate> {
+	if (isSaved(ctx, offer)) return "arrived";
+	const file = ctx.sessionManager.getSessionFile();
+	if (file === undefined) return "unknown";
+	let text;
+	try {
+		text = await readFile(file, "utf8");
+	} catch (error) {
+		// Pi makes it with the first reply.
+		return detail(error, "code") === "ENOENT" ? "not_arrived" : "unknown";
+	}
+	const lines = text.split("\n").filter((it) => it.includes(offer));
+	try {
+		return lines.some((it) => isGiven(JSON.parse(it), offer)) ? "arrived" : "not_arrived";
+	} catch {
+		return "unknown";
+	}
+}
+
+function isGiven(entry: SessionEntry, offer: string): boolean {
+	return entry.type === "custom_message" && entry.customType === TYPE && detail(entry.details, "given") === offer;
 }
 
 /** Why the last reply ended. */

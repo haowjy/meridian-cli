@@ -30,17 +30,39 @@ export interface Cli {
 	isFree(): boolean | Promise<boolean>;
 	/** Submits this line as a turn of its own. False when the CLI didn't take it. */
 	submit(line: string, offer: string): boolean | Promise<boolean>;
-	/** Looks for an offer in the conversation that this copy never heard of. */
+	/** The conversation on the screen. */
+	shown(): string | Promise<string>;
+	/**
+	 * Looks in that conversation for an offer that this copy never heard of. Another process may have saved it there, also
+	 * after this one had loaded the conversation: it is "not_arrived" only by a look that would find that.
+	 */
 	find(offer: string): Fate | Promise<Fate>;
 }
 
-interface Offer {
-	/** The conversation that asked for what is in it. */
+/** When it last ended a turn, and in which conversation. */
+interface Rest {
 	native_id: string;
-	/** Until the CLI has it, or it is taken back. */
-	text?: string;
-	fate?: Fate;
+	since_ms: number;
+	context_tokens?: number;
 }
+
+type Turn =
+	/** One was stopped, failed or was refused something, and none has had a prompt of the person's since. */
+	| { is: "stopped" }
+	/** One runs or is about to. So it is until the first has ended. */
+	| { is: "busy" }
+	| { is: "resting"; rest: Rest }
+	/** The daemon has been told so, by this word. */
+	| { is: "ready"; rest: Rest; word: string };
+
+type Offer =
+	/** The CLI hasn't got it yet, so it can be taken back. It starts a turn of its own, or goes along with a prompt. */
+	| { is: "held"; native_id: string; text: string; startsTurn: boolean }
+	/** The CLI has been given it. Whether it saved it nobody knows yet. */
+	| { is: "inserted"; native_id: string }
+	/** What became of it, said until the daemon has it on disk. */
+	| { is: "settling"; fate: Fate }
+	| { is: "settled"; fate: Fate };
 
 interface Waiting {
 	id: string;
@@ -57,20 +79,21 @@ function randomCharacters(count: number): string {
 
 /** What is submitted in place of the text, for the CLI's hook to find. */
 export function lineOf(offer: string): string {
-	return `[Meridian] For you: ${markOf(offer)}`;
+	return `[Meridian] For you: [meridian-offer:${offer}]`;
 }
 
-export function markOf(offer: string): string {
-	return `[meridian-offer:${offer}]`;
+const LINE = /\[Meridian\] For you: \[meridian-offer:([\w.-]+)\]/g;
+
+/**
+ * Puts what `give` has for an offer in the place of its line. Anybody can write such a line: only where a text came from
+ * says whether it is one of ours.
+ */
+export function fill(text: string, give: (offer: string) => string | undefined): string {
+	return text.replace(LINE, (line: string, offer: string) => give(offer) ?? line);
 }
 
 /** What a turn is told that has nothing in it any more. */
 export const NOTHING = "[Meridian] Nothing for this conversation.";
-
-/** The offer whose line this is. */
-export function offerIn(text: string): string | undefined {
-	return /\[meridian-offer:([\w.-]+)\]/.exec(text)?.[1];
-}
 
 /** The last line of what was given: with this in the conversation it has arrived. */
 export function proofOf(offer: string): string {
@@ -87,13 +110,11 @@ export class Chat {
 	private isOver = false;
 	private restart = FIRST_RESTART;
 
-	/** The last turn, if it ended by itself, the person has come back since one was stopped, and has sent nothing since. */
-	private rest: { native_id: string; since_ms: number; context_tokens?: number } | undefined;
-	/** A turn was stopped, failed or was refused something, and none has had a prompt of the person's since. */
-	private isStopped = false;
+	private turn: Turn = { is: "busy" };
 	private touched_ms = 0;
-	private ready: string | undefined;
 	private isLooking = false;
+	/** Counts the switches and the lost connections. After each the daemon asks anew what it still wants to know. */
+	private changes = 0;
 	private waiting: Waiting | undefined;
 	private readonly offers = new Map<string, Offer>();
 
@@ -123,20 +144,19 @@ export class Chat {
 
 	/** For good: this copy of the plugin is unloaded. */
 	stop(): void {
-		this.forget();
+		this.takeAllBack();
 		this.isOver = true;
 		this.disconnected();
 	}
 
-	/** A turn has begun that isn't one of ours being ended. */
+	/** A turn has begun that isn't one of ours being ended. Whatever began it, that doesn't bring the person back. */
 	turnBegan(): void {
-		this.rest = undefined;
-		this.ready = undefined;
+		if (this.turn.is !== "stopped") this.turn = { is: "busy" };
 	}
 
 	/** A turn has a prompt of the person's: it begins with it, or takes it in while it runs. */
 	wrote(): void {
-		this.isStopped = false;
+		if (this.turn.is === "stopped") this.turn = { is: "busy" };
 	}
 
 	/**
@@ -144,10 +164,13 @@ export class Chat {
 	 * last turn if that was stopped.
 	 */
 	turnEnded(native_id: string, isByItself: boolean, context_tokens?: number): void {
-		this.ready = undefined;
-		// Something else may begin a turn after the person has stopped one. That it ends well doesn't bring them back.
-		if (!isByItself) this.isStopped = true;
-		this.rest = !this.isStopped ? { native_id, since_ms: Date.now(), context_tokens } : undefined;
+		if (!isByItself) {
+			this.turn = { is: "stopped" };
+			// The CLI may have its line in a queue already. What goes along with a prompt is the person's to send.
+			this.takeBack((it) => it.startsTurn);
+		} else if (this.turn.is !== "stopped") {
+			this.turn = { is: "resting", rest: { native_id, since_ms: Date.now(), context_tokens } };
+		}
 		this.lookSoon(AFTER_TURN);
 	}
 
@@ -158,7 +181,8 @@ export class Chat {
 
 	/** The conversation on the screen is another one now, or is about to be. */
 	switched(): void {
-		this.forget();
+		this.changes += 1;
+		this.takeAllBack();
 		this.turnBegan();
 		this.waiting?.give();
 	}
@@ -168,7 +192,7 @@ export class Chat {
 	 * and in time in any case. The prompt may wait for this and for nothing else of ours.
 	 */
 	prompt(native_id: string): Promise<string | undefined> {
-		this.forget();
+		this.takeAllBack();
 		this.turnBegan();
 		this.waiting?.give();
 		if (!this.isAnswering) return Promise.resolve(undefined);
@@ -195,49 +219,49 @@ export class Chat {
 	/** The CLI is about to store the line of this offer. Undefined when there is nothing to put in its place. */
 	insert(id: string, native_id: string): string | undefined {
 		const offer = this.offers.get(id);
-		if (offer?.text === undefined || offer.native_id !== native_id) return undefined;
-		const text = offer.text;
-		offer.text = undefined;
-		return text;
+		if (offer?.is !== "held" || offer.native_id !== native_id) return undefined;
+		this.offers.set(id, { is: "inserted", native_id });
+		return offer.text;
 	}
 
-	/** Whether the turn that begins with this is to go on. */
-	isWanted(id: string, native_id: string): boolean {
-		return this.offers.get(id)?.native_id === native_id && this.offers.get(id)?.fate === undefined;
-	}
-
-	isInserted(id: string): boolean {
-		return this.inserted().includes(id);
+	/** Whether this copy has ever had to do with it. */
+	knows(id: string): boolean {
+		return this.offers.has(id);
 	}
 
 	/** Those that the CLI has been given, and of which nobody knows yet whether it saved them. */
 	inserted(): string[] {
-		const open = [...this.offers].filter(([, it]) => it.fate === undefined && it.text === undefined);
-		return open.map(([id]) => id);
+		return [...this.offers].filter(([, it]) => it.is === "inserted").map(([id]) => id);
 	}
 
-	/** Says so until the daemon has it on disk. */
 	settle(id: string, fate: Fate): void {
-		const offer = this.offers.get(id) ?? { native_id: "" };
-		if (offer.fate !== undefined) return;
-		offer.text = undefined;
-		offer.fate = fate;
-		this.offers.set(id, offer);
+		const offer = this.offers.get(id);
+		if (offer?.is === "settling" || offer?.is === "settled") return;
+		this.offers.set(id, { is: "settling", fate });
 		this.say({ say: fate, offer: id });
 		// Whatever comes next may start now.
 		this.lookSoon(LOOK_AGAIN);
 	}
 
-	/** Takes back what the CLI hasn't been given yet. */
-	forget(): void {
+	private takeBack(isIt: (offer: Offer & { is: "held" }) => boolean): void {
 		for (const [id, offer] of this.offers) {
-			if (offer.text !== undefined) this.settle(id, "not_arrived");
+			if (offer.is === "held" && isIt(offer)) this.settle(id, "not_arrived");
 		}
 	}
 
+	private takeAllBack(): void {
+		this.takeBack(() => true);
+	}
+
+	/** What was said of it counts no more. */
+	private unready(): void {
+		if (this.turn.is === "ready") this.turn = { is: "resting", rest: this.turn.rest };
+	}
+
 	private disconnected(): void {
+		this.changes += 1;
 		this.isAnswering = false;
-		this.ready = undefined;
+		this.unready();
 		this.waiting?.give();
 	}
 
@@ -266,14 +290,21 @@ export class Chat {
 			case "offer":
 				return this.take(String(heard.to), String(heard.offer), String(heard.text));
 			case "nothing":
-				if (heard.to === this.waiting?.id) this.waiting?.give();
+				if (heard.to === this.waiting?.id) return this.waiting?.give();
+				// The daemon hasn't heard yet that this conversation is on the screen.
+				if (this.turn.is === "ready" && heard.to === this.turn.word) {
+					this.unready();
+					this.lookSoon(LOOK_AGAIN);
+				}
 				return;
 			case "ask":
-				for (const offer of heard.offers) void this.look(String(offer));
+				for (const offer of heard.offers) void this.look(String(offer), String(heard.native_id));
 				return;
-			case "settled":
-				if (this.offers.get(heard.offer)?.fate !== undefined) this.offers.delete(heard.offer);
+			case "settled": {
+				const offer = this.offers.get(heard.offer);
+				if (offer?.is === "settling") this.offers.set(heard.offer, { is: "settled", fate: offer.fate });
 				return;
+			}
 			case "refused":
 				this.stop();
 		}
@@ -281,21 +312,21 @@ export class Chat {
 
 	private connected(): void {
 		this.restart = FIRST_RESTART;
-		this.ready = undefined;
-		for (const [offer, { fate }] of this.offers) {
-			if (fate !== undefined) this.say({ say: fate, offer });
+		this.unready();
+		for (const [offer, it] of this.offers) {
+			if (it.is === "settling") this.say({ say: it.fate, offer });
 		}
 		this.lookSoon(LOOK_AGAIN);
 	}
 
 	private take(to: string, id: string, text: string): void {
-		const { waiting, rest } = this;
+		const { waiting, turn } = this;
 		if (waiting?.id === to) {
-			this.offers.set(id, { native_id: waiting.native_id, text });
+			this.offers.set(id, { is: "held", native_id: waiting.native_id, text, startsTurn: false });
 			waiting.give(id);
-		} else if (rest !== undefined && this.ready === to) {
-			this.ready = undefined;
-			this.offers.set(id, { native_id: rest.native_id, text });
+		} else if (turn.is === "ready" && turn.word === to) {
+			this.unready();
+			this.offers.set(id, { is: "held", native_id: turn.rest.native_id, text, startsTurn: true });
 			void this.begin(id);
 		} else {
 			// The prompt that it was for has gone out alone.
@@ -304,8 +335,8 @@ export class Chat {
 	}
 
 	private async begin(id: string): Promise<void> {
-		const { rest } = this;
-		const isWanted = () => this.offers.get(id)?.text !== undefined;
+		const { turn } = this;
+		const isWanted = () => this.offers.get(id)?.is === "held";
 		let isAsked = false;
 		let isTaken = false;
 		try {
@@ -320,15 +351,23 @@ export class Chat {
 			// Then nothing of it has reached the conversation.
 		}
 		// It would refuse the next one as well. The person's prompt takes it along, or the next turn's end is another chance.
-		if (isAsked && !isTaken && this.rest === rest) this.rest = undefined;
+		if (isAsked && !isTaken && this.turn === turn) this.turn = { is: "busy" };
 		if (!isTaken && isWanted()) this.settle(id, "not_arrived");
 	}
 
-	/** Of one that this copy has had, it says by itself what it learns. */
-	private async look(id: string): Promise<void> {
+	/** Says what became of an offer to this conversation. Of one that this copy has had, it says by itself what it learns. */
+	private async look(id: string, native_id: string): Promise<void> {
 		const known = this.offers.get(id);
 		if (known !== undefined) {
-			if (known.fate !== undefined) this.say({ say: known.fate, offer: id });
+			if ("fate" in known) this.say({ say: known.fate, offer: id });
+			return;
+		}
+		const { changes } = this;
+		if (!(await this.isShown(native_id))) {
+			// The daemon may hear of a switch before the CLI has made it.
+			this.cli.after(LOOK_AGAIN, () => {
+				if (this.changes === changes) void this.look(id, native_id);
+			});
 			return;
 		}
 		let fate: Fate = "unknown";
@@ -337,13 +376,21 @@ export class Chat {
 		} catch {
 			// It can't be looked for.
 		}
-		this.settle(id, fate);
+		if ((await this.isShown(native_id)) && this.changes === changes) this.settle(id, fate);
+	}
+
+	private async isShown(native_id: string): Promise<boolean> {
+		try {
+			return (await this.cli.shown()) === native_id;
+		} catch {
+			return false;
+		}
 	}
 
 	private isRested(): boolean {
 		const now = Date.now();
-		const { rest } = this;
-		return rest !== undefined && now - rest.since_ms >= AFTER_TURN && now - this.touched_ms >= AFTER_TOUCH;
+		const { turn } = this;
+		return "rest" in turn && now - turn.rest.since_ms >= AFTER_TURN && now - this.touched_ms >= AFTER_TOUCH;
 	}
 
 	private lookSoon(ms: number): void {
@@ -356,21 +403,22 @@ export class Chat {
 	}
 
 	private async sayReady(): Promise<void> {
-		const { rest } = this;
+		const { turn } = this;
 		// Once it is connected, or a turn has ended, somebody looks again.
-		if (rest === undefined || this.ready !== undefined || !this.isAnswering || this.isOver) return;
+		if (turn.is !== "resting" || !this.isAnswering || this.isOver) return;
 		let isFree = false;
 		try {
 			isFree = this.isRested() && (await this.cli.isFree());
 		} catch {
 			// The CLI can't say it just now.
 		}
-		if (this.rest !== rest || this.ready !== undefined) return;
+		if (this.turn !== turn) return;
 		if (!isFree) return this.lookSoon(LOOK_AGAIN);
 		// Nothing is queued any more, so the prompt that it went along with was pulled back.
-		this.forget();
+		this.takeAllBack();
 		if (this.inserted().length > 0) return this.lookSoon(LOOK_AGAIN);
-		this.ready = this.word();
-		this.say({ say: "ready", id: this.ready, ...rest });
+		const word = this.word();
+		this.turn = { is: "ready", rest: turn.rest, word };
+		this.say({ say: "ready", id: word, ...turn.rest });
 	}
 }
