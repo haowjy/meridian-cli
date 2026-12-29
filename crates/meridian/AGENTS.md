@@ -220,6 +220,8 @@ is said at its head: read that before you change it.
   `Environment::of`, never from the request. Each of the three would run what it likes outside of its sandbox. A new field
   that decides how something runs goes into `NewSpawn::how`, or `ClientRequest::how` for what isn't a new spawn: this
   machine's requests and another one's (`Daemon::starter`) are both held to these.
+- **A limited agent's note wakes no thread of others that may do more than it** (`Caller::may_rouse`): that would work by its words and with
+  all of its own rights. It is held for the user, `--wake` or not. One that runs gets it, since a spawn has to answer its parent.
 - **A login shell and Mars run only for what isn't refused already** (`Daemon::may_begin`, `Daemon::woken`). Both are asked
   again after them, since an answer from before an `await` is old.
 - **What an agent can write decides nothing about its rights.** Its project is the one its thread was started in

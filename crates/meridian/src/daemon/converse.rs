@@ -17,6 +17,7 @@ use super::process::Start;
 use super::requests::{Asked, Reader, change_model, invalid, may_control, must_be_takeable};
 use super::settings::Project;
 use super::state::{Fact, Message, ProcessEnd, Purpose, Recipe, State};
+use super::thread::Thread;
 use super::{Daemon, Shared};
 use crate::limits::{Audience, Caller, refused};
 use crate::wire::{Accepted, ClientResponse, HeldBack, HeldBecause, HeldUp, now_ms, utc};
@@ -148,6 +149,15 @@ impl Daemon {
             if is_over {
                 may_wake(asked, &thread.borrow().state, &delivery)?;
             }
+            if is_over && self.is_out_of_reach(&asked.caller, &thread.borrow())? {
+                if let Some(id) = &delivery.held {
+                    return Err(refused(format!(
+                        "{handle} may do more than this session, which is held to a sandbox, so only its user can wake it. {id} \
+                         stays as it is"
+                    )));
+                }
+                return self.hold(asked, &thread, delivery, HeldBecause::WiderLimits);
+            }
             let opening = Opening::of_spawn(&thread.borrow().state);
             if !delivery.wake
                 && (is_over || opening.is_some())
@@ -183,6 +193,13 @@ impl Daemon {
                 return Ok(answer);
             }
         }
+    }
+
+    /// Whether what this caller sends to an ended thread is a note that may not wake it.
+    pub fn is_out_of_reach(&self, caller: &Caller, thread: &Thread) -> io::Result<bool> {
+        let granted = thread.state.granted.as_ref();
+        let is_too_wide = granted.is_some_and(|it| !caller.may_rouse(it));
+        Ok(is_too_wide && !self.is_own(caller, &thread.handle)?)
     }
 
     /// Whether what this caller sends to a running thread is only a note, for which no report is owed.

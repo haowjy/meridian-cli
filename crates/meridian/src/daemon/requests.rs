@@ -749,7 +749,10 @@ impl Daemon {
         let can_wake = match self.held_up(thread) {
             Some(HeldUp::OpenTwice) => false,
             // Only its person continues a chat.
-            Some(HeldUp::NotOpen) => !(state.ended && is_elsewhere) && !thread.state.is_chat(),
+            Some(HeldUp::NotOpen) => {
+                let is_out_of_reach = state.ended && self.is_out_of_reach(caller, thread)?;
+                !(state.ended && is_elsewhere) && !is_out_of_reach && !thread.state.is_chat()
+            }
             Some(HeldUp::NotWithThisCli) => false,
             Some(HeldUp::NoClient | HeldUp::WaitsForPerson) | None => true,
         };

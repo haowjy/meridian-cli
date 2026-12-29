@@ -689,6 +689,15 @@ impl Caller {
         })
     }
 
+    /// Whether a note of the caller's may wake a dormant thread that was given these. That would run with all of them, so for a
+    /// limited caller only if it could do as much itself.
+    pub fn may_rouse(&self, granted: &Limits) -> bool {
+        match &self.authority {
+            Authority::Agent(own) => !own.sandbox.is_limited() || own.cover(granted),
+            Authority::Owner { .. } | Authority::Stranger { .. } => true,
+        }
+    }
+
     /// What this machine's owner lets another one's callers have a hand in.
     pub fn is_under_ceiling(&self, process: &Limits) -> io::Result<()> {
         if let Some(ceiling) = self.ceiling().filter(|it| *it < process.sandbox) {

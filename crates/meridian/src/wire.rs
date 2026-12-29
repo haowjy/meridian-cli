@@ -1126,6 +1126,8 @@ pub enum HeldBecause {
     NoClient,
     /// It is on a chat's screen, and only the person's next prompt brings it, however the message was sent.
     WaitsForPerson,
+    /// It has ended, and may do more than its sender, who is held to a sandbox. No message of theirs wakes it.
+    WiderLimits,
 }
 
 /// One assignment of a spawn, whose report somebody waits for.

@@ -483,6 +483,49 @@ fn a_shim_that_does_not_say_that_it_confines_starts_nothing() {
     }
 }
 
+/// What it sends to a thread that may do more than it is kept for its user, and one that runs gets it.
+#[test]
+fn a_note_of_its_wakes_nothing_that_may_do_more() {
+    let home = Home::new();
+    let start = [
+        "spawn",
+        "--bg",
+        "--harness",
+        "fake",
+        "--program",
+        AGENT,
+        "--prompt",
+        "one",
+    ];
+    home.run(&start);
+    home.end("p1");
+    for how in [
+        &["message", "p1", "two"][..],
+        &["message", "p1", "three", "--wake"],
+    ] {
+        let held = home.as_limited(how, &[]);
+        assert!(held.contains("it may do more than this session"), "{held}");
+    }
+    let refused = home.as_limited(&["message", "p1", "--wake", "--held", "h1"], &[]);
+    assert!(refused.contains("only its user can wake it"), "{refused}");
+    let state = home.show("p1");
+    assert!(state.ended && state.held.len() == 2, "{state:?}");
+    home.run(&["message", "p1", "--wake", "--held", "h1"]);
+    let state = home.wait_until("p1", |it| it.report.contains("two") && it.ended);
+    assert_eq!(state.held.len(), 1);
+
+    home.run(
+        &[
+            &start[..7],
+            &["four", "--arg", "--hold-ms", "--arg", "2000"],
+        ]
+        .concat(),
+    );
+    home.wait_until("p2", |it| !it.unfinished_text.is_empty());
+    let sent = home.as_limited(&["message", "p2", "five"], &[]);
+    assert!(sent.contains("Sent to p2"), "{sent}");
+}
+
 /// `p1`, which works for its caller until `p2` has reported. That has a spawn of its own, so each gives a second reply.
 fn two_that_reply_twice(home: &Home) {
     let last = r#"["spawn","--bg","--harness","fake","--prompt","three","--arg","--hold-ms","--arg","3000"]"#;
