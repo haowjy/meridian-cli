@@ -17,7 +17,7 @@ use super::process::tui_attempt;
 use super::remote::Via;
 use super::requests::{Asked, invalid};
 use super::settings::Project;
-use super::state::{Conversation, Created, Fact, ProcessState, Recipe};
+use super::state::{Conversation, Created, Fact, Recipe};
 use super::thread::{Thread, Visit};
 use super::{Daemon, Shared};
 use crate::limits::{Caller, Claim, Origin, TOKEN_VARIABLE, refused};
