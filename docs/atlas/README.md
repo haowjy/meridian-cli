@@ -6,8 +6,8 @@ detail, or a stacked box for the page beneath it. The state machines sit beside 
 owns them, listed in [the index](../../.context/state-machines/index.md).
 
 ```sh
-node tools/atlas/serve.mjs docs/atlas/atlas.config.mjs   # http://localhost:4848/atlas/
-node tools/atlas/check.mjs docs/atlas/atlas.config.mjs
+tools/atlas serve docs/atlas/atlas.config.mjs   # http://localhost:4848/atlas/
+tools/atlas check docs/atlas/atlas.config.mjs
 ```
 
 ## The pages
@@ -44,5 +44,5 @@ locks.
   words and arrows are still true is for whoever changed the code to read.
 - The import checks of the engine read JS and TS only, so arrows on the Code page are not
   checked against imports.
-- `tools/atlas/` is a copy of the `/atlas` skill's engine. Change the engine there and copy it
-  again.
+- `tools/atlas` runs the engine from a meridian-base release, which pnpm downloads. Change the
+  engine there, then the tag in that script.
