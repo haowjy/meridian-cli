@@ -575,6 +575,7 @@ mod tests {
             args: Vec::new(),
             model: None,
             cwd: directory.path().to_owned(),
+            task_dir: None,
             resume: None,
             fork: None,
             system_prompt_file: None,

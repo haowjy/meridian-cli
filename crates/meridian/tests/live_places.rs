@@ -189,24 +189,61 @@ fn git(directory: &Path, args: &[&str]) {
     assert!(done.unwrap().success(), "{args:?}");
 }
 
+const CLAUDE: Cli = Cli {
+    name: "claude",
+    model: Some("haiku"),
+    shell: |command| ("Bash", json!({ "command": command, "description": "try" })),
+    settings: |_| {
+        let settings = json!({ "permissions": { "allow": ["Bash"] } });
+        vec![(".claude/settings.json", settings.to_string())]
+    },
+    env: &[
+        ("ANTHROPIC_BASE_URL", "URL"),
+        ("ANTHROPIC_API_KEY", "none"),
+        ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
+        ("DISABLE_AUTOUPDATER", "1"),
+    ],
+};
+
 #[test]
 #[ignore = "live: runs a real Claude with a scripted model"]
 fn live_places_of_claude() {
-    a_cli_starts_in_the_project_and_its_agent_knows_where_it_works(&Cli {
-        name: "claude",
-        model: Some("haiku"),
-        shell: |command| ("Bash", json!({ "command": command, "description": "try" })),
-        settings: |_| {
-            let settings = json!({ "permissions": { "allow": ["Bash"] } });
-            vec![(".claude/settings.json", settings.to_string())]
-        },
-        env: &[
-            ("ANTHROPIC_BASE_URL", "URL"),
-            ("ANTHROPIC_API_KEY", "none"),
-            ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
-            ("DISABLE_AUTOUPDATER", "1"),
-        ],
-    });
+    a_cli_starts_in_the_project_and_its_agent_knows_where_it_works(&CLAUDE);
+}
+
+/// With the user's own settings: a Claude that edits unasked, and an Antigravity whose sandbox hides what is in the home.
+#[test]
+#[ignore = "live: runs a real Claude and Antigravity with a scripted model"]
+fn live_places_can_be_edited_unasked() {
+    for (cli, file, settings) in [
+        (
+            &CLAUDE,
+            ".claude/settings.json",
+            json!({ "permissions": { "defaultMode": "acceptEdits" } }),
+        ),
+        (
+            &AGY,
+            ".gemini/antigravity-cli/settings.json",
+            json!({
+                "modelProvider": "gemini", "enableTerminalSandbox": true, "toolPermission": "proceed-in-sandbox",
+            }),
+        ),
+    ] {
+        let mut scene = Scene::new(cli);
+        if cli.name == "agy" {
+            scene.person = scene.main.parent().unwrap().to_owned();
+        }
+        let file = scene.person.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, settings.to_string()).unwrap();
+        let new = scene.tree.join("new");
+        scene.model.then(vec![match cli.name {
+            "claude" => ("Write", json!({ "file_path": new, "content": "x" })),
+            _ => (cli.shell)(&format!("echo x > '{}'", new.display())),
+        }]);
+        scene.home.end(&scene.begin(&["--prompt", "go"]));
+        assert!(new.exists(), "{}: {:?}", cli.name, scene.model.results());
+    }
 }
 
 #[test]
