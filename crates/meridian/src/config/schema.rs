@@ -371,6 +371,7 @@ pub const KEY_CATALOG: &[ConfigKeyMeta] = &[
     key("hub.tags", TextList, EMPTY, UserOnly, Live, Daemon),
     key("hub.remote_access", Choice(&["full", "read-only", "off"]), text("full"), UserOnly, Live, Daemon),
     key("hub.remote_sandbox_ceiling", SANDBOX, UNSET, UserOnly, Live, Daemon).merged(Strictest),
+    key("hub.sandbox_may_spawn", Bool, FALSE, UserOnly, Live, Daemon),
 ];
 
 /// Defaults of a key with a name in it.
@@ -753,6 +754,8 @@ pub struct HubConfig {
     pub tags: Vec<String>,
     pub remote_access: RemoteAccess,
     pub remote_sandbox_ceiling: Option<Sandbox>,
+    /// Whether an agent on a machine that joined as a sandbox may start any here, within the two above.
+    pub sandbox_may_spawn: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -138,11 +138,9 @@ pub struct HubCandidate {
     pub trusted_fingerprint: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct HubTrust {
-    pub machines: Vec<HubTrustChange>,
-    /// By `trust --all`, with the reason.
-    pub skipped: Vec<HubProblem>,
+    pub machine: HubTrustChange,
     /// By `trust --remove`: the spawns that go on here for that machine, and this one's that go on there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub runs_here: Vec<String>,

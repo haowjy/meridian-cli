@@ -167,7 +167,7 @@ Coarser than the code, so not checked here:
   it hasn't arrived.
 - Reading a request, checking it, writing and answering are one step, and so are writing and starting. In the
   code nothing may be awaited between the check and the write. Between accepting and starting the target makes the
-  shim, so trust, `hub.remote_access` and drain are looked at again.
+  shim, so trust, `[hub]`'s settings for other machines and drain are looked at again.
 - A record is written whole or not at all. One that is set back can become anything that it can have been before, whether it
   was or not, and each spawn's is set back by itself. What is set back forgets, so the invariants count anew for it. A target
   that is set back to between accepting and starting does start the CLI again: what the first run changed there is gone too,
@@ -176,4 +176,4 @@ Coarser than the code, so not checked here:
 - That a machine can't be reached is told and written down in one step. The code writes it once the answer to a wait is
   out, so a daemon killed in between tells it again. While nobody waits, nobody is told.
 - From the end on, the report goes to the parent's agent as a local one does (`shim_delivery.qnt`).
-- Trust that is removed while a CLI runs doesn't end it. `hub.remote_access` and limits are left out.
+- Trust that is removed while a CLI runs doesn't end it. Those settings and limits are left out.

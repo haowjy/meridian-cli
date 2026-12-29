@@ -47,6 +47,25 @@ impl Found {
     }
 }
 
+/// A new key takes the place of a trusted one only when that is asked for, and only where there is one.
+fn may_replace(
+    who: &str,
+    trusted: Option<&TrustedPeer>,
+    fingerprint: Fingerprint,
+    replace: bool,
+) -> io::Result<()> {
+    match trusted {
+        None if replace => Err(invalid(format!(
+            "{who} isn't trusted, so there is no key to replace: `meridian-next hub trust {who}`"
+        ))),
+        Some(peer) if peer.fingerprint != fingerprint && !replace => Err(refused(format!(
+            "{who} is trusted already, with another key. If it joined again since, run `meridian-next hub trust \
+             --replace {who}`. If not, someone may be posing as it"
+        ))),
+        _ => Ok(()),
+    }
+}
+
 fn is_whose(holder: Holder) -> String {
     match holder {
         Holder::Own => "this machine's own".to_owned(),
@@ -231,11 +250,13 @@ impl Daemon {
         ))
     }
 
-    pub fn candidate(&self, who: &str) -> io::Result<ClientResponse> {
+    /// What [`trust`](Self::trust) would take now, or why it wouldn't.
+    pub fn candidate(&self, who: &str, replace: bool) -> io::Result<ClientResponse> {
         let trusted = self.hub_files().trusted()?;
         let found = self.find(who, &trusted)?;
         let found = found.ok_or_else(|| self.no_machine(who, &trusted))?;
         let machine = self.shown(who, &found)?;
+        may_replace(who, found.trusted.as_ref(), machine.fingerprint, replace)?;
         Ok(ClientResponse::HubCandidate(HubCandidate {
             name: match &found.trusted {
                 Some(peer) => peer.name.clone(),
@@ -301,6 +322,7 @@ impl Daemon {
     pub fn trust(
         self: &Rc<Self>,
         who: &str,
+        name: Option<&str>,
         fingerprint: &str,
         replace: bool,
     ) -> io::Result<ClientResponse> {
@@ -315,15 +337,17 @@ impl Daemon {
                  is none, the hub passes on another key than that machine's, so don't trust what it shows"
             ))
         };
+        may_replace(who, found.trusted.as_ref(), fingerprint, replace)?;
         let Some(mut peer) = found.trusted.clone() else {
-            if replace {
-                return Err(invalid(format!(
-                    "{who} isn't trusted, so there is no key to replace: `meridian-next hub trust {who}`"
-                )));
-            }
             let machine = self.shown(who, &found)?;
             if machine.fingerprint != fingerprint {
                 return Err(differs());
+            }
+            if name.is_some_and(|it| it != machine.name) {
+                return Err(refused(format!(
+                    "the hub has just begun to call it {}",
+                    machine.name
+                )));
             }
             self.may_be_trusted(&machine.name, &found.machine_id, &trusted)?;
             let peer = approve(&found.machine_id, machine);
@@ -334,12 +358,6 @@ impl Daemon {
         };
         if peer.fingerprint == fingerprint {
             return Ok(changed(&peer, HubChange::Unchanged));
-        }
-        if !replace {
-            return Err(refused(format!(
-                "{who} is trusted already, with another key. If it joined again since, run `meridian-next hub trust \
-                 --replace {who}`. If not, someone may be posing as it"
-            )));
         }
         // Without the hub, what its owner says is enough. What the hub said before may be of the old key.
         let shown = found.machine().filter(|_| self.link.is_connected());
@@ -355,35 +373,6 @@ impl Daemon {
         files.save_trusted(trusted)?;
         self.end_dealings(&peer.machine_id);
         Ok(changed(&peer, HubChange::Replaced))
-    }
-
-    /// A key that changed is never taken this way, nor a name that is another's.
-    pub fn trust_all(&self) -> io::Result<ClientResponse> {
-        let files = self.hub_files();
-        let trusted = files.trusted()?;
-        if !self.link.is_connected() {
-            return Err(self.not_connected());
-        }
-        let own = self.own_at_hub()?;
-        let view = self.link.view();
-        let judged = judge(&own, &trusted, &view.known);
-        let approved: Vec<_> = judged
-            .iter()
-            .filter_map(|it| Some(approve(it.machine_id, it.candidate()?)))
-            .collect();
-        let answer = HubTrust {
-            machines: approved
-                .iter()
-                .map(|it| change(it, HubChange::Trusted))
-                .collect(),
-            skipped: judged.iter().filter_map(problem_of).collect(),
-            ..HubTrust::default()
-        };
-        if !approved.is_empty() {
-            files.save_trusted([&trusted[..], &approved].concat())?;
-            self.link.news.notify_waiters();
-        }
-        Ok(ClientResponse::HubTrust(answer))
     }
 
     pub fn distrust(self: &Rc<Self>, who: &str) -> io::Result<ClientResponse> {
@@ -403,9 +392,9 @@ impl Daemon {
         self.end_dealings(&peer.machine_id);
         let (runs_here, runs_there) = self.shared_with(&peer.machine_id);
         Ok(ClientResponse::HubTrust(HubTrust {
+            machine: change(&peer, HubChange::Removed),
             runs_here,
             runs_there,
-            ..only(&peer, HubChange::Removed)
         }))
     }
 }
@@ -456,14 +445,11 @@ fn change(peer: &TrustedPeer, change: HubChange) -> HubTrustChange {
 }
 
 fn changed(peer: &TrustedPeer, how: HubChange) -> ClientResponse {
-    ClientResponse::HubTrust(only(peer, how))
-}
-
-fn only(peer: &TrustedPeer, how: HubChange) -> HubTrust {
-    HubTrust {
-        machines: vec![change(peer, how)],
-        ..HubTrust::default()
-    }
+    ClientResponse::HubTrust(HubTrust {
+        machine: change(peer, how),
+        runs_here: Vec::new(),
+        runs_there: Vec::new(),
+    })
 }
 
 /// What the hub says of it, with its name there as `hub_name`.
