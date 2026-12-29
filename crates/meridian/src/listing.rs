@@ -2,8 +2,8 @@
 
 use crate::plain::plain_line;
 use meridian::wire::{
-    ConfigReloaded, ConfigSetting, ConfigShown, HubPresence, OperationSchemas, OtherMachine,
-    StandingOrders, ThreadList, ThreadSummary, WorkItem, WorkList, ago, duration,
+    ConfigReloaded, ConfigSetting, ConfigShown, HeldUp, HubPresence, OperationSchemas,
+    OtherMachine, StandingOrders, ThreadList, ThreadSummary, WorkItem, WorkList, ago, duration,
 };
 use serde_json::{Value, json};
 use std::path::Path;
@@ -72,6 +72,28 @@ fn state(thread: &ThreadSummary) -> String {
 }
 
 fn state_as_said(thread: &ThreadSummary) -> String {
+    let mut state = status(thread);
+    let held_up = thread.chat_reports.as_ref().and_then(|it| it.held_up);
+    if held_up == Some(HeldUp::WaitsForPerson) {
+        state = match &thread.idle {
+            Some(_) => state,
+            // It has had no turn that anybody knows the end of.
+            None => "idle".to_owned(),
+        } + ", waits for its person";
+    }
+    match &thread.chat_reports {
+        Some(it) if !it.ready.is_empty() => {
+            let how = match it.come_by_themselves {
+                true => "ready",
+                false => "ready, but none comes by itself",
+            };
+            format!("{state}, reports {how}: {}", it.ready.len())
+        }
+        _ => state,
+    }
+}
+
+fn status(thread: &ThreadSummary) -> String {
     if thread.waiting_permission {
         return "waiting on you".to_owned();
     }

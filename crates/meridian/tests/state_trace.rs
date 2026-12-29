@@ -5,9 +5,11 @@
 #[path = "../../meridian-engine/tests/support/simulated_cli.rs"]
 mod simulated_cli;
 
-use meridian::daemon::receipts::Receipts;
+use meridian::daemon::held::HeldMessage;
+use meridian::daemon::offers::ChatOffer;
+use meridian::daemon::receipts::{Fate, Receipts};
 use meridian::daemon::state::{
-    Debt, Entry, Fact, Message, MessageState, Outcome, Position, ProcessEnd, Purpose, Recipe,
+    Ask, Debt, Entry, Fact, Message, MessageState, Outcome, Position, ProcessEnd, Purpose, Recipe,
     State, first_message_id,
 };
 use meridian::grants::Grants;
@@ -20,6 +22,7 @@ use meridian_engine::adapter::Readiness;
 use meridian_engine::core::{EngineCore, Input, MessageState as Told, ProcessState};
 use meridian_engine::events::HarnessEvent as Event;
 use proptest::prelude::*;
+use serde_json::json;
 use simulated_cli::{Cli, Move, moment};
 use std::collections::BTreeSet;
 
@@ -53,6 +56,17 @@ enum Op {
     Printed {
         confirmed: bool,
     },
+    /// A message is held for it.
+    Hold,
+    /// A chat that shows it is offered what waits for it, with none of the reports or up to both.
+    Offer {
+        reports: Option<bool>,
+    },
+    /// A chat's client says what became of the offer that was made this many before the last, perhaps once more.
+    Say {
+        back: usize,
+        fate: Fate,
+    },
     Cancel,
     /// The next command goes to the shim, which takes it.
     Send,
@@ -81,6 +95,9 @@ fn life() -> impl Strategy<Value = Vec<Op>> {
         3 => any::<bool>().prop_map(|both| Op::Report { both }),
         1 => any::<bool>().prop_map(|both| Op::Wait { both }),
         2 => any::<bool>().prop_map(|confirmed| Op::Printed { confirmed }),
+        2 => Just(Op::Hold),
+        2 => any::<Option<bool>>().prop_map(|reports| Op::Offer { reports }),
+        3 => (0..3_usize, fate()).prop_map(|(back, fate)| Op::Say { back, fate }),
         1 => Just(Op::Cancel),
         12 => Just(Op::Send),
         14 => moment().prop_map(Op::Cli),
@@ -96,6 +113,22 @@ fn life() -> impl Strategy<Value = Vec<Op>> {
     })
 }
 
+fn fate() -> impl Strategy<Value = Fate> {
+    prop_oneof![
+        Just(Fate::Arrived),
+        Just(Fate::NotArrived),
+        Just(Fate::Unknown)
+    ]
+}
+
+/// What a chat was offered, and what its client said of it so far.
+struct Offered {
+    id: String,
+    debts: Vec<Debt>,
+    held: Vec<String>,
+    said: Vec<Fate>,
+}
+
 enum Logged {
     Taken(u64),
     Harness(Event),
@@ -109,6 +142,7 @@ struct World {
     sent: u64,
     /// Requests whose answer is on its way to the CLI. For the core they are still open.
     answered: BTreeSet<String>,
+    offers: Vec<Offered>,
 
     // Of the last process alone.
     log: Vec<Logged>,
@@ -126,6 +160,7 @@ impl World {
             clock: 0,
             sent: 0,
             answered: BTreeSet::new(),
+            offers: Vec::new(),
             log: Vec::new(),
             core: EngineCore::new(true, None),
             cli: Cli::new(true),
@@ -259,7 +294,11 @@ impl World {
                 let debts = self.owed(both, Receipts::is_free);
                 if !debts.is_empty() {
                     let id = format!("wait.{}", self.clock);
-                    self.record(vec![Fact::ReportsGiven { id, debts }]);
+                    self.record(vec![Fact::ReportsGiven {
+                        id,
+                        debts,
+                        offer: None,
+                    }]);
                 }
             }
             Op::Printed { confirmed } => {
@@ -270,7 +309,67 @@ impl World {
                 };
                 self.record(vec![match confirmed {
                     true => Fact::ReportsConfirmed { id },
-                    false => Fact::ReportsLost { id },
+                    false => Fact::ReportsLost {
+                        id,
+                        never_arrived: false,
+                    },
+                }]);
+            }
+            Op::Hold => {
+                let id = self.state.held.next_id();
+                let from = "t0".to_owned();
+                let (introduction, text) = ("from t0".to_owned(), format!("text of {id}"));
+                let held = HeldMessage::new(id, from, introduction, text, true);
+                self.record(vec![Fact::MessageHeld(held)]);
+            }
+            Op::Offer { reports } => {
+                let is_ready = |receipts: &Receipts, debt: &Debt| {
+                    receipts.keeps_open(debt) && receipts.is_free(debt)
+                };
+                let debts = reports.map(|both| self.owed(both, is_ready));
+                let debts = debts.unwrap_or_default();
+                let (held, _) = self.state.held.for_chat();
+                let id = format!("{THREAD}.offer{}", self.offers.len());
+                let ask = Ask {
+                    spawn: "t2".to_owned(),
+                    id: id.clone(),
+                };
+                let offer = ChatOffer {
+                    thread: "t9".to_owned(),
+                    proc_num: 1,
+                    native_id: "native".to_owned(),
+                    held: held.clone(),
+                    asks: vec![ask],
+                };
+                self.record(vec![Fact::ReportsGiven {
+                    id: id.clone(),
+                    debts: debts.clone(),
+                    offer: Some(offer),
+                }]);
+                let said = Vec::new();
+                self.offers.push(Offered {
+                    id,
+                    debts,
+                    held,
+                    said,
+                });
+            }
+            Op::Say { back, fate } => {
+                let Some(offered) = self.offers.iter_mut().rev().nth(back) else {
+                    return;
+                };
+                let id = offered.id.clone();
+                // Whatever else is said of one that is settled isn't journaled.
+                if self.state.offers.get(&id).is_none() {
+                    return;
+                }
+                offered.said.push(fate);
+                self.record(vec![match fate {
+                    Fate::Arrived => Fact::ReportsConfirmed { id },
+                    fate => Fact::ReportsLost {
+                        id,
+                        never_arrived: fate == Fate::NotArrived,
+                    },
                 }]);
             }
             Op::Cancel => {
@@ -415,6 +514,7 @@ impl World {
         self.check_commands()?;
         self.check_ending()?;
         self.check_reports()?;
+        self.check_offers()?;
         if self.runs() && self.has_read_all() {
             self.check_lockstep()?;
         }
@@ -464,7 +564,10 @@ impl World {
                 let is_unsettled = !it.state.is_settled();
                 it.is_saved || is_unsettled || it.state == MessageState::Unknown
             });
-            prop_assert!(may_have_it.count() <= 2);
+            let offered = self.offers.iter().filter(|it| it.debts.contains(&debt));
+            let may_have_it =
+                may_have_it.count() + offered.filter(|it| it.said != [Fate::NotArrived]).count();
+            prop_assert!(may_have_it <= 2);
             let receipts = &self.state.receipts;
             let is_coming = receipts.is_on_its_way(&debt) || receipts.is_free(&debt);
             prop_assert!(!receipts.keeps_open(&debt) || is_coming);
@@ -475,6 +578,42 @@ impl World {
             message.is_some_and(|it| it.is_saved || it.state.is_settled())
         };
         prop_assert_eq!(open.filter(|it| is_settled(it)).count(), 0);
+        Ok(())
+    }
+
+    /// What was in an offer is over only once it arrived, waits again once it didn't, and until then goes nowhere else.
+    fn check_offers(&self) -> Result<(), TestCaseError> {
+        let state = &self.state;
+        for Offered {
+            id,
+            debts,
+            held,
+            said,
+        } in &self.offers
+        {
+            let is_open = state.offers.open().any(|it| it.0 == id);
+            prop_assert_eq!(is_open, said.is_empty());
+            prop_assert_eq!(is_open, state.receipts.open_intents().any(|it| it == id));
+            prop_assert!(!is_open || state.is_open());
+            let is_known = state.offers.get(id).is_some();
+            prop_assert_eq!(is_known, matches!(said[..], [] | [Fate::Unknown]));
+            let has_arrived = said.last() == Some(&Fate::Arrived);
+            for debt in debts {
+                prop_assert!(!is_open || !state.receipts.is_free(debt));
+                prop_assert!(!has_arrived || state.receipts.is_over(debt));
+                let is_unsure = said.last() == Some(&Fate::Unknown);
+                let is_over = state.receipts.is_over(debt);
+                prop_assert!(!is_unsure || is_over || state.receipts.may_have_arrived(debt));
+            }
+            let listed: Vec<_> = state.held.listed().map(|it| &it.id).collect();
+            let sendable = held.iter().filter(|it| state.held.named(it).is_some());
+            match said.last() {
+                None => prop_assert!(held.iter().all(|it| !listed.contains(&it))),
+                Some(Fate::Arrived) => prop_assert!(held.iter().all(|it| !listed.contains(&it))),
+                Some(Fate::Unknown) => prop_assert_eq!(sendable.count(), 0),
+                Some(Fate::NotArrived) => {}
+            }
+        }
         Ok(())
     }
 
@@ -685,6 +824,14 @@ fn view(state: &State, sent: u64) -> String {
             (&assignment.declined, &assignment.outcome, assignment.waived),
         )
     });
+    let held = state.held.listed();
+    let held = held.map(|it| {
+        (
+            &it.id,
+            it.state().may_have_arrived,
+            state.held.named(&it.id).is_some(),
+        )
+    });
     format!(
         "{:#?}",
         (
@@ -717,8 +864,43 @@ fn view(state: &State, sent: u64) -> String {
             ),
             (state.process.read, state.process.background),
             permissions(state).collect::<Vec<_>>(),
+            (&state.offers, &state.told, held.collect::<Vec<_>>()),
         )
     )
+}
+
+/// As they were written when only waits gave reports.
+#[test]
+fn what_a_wait_gave_is_read_from_an_older_journal() {
+    let facts = [
+        r#"{"type":"reports.given","id":"wait.1","debts":[{"spawn":"t2","assignment":"t2-1.2"}]}"#,
+        r#"{"type":"reports.lost","id":"wait.1"}"#,
+    ];
+    let mut state = State::default();
+    for (at, fact) in facts.iter().enumerate() {
+        let line = format!(r#"{{"ts_ms":{at},"facts":[{fact}]}}"#);
+        state.apply(serde_json::from_str(&line).unwrap());
+        assert_eq!(state.receipts.is_on_its_way(&debt()), at == 0);
+    }
+    assert!(state.receipts.may_have_arrived(&debt()) && state.offers.open().next().is_none());
+}
+
+/// As they were written when a cold spawn was sent what was held for it by itself.
+#[test]
+fn what_a_spawn_was_sent_by_itself_is_read_from_an_older_journal() {
+    let mut world = World::new();
+    world.run(Op::Start { owed: true }, true);
+    let id = world.state.next_id();
+    let held = json!({"type": "message.held", "id": "h1", "from": "t0", "introduction": "from t0", "text": "kept",
+        "goes_along": true});
+    let sent = json!({"type": "message.accepted", "id": id, "from": "meridian", "purpose": "held", "owed": false,
+        "text": "kept", "may_join": true, "carries": ["h1"]});
+    let saved = json!({"type": "log", "event": {"type": "message.saved", "ids": [id]}});
+    for (fact, is_listed) in [(held, true), (sent, false), (saved, false)] {
+        world.record(vec![serde_json::from_value(fact).unwrap()]);
+        assert_eq!(world.state.held.listed().next().is_some(), is_listed);
+    }
+    assert!(world.state.held.named("h1").is_none());
 }
 
 proptest! {

@@ -3,6 +3,9 @@
 #[path = "process.rs"]
 mod process;
 
+#[allow(unused_imports, reason = "not every test asks")]
+pub use process::alive;
+
 use meridian::config::load::resolve_project_identity;
 use meridian::limits::{Claim, Origin};
 use meridian::transport;
@@ -127,6 +130,7 @@ impl Home {
         answer
     }
 
+    #[allow(dead_code, reason = "not every test is refused something")]
     #[track_caller]
     pub fn refusal(&self, args: &[&str]) -> String {
         let output = self.output(args);
@@ -340,6 +344,7 @@ pub fn in_runtime<T>(what: impl Future<Output = T>) -> T {
     runtime.enable_all().build().unwrap().block_on(what)
 }
 
+#[allow(dead_code, reason = "not every test needs it")]
 pub fn kill(pid: u32) {
     kill_all(&[pid]);
 }

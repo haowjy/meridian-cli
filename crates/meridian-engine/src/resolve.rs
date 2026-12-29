@@ -10,11 +10,20 @@ pub struct ResolvedCommand {
     pub program: PathBuf,
     /// What goes before the caller's own arguments.
     pub args: Vec<OsString>,
+    /// What the launcher would have set for it.
+    pub env: Vec<(OsString, OsString)>,
+}
+
+impl ResolvedCommand {
+    fn new(program: PathBuf, args: Vec<OsString>) -> Self {
+        let env = Vec::new();
+        Self { program, args, env }
+    }
 }
 
 /// Find the program that really runs when `program` is started. A bare name is looked up on `path`,
-/// or on this process's `PATH` without one. A program that is neither npm's `codex` nor a `.cmd` or
-/// `.bat` shim is itself.
+/// or on this process's `PATH` without one. A program that is none of npm's `codex`, a `.cmd` or
+/// `.bat` shim, or Pi's launcher on Windows is itself.
 pub fn resolve_executable(
     program: &Path,
     path: Option<&OsStr>,
@@ -28,12 +37,9 @@ pub fn resolve_executable(
             let command = if is_shim {
                 read_shim(&found, search)?
             } else {
-                ResolvedCommand {
-                    program: found,
-                    args: Vec::new(),
-                }
+                ResolvedCommand::new(found, Vec::new())
             };
-            unwrap_codex(command)
+            unwrap_launcher(command)
         })
         .map_err(|reason| EngineError::UnresolvableLauncher {
             program: program.to_owned(),
@@ -138,10 +144,7 @@ fn read_shim(shim: &Path, search: Option<&OsStr>) -> Result<ResolvedCommand, Str
         return Err(format!("{} doesn't exist", target.display()));
     }
     if extension(&target).is_some_and(|it| it == "exe") {
-        return Ok(ResolvedCommand {
-            program: target,
-            args: Vec::new(),
-        });
+        return Ok(ResolvedCommand::new(target, Vec::new()));
     }
     let beside = directory.join("node.exe");
     let node = if beside.is_file() {
@@ -151,10 +154,7 @@ fn read_shim(shim: &Path, search: Option<&OsStr>) -> Result<ResolvedCommand, Str
     };
     let mut args: Vec<OsString> = flags.into_iter().map(OsString::from).collect();
     args.push(target.into());
-    Ok(ResolvedCommand {
-        program: node,
-        args,
-    })
+    Ok(ResolvedCommand::new(node, args))
 }
 
 fn is_node_command(start: &str) -> bool {
@@ -175,8 +175,8 @@ fn is_node_command(start: &str) -> bool {
     false
 }
 
-/// npm's `codex` is a script that may start the real one as a child. Take the real one instead.
-fn unwrap_codex(command: ResolvedCommand) -> Result<ResolvedCommand, String> {
+/// Two launchers are scripts that may start the real one as a child. Take the real one instead.
+fn unwrap_launcher(command: ResolvedCommand) -> Result<ResolvedCommand, String> {
     // An npm shim's script is its last argument; anywhere else the script is the program.
     let script = command
         .args
@@ -184,9 +184,41 @@ fn unwrap_codex(command: ResolvedCommand) -> Result<ResolvedCommand, String> {
         .map_or(command.program.as_path(), Path::new);
     let script = fs::canonicalize(script).map_err(|error| error.to_string())?;
     let script = plain_path(&script);
-    if !script.ends_with("@openai/codex/bin/codex.js") {
-        return Ok(command);
+    if script.ends_with("@openai/codex/bin/codex.js") {
+        return find_codex(&script);
     }
+    match script.ends_with("bin/pi-launcher.js") {
+        true => find_pi(&script, command.program),
+        false => Ok(command),
+    }
+}
+
+/// What the launcher of Pi's own installer does on Windows: `install/releases/<version>` beside its directory.
+fn find_pi(launcher: &Path, node: PathBuf) -> Result<ResolvedCommand, String> {
+    let installed = launcher.ancestors().nth(2).ok_or("it has no directory")?;
+    let installed = installed.join("install");
+    let read = |path: &Path| {
+        let text = fs::read_to_string(path);
+        text.map_err(|error| format!("can't read {}: {error}", path.display()))
+    };
+    let version = read(&installed.join("current-version"))?;
+    let package = installed.join("releases").join(version.trim());
+    let package = package.join("node_modules/@earendil-works/pi-coding-agent");
+    let about: serde_json::Value = serde_json::from_str(&read(&package.join("package.json"))?)
+        .map_err(|error| error.to_string())?;
+    let script = about["bin"]["pi"].as_str().or(about["bin"].as_str());
+    let script = package.join(script.ok_or("Pi's package names no program")?);
+    if !script.is_file() {
+        return Err(format!("{} doesn't exist", script.display()));
+    }
+    let env = vec![("PI_MANAGED_INSTALL_ROOT".into(), installed.into())];
+    Ok(ResolvedCommand {
+        env,
+        ..ResolvedCommand::new(node, vec![script.into()])
+    })
+}
+
+fn find_codex(script: &Path) -> Result<ResolvedCommand, String> {
     let (package, triple) = codex_platform()?;
     let binary = Path::new("vendor")
         .join(triple)
@@ -204,10 +236,7 @@ fn unwrap_codex(command: ResolvedCommand) -> Result<ResolvedCommand, String> {
         .chain([root.to_owned()])
         .map(|directory| directory.join(&binary))
         .find(|path| is_executable(path))
-        .map(|program| ResolvedCommand {
-            program,
-            args: Vec::new(),
-        })
+        .map(|program| ResolvedCommand::new(program, Vec::new()))
         .ok_or_else(|| format!("the native program of {package} isn't installed"))
 }
 

@@ -5,6 +5,8 @@
 //! CLI died, and the lines just before it look like an ordinary failure.
 
 use super::held::{HeldMessage, HeldMessages};
+use super::offers::{ChatOffer, Offers};
+use super::permissions::Told;
 use super::receipts::{Fate, Receipts};
 use crate::hub::keys::Kind;
 use crate::limits::{Audience, Limits, Sandbox, Who, is_handle};
@@ -302,6 +304,17 @@ pub enum CallerRecord {
     },
 }
 
+impl Idle {
+    pub fn new(since_ms: u64, ttl_seconds: Option<u64>, context_tokens: Option<u64>) -> Self {
+        Self {
+            idle_since_ms: since_ms,
+            cache_deadline_ms: ttl_seconds.map(|it| since_ms + it * 1000),
+            provider_ttl_seconds: ttl_seconds,
+            context_tokens,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Refusal {
     pub op: String,
@@ -407,14 +420,25 @@ pub enum Fact {
     /// Once for each of those whose message that machine didn't take.
     #[serde(rename = "report.not_owed_to")]
     ReportNotOwedTo { assignment: String, to: String },
-    /// An answer to this thread's `spawn wait` gives it these reports. The two after it say whether that was printed.
+    /// An answer to this thread's `spawn wait` gives it these reports, or an offer to the chat that shows it. The two
+    /// after it say what became of that.
     #[serde(rename = "reports.given")]
-    ReportsGiven { id: String, debts: Vec<Debt> },
+    ReportsGiven {
+        id: String,
+        debts: Vec<Debt>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offer: Option<ChatOffer>,
+    },
     #[serde(rename = "reports.confirmed")]
     ReportsConfirmed { id: String },
     /// Nobody can tell.
     #[serde(rename = "reports.lost")]
-    ReportsLost { id: String },
+    ReportsLost {
+        id: String,
+        /// It is certain that they didn't arrive.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        never_arrived: bool,
+    },
     /// The answer to a `spawn wait` has told this thread of these permission requests.
     #[serde(rename = "permissions.told")]
     PermissionsTold { asks: Vec<Ask> },
@@ -568,7 +592,7 @@ pub struct Message {
 }
 
 /// A spawn's permission request, by [`Permission::id`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Ask {
     pub spawn: String,
     pub id: String,
@@ -587,7 +611,7 @@ pub enum Purpose {
     Reports,
     /// What its spawns ask permission for. Nobody owes it these.
     Permissions,
-    /// Messages that were held for it.
+    /// Messages that were held for it. Only in journals from when a spawn was sent them by itself.
     Held,
 }
 
@@ -653,14 +677,6 @@ impl Message {
         Self {
             asks,
             ..Self::new(id, from, Purpose::Permissions, false, text, None, true)
-        }
-    }
-
-    pub fn of_held(id: String, carries: Vec<String>, text: String) -> Self {
-        let from = "meridian".to_owned();
-        Self {
-            carries,
-            ..Self::new(id, from, Purpose::Held, false, text, None, true)
         }
     }
 
@@ -732,8 +748,6 @@ pub struct Assignment {
     failure: Option<String>,
     /// Permission requests that were declined.
     pub declined: Vec<String>,
-    /// What a wait has told it that its spawns ask for.
-    told_of: Vec<Ask>,
     pub outcome: Option<(Outcome, Option<String>)>,
     /// When it ended, and so since when its report is ready.
     pub ended_ms: Option<u64>,
@@ -747,12 +761,6 @@ pub struct Assignment {
 }
 
 impl Assignment {
-    pub fn is_told_of(&self, spawn: &str, id: &str) -> bool {
-        let messages = self.messages.iter().flat_map(|it| &it.asks);
-        let mut asks = messages.chain(&self.told_of);
-        asks.any(|it| it.spawn == spawn && it.id == id)
-    }
-
     /// The start on another machine that it answers.
     pub fn report_to(&self) -> Option<&ReportTo> {
         self.messages.first()?.report_to.as_ref()
@@ -798,6 +806,10 @@ pub struct State {
     /// What became of the reports that it is owed.
     pub receipts: Receipts,
     pub held: HeldMessages,
+    /// What it knows that its spawns ask for.
+    pub told: Told,
+    /// What it was given while a chat had it open.
+    pub offers: Offers,
     /// The processes of a cancel made here that isn't complete.
     pub cancel: Option<Vec<(String, u32)>>,
 
@@ -982,7 +994,17 @@ impl State {
         self.settle_brought();
     }
 
-    /// What has become of the reports and the held messages that other messages bring.
+    /// Of the answer to a wait, or an offer to a chat.
+    fn settle_intent(&mut self, id: &str, fate: Fate) {
+        self.receipts.settle(id, fate);
+        self.offers.settle(id, fate);
+        self.held.settle(id, fate, None);
+        if fate == Fate::NotArrived {
+            self.told.take_back(id);
+        }
+    }
+
+    /// What has become of all that messages bring.
     fn settle_brought(&mut self) {
         let messages = self.assignments.last().map(|it| &it.messages);
         for message in messages.into_iter().flatten() {
@@ -994,6 +1016,10 @@ impl State {
             }
             if !message.carries.is_empty() {
                 self.held.settle(&message.id, fate, message.refusal());
+            }
+            // A CLI that refuses such a message would be given it again and again.
+            if fate == Fate::NotArrived && message.refusal().is_none() {
+                self.told.take_back(&message.id);
             }
         }
     }
@@ -1086,6 +1112,7 @@ impl State {
                     self.receipts.intend(&message.id, &message.reports);
                 }
                 self.held.carry(&message.carries, &message.id);
+                self.told.tell(Some(&message.id), message.asks.clone());
                 self.process.last_seq += 1;
                 let text = match &message.notice {
                     Some(notice) => format!("{notice}\n\n{}", message.text),
@@ -1105,7 +1132,6 @@ impl State {
                         waived: false,
                         interrupted: false,
                         failure: None,
-                        told_of: Vec::new(),
                         declined: Vec::new(),
                         outcome: None,
                         ended_ms: None,
@@ -1176,11 +1202,24 @@ impl State {
                     it.joined_there.remove(at);
                 }
             }
-            Fact::ReportsGiven { id, debts } => self.receipts.intend(&id, &debts),
-            Fact::ReportsConfirmed { id } => self.receipts.settle(&id, Fate::Arrived),
-            Fact::ReportsLost { id } => self.receipts.settle(&id, Fate::Unknown),
+            Fact::ReportsGiven { id, debts, offer } => {
+                self.receipts.intend(&id, &debts);
+                if let Some(offer) = offer {
+                    self.held.carry(&offer.held, &id);
+                    self.told.tell(Some(&id), offer.asks.clone());
+                    self.offers.make(&id, offer);
+                }
+            }
+            Fact::ReportsConfirmed { id } => self.settle_intent(&id, Fate::Arrived),
+            Fact::ReportsLost { id, never_arrived } => self.settle_intent(
+                &id,
+                match never_arrived {
+                    true => Fate::NotArrived,
+                    false => Fate::Unknown,
+                },
+            ),
             Fact::PermissionsTold { asks } => {
-                self.on_open_assignment(|assignment| assignment.told_of.extend(asks));
+                self.told.tell(None, asks);
             }
             Fact::ReportTaken { assignment } => self.report_is_taken(&assignment, true),
             Fact::ReportOwed { assignment } => self.report_is_taken(&assignment, false),
@@ -1281,23 +1320,20 @@ impl State {
     }
 
     /// How it stands once the running execution ends at this moment. One that was cut off before the model answered
-    /// anything has kept no cache warm, so it leaves things as they were. A chat's person has it open in other
-    /// conversations too.
+    /// anything has kept no cache warm, so it leaves things as they were.
     pub fn idle_from(&self, now_ms: u64, is_finished: bool) -> Option<Fact> {
         let execution = self.process.execution.as_ref()?;
         let ttl = self.process.recipe()?.cache_ttl_seconds;
-        let anew = || Idle {
-            idle_since_ms: now_ms,
-            cache_deadline_ms: ttl.map(|it| now_ms + it * 1000),
-            provider_ttl_seconds: ttl,
-            context_tokens: self.context_tokens,
-        };
+        let anew = || Idle::new(now_ms, ttl, self.context_tokens);
         let as_before = self
             .last_idle
             .clone()
             .filter(|_| !is_finished && !execution.is_answered);
-        let idle = as_before.unwrap_or_else(anew);
-        (!self.is_chat()).then_some(Fact::IdleMarked(idle))
+        Some(Fact::IdleMarked(as_before.unwrap_or_else(anew)))
+    }
+
+    pub fn is_idle_since(&self, at_ms: u64) -> bool {
+        self.idle.as_ref().map(|it| it.idle_since_ms) == Some(at_ms)
     }
 
     pub fn context_tokens(&self) -> Option<u64> {
@@ -1600,7 +1636,7 @@ impl State {
 
     /// Whether the daemon has something to do for it, so that it stays in memory and the next daemon reads it.
     pub fn is_open(&self) -> bool {
-        self.is_alive() || self.owes()
+        self.is_alive() || self.owes() || self.offers.open().next().is_some()
     }
 
     /// The ID of the next message to be journaled.
@@ -1657,13 +1693,6 @@ impl State {
         let settled = assignment.messages.iter().all(|it| it.state.is_settled());
         let is_idle = is_there && settled && process.execution.is_none();
         process.rested_ms.filter(|_| is_idle)
-    }
-
-    /// Whether its CLI has for good all that it was sent for the open assignment, so that nothing is on its way.
-    pub fn has_all(&self) -> bool {
-        let has_it = |it: &Message| it.is_saved || it.state.is_settled();
-        let open = self.open_assignment();
-        open.is_some_and(|it| it.messages.iter().all(has_it))
     }
 
     /// How the open assignment ends now, if it does. `holds` are the reports that it waits for.

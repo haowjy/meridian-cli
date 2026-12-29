@@ -1,21 +1,20 @@
-//! Messages to a thread whose prompt cache has gone cold: reading a long conversation again is expensive, so none of
-//! them wakes it.
+//! Messages that a thread wasn't given when they were sent, but kept: reading a long conversation again is expensive once
+//! its prompt cache is gone, so none of them wakes it ([`Daemon::holds_back`]).
 //!
-//! **A message is held for as long as [`Daemon::holds_back`] says so, and that alone decides when it goes**: the thread has
-//! nothing to do, is cold, and its conversation is long. A prompt that wakes it carries what is held in its own text
-//! ([`HeldMessages::fitting`]). Whatever else woke it, what is held follows as a message of its own
-//! ([`Daemon::next_held`]), into the running execution or as the next one, and the assignment doesn't end before. Never
-//! with reports: those may be sent twice.
+//! **A spawn refuses such a message**, also while its assignment is open. Nothing sends it but its sender, with `--wake
+//! --held`. Only for a chat are messages held, and go along by themselves ([`Daemon::next_held`]) for [`HELD_DAYS`].
 //!
 //! What became of each is folded from the thread's journal, as `receipts.rs` does it for reports. One that was never
-//! handed over is held again. One that may have arrived isn't sent again, nor is one that the CLI refused; both are listed.
+//! handed over is held again, still from when it was sent. One that may have arrived isn't sent again, nor is one that the CLI refused; both are listed.
 
-use super::deliver::LONGEST;
+use super::deliver::MOST_IN_CHAT;
+use super::offers::Offers;
+use super::openings::{Opening, OpeningKind, Taker};
 use super::receipts::Fate;
 use super::settings::cache_ttl_ms;
 use super::{Daemon, Shared};
 use crate::config::schema::WakePolicy;
-use crate::wire::{Held, HeldBecause, now_ms, utc};
+use crate::wire::{HELD_DAYS, Held, HeldBecause, now_ms, utc};
 use serde::{Deserialize, Serialize};
 use std::io;
 
@@ -27,20 +26,38 @@ pub struct HeldMessage {
     /// Who that is, as the agent is told.
     pub introduction: String,
     pub text: String,
-    /// It goes along with the next prompt, whoever sends that. One that was refused goes only when its sender asks
-    /// for it by its ID.
+    /// A chat gets it as soon as it can. One that was refused goes only when its sender asks for it by its ID.
     pub goes_along: bool,
-    /// When it was journaled.
+    /// It doesn't wait for a warm cache.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub at_once: bool,
+    /// The one with the same text that this takes the place of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instead_of: Option<String>,
+    /// When it was journaled, or the first one with this text was.
     #[serde(skip)]
     pub at_ms: u64,
+    /// When it goes no longer by itself.
     #[serde(skip)]
-    carried_by: Option<String>,
+    expires_ms: u64,
     #[serde(skip)]
-    pub may_have_arrived: bool,
-    /// Why the CLI wouldn't take it.
-    #[serde(skip)]
-    pub refusal: Option<String>,
+    status: Status,
 }
+
+/// What became of it so far. One that has arrived is held no more.
+#[derive(Debug, Clone, Default)]
+enum Status {
+    #[default]
+    Kept,
+    /// The CLI wouldn't take it, for this reason.
+    Refused(String),
+    /// In the message or the offer with this ID.
+    OnItsWay(String),
+    /// Nobody could tell what became of the message or the offer with this ID.
+    Unknown(String),
+}
+
+const HELD_MS: u64 = HELD_DAYS * 24 * 60 * 60 * 1000;
 
 impl HeldMessage {
     pub fn new(
@@ -56,22 +73,46 @@ impl HeldMessage {
             introduction,
             text,
             goes_along,
+            at_once: false,
+            instead_of: None,
             at_ms: 0,
-            carried_by: None,
-            may_have_arrived: false,
-            refusal: None,
+            expires_ms: 0,
+            status: Status::Kept,
         }
     }
 
+    /// It would go by itself, however old it is.
+    fn is_waiting(&self) -> bool {
+        self.goes_along && matches!(self.status, Status::Kept)
+    }
+
+    /// What it is or was in.
+    fn carrier(&self) -> Option<&str> {
+        match &self.status {
+            Status::Kept | Status::Refused(_) => None,
+            Status::OnItsWay(carrier) | Status::Unknown(carrier) => Some(carrier),
+        }
+    }
+
+    fn is_expired(&self) -> bool {
+        self.is_waiting() && now_ms() >= self.expires_ms
+    }
+
     pub fn state(&self) -> Held {
+        let expired = self.is_expired();
         Held {
             id: self.id.clone(),
             from: self.from.clone(),
             at: utc(self.at_ms),
             text: self.text.clone(),
-            goes_along: self.goes_along,
-            may_have_arrived: self.may_have_arrived,
-            refusal: self.refusal.clone(),
+            goes_along: self.goes_along && !expired,
+            expired,
+            on_its_way: matches!(self.status, Status::OnItsWay(_)),
+            may_have_arrived: matches!(self.status, Status::Unknown(_)),
+            refusal: match &self.status {
+                Status::Refused(why) => Some(why.clone()),
+                _ => None,
+            },
             may_wake: false,
         }
     }
@@ -95,88 +136,107 @@ impl HeldMessages {
         format!("h{}", self.count + 1)
     }
 
-    pub fn hold(&mut self, message: HeldMessage) {
+    /// Until when one goes by itself that is sent at this time. That it is sent once more doesn't make it newer, but one
+    /// that has expired goes again.
+    pub fn expires_ms(&self, instead_of: Option<&str>, at_ms: u64) -> u64 {
+        let first = self.all.iter().find(|it| Some(&*it.id) == instead_of);
+        let until = first.map(|it| it.expires_ms).filter(|it| at_ms < *it);
+        until.unwrap_or(at_ms + HELD_MS)
+    }
+
+    pub fn hold(&mut self, mut message: HeldMessage) {
+        let instead_of = message.instead_of.as_deref();
+        message.expires_ms = self.expires_ms(instead_of, message.at_ms);
+        if let Some(at) = self.all.iter().position(|it| Some(&*it.id) == instead_of) {
+            message.at_ms = self.all.remove(at).at_ms;
+        }
         self.count += 1;
         self.all.push(message);
     }
 
     pub fn carry(&mut self, ids: &[String], message: &str) {
         for it in self.all.iter_mut().filter(|it| ids.contains(&it.id)) {
-            it.carried_by = Some(message.to_owned());
-            it.refusal = None;
+            it.status = Status::OnItsWay(message.to_owned());
         }
     }
 
     /// The message that carries them has met this fate, and perhaps the CLI won't ever take it. The same may be said
     /// again.
     pub fn settle(&mut self, message: &str, fate: Fate, refusal: Option<&str>) {
-        let is_in = |it: &HeldMessage| it.carried_by.as_deref() == Some(message);
+        let is_in = |it: &HeldMessage| it.carrier() == Some(message);
         if fate == Fate::Arrived {
             return self.all.retain(|it| !is_in(it));
         }
         for it in self.all.iter_mut().filter(|it| is_in(it)) {
-            match fate {
-                Fate::Unknown => it.may_have_arrived = true,
-                _ => {
-                    it.carried_by = None;
-                    it.refusal = refusal.map(str::to_owned);
-                }
-            }
+            it.status = match (fate, refusal) {
+                (Fate::Unknown, _) => Status::Unknown(message.to_owned()),
+                (_, Some(why)) => Status::Refused(why.to_owned()),
+                (_, None) => Status::Kept,
+            };
         }
+    }
+
+    /// Those that are on their way to a chat.
+    pub fn in_offers(&self, offers: &Offers) -> impl Iterator<Item = &HeldMessage> {
+        let is_in = |id: &str| offers.open().any(|it| it.0 == id);
+        let all = self.all.iter();
+        all.filter(move |it| it.carrier().is_some_and(is_in))
     }
 
     /// Those that aren't on their way, the oldest first.
     pub fn listed(&self) -> impl Iterator<Item = &HeldMessage> {
         let all = self.all.iter();
-        all.filter(|it| it.carried_by.is_none() || it.may_have_arrived)
+        all.filter(|it| !matches!(it.status, Status::OnItsWay(_)))
+    }
+
+    /// Whether this one goes by itself.
+    pub fn is_waiting(&self, id: &str) -> bool {
+        self.waiting().any(|it| it.id == id)
     }
 
     /// Those that go by themselves.
     fn waiting(&self) -> impl Iterator<Item = &HeldMessage> {
-        let is_waiting =
-            |it: &&HeldMessage| it.goes_along && it.carried_by.is_none() && it.refusal.is_none();
-        self.all.iter().filter(is_waiting)
+        let all = self.all.iter();
+        all.filter(|it| it.is_waiting() && !it.is_expired())
     }
 
     /// One that can still be sent.
     pub fn named(&self, id: &str) -> Option<&HeldMessage> {
-        let is_it = |it: &&HeldMessage| it.id == id && it.carried_by.is_none();
+        let is_it = |it: &&HeldMessage| it.id == id && it.carrier().is_none();
         self.all.iter().find(is_it)
     }
 
-    /// The oldest that fit into this many bytes together, and their text. Without the one that is sent by itself.
-    pub fn fitting(&self, mut room: usize, but: Option<&str>) -> (Vec<String>, Vec<String>) {
-        let is_other = |it: &&HeldMessage| but != Some(it.id.as_str());
-        let along = self.waiting().filter(is_other);
-        let fitting = along.map_while(|it| {
-            let text = it.shown();
-            room = room.checked_sub(text.len() + 2)?;
-            Some((it.id.clone(), text))
-        });
-        fitting.unzip()
+    /// Those that one offer to a chat has room for by themselves. One that no offer could take holds up none.
+    pub fn for_chat(&self) -> (Vec<String>, Vec<String>) {
+        let texts = self.waiting().map(|it| (it.id.clone(), it.shown()));
+        texts.filter(|(_, it)| it.len() <= MOST_IN_CHAT).unzip()
     }
 
-    /// For a message of their own, in which a longer one goes alone.
-    fn next(&self) -> (Vec<String>, Vec<String>) {
-        let (ids, texts) = self.fitting(LONGEST, None);
-        match self.waiting().next().filter(|_| ids.is_empty()) {
-            Some(it) => (vec![it.id.clone()], vec![it.shown()]),
-            None => (ids, texts),
-        }
+    fn any_at_once(&self) -> bool {
+        self.waiting().any(|it| it.at_once)
     }
 }
 
 impl Daemon {
-    /// Why nothing is to wake it now: it has nothing to do, its prompt cache is gone, and its conversation is long.
-    pub fn holds_back(&self, thread: &Shared) -> io::Result<Option<HeldBecause>> {
+    /// Why nothing is to wake it now: it has nothing to do, its prompt cache is gone, and its conversation is long. Absent
+    /// is the opening of one that has ended.
+    pub fn holds_back(
+        &self,
+        thread: &Shared,
+        opening: Option<&Opening>,
+    ) -> io::Result<Option<HeldBecause>> {
+        // Neither begins an execution that wouldn't be there without it.
+        let is_there = |it: &Opening| matches!(it.kind, OpeningKind::Busy | OpeningKind::Prompt);
+        if opening.is_some_and(is_there) {
+            return Ok(None);
+        }
         let config = self.project_of(thread)?.config;
         let thread = thread.borrow();
         let state = &thread.state;
-        let is_over = state.process.ended.is_some();
         let Some(recipe) = state.process.recipe() else {
             return Ok(None);
         };
-        if thread.behind || !is_over && state.idle_since().is_none() {
+        if thread.behind {
             return Ok(None);
         }
         let harness = recipe.harness.name();
@@ -187,24 +247,28 @@ impl Daemon {
         let is_small = state.context_tokens().is_some_and(is_small);
         Ok(match idle.wake {
             WakePolicy::Always => None,
-            WakePolicy::Never => (is_over || is_cold).then_some(HeldBecause::NeverWoken),
+            WakePolicy::Never => (opening.is_none() || is_cold).then_some(HeldBecause::NeverWoken),
             WakePolicy::Warm => (is_cold && !is_small).then_some(HeldBecause::Cold),
         })
     }
 
-    /// The IDs and the texts of those that go now. Only once the CLI has all that it was sent before, so that a thread
-    /// that couldn't be woken still has them held.
-    pub fn next_held(&self, thread: &Shared) -> io::Result<Option<(Vec<String>, Vec<String>)>> {
-        let next = {
-            let state = &thread.borrow().state;
-            match state.has_all() {
-                true => state.held.next(),
-                false => return Ok(None),
-            }
-        };
-        if next.0.is_empty() || self.holds_back(thread)?.is_some() {
-            return Ok(None);
+    /// The IDs and the texts of those that go to a chat now.
+    pub fn next_held(
+        &self,
+        thread: &Shared,
+        opening: &Opening,
+    ) -> io::Result<(Vec<String>, Vec<String>)> {
+        if opening.taker == Taker::Spawn {
+            return Ok(Default::default());
         }
-        Ok(Some(next))
+        let (next, at_once) = {
+            let held = &thread.borrow().state.held;
+            (held.for_chat(), held.any_at_once())
+        };
+        // With one that wakes it anyway the others go too.
+        if next.0.is_empty() || (!at_once && self.holds_back(thread, Some(opening))?.is_some()) {
+            return Ok(Default::default());
+        }
+        Ok(next)
     }
 }

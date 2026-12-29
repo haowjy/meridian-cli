@@ -22,7 +22,7 @@ use crate::mars::{
 };
 use crate::places::Places;
 use crate::transport::error;
-use meridian_engine::adapter::{HarnessKind, capabilities};
+use meridian_engine::adapter::{HarnessKind, tui_takes_instructions};
 use meridian_engine::{LaunchMode, plain_path};
 use serde_json::json;
 use std::io;
@@ -154,9 +154,8 @@ pub fn keep_instructions(
     own: Option<String>,
 ) -> io::Result<()> {
     let is_tui = recipe.mode == LaunchMode::NativeTui;
-    let harness = capabilities(recipe.harness);
     let places = recipe.places.instructions();
-    let places = places.filter(|_| !is_tui || harness.tui_takes_instructions);
+    let places = places.filter(|_| !is_tui || tui_takes_instructions(recipe.harness));
     let all: Vec<_> = own.into_iter().chain(places).collect();
     let all = Some(all.join("\n\n")).filter(|it| !it.is_empty());
     recipe.system_prompt_hash = all.map(|it| thread.keep_input(&it)).transpose()?;
@@ -171,7 +170,7 @@ pub fn where_a_chat_works(recipe: &Recipe) -> Option<String> {
     }
     let (task_dir, cwd) = (plain_path(task_dir), plain_path(cwd));
     let (task_dir, cwd, name) = (task_dir.display(), cwd.display(), recipe.harness.name());
-    Some(match capabilities(recipe.harness).tui_takes_instructions {
+    Some(match tui_takes_instructions(recipe.harness) {
         true => format!(
             "{name} starts in {cwd}, the root of the project, and its agent is told to work in {task_dir}. A path or a \
              command that you type there yourself means {cwd}"
@@ -181,23 +180,6 @@ pub fn where_a_chat_works(recipe: &Recipe) -> Option<String> {
              there, so tell it yourself, or run {name} in {task_dir} without Meridian"
         ),
     })
-}
-
-/// How a chat's instructions reach its TUI: as arguments, or not at all where the server behind it has them.
-pub fn tui_instructions(recipe: &Recipe, file: &Path) -> io::Result<Vec<String>> {
-    let file = file.to_str();
-    let file = file
-        .ok_or_else(|| invalid("a path isn't UTF-8"))?
-        .to_owned();
-    match recipe.harness {
-        HarnessKind::Claude => Ok(vec!["--append-system-prompt-file".to_owned(), file]),
-        _ if recipe.agent.is_none() => Ok(Vec::new()),
-        other => Err(invalid(format!(
-            "this build can't give {}'s own screen an agent's instructions; start it as a spawn, or \
-             without --agent",
-            other.name()
-        ))),
-    }
 }
 
 fn mars_failed(problem: MarsError) -> io::Error {
@@ -236,7 +218,7 @@ impl Daemon {
             mode,
         } = wanted;
         check_name("an agent", &agent)?;
-        let is_here = |name: &str| HarnessKind::ALL.iter().any(|it| it.name() == name);
+        let is_here = |name: &str| HarnessKind::named(name).is_some();
         let is_denied = |name: &str| mode == LaunchMode::Contained && denies_headless(config, name);
         let args = LaunchBundleArgs {
             agent: agent.clone(),
@@ -254,8 +236,7 @@ impl Daemon {
         let bundle = spawn_blocking(ask).await?.map_err(mars_failed)?;
         let has_skills_inline = config.spawn.skill_delivery == SkillDelivery::Inline;
         let system_prompt = compose_system_prompt(&bundle, has_skills_inline);
-        let mut known = HarnessKind::ALL.into_iter();
-        let routed = known.find(|it| it.name() == bundle.routing.harness);
+        let routed = HarnessKind::named(&bundle.routing.harness);
         let routed = routed.ok_or_else(|| {
             invalid(format!(
                 "{agent} runs in {}, which this build can't start",

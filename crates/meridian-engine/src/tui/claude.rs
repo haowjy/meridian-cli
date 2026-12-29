@@ -1,8 +1,59 @@
 //! Claude's TUI, and the hooks that tell Meridian where it is.
 
-use super::TuiRequest;
-use crate::contract::text;
+use super::{CHAT, Instructions, Plugin, Sessions, Tui, TuiRequest, utf8};
+use crate::claude::{CONFIG_VARIABLE, Claude};
 use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+const FILES: [(&str, &str); 4] = [
+    (
+        ".claude-plugin/plugin.json",
+        include_str!("../../clients/claude/plugin.json"),
+    ),
+    (
+        "hooks/hooks.json",
+        include_str!("../../clients/claude/hooks.json"),
+    ),
+    (
+        "hooks/register.ts",
+        include_str!("../../clients/claude/register.ts"),
+    ),
+    ("hooks/chat.ts", CHAT),
+];
+
+impl Tui for Claude {
+    fn args(&self, request: &TuiRequest) -> Result<Vec<String>, &'static str> {
+        args(request)
+    }
+
+    fn instructions(&self) -> Option<Instructions> {
+        Some(Instructions::ByOption("--append-system-prompt-file"))
+    }
+
+    fn plugin(&self) -> Option<Plugin> {
+        Some(Plugin {
+            files: &FILES,
+            program: "hooks/program.ts",
+        })
+    }
+
+    fn has_hook(&self) -> bool {
+        true
+    }
+
+    fn takes_new_session_id(&self) -> bool {
+        true
+    }
+
+    fn sessions(&self, home: &Path, set: &dyn Fn(&str) -> Option<PathBuf>) -> Option<Sessions> {
+        let config = set(CONFIG_VARIABLE).unwrap_or_else(|| home.join(".claude"));
+        Some(Sessions {
+            directory: config.join("projects"),
+            by_project: true,
+            is_of: |name, native_id| name.strip_suffix(".jsonl") == Some(native_id),
+        })
+    }
+}
 
 /// The hooks that tell Meridian which conversation is on the screen, and which one a call of its tool
 /// comes from. Claude starts them itself, without a shell, so each is a child of the TUI's own process.
@@ -25,12 +76,12 @@ fn hooks(meridian: &str) -> Value {
     }})
 }
 
-/// The person's own arguments go after these.
-pub(super) fn args(request: &TuiRequest) -> Result<Vec<String>, &'static str> {
+fn args(request: &TuiRequest) -> Result<Vec<String>, &'static str> {
     let TuiRequest {
         native_id,
         model,
         meridian,
+        plugin,
         passed,
         ..
     } = *request;
@@ -50,34 +101,13 @@ pub(super) fn args(request: &TuiRequest) -> Result<Vec<String>, &'static str> {
     } else {
         "--session-id"
     };
+    let plugin = plugin.map(utf8).transpose()?;
     let model = model.into_iter().flat_map(|model| ["--model", model]);
     // The first takes every argument up to the next option.
     let ours = ["--mcp-config", &servers, "--settings", &settings];
-    let args = ours.into_iter().chain([session, native_id]).chain(model);
+    let plugin = plugin.into_iter().flat_map(|it| ["--plugin-dir", it]);
+    let args = ours.into_iter().chain(plugin);
+    let args = args.chain([session, native_id]).chain(model);
     let args = args.map(str::to_owned);
     Ok(args.chain(passed.iter().cloned()).collect())
-}
-
-/// What a hook of Claude's is told.
-pub struct ClaudeHook {
-    pub session_id: String,
-    /// The conversation is now on the screen.
-    pub shown: bool,
-    /// The call of Meridian's tool that the conversation is about to make.
-    pub tool_use_id: Option<String>,
-}
-
-/// `None` for an event or a payload that isn't known.
-pub fn read_claude_hook(event: &str, payload: &Value) -> Option<ClaudeHook> {
-    let session_id = text(payload, "/session_id").filter(|id| !id.is_empty())?;
-    let (shown, tool_use_id) = match event {
-        "session-start" => (true, None),
-        "pre-tool-use" => (false, Some(text(payload, "/tool_use_id")?.to_owned())),
-        _ => return None,
-    };
-    Some(ClaudeHook {
-        session_id: session_id.to_owned(),
-        shown,
-        tool_use_id,
-    })
 }

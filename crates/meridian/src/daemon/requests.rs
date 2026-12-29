@@ -7,10 +7,11 @@ use super::environment::Environment;
 use super::fork::Copied;
 use super::launch::{
     Profile, Wanted as WantedProfile, check_description, check_headless, is_model_of,
-    keep_instructions, tui_instructions, where_a_chat_works,
+    keep_instructions, where_a_chat_works,
 };
 use super::live::Look;
 use super::permissions::Decision;
+use super::plugins;
 use super::process::{SERVER_ENDED, Start, tui_attempt};
 use super::remote::Via;
 use super::room::{Rest, Room};
@@ -28,12 +29,12 @@ use crate::registry::{OperationSpec, lookup};
 use crate::transport::{Connection, error, hash, is_random_id, random_uuid};
 use crate::wire::{
     Accepted, Awaited, BUILD, ChatLaunch, ChatStartRequest, ClientHello, ClientRequest,
-    ClientResponse, Cursor, ForkOf, NewSpawn, OperationSchemas, RemoteScope, SpawnFrom,
+    ClientResponse, Cursor, ForkOf, HeldUp, NewSpawn, OperationSchemas, RemoteScope, SpawnFrom,
     SpawnRequest, Status, Task, ThreadState,
 };
 use meridian_engine::LaunchMode;
 use meridian_engine::adapter::{
-    HarnessKind, TuiPlan, TuiRequest, TuiServer, capabilities, plan_tui, refuses_message,
+    HarnessKind, TuiPlan, TuiRequest, TuiServer, plan_tui, refuses_message, takes_new_session_id,
 };
 use meridian_engine::events::HarnessEvent;
 use serde::de::IgnoredAny;
@@ -587,6 +588,7 @@ impl Daemon {
                 let who = asked.caller.who.clone();
                 let mut threads = self.live(who, scope, look).await?;
                 self.mark_unsure(asked, &mut threads);
+                self.add_chat_reports(&mut threads)?;
                 Ok(ClientResponse::Threads(threads))
             }
             ClientRequest::Owed => self.owed(asked),
@@ -680,6 +682,7 @@ impl Daemon {
             | ClientRequest::Wait { .. }
             | ClientRequest::DaemonStop
             | ClientRequest::ReportConversation { .. }
+            | ClientRequest::ChatFollow
             | ClientRequest::ChatInstructions { .. } => {
                 unreachable!("answered before")
             }
@@ -738,9 +741,18 @@ impl Daemon {
         state.held.retain(|it| may_read(&it.from));
         // Once it is over, only a command on its own machine goes on with it.
         let is_elsewhere = caller.machine.is_some() || thread.state.process.remote().is_some();
-        let can_wake = !(state.ended && is_elsewhere);
+        let can_wake = match self.held_up(thread) {
+            Some(HeldUp::OpenTwice) => false,
+            // Only its person continues a chat.
+            Some(HeldUp::NotOpen) => !(state.ended && is_elsewhere) && !thread.state.is_chat(),
+            Some(HeldUp::NoClient | HeldUp::WaitsForPerson) | None => true,
+        };
+        let waits_for_person = self.held_up(thread) == Some(HeldUp::WaitsForPerson);
         for it in &mut state.held {
-            it.may_wake = can_wake && (caller.is_owner() || it.from == key);
+            // It goes along with the prompt already, and nothing else brings it.
+            let can_wake = can_wake && !(waits_for_person && it.goes_along);
+            let is_senders = caller.is_owner() || it.from == key;
+            it.may_wake = can_wake && is_senders && thread.state.held.named(&it.id).is_some();
         }
         Ok(())
     }
@@ -760,6 +772,17 @@ impl Daemon {
         let handle = &thread.handle;
         let mut state = thread.describe(assignment, &self.holds(&thread.state)?, rest)?;
         state.conflicted_with = self.conflicts(handle);
+        let is_in_chat = self.shown_in(handle).is_some();
+        for it in &mut state.held {
+            it.goes_along &= is_in_chat;
+        }
+        state.chat_reports = self.chat_reports(thread)?;
+        let receipts = &thread.state.receipts;
+        let mut in_question = self.in_question(thread);
+        in_question.retain(|it| receipts.is_free(it) && receipts.keeps_open(it));
+        state
+            .uncertain_reports
+            .extend(in_question.iter().map(Awaited::from));
         if let Some(covers) = &thread.state.cancel {
             // Its own may be gone, while it still waits for one below it, perhaps one on a machine that is away.
             let left = covers.iter().filter(|it| it.0 != *handle);
@@ -1061,7 +1084,7 @@ impl Daemon {
                 let harness = harness.ok_or_else(|| invalid("name an --agent or a --harness"))?;
                 let places = Places::new(project.root.as_deref(), task_dir)?;
                 let recipe = Recipe::new(harness, LaunchMode::NativeTui, places, limits);
-                let is_named_here = !capabilities(harness).tui_has_server;
+                let is_named_here = takes_new_session_id(harness);
                 (is_named_here.then(random_uuid).transpose()?, recipe)
             }
         };
@@ -1155,20 +1178,19 @@ impl Daemon {
         let meridian = self.image.path.to_str();
         let meridian = meridian.ok_or_else(|| invalid("this program's path isn't UTF-8"))?;
         let instructions = recipe.system_prompt_hash.as_ref();
-        let instructions = instructions.map(|hash| {
-            let file = thread.input_path(hash);
-            tui_instructions(recipe, &file)
-        });
-        let mut passed = instructions.transpose()?.unwrap_or_default();
-        passed.extend_from_slice(&recipe.args);
+        let instructions = instructions.map(|hash| thread.input_path(hash));
+        let plugin = plugins::directory(&self.home, recipe.harness, meridian)?;
         let plan = plan_tui(&TuiRequest {
             kind: recipe.harness,
             native_id,
             is_resume: recipe.resume.is_some(),
             model: recipe.model_there(),
             meridian,
+            plugin: plugin.as_deref(),
+            instructions: instructions.as_deref(),
+            has_profile: recipe.agent.is_some(),
             server,
-            passed: &passed,
+            passed: &recipe.args,
         });
         plan.map_err(invalid)
     }

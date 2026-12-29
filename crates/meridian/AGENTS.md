@@ -60,11 +60,16 @@ is said at its head: read that before you change it.
 ## What a thread is sent
 
 - **`Daemon::next_step` is the one place that decides what a thread is given next, or that its assignment ends**, and its
-  code is the order. What each step puts in the message is in the file of its `Purpose`: `permissions.rs`, `held.rs`,
-  `deliver.rs`. Only `converse.rs`, for what somebody says to it, sends anything else. A new kind of message is a `Step`.
+  code is the order. It begins with the thread's `Opening` (`openings.rs`), which says whether and by which process
+  anything can be given: look for that there, never at the assignment or the process again. What each kind puts in the
+  message is in the file of its `Purpose`: `permissions.rs`, `held.rs`, `deliver.rs`. Only `converse.rs`, for what
+  somebody says to it, sends anything else. A new kind goes into `Given`.
   `State::ending` says for each purpose whether one that was lost fails the assignment.
-- **One function decides whether a message is held and whether what is held goes** (`Daemon::holds_back`). So a thread
-  that has just finished an execution, and is warm, gets what is held for it before its assignment ends.
+- **One function decides whether a thread is too cold to be woken** (`Daemon::holds_back`). A spawn then refuses the
+  message, also while its assignment is open, and keeps only the text: nothing but `--wake --held` sends that. Only a chat
+  has messages held for it that go by themselves, for `HELD_DAYS`: that they have expired follows from when they were
+  journaled, and isn't journaled itself. A cold spawn isn't ended for that: it would lose the reports that it
+  waits for.
 - **A state is made for a reader** (`requests::Reader`), and `Daemon::describe` is the only way to one that is shown.
   Text that hasn't arrived, held or sent, is in it only for those who may read it (`withhold`). `stands` has all of it.
   For another reader, make the state again.
@@ -74,6 +79,20 @@ is said at its head: read that before you change it.
 - **What became of a report is in the journal of the thread that is owed it** (`receipts.rs`), never in the spawn's. An
   intent names its reports before anything is sent. Its text is fixed then: don't rebuild it from how things stand
   later. A resend is a new intent.
+- **An offer to a person's chat is an intent too, and also carries held messages and permission requests**
+  (`offers.rs`). It belongs to the conversation that is owed them, whichever process shows that. Only the chat's client,
+  or the end of the process that took it, says what became of it: no clock does. `specs/chat_delivery.qnt` is its model.
+- **While a client is asked what became of an offer, no report that was in it is offered again** (`Daemon::in_question`): the
+  proof may be about to come. Only an open `spawn wait` gets it then, as its agent asked for it.
+- **Whether a chat takes something now, and why not, is `Daemon::held_up`.** Everything that shows or refuses it asks that.
+  A chat works, is free, or waits for its person, whose next prompt alone opens it (`ChatWord::Waits`): after an Esc, an
+  error or a "no", and before their first prompt since it was opened. So `--wake` can't promise a turn there.
+- **A chat has no assignment, and is given something only while its client says that it can be** (`chats.rs`: `Ready`, or
+  the person's `Prompt`). Which conversation is meant follows from what the TUI last reported to show, never from the
+  client's word. An offer is journaled before it is sent, and has to fit into `deliver::LONGEST` with its mark.
+- **Whether a message is for a chat is asked of the screens** (`Daemon::shown_in`), never of the thread's kind: a person
+  can open a spawn's conversation in a chat. It is then journaled as held, whatever the chat does at that moment, and
+  `follow_up` alone gives it.
 - **`follow_up` runs after every change**, so it may cost only what is still open: `Index::owed_to` keeps the reports that
   aren't over in memory, and reads the others once.
 - **A message has arrived once it is saved** (`Message::is_saved`), and not when an execution begins with it.
@@ -81,11 +100,13 @@ is said at its head: read that before you change it.
   it answers, and counts them as given once the client says `Printed`. A command that prints reports calls
   `Reply::confirm` when it is done, or they are sent again.
 - **Only an agent that could do a thing itself unasked allows it for its spawn** (`permissions::may_allow`,
-  `Harness::may_hold_back`). That a CLI never asks doesn't show this: it may refuse instead.
+  `Harness::may_hold_back`), in every process that has its conversation: another chat can open that, with other limits.
+  That a CLI never asks doesn't show this: it may refuse instead.
 - **A text that gives a command calls the program by `Audience::program`**: `meridian` for an agent of ours, whose `PATH`
   has it by that name, and `meridian-next` for the person, whose `meridian` is the Python one.
 - **Whether a thread is cold comes from `State::cold_at`**, never from `is_warm_or_live`: a process that runs and does
-  nothing keeps no cache warm. Every execution's end writes `idle.marked`, at the time of the log's line.
+  nothing keeps no cache warm. Every execution's end writes `idle.marked`, at the time of the log's line. A chat's client says when
+  its turn ended, and that writes it.
 
 ## Where an agent works, and where its CLI starts
 
@@ -102,7 +123,7 @@ is said at its head: read that before you change it.
   `Daemon::placed` adds what the request names. The project never follows from `--task-dir`. The one exception is a start
   from another machine that names a directory, as nothing else says there which project is meant.
 - **Whoever told an agent where it works says where its children go, and `Daemon::told_by` alone says who that is.** For
-  Claude it is the process, which tells it once for all of its conversations. For a Codex chat it is the conversation's own
+  Claude and Pi it is the process, which tells it once for all of its conversations. For a Codex chat it is the conversation's own
   thread, whichever TUI shows it, as its history keeps what it was told first. Limits are always the process's, so a child
   may be refused where the agent works.
 - **Who tells a Codex conversation is decided once, before it opens** (`Daemon::chat_instructions`), from the ID that the
@@ -257,6 +278,21 @@ What it doesn't hold, and a person has to be told:
 
 ## Chats
 
+- **Meridian's plugin in a person's CLI may never cost the person anything**: their prompt waits less than 500 ms for it,
+  their draft is left alone, no turn begins after an interrupt, an error or a "no", and when it breaks the CLI goes on
+  without it. `chat.ts` in the engine's `clients/` decides all of that for every CLI (`cargo xtask check-clients`), and the
+  plugin beside it only says what its CLI does. What it submits is a line without content, and the text goes in when the CLI
+  stores the row: look at `insert` before you give a text to a CLI any earlier.
+- **Which row or turn is Meridian's a plugin knows by where it came from, never by its text.** A person may quote our line, and
+  such a prompt was once taken for ours and swallowed.
+- **A client says `not_arrived` only after a look that would have found the last write of whoever had the offer.** What a CLI
+  has in memory is what it loaded, so read what it saved afresh, or say `unknown`. The report goes again without a mark after that
+  word.
+- **A plugin is an argument of each launch, and nothing is installed** (`daemon/plugins.rs` writes out what the engine's
+  `tui_plugin` has for the CLI), so a conversation that is resumed without Meridian runs nothing of ours. A written-out
+  directory never changes.
+- **A plugin reaches the daemon through `meridian-next chat-bridge`** (`bridge.rs`), its own child and so the TUI's, by
+  which the daemon knows it (`Daemon::own_tui`). The token is in its environment alone.
 - **A chat has no assignment, and its TUI no shim** (`State::is_chat`): `meridian-next` starts it and relays nothing
   (`chat.rs`). Codex's TUI is a client of a server, and that server has the shim (`shim/server.rs`).
 - **A TUI moves between conversations, and its process stays the thread's that started it.** That thread's journal

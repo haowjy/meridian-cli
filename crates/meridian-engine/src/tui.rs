@@ -3,41 +3,193 @@
 
 mod claude;
 mod codex;
+mod pi;
 
-pub use claude::{ClaudeHook, read_claude_hook};
 pub use codex::{Conversations, Telling, TuiLink};
 
-use crate::claude::{CONFIG_VARIABLE, Claude};
+use crate::claude::Claude;
 use crate::codex::Codex;
 use crate::contract::{CliAdapter, Harness, HarnessKind, NESTED_VARIABLE, text};
 use crate::fake::Fake;
+use crate::pi::Pi;
 use serde_json::Value;
+use std::ffi::OsStr;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-/// Whether a CLI with this program's environment can resume the session. Claude saves one only once it has
-/// a message, and until then its ID is free to begin one with.
-pub fn is_session_saved(kind: HarnessKind, native_id: &str) -> io::Result<bool> {
-    if kind != HarnessKind::Claude {
-        return Ok(true);
+/// What Meridian needs of one CLI's TUI. A CLI leaves out what it has nothing of.
+trait Tui: Harness {
+    /// The person's own arguments go after Meridian's. The error is for the person.
+    fn args(&self, request: &TuiRequest) -> Result<Vec<String>, &'static str>;
+
+    /// How its agent is given instructions without taking a setting of the person's away, if it can be.
+    fn instructions(&self) -> Option<Instructions> {
+        None
     }
-    let set = std::env::var_os(CONFIG_VARIABLE).filter(|it| !it.is_empty());
-    let config = match set {
-        Some(config) => PathBuf::from(config),
-        None => std::env::home_dir().unwrap_or_default().join(".claude"),
+
+    fn plugin(&self) -> Option<Plugin> {
+        None
+    }
+
+    /// Whether Meridian's hook runs in it, started by the CLI or by the plugin.
+    fn has_hook(&self) -> bool {
+        false
+    }
+
+    /// Whether a new session gets its ID from the host. The others name it themselves.
+    fn takes_new_session_id(&self) -> bool {
+        false
+    }
+
+    /// Of a CLI that saves a session only once it has a message. `set` gives a variable of the CLI's environment.
+    fn sessions(&self, _home: &Path, _set: &dyn Fn(&str) -> Option<PathBuf>) -> Option<Sessions> {
+        None
+    }
+
+    /// What of the TUI's arguments a headless run takes that goes on from its conversation.
+    fn headless_args(&self, passed: &[String]) -> Vec<String> {
+        passed.to_vec()
+    }
+
+    /// An adapter for a conversation that is open in the TUI.
+    fn attach(&self, _native_id: &str) -> Option<Box<dyn CliAdapter>> {
+        None
+    }
+
+    /// The port of the server behind it, from the line that says so.
+    fn server_port(&self, _line: &str) -> Option<u16> {
+        None
+    }
+}
+
+enum Instructions {
+    /// By this option, with the file that holds them.
+    ByOption(&'static str),
+    /// By the server behind it, as it opens a conversation ([`TuiLink::open`]).
+    ByServer,
+}
+
+/// `None` for a CLI whose TUI Meridian can't open yet.
+fn tui_of(kind: HarnessKind) -> Option<&'static dyn Tui> {
+    match kind {
+        HarnessKind::Claude => Some(&Claude),
+        HarnessKind::Codex => Some(&Codex),
+        HarnessKind::Pi => Some(&Pi),
+        HarnessKind::Fake => Some(&Fake),
+        _ => None,
+    }
+}
+
+/// Any program may stand in for one, so it is told nothing that it could trip over.
+impl Tui for Fake {
+    fn args(&self, request: &TuiRequest) -> Result<Vec<String>, &'static str> {
+        Ok(request.passed.to_vec())
+    }
+
+    fn takes_new_session_id(&self) -> bool {
+        true
+    }
+}
+
+/// Meridian's plugin for a CLI: `clients/` has them, with `clients/chat.ts` for what they do alike.
+struct Plugin {
+    /// By their paths in the plugin's directory, with what is in them.
+    files: &'static [(&'static str, &'static str)],
+    /// The path of the one that names the program that the plugin runs.
+    program: &'static str,
+}
+
+const CHAT: &str = include_str!("../clients/chat.ts");
+
+/// Where a CLI keeps its sessions, each in one file.
+struct Sessions {
+    directory: PathBuf,
+    /// Each project has a directory in that one, and which it is follows from rules of the CLI's own.
+    by_project: bool,
+    /// Whether the file with this name has the session with this ID.
+    is_of: fn(&str, &str) -> bool,
+}
+
+/// The files of Meridian's plugin for this CLI, by their paths in the plugin's directory. `meridian` is the program that it
+/// runs. None for a CLI that has no plugin.
+pub fn tui_plugin(kind: HarnessKind, meridian: &str) -> Vec<(&'static str, String)> {
+    let Some(plugin) = tui_of(kind).and_then(Tui::plugin) else {
+        return Vec::new();
     };
-    let projects = match std::fs::read_dir(config.join("projects")) {
+    let program = format!("export const MERIDIAN = {};\n", Value::from(meridian));
+    let files = plugin.files.iter();
+    let files = files.map(|(path, contents)| (*path, (*contents).to_owned()));
+    files.chain([(plugin.program, program)]).collect()
+}
+
+/// Whether a CLI with this program's environment can resume the session. Until it has saved one, its ID is free to begin
+/// one with.
+pub fn is_session_saved(kind: HarnessKind, native_id: &str) -> io::Result<bool> {
+    let set = |name: &str| {
+        let value = std::env::var_os(name).filter(|it| !it.is_empty());
+        value.map(PathBuf::from)
+    };
+    let home = std::env::home_dir().unwrap_or_default();
+    let Some(sessions) = tui_of(kind).and_then(|it| it.sessions(&home, &set)) else {
+        return Ok(true);
+    };
+    let is_it = |file: &Path| {
+        let name = file.file_name().and_then(OsStr::to_str);
+        Ok(name.is_some_and(|it| (sessions.is_of)(it, native_id)))
+    };
+    match sessions.by_project {
+        false => any_in(&sessions.directory, is_it),
+        true => any_in(&sessions.directory, |project| {
+            Ok(project.is_dir() && any_in(project, is_it)?)
+        }),
+    }
+}
+
+/// Nothing is in a directory that isn't there.
+fn any_in(directory: &Path, is_it: impl Fn(&Path) -> io::Result<bool>) -> io::Result<bool> {
+    let entries = match std::fs::read_dir(directory) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        projects => projects?,
+        entries => entries?,
     };
-    // Which directory it is in follows from where the session works, by rules of Claude's own.
-    let transcript = format!("{native_id}.jsonl");
-    for project in projects {
-        if project?.path().join(&transcript).exists() {
+    for entry in entries {
+        if is_it(&entry?.path())? {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+pub fn tui_takes_instructions(kind: HarnessKind) -> bool {
+    tui_of(kind).is_some_and(|it| it.instructions().is_some())
+}
+
+pub fn takes_new_session_id(kind: HarnessKind) -> bool {
+    tui_of(kind).is_some_and(Tui::takes_new_session_id)
+}
+
+/// What Meridian's hook in a TUI is told, by Claude itself or by Meridian's extension in Pi.
+pub struct TuiHook {
+    pub session_id: String,
+    /// The conversation is now on the screen.
+    pub shown: bool,
+    /// The call of Meridian's tool that the conversation is about to make.
+    pub tool_use_id: Option<String>,
+}
+
+/// `None` for a CLI, an event or a payload that isn't known.
+pub fn read_tui_hook(kind: HarnessKind, event: &str, payload: &Value) -> Option<TuiHook> {
+    tui_of(kind).filter(|it| it.has_hook())?;
+    let session_id = text(payload, "/session_id").filter(|id| !id.is_empty())?;
+    let (shown, tool_use_id) = match event {
+        "session-start" => (true, None),
+        "pre-tool-use" => (false, Some(text(payload, "/tool_use_id")?.to_owned())),
+        _ => return None,
+    };
+    Some(TuiHook {
+        session_id: session_id.to_owned(),
+        shown,
+        tool_use_id,
+    })
 }
 
 /// A CLI that a person drives in their terminal.
@@ -77,12 +229,18 @@ pub struct TuiServer<'a> {
 #[derive(Debug, Clone, Copy)]
 pub struct TuiRequest<'a> {
     pub kind: HarnessKind,
-    /// The session to go on with, or to begin. None where its server names a new one.
+    /// The session to go on with, or to begin. None where the CLI names a new one itself.
     pub native_id: Option<&'a str>,
     pub is_resume: bool,
     pub model: Option<&'a str>,
     /// The program that its hooks and its MCP server run.
     pub meridian: &'a str,
+    /// The directory with the files of its plugin ([`tui_plugin`]).
+    pub plugin: Option<&'a Path>,
+    /// The file with Meridian's instructions for its agent.
+    pub instructions: Option<&'a Path>,
+    /// It is one of the project's agents, with a profile of its own.
+    pub has_profile: bool,
     /// Its server, once that listens.
     pub server: Option<TuiServer<'a>>,
     /// The person's own arguments.
@@ -91,27 +249,42 @@ pub struct TuiRequest<'a> {
 
 /// The error is for the person.
 pub fn plan_tui(request: &TuiRequest) -> Result<TuiPlan, &'static str> {
-    let (name, args) = match request.kind {
-        HarnessKind::Claude => (Claude.name(), claude::args(request)?),
-        HarnessKind::Codex => (Codex.name(), codex::args(request)?),
-        // Any program may stand in for one, so it is told nothing that it could trip over.
-        HarnessKind::Fake => (Fake.name(), request.passed.to_vec()),
-        _ => return Err("Meridian can't open a chat in this CLI's own screen yet"),
-    };
+    let tui = tui_of(request.kind);
+    let tui = tui.ok_or("Meridian can't open a chat in this CLI's own screen yet")?;
+    let mut passed = Vec::new();
+    match (tui.instructions(), request.instructions) {
+        (Some(Instructions::ByOption(option)), Some(file)) => {
+            passed.extend([option.to_owned(), utf8(file)?.to_owned()]);
+        }
+        (_, Some(_)) if request.has_profile => {
+            return Err(
+                "this build can't give this CLI's own screen an agent's instructions; start it as a \
+                 spawn, or without --agent",
+            );
+        }
+        _ => {}
+    }
+    passed.extend_from_slice(request.passed);
+    let args = tui.args(&TuiRequest {
+        passed: &passed,
+        ..*request
+    })?;
     Ok(TuiPlan {
-        program: name.into(),
+        program: tui.name().into(),
         args,
         env_remove: vec![NESTED_VARIABLE.to_owned()],
     })
 }
 
+fn utf8(path: &Path) -> Result<&str, &'static str> {
+    path.to_str()
+        .ok_or("Meridian's home has a path that isn't UTF-8")
+}
+
 /// The arguments a person gave the TUI, for a headless run that goes on from its conversation.
 pub fn headless_args(kind: HarnessKind, passed: &[String]) -> Vec<String> {
-    match kind {
-        HarnessKind::Codex => codex::headless_args(passed),
-        // Claude ignores a first prompt there, and what is about the screen.
-        _ => passed.to_vec(),
-    }
+    let tui = tui_of(kind);
+    tui.map_or_else(|| passed.to_vec(), |it| it.headless_args(passed))
 }
 
 /// What the server behind a TUI is started with.
@@ -143,16 +316,10 @@ pub fn plan_tui_server(request: &TuiServerRequest) -> Option<TuiPlan> {
 
 /// An adapter for a conversation that a person has open in a TUI. For [`crate::core::Engine::attached`].
 pub(crate) fn attach_to_tui(kind: HarnessKind, native_id: &str) -> Option<Box<dyn CliAdapter>> {
-    match kind {
-        HarnessKind::Codex => Some(crate::codex::attach(native_id)),
-        _ => None,
-    }
+    tui_of(kind)?.attach(native_id)
 }
 
 /// The port that a TUI's server listens on by now, from the line of its stderr that says so.
 pub fn tui_server_port(kind: HarnessKind, line: &str) -> Option<u16> {
-    match kind {
-        HarnessKind::Codex => codex::server_port(line),
-        _ => None,
-    }
+    tui_of(kind)?.server_port(line)
 }

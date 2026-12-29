@@ -80,7 +80,7 @@ impl Project {
 pub fn cache_ttl_ms(config: Option<&MeridianConfig>, harness: &str) -> u64 {
     let configured = config.and_then(|it| it.idle_for(harness).ttl_seconds);
     let known = || {
-        let kind = HarnessKind::ALL.into_iter().find(|it| it.name() == harness);
+        let kind = HarnessKind::named(harness);
         capabilities(kind?).default_cache_lifetime_secs
     };
     configured.or_else(known).unwrap_or(CACHE_TTL_SECONDS) * 1000

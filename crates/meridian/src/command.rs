@@ -9,9 +9,9 @@ use meridian::registry::describe as describe_operations;
 use meridian::sandbox::read_for_agent;
 use meridian::transport::{ClientStream, Connection, random_id};
 use meridian::wire::{
-    Accepted, Awaited, ClientRequest, ClientResponse, Continued, ForkOf, HeldBack, HeldBecause,
-    LastMessage, NewSpawn, Printed, RunsOn, SpawnFrom, SpawnRequest, SpawnView, Status, Task,
-    ThreadState, WaitEnd, duration, refusal,
+    Accepted, Awaited, ChatReports, ClientRequest, ClientResponse, Continued, ForkOf, HELD_DAYS,
+    HeldBack, HeldBecause, HeldUp, LastMessage, NewSpawn, Printed, RunsOn, SpawnFrom, SpawnRequest,
+    SpawnView, Status, Task, ThreadState, WaitEnd, duration, refusal,
 };
 use meridian_engine::adapter::HarnessKind;
 use serde_json::{Value, json};
@@ -42,8 +42,9 @@ pub const USAGE: &str = "\
                                    --task-dir says. The root of a linked worktree is the main checkout
       --work <name>                the work item it is part of; by default yours
       --desc <text>                what it is for, in one line, for the lists
-      --bg                         return at once. A spawn gets the report by itself once its turn has ended;
-                                   a person or a chat gets it with `spawn wait`
+      --bg                         return at once. A spawn gets the report by itself once its turn has ended,
+                                   and so does a chat in Claude or Pi, or with its person's next prompt. A
+                                   person or another chat gets it with `spawn wait`
       --continue <handle>          go on with an ended spawn, which becomes yours. It keeps its harness,
                                    directory and instructions
       --machine <machine>          run it on another machine that is trusted here (`hub list`), in the same place in
@@ -74,9 +75,9 @@ pub const USAGE: &str = "\
       given; a report that came to you names its own with --assignment.
   meridian-next spawn wait [<handle>] [--timeout <seconds>]
       Wait for the report of what it is working on now, by default `timeouts.wait_seconds`, 1800. Without a
-      handle: for every report that you are owed. A spawn is given the reports of the spawns it started by itself,
-      once its turn has ended, so waiting is for when you need one before you go on. A report that you got from
-      here doesn't come again. It also returns when the spawn asks for a permission that is yours to give, both
+      handle: for every report that you are owed. A spawn, or a chat in Claude or Pi, is given the reports of the spawns
+      it started by itself, once its turn has ended, so waiting is for when you need one before you go on. That starts a
+      turn, also when the prompt cache has expired. A report that you got from here doesn't come again. It also returns when the spawn asks for a permission that is yours to give, both
       with exit code 3. It cancels nothing and can be repeated. For a spawn on another machine all of this is the same. It also returns, once for each spawn and
       with exit code 3, when nothing has come from that machine for `timeouts.remote_unreachable_seconds`, 600:
       the spawn isn't over then, and `spawn show` says why and what to do.
@@ -90,10 +91,14 @@ pub const USAGE: &str = "\
       --may-join=false. An ended one starts again, but one that ran on another machine does so only by a
       command there. While it runs there, a message from here reaches it, by either of its names.
       One with nothing to do whose prompt cache has expired would read its whole conversation again at full
-      price. Unless that is short (`idle.min_warm_tokens`) the message is held, and goes along with its next turn,
-      whatever begins that. For an ended spawn it is only kept, with exit code 1. --wake sends it all the
-      same, and wakes a cancelled spawn too. --held sends one that is held, by the ID that the answer and
-      `spawn show` give. `idle.wake` says when a message wakes a spawn by itself.
+      price. Unless that is short (`idle.min_warm_tokens`) the message is refused with exit code 1, also while the
+      spawn waits for its own, and only its text is kept. --wake sends it all the same, and wakes a cancelled
+      spawn too. --held sends one that was kept, by the ID that the answer and `spawn show` give. `idle.wake` says
+      when a message wakes a spawn by itself.
+      A chat that is open gets a message as soon as it has nothing to do, or with its person's next prompt. While
+      it is cold only the prompt brings it. --wake doesn't wait for that. After the person stopped its turn, or before
+      their first prompt since it was opened, nothing but their prompt brings it, --wake or not. After 7 days without either the message
+      has expired: it stays in `spawn show`, and only --held sends it. A chat that isn't open takes none.
   meridian-next spawn cancel <handle> [--give-up]
       End it and every spawn below it, and wait until they are gone. One on a machine that is away is cancelled
       once that is back. --give-up ends it here now. It may run on there: `spawn show` says until when.
@@ -623,7 +628,7 @@ impl Command {
 
 pub fn parse_harness(args: &mut Args) -> Result<Option<HarnessKind>, String> {
     let harness = args.value("--harness")?.map(|name| {
-        let known = HarnessKind::ALL.into_iter().find(|it| it.name() == name);
+        let known = HarnessKind::named(&name);
         known.ok_or_else(|| {
             let names = HarnessKind::ALL.map(|it| it.name()).join(", ");
             format!("--harness is one of {names}, not {name}")
@@ -1136,13 +1141,35 @@ fn held_text(held: &HeldBack, json: bool) -> String {
         held: id,
         refused,
         because,
+        expires_at,
         context_tokens,
     } = held;
-    let how = match refused {
-        true => format!("Not sent: {handle} has ended"),
-        false => format!("Held for {handle}, not sent: it has nothing to do now"),
+    let until = expires_at.as_ref().map(|it| {
+        format!(" It is held until {it}. After that it no longer goes by itself, only with --wake --held {id}.")
+    });
+    let until = until.unwrap_or_default();
+    let in_chat = |when: &str| {
+        format!(
+            "Held for {handle} ({id}), which is a person's chat. {when}{until} \
+             No report comes for it."
+        )
     };
     let why = match (because, context_tokens) {
+        (HeldBecause::InChat, _) => {
+            return in_chat(
+                "It gets the message as soon as it has nothing to do, or with the person's next prompt.",
+            );
+        }
+        (HeldBecause::WaitsForPerson, _) => {
+            return in_chat(
+                "It is idle, and only the person's next prompt starts a turn there. The message goes along with that.",
+            );
+        }
+        (HeldBecause::NoClient, _) => {
+            return in_chat(
+                "Nothing in that chat takes messages now: Meridian's plugin isn't there. It gets this once it is.",
+            );
+        }
         (HeldBecause::NeverWoken, _) => {
             "`idle.wake` says that no message wakes it by itself".to_owned()
         }
@@ -1155,14 +1182,14 @@ fn held_text(held: &HeldBack, json: bool) -> String {
             )
         }
     };
-    let when = match refused {
-        true => "The text is kept",
-        false => {
-            "It gets the message with its next turn, whatever begins that. No report comes for it"
-        }
+    let what = match refused {
+        true => format!("Not sent: {handle} has nothing to do now, and {why}. The text is kept."),
+        false => in_chat(&format!(
+            "It goes along with the person's next prompt: {why}."
+        )),
     };
     format!(
-        "{how}, and {why}. {when}.\nTo wake it with the message now: {} message {handle} --wake --held {id}",
+        "{what}\nTo wake it with the message now: {} message {handle} --wake --held {id}",
         program()
     )
 }
@@ -1239,7 +1266,11 @@ fn at_home(state: &ThreadState) -> (String, &str) {
 
 pub fn describe(state: &ThreadState) -> String {
     let status = json!(state.status);
-    let status = status.as_str().unwrap_or_default().replace('_', " ");
+    let held_up = state.chat_reports.as_ref().and_then(|it| it.held_up);
+    let status = match held_up {
+        Some(HeldUp::WaitsForPerson) => "idle".to_owned(),
+        _ => status.as_str().unwrap_or_default().replace('_', " "),
+    };
     let mut text = format!("{} {status}", state.handle);
     if let Some(reason) = state.reason.as_ref().filter(|it| **it != status) {
         text += &format!(": {reason}");
@@ -1405,14 +1436,18 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
     for it in &state.held {
         let (id, from, at, text) = (&it.id, &it.from, &it.at, &it.text);
         lines.push(match (it.may_have_arrived, it.goes_along) {
+            _ if it.on_its_way => format!("On its way to it ({id}, from {from} at {at}): {text}"),
             (true, _) => format!("It may or may not have read, from {from} at {at}: {text}"),
             (false, _) if let Some(why) = &it.refusal => {
                 format!("Its CLI refused this, so it is only kept ({id}, from {from} at {at}: {why}): {text}")
             }
+            _ if it.expired => format!(
+                "Held for {HELD_DAYS} days and not given to it, so it has expired ({id}, from {from} at {at}): {text}"
+            ),
             (false, true) => format!("Held for its next turn ({id}, from {from} at {at}): {text}"),
             (false, false) => format!("Kept, not sent ({id}, from {from} at {at}): {text}"),
         });
-        if it.may_wake && !it.may_have_arrived {
+        if it.may_wake {
             lines.push(format!(
                 "  To wake it with that: {program} message {handle} --wake --held {id}"
             ));
@@ -1423,6 +1458,33 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
         lines.push(format!(
             "The report of {handle} may not have reached it: {program} spawn show {handle} --assignment {assignment}"
         ));
+    }
+    if let Some(ChatReports {
+        held_up,
+        ready,
+        on_their_way,
+        ..
+    }) = &state.chat_reports
+    {
+        for (reports, how) in [(ready, "is ready"), (on_their_way, "is on its way to it")] {
+            lines.extend(reports.iter().map(|it| {
+                let Awaited { handle, assignment } = it;
+                format!("The report of {handle} {how}: {program} spawn show {handle} --assignment {assignment}")
+            }));
+        }
+        let why = match held_up {
+            None | Some(HeldUp::NotOpen) => None,
+            Some(HeldUp::WaitsForPerson) => Some(
+                "It is idle and waits for its person: reports and messages come with their next prompt",
+            ),
+            Some(HeldUp::OpenTwice) => {
+                Some("It gets no reports or messages by itself: it is open in two programs at once")
+            }
+            Some(HeldUp::NoClient) => Some(
+                "It gets no reports or messages by itself: Meridian's plugin isn't there in this chat",
+            ),
+        };
+        lines.extend(why.map(str::to_owned));
     }
     if let Some(other) = &state.moved_to {
         lines.push(format!("Its program runs on and shows {other} now"));

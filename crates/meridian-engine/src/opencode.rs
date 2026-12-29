@@ -108,7 +108,6 @@ impl Harness for OpenCode {
             needs_whole_session_id: false,
             late_results_follow_the_screen: false,
             tui_has_server: false,
-            tui_takes_instructions: false,
             closing_check: true,
             default_cache_lifetime_secs: None,
             min_version: "2.6.7",

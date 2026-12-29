@@ -32,7 +32,7 @@ struct Receipt {
 #[derive(Debug)]
 struct Intent {
     debts: Vec<Debt>,
-    has_arrived: bool,
+    fate: Option<Fate>,
 }
 
 #[derive(Debug, Default)]
@@ -50,22 +50,27 @@ impl Receipts {
             receipt.reserved = Some(intent.to_owned());
         }
         let debts = debts.to_vec();
-        let has_arrived = false;
-        let made = Intent { debts, has_arrived };
+        let made = Intent { debts, fate: None };
         self.intents.insert(intent.to_owned(), made);
         self.open.insert(intent.to_owned());
     }
 
-    /// Once for each intent, but that it arrived may still be learned after nobody could tell. The same may be said again.
+    /// Once for each intent, but what became of it may still be learned after nobody could tell. The same may be said again.
     pub fn settle(&mut self, intent: &str, fate: Fate) {
-        let is_open = self.open.remove(intent);
+        self.open.remove(intent);
         let Some(it) = self.intents.get_mut(intent) else {
             return;
         };
-        if !is_open && (fate != Fate::Arrived || it.has_arrived) {
+        let is_news = match it.fate {
+            None => true,
+            Some(Fate::Unknown) => fate != Fate::Unknown,
+            Some(Fate::NotArrived) => fate == Fate::Arrived,
+            Some(Fate::Arrived) => false,
+        };
+        if !is_news {
             return;
         }
-        it.has_arrived = fate == Fate::Arrived;
+        let was_unknown = it.fate.replace(fate) == Some(Fate::Unknown);
         for debt in &it.debts {
             let receipt = self.debts.entry(debt.clone()).or_default();
             if receipt.reserved.as_deref() == Some(intent) {
@@ -73,6 +78,7 @@ impl Receipts {
             }
             match fate {
                 Fate::Arrived => receipt.is_over = true,
+                Fate::NotArrived if was_unknown => receipt.unknown -= 1,
                 Fate::NotArrived => {}
                 Fate::Unknown => receipt.unknown += 1,
             }

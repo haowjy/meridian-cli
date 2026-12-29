@@ -27,6 +27,7 @@ What runs, and what it covers:
 |---|---|
 | `shim_protocol` | a daemon, its shims and their CLIs, on one machine |
 | `remote_spawn` | a spawn on another machine: the journals of both, and the connections between them |
+| `chat_delivery` | a person's chat that is given reports: the daemon's journal, the client inside the CLI, and the CLI |
 
 ## A daemon and its shims
 
@@ -68,15 +69,47 @@ at that moment, and the report shows as one that may not have arrived until a wa
 A cancelled report becomes ready only after final log reconciliation; physical cancellation can complete first.
 
 Coarser than the code: one wait at a time, no limit to a batch's size, and no other thread that takes over a child.
-Permission requests and held messages (`permissions.rs`, `held.rs`) aren't in it: neither is sent again when its fate is
-unknown. They put off the end of an assignment only while there is one to send (`Daemon::next_step`), and each is sent
-once.
+Permission requests (`permissions.rs`) aren't in it: none is sent again when its fate is unknown. They put off the end of
+an assignment only while there is one to send (`Daemon::next_step`), which is once for each, or again when it is proved
+not to have arrived.
 
 Simulations check safety for bounded histories, not liveness or the
 OS/filesystem implementation.
 
 The model has one process for each start. Where a shim runs a CLI once more before that, to make a fork
 (`shim/fork.rs`), that run isn't in it: it is sent no message and settles nothing. `tests/forks.rs` cancels one.
+
+## A person's chat
+
+`chat_delivery.qnt` is about reports that go into a conversation in which a person types. It takes what is owed from
+`shim_delivery.qnt`, as the code takes it from `receipts.rs`; `offers.rs` is what comes with it. The client is Meridian's
+plugin inside the CLI. **The daemon's rules are tied to the code. The client's aren't**: `clients/chat.ts` in the engine keeps
+them, and its own tests (`cargo xtask check-clients`) play short orders of events against it. Whoever changes one compares it with
+the other.
+
+What must hold: only a text that was saved in the conversation that asked consumes a report; no other conversation gets it;
+one that may have arrived is sent again only with a mark, offered twice at most, and never while the client that was asked
+about it may still say that it arrived; nothing of ours starts a turn after Esc, a refused permission, a switch or a start,
+until the person's next prompt; and from every state no report stays reserved once everything runs again. For each
+`Rule` a scenario leaves it out and shows which of these breaks.
+
+`isSure` is the difference between the CLIs. In Pi's session a row that isn't found was never there. In Claude's a
+compaction may have hidden it, so there "not found" is "nobody can tell".
+
+The random search has two reports, six texts and four processes of the CLI, TLC one report, three texts and two. Coarser than the code:
+
+- What the client says arrives at once or not at all. What the daemon says may be on its way for any time.
+- That the person has the box in use, and that a prompt has waited long enough, can happen at any moment.
+- A second TUI in the same conversation isn't in it: then neither is given anything. What stays of it is that the next one may
+  have loaded the conversation before the last one's rows were saved (`LooksAfresh`).
+- A question about an offer is there as soon as the client is, and answered at any time after. That one is still on its way
+  when the person goes to another conversation isn't in it: it names its conversation, and `clients/chat.ts`
+  answers only while that is shown.
+- A plugin that is reloaded in the middle of a turn waits for the person's next prompt. In the model that turn's end lets it
+  start one too.
+- Held messages and permission requests aren't either. They go with an offer as its reports do, and none is sent again
+  when its fate is unknown.
+- That an agent interrupts its own `spawn wait` is one that ends without `Printed`.
 
 ## A spawn on another machine
 

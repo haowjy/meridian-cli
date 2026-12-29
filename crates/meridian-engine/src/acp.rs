@@ -66,7 +66,6 @@ impl Harness for Acp {
             needs_whole_session_id: false,
             late_results_follow_the_screen: false,
             tui_has_server: false,
-            tui_takes_instructions: false,
             closing_check: false,
             default_cache_lifetime_secs: None,
             // Of no one program. The protocol's version is checked in the handshake.

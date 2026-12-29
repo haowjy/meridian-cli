@@ -503,6 +503,7 @@ fn a_cancel_ends_what_its_start_began_and_nothing_else() {
         laptop.ask(None, cancelled(L)),
         ClientResponse::Thread(_)
     ));
+    desk.wait_until(&there, |it| it.status == Status::Running);
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(desk.show(&there).status, Status::Running);
     desk.output(&["spawn", "cancel", &there]);
