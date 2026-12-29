@@ -234,7 +234,7 @@ def _handle_upgrade_mode(root: Path) -> None:
             _run(root, "sync")
         return
 
-    sync_preview = _preview(root, "sync")
+    sync_preview = _preview(root, "sync", quiet_source_failure=True)
     has_pinned_changes = (sync_preview is not None and sync_preview.has_changes) or (
         offers != moves
     )
@@ -351,12 +351,12 @@ def _open_sessions(project_root: Path) -> tuple[_OpenSession, ...]:
             for entry in entries:
                 if entry.name.startswith(".") or not entry.is_dir():
                     continue
-                if shared_try(Path(entry.path) / "launch.lock") is not False:
-                    continue
                 try:
+                    if shared_try(Path(entry.path) / "launch.lock") is not False:
+                        continue
                     row = read_state(spawns_dir, entry.name, include_prompt=False)
                 except SpawnStateQuarantined as exc:
-                    label = (exc.report.chat_id or entry.name).strip()
+                    label = (exc.report.current_chat_id or exc.report.chat_id or entry.name).strip()
                     if label and label not in seen:
                         seen.add(label)
                         sessions.append(_OpenSession(label=label, harness=""))
@@ -664,16 +664,21 @@ def _executable() -> str:
 
 
 def _preview(
-    root: Path, subcommand: Literal["sync", "upgrade"], *, progress: str = ""
+    root: Path,
+    subcommand: Literal["sync", "upgrade"],
+    *,
+    progress: str = "",
+    quiet_source_failure: bool | None = None,
 ) -> _Preview | None:
     """What a sync or an upgrade would change, or None when the check did not finish.
 
-    For ``upgrade``, network or source failures stay silent so an offline launch doesn't nag.
-    For ``sync``, cached packages need no network, so a source failure or timeout means a
-    required package could not be downloaded and is reported before the launch goes on.
+    When *quiet_source_failure* is True (the default for ``upgrade``), network/source failures and
+    timeouts stay silent so an offline launch doesn't nag. When False (top-level ``sync``), cached
+    packages need no network, so a source failure or timeout means a required package could not be
+    downloaded and is reported before the launch goes on.
     """
 
-    quiet_source_failure = subcommand == "upgrade"
+    quiet = (subcommand == "upgrade") if quiet_source_failure is None else quiet_source_failure
     try:
         request = parse_mars_passthrough(
             ["--root", root.as_posix(), subcommand, "--diff"],
@@ -684,11 +689,11 @@ def _preview(
             result = execute_mars_passthrough(request, run=_run_unattended)
         if result.returncode == 0:
             return _Preview.model_validate_json(result.stdout_text)
-        if quiet_source_failure and result.returncode == _MARS_SOURCE_FAILURE:
+        if quiet and result.returncode == _MARS_SOURCE_FAILURE:
             return None
         failure = _failure_line(result)
     except subprocess.TimeoutExpired:
-        if quiet_source_failure:
+        if quiet:
             return None
         failure = f"timed out after {_CHECK_TIMEOUT_SECONDS}s"
     except SystemExit:
@@ -697,7 +702,7 @@ def _preview(
         failure = "Mars's answer was not readable."
     except (ValueError, OSError) as exc:
         failure = str(exc)
-    if subcommand == "sync":
+    if not quiet:
         _say(f"mars sync did not finish ({failure}). The launch goes on.")
     else:
         _say(f"Could not check for Mars package updates: {failure}")
