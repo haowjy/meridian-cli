@@ -388,6 +388,14 @@ If the server dies after that, the TUI reports only that it could not connect. T
 with a warning that the opencode server stopped, its last output, and the `meridian --continue`
 command for the session.
 
+**A cancelled or timed-out session stays stopped.** OpenCode 2 resumes unfinished turns when its
+background service starts, which running `opencode` by itself does. Meridian stops everything in
+the session first, subagents included, so there is nothing to resume. It can't do that when it is
+killed itself (`kill -9`, a crash, a power cut) or when OpenCode hangs. OpenCode may then continue
+a native subagent, or a session you had switched to one of your own agents, without the
+permission rules Meridian gave the launch. After such a kill, open the session in `opencode` and
+interrupt it if it is running.
+
 Differences from Codex:
 
 - **Native config is untouched.** Meridian passes the model, prompt, permissions and workspace

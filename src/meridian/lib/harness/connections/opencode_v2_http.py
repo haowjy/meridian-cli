@@ -51,7 +51,7 @@ from meridian.lib.harness.connections.opencode_http import (
     permission_liveness_key,
     summarize_body,
 )
-from meridian.lib.harness.opencode_backend import v2_session_running
+from meridian.lib.harness.opencode_backend import v2_active_sessions, v2_session_running
 from meridian.lib.harness.projections.project_opencode_streaming import (
     project_opencode_model,
     project_opencode_spec_to_session_payload,
@@ -72,6 +72,9 @@ _V2_OUTCOME_EVENTS: dict[str, str] = {
 }
 
 _RECONCILE_TIMEOUT_SECONDS = 5.0
+# Stopping everything takes under 0.1 s (2.6.7), unless the server hangs.
+_REST_LIMIT_SECONDS = 5.0
+_REST_POLL_SECONDS = 0.02
 
 # A form is the question tool's dialog. It ends with ``form.replied`` (answered) or
 # ``form.cancelled`` (dismissed).
@@ -678,7 +681,58 @@ class OpenCodeV2Connection(OpenCodeV1Connection):
 
         return v2_session_running(payload, session_id)
 
+    async def _bring_to_rest(self) -> None:
+        """Stop everything that runs in the server, so that nothing is left to resume.
+
+        OpenCode marks a session in its database while it executes, and an execution that
+        ends with its server keeps the mark. The background service, which a bare
+        ``opencode`` starts, then runs every marked session on, without the permissions
+        this launch set. A session leaves the active listing once its mark is cleared.
+        """
+
+        if self._process is None or self._process_exited() or self._server_password is None:
+            return
+        try:
+            async with asyncio.timeout(_REST_LIMIT_SECONDS):
+                while await self._stop_what_runs():
+                    await asyncio.sleep(_REST_POLL_SECONDS)
+        except Exception as exc:  # whatever went wrong, the caller still has to end the server
+            if self._process_exited():
+                return
+            logger.warning(
+                "OpenCode did not stop its running sessions, so its background service "
+                "may resume them: %s: %s",
+                type(exc).__name__,
+                exc,
+            )
+
+    async def _stop_what_runs(self) -> bool:
+        """Stop all running jobs and sessions, subagents' too; False when none ran."""
+
+        # The job routes are experimental: without them, interrupting the sessions still works.
+        _, body, _ = await self._get_json("/api/experimental/job")
+        listing = json_object(body)
+        jobs = listing.get("data") if listing is not None else None
+        running_jobs = [
+            job["id"]
+            for job in map(
+                json_object, cast("list[object]", jobs) if isinstance(jobs, list) else ()
+            )
+            if job is not None and job.get("status") == "running" and "id" in job
+        ]
+        # Jobs go first and quietly: each would otherwise wake its session with a notice.
+        for job_id in running_jobs:
+            await self._post_json(
+                f"/api/experimental/job/{quote(str(job_id), safe='')}/cancel?quiet=true", {}
+            )
+        _, body, _ = await self._get_json(self._SESSION_RUNNING_PROBE_PATH)
+        active = v2_active_sessions(body)
+        for session_id in active:
+            await self._post_json(f"/api/session/{quote(session_id, safe='')}/interrupt", {})
+        return bool(running_jobs or active)
+
     async def _cleanup_runtime(self) -> None:
+        await self._bring_to_rest()
         task = self._stdout_drain_task
         self._stdout_drain_task = None
         if task is not None and not task.done():
