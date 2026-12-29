@@ -148,6 +148,7 @@ pub const RULES: Rules = Rules {
                 ),
                 ("grants and git's files", &["git", "grants"]),
                 ("where an agent works", &["places"]),
+                ("reading for an agent", &["files"]),
                 ("connections and the home", &["transport"]),
                 ("text for a terminal", &["plain"]),
                 ("shim lock and detaching", &["lib"]),

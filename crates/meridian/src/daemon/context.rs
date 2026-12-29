@@ -10,6 +10,7 @@ use crate::config::schema::{
     ContextConfig, ContextPlace, ContextSource, FileSource, Layer, MeridianConfig, PathWords,
     place_context,
 };
+use crate::files;
 use crate::transport::error;
 use crate::wire::{StandingFile, StandingOrders, WorkItem, WorkList};
 use serde::Deserialize;
@@ -136,14 +137,14 @@ struct StatusFile {
     archived_at: Option<String>,
 }
 
-/// `None` for a directory that is no work item.
+/// `None` for a directory that is no work item. Agents write there.
 fn read_work(directory: &Path) -> io::Result<Option<WorkItem>> {
     let path = directory.join("__status.json");
-    let text = match fs::read(&path) {
+    let text = match files::read_in(directory, &path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         text => text?,
     };
-    let status: StatusFile = serde_json::from_slice(&text)?;
+    let status: StatusFile = serde_json::from_str(&text)?;
     let filled = |text: Option<String>| text.filter(|it| !it.trim().is_empty());
     let name = directory.file_name().unwrap_or_default();
     Ok(Some(WorkItem {
@@ -247,14 +248,7 @@ fn read_standing(contexts: &Contexts, agent: Option<&str>, orders: &mut Standing
         .into_iter()
         .chain(agents)
     {
-        let read = path.canonicalize().and_then(|real| {
-            if !real.starts_with(&root) {
-                let problem = "it leads out of the standing orders";
-                return Err(error(io::ErrorKind::InvalidInput, problem));
-            }
-            fs::read_to_string(real)
-        });
-        match read {
+        match files::read_in(&root, &path) {
             Ok(text) if text.trim().is_empty() => {}
             Ok(text) => orders.standing.push(StandingFile {
                 scope: scope.to_owned(),

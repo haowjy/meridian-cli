@@ -6,6 +6,7 @@ use crate::listing;
 use crate::plain::{aside, plain};
 use meridian::limits::Audience;
 use meridian::registry::describe as describe_operations;
+use meridian::sandbox::read_for_agent;
 use meridian::transport::{ClientStream, Connection, random_id};
 use meridian::wire::{
     Accepted, Awaited, ClientRequest, ClientResponse, Continued, ForkOf, HeldBack, HeldBecause,
@@ -15,7 +16,7 @@ use meridian::wire::{
 use meridian_engine::adapter::HarnessKind;
 use serde_json::{Value, json};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Of the commands here, which an agent can give through its `meridian` tool too.
@@ -364,7 +365,7 @@ impl Reply {
 impl Command {
     pub fn parse(
         mut args: Vec<String>,
-        may_read_stdin: bool,
+        at_shell: bool,
         preferences: &Preferences,
     ) -> Result<Self, String> {
         let words: Vec<&str> = args.iter().map(String::as_str).take(2).collect();
@@ -390,7 +391,7 @@ impl Command {
         let json = args.flag("--json") || preferences.json;
         let mut machine = args.value("--machine")?;
         let action = match name.as_str() {
-            "spawn" => parse_spawn(args, may_read_stdin, machine.is_some())?,
+            "spawn" => parse_spawn(args, at_shell, machine.is_some())?,
             "wait" => {
                 let timeout = args.value("--timeout")?.map(|value| value.parse());
                 let timeout = timeout.transpose();
@@ -657,7 +658,7 @@ const FIXED_IN_A_FORK: &[&str] = &[
 ];
 
 /// `is_elsewhere` when it is to run on another machine.
-fn parse_spawn(mut args: Args, may_read_stdin: bool, is_elsewhere: bool) -> Result<Action, String> {
+fn parse_spawn(mut args: Args, at_shell: bool, is_elsewhere: bool) -> Result<Action, String> {
     let fork = args.optional_value("--fork");
     if fork.is_some() {
         if is_elsewhere {
@@ -683,7 +684,9 @@ fn parse_spawn(mut args: Args, may_read_stdin: bool, is_elsewhere: bool) -> Resu
     let passed = args.values("--arg")?;
     let read = |path: String| {
         let text = match path.as_str() {
-            "-" if !may_read_stdin => return Err("there is no stdin to read here".to_owned()),
+            // The tool reads for an agent, and a shell's own commands read as that shell can.
+            path if !at_shell && path != "-" => read_for_agent(Path::new(path)),
+            "-" if !at_shell => return Err("there is no stdin to read here".to_owned()),
             "-" => io::read_to_string(io::stdin()),
             path => std::fs::read_to_string(path),
         };

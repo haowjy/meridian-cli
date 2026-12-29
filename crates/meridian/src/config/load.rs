@@ -15,7 +15,8 @@ use super::schema::{
     ApplyTier, ConfigProblem, ConfigWarning, FileSource, Layer, LayerInput, Merged, MeridianConfig,
     Places, ProjectIdentity, ReadBy, key_meta, merge, with_variables,
 };
-use crate::git::{Kind, Linked, PROJECT_FILE, root_around};
+use crate::files;
+use crate::git::{Kind, Linked, PROJECT_FILE, bytes, root_around};
 use crate::platform::{Identity, identity};
 use crate::transport::hash;
 
@@ -62,7 +63,7 @@ fn main_checkout(checkout: &Path) -> Option<PathBuf> {
     }
     let common = linked.common;
     // A name in it may be in any encoding.
-    let settings = fs::read(common.join("config")).unwrap_or_default();
+    let settings = bytes(&common.join("config")).unwrap_or_default();
     let settings = String::from_utf8_lossy(&settings);
     let is_bare = settings.lines().any(|line| {
         let setting = line.split_once('=');
@@ -258,10 +259,10 @@ pub(super) fn load_with_files(
     let mut problems = Vec::new();
     for (layer, path) in files {
         // Looked at before it is read: a change in between is then seen later.
-        let found = fs::metadata(&path);
-        let seen = found.as_ref().ok().and_then(|it| fingerprint(&path, it));
+        let found = fs::metadata(&path).ok();
+        let seen = found.and_then(|it| fingerprint(&path, &it));
         fingerprints.0.push((path.clone(), seen));
-        match read(&path, found, layer == Layer::Request) {
+        match read(&path, layer == Layer::Request) {
             Ok(None) => {}
             Ok(Some(table)) => layers.push(LayerInput {
                 source: FileSource {
@@ -285,19 +286,9 @@ pub(super) fn load_with_files(
     (fingerprints, compiled)
 }
 
-fn read(
-    path: &Path,
-    found: io::Result<fs::Metadata>,
-    must_exist: bool,
-) -> Result<Option<Table>, String> {
-    match found {
-        // Opening a pipe would wait for its writer, and everything with it.
-        Ok(file) if !file.is_file() => return Err("isn't a file".into()),
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound && !must_exist => return Ok(None),
-        Err(error) => return Err(error.to_string()),
-    }
-    let text = match fs::read_to_string(path) {
+/// The project's are an agent's to write.
+fn read(path: &Path, must_exist: bool) -> Result<Option<Table>, String> {
+    let text = match files::read(path, |_| Ok(())) {
         Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound && !must_exist => return Ok(None),
         Err(error) => return Err(error.to_string()),
