@@ -15,8 +15,14 @@ One section per Meridian release, newest first. Each topic under a release says 
     the project before you commit that line, because Meridian 0.44 stops with an error on it.
   - If `meridian init --add` wrote an agent into your `meridian.toml`, that line still wins. To
     follow the package from now on: `meridian config reset primary.agent`.
-  - A script that reads `meridian init --json`: `primary_agent.agent` is the agent `meridian` will
-    start. `action`, `current` and `message` are gone.
+  - If you add a package that needs Meridian 0.45, everyone on the project upgrades first. A package
+    that names its agent in the new way asks for it with `requires-mars = ">=0.56.2"`, and Meridian
+    0.44 then stops every sync in the project with an error.
+  - A script that reads `meridian init --json` should move to the new `default_agent` object: `agent`
+    is the one plain `meridian` starts, with its `source`, `package` and `file`, and `overridden` is
+    the package's agent when a setting of yours beats it. `primary_agent` still has 0.44's fields and
+    goes away in 0.46. Nothing is copied any more, so its `action` is `set` when `meridian` starts the
+    added package's agent because the package says so. Both are there only with `--add` or `--link`.
 - **Nothing to do** if you set `primary.agent` yourself, or none of your packages names an agent.
   `meridian config get primary.agent` shows which agent you get and where it comes from.
 

@@ -3,17 +3,18 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, Self, cast
 
 from pydantic import BaseModel, ConfigDict
 
 from meridian.lib.config.loader import load_config_with_sources
 from meridian.lib.core.util import FormatContext
+from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.default_agent import DefaultAgent, default_agent, package_label
 from meridian.lib.ops.mars import PackageAgent, mars_package_agent
 
 
-class InitPrimaryAgent(DefaultAgent):
+class InitDefaultAgent(DefaultAgent):
     """What plain ``meridian`` starts here, and the packages' choice when a setting beats it."""
 
     overridden: PackageAgent | None = None
@@ -28,6 +29,44 @@ class InitPrimaryAgent(DefaultAgent):
         return f"{line}; it beats {self.overridden.agent}, the default of {package}"
 
 
+class InitPrimaryAgent(BaseModel):
+    """Deprecated in 0.45, read ``default_agent``: what 0.44's ``init`` did with the agent the
+    added packages named, when it still copied that into ``meridian.toml``."""
+
+    model_config = ConfigDict(frozen=True)
+
+    # ``set``: `meridian` starts it because the packages say so (nothing is written now).
+    # ``already_set``: a setting names it too. ``differs``: `meridian` starts ``current``.
+    action: Literal["none", "set", "already_set", "differs"] = "none"
+    agent: str | None = None
+    current: str | None = None
+    message: str | None = None
+
+    @classmethod
+    def of(cls, declared: str | None, default: DefaultAgent, project_root: Path) -> Self:
+        if declared is None:
+            return cls()
+        if default.agent == declared:
+            return cls(
+                action="set" if default.source == "package" else "already_set", agent=declared
+            )
+        current = default.agent or ""  # a string, as 0.44 always gave here
+        set_default = command_for_reader(
+            f"meridian config set primary.agent {declared}", project=project_root
+        )
+        return cls(
+            action="differs",
+            agent=declared,
+            current=current,
+            message=(
+                f"Package recommends '{declared}' as primary agent. "
+                f"Current primary is {repr(current) if current else 'none'}. "
+                f"Run `meridian -a {declared}` to try it, or `{set_default}` "
+                "to change your default."
+            ),
+        )
+
+
 class InitResult(BaseModel):
     """Output from run_init_flow. Supports text and JSON output."""
 
@@ -40,6 +79,7 @@ class InitResult(BaseModel):
     packages_requested: list[str]
     targets_linked: list[str]
     content: dict[str, list[str]]
+    default_agent: InitDefaultAgent
     primary_agent: InitPrimaryAgent
     note: str | None = None
     diagnostics: list[str] = []
@@ -58,7 +98,7 @@ class InitResult(BaseModel):
         if self.content:
             parts = [f"{len(items)} {kind}" for kind, items in self.content.items()]
             lines.append(f"  Content:    {', '.join(parts)}")
-        lines.append(f"  Primary:    {self.primary_agent.describe()}")
+        lines.append(f"  Primary:    {self.default_agent.describe()}")
         lines.append("")
         lines.append(f"{self.next_step}")
         return "\n".join(lines)
@@ -127,13 +167,13 @@ def _installed_content(project_root: Path, *, executable: str) -> dict[str, list
     return content
 
 
-def _primary_agent(project_root: Path) -> InitPrimaryAgent:
+def _init_default_agent(project_root: Path) -> InitDefaultAgent:
     default = default_agent(load_config_with_sources(project_root), project_root)
     overridden = None
     if default.source not in ("package", "builtin"):
         answer = mars_package_agent(project_root)
         overridden = answer if isinstance(answer, PackageAgent) else None
-    return InitPrimaryAgent(**default.model_dump(), overridden=overridden)
+    return InitDefaultAgent(**default.model_dump(), overridden=overridden)
 
 
 def _scaffold_claude_native_agents(project_root: Path) -> None:
@@ -230,7 +270,7 @@ def run_init_flow(
 
     # The sync that writes those native agents, and Meridian's own bundle, which `mars init`
     # can't take.
-    _, sync_diagnostics = _run_mars_json(
+    sync_payload, sync_diagnostics = _run_mars_json(
         project_root, "add" if add_sources else "sync", add_sources, executable=executable
     )
     diagnostics.extend(sync_diagnostics)
@@ -239,6 +279,7 @@ def run_init_flow(
     # Both syncs report the project's standing warnings.
     diagnostics = list(dict.fromkeys(diagnostics))
 
+    default = _init_default_agent(project_root)
     result = InitResult(
         project_root=project_root.as_posix(),
         config_created=config_result.created,
@@ -246,7 +287,10 @@ def run_init_flow(
         packages_requested=add_sources,
         targets_linked=targets_linked,
         content=content,
-        primary_agent=_primary_agent(project_root),
+        default_agent=default,
+        primary_agent=InitPrimaryAgent.of(
+            sync_payload.get("declared_primary_agent"), default, project_root
+        ),
         note=config_result.note,
         diagnostics=diagnostics,
     )
