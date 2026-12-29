@@ -255,6 +255,13 @@ What each CLI does with another text for a conversation that is there, by `crate
   cache in place of 45), and later ones don't. The option came with 2.1.257 (2.1.253 to 2.1.256 were never published). A
   Claude before it takes each launch's own, but ends with `unknown option` if it is given that. Why the option isn't
   always there: Claude's own part of the prompt would be made anew too, and every update of Claude would cost the cache.
+- **A compaction and `/clear` end what Claude wrote down before, with the option too.** So a chat needs the option no more after
+  them, and `read_tui_hook` says so for the hook's sources `compact` and `clear`. Tried with 2.1.358 by the requests that it
+  sends: begun with one text, resumed with a second and the option, then resumed without it. After `/compact`, also with no turn
+  before the exit, and in the conversation that `/clear` begins, the second one is sent, and still when that launch has a
+  third. After an automatic compaction nothing is written down: the next launch without the option sends its own text and
+  writes that down. The conversation that `/clear` left keeps the first text. A headless Claude does the same
+  after an automatic compaction, but its adapter doesn't tell the host, so there the option stays.
 - **In a TUI with the option every conversation gets the window's text**, `/resume` of another one too. Without it that one
   has its own.
 - **Codex goes by what its history has**, so `thread/inject_items` adds the text there as a developer's message. That is in
