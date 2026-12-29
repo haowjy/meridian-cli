@@ -2,7 +2,8 @@
 
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    Owed, Phase, Readiness, SessionMode, Timer, Usage, cancelled, failed, text, withdrawn,
+    Owed, Phase, ProjectFile, Readiness, SessionMode, Timer, Usage, cancelled, failed, text,
+    withdrawn,
 };
 use crate::events::HarnessEvent;
 use crate::sandbox::{Approvals, EnforcementReport};
@@ -88,6 +89,10 @@ impl Harness for Pi {
     /// A model may come without its provider, as `gpt-5.4`. Of Pi's own default nothing is known here.
     fn forks_cold(&self, model: Option<&str>) -> bool {
         model.is_some_and(|model| model.starts_with("openai") || model.contains("gpt"))
+    }
+
+    fn project_files(&self) -> &'static [ProjectFile] {
+        &[(".pi", None), (".agents", None)]
     }
 
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {

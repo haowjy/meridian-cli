@@ -4,11 +4,11 @@ mod sandbox;
 
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    Owed, Phase, Readiness, SessionMode, Timer, Usage, UserFiles, cancelled, failed, text,
-    text_if_any,
+    Owed, Phase, ProjectFile, Readiness, SessionMode, Timer, Usage, UserFiles, cancelled, failed,
+    text, text_if_any,
 };
 use crate::events::HarnessEvent;
-use crate::sandbox::UserSetup;
+use crate::sandbox::{System, UserSetup};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -87,8 +87,15 @@ impl Harness for Claude {
         }
     }
 
-    fn empty_project_file(&self) -> Option<(&'static str, &'static str)> {
-        Some((".mcp.json", "{\"mcpServers\":{}}\n"))
+    fn project_files(&self) -> &'static [ProjectFile] {
+        &[
+            (".claude", None),
+            (".mcp.json", Some("{\"mcpServers\":{}}\n")),
+        ]
+    }
+
+    fn follows_replaced_roots(&self, _: System) -> bool {
+        false
     }
 
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {

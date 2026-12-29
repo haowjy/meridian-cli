@@ -41,6 +41,9 @@ pub struct UserFiles<'a> {
     pub real: &'a dyn Fn(&Path) -> PathBuf,
 }
 
+/// Its name, and the text of one that sets nothing. Without a text it is a directory.
+pub type ProjectFile = (&'static str, Option<&'static str>);
+
 /// One coding CLI, run without a screen.
 pub trait Harness: Sync {
     /// What a person calls it by.
@@ -65,10 +68,15 @@ pub trait Harness: Sync {
     fn read_setup(&self, _: &LaunchRequest, _: &UserFiles) -> Result<UserSetup, String> {
         Ok(UserSetup::default())
     }
-    /// The file in a project's directory that it reads its settings from, and one that sets nothing and that it takes
-    /// without a complaint.
-    fn empty_project_file(&self) -> Option<(&'static str, &'static str)> {
-        None
+    /// What it runs, or reads as settings, of the directory that it starts in, and of a file one that sets nothing and that
+    /// it takes without a complaint. Not what it only gives its model to read, such as `AGENTS.md`.
+    fn project_files(&self) -> &'static [ProjectFile] {
+        &[]
+    }
+    /// Whether what it writes goes wherever a link leads that took the place of one of its roots, or of a directory above.
+    /// Of a CLI that nobody tried, yes.
+    fn follows_replaced_roots(&self, _: System) -> bool {
+        true
     }
     /// What is launched in this one's place to make a fork, where [`HarnessCapabilities::forks_apart`]. It keeps the policy as
     /// far as that process can be held to it, and the report is of the CLI that goes on with the fork.

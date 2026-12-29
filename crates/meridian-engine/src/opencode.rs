@@ -10,8 +10,8 @@
 
 use crate::contract::{
     AdapterStep, CliAdapter, Connection, Harness, HarnessCapabilities, HttpFailure, HttpLine,
-    HttpRequest, HttpServer, LaunchError, LaunchPlan, LaunchRequest, Owed, Phase, Readiness,
-    SessionMode, StreamState, Usage, cancelled, failed, text, withdrawn,
+    HttpRequest, HttpServer, LaunchError, LaunchPlan, LaunchRequest, Owed, Phase, ProjectFile,
+    Readiness, SessionMode, StreamState, Usage, cancelled, failed, text, withdrawn,
 };
 use crate::events::HarnessEvent;
 use crate::sandbox::{Approvals, EnforcementReport, SandboxPolicy};
@@ -114,8 +114,15 @@ impl Harness for OpenCode {
         }
     }
 
-    fn empty_project_file(&self) -> Option<(&'static str, &'static str)> {
-        Some(("opencode.json", "{}\n"))
+    fn project_files(&self) -> &'static [ProjectFile] {
+        &[
+            (".opencode", None),
+            ("opencode.json", Some("{}\n")),
+            ("opencode.jsonc", Some("{}\n")),
+            // It takes skills from these.
+            (".agents", None),
+            (".claude", None),
+        ]
     }
 
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
