@@ -17,7 +17,7 @@ pub use gate::{
     Gate, Gift, Posted, Room, ask_for_active, ask_for_inbox, ask_for_message, give, is_there,
     posted,
 };
-pub use talk::{Heard, News, Talk};
+pub use talk::{News, Talk};
 
 /// Whose password it is, for the server and for its TUI.
 pub const USER: &str = "opencode";

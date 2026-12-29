@@ -462,8 +462,6 @@ What each CLI does with another text for a conversation that is there, by `crate
   of the model instead of being refused. A post that is saved may begin its turn after its connection broke.
 - **The person's prompts have IDs of the TUI's making**, and `session.inbox.delivered` names them when a turn takes them in.
 - **Events come up to 70 ms after what they tell of**, and a stream of events says nothing of what was before it.
-- **To decline without ending the turn, a permission needs a `message`** with the `reject`, and a question is cancelled with one
-  (`DELETE …/form/<id>?message=…`). The agent reads it.
 - **`tui.toast.show` shows a box in the corner of the TUI**, if it names the directory of the tab in front. The person can close it, and an
   error of OpenCode's takes its place.
 - **For an unknown `--session` the TUI begins a new session by that ID**, without an error. So the shim asks for the session first.

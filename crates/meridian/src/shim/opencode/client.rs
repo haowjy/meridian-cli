@@ -10,10 +10,9 @@ use crate::transport::Home;
 use crate::wire::{AsksPerson, Fate, ShimOf, now_ms};
 use hyper::StatusCode;
 use hyper::body::Bytes;
-use meridian_engine::adapter::HttpRequest;
 use meridian_engine::adapter::opencode_tui::{
-    Asks, Gate, Gift, Heard, News, Posted, Room, Talk, ask_for_active, ask_for_inbox,
-    ask_for_message, ask_for_session, give, is_there, notice, posted,
+    Asks, Gate, Gift, News, Posted, Room, Talk, ask_for_active, ask_for_inbox, ask_for_message,
+    ask_for_session, give, is_there, notice, posted,
 };
 use meridian_engine::events::HarnessEvent;
 use serde_json::Value;
@@ -167,22 +166,8 @@ impl Client {
         self.with(|talk| talk.disconnected(number));
     }
 
-    pub fn on_event(self: &Rc<Self>, number: u64, event: &str) -> Heard {
+    pub fn on_event(&self, number: u64, event: &str) -> Option<HarnessEvent> {
         self.with(|talk| talk.on_event(number, event))
-    }
-
-    /// The TUI hears of it again if it can't be declined: it then connects anew and asks for what is open.
-    pub fn decline(self: &Rc<Self>, number: u64, ask: HttpRequest) {
-        let client = self.clone();
-        spawn_local(async move {
-            let answer = client.server.ask(ask).await;
-            if !matches!(
-                answer,
-                Ok((StatusCode::NO_CONTENT | StatusCode::NOT_FOUND, _))
-            ) {
-                client.state.borrow_mut().streams.remove(&number);
-            }
-        });
     }
 
     /// A stream has begun. Returns what runs, as far as that has changed.

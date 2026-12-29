@@ -31,12 +31,6 @@ fn spawn(report: &str) -> Call {
     ))
 }
 
-fn question() -> Call {
-    let option = json!({ "label": "x", "description": "d" });
-    let question = json!({ "question": "Which?", "header": "h", "options": [option] });
-    ("question", json!({ "questions": [question] }))
-}
-
 /// What the model was asked last, all of the conversation.
 fn last_asked(scene: &Scene) -> String {
     scene.model.asked().last().unwrap()["messages"].to_string()
@@ -55,27 +49,23 @@ fn live_opencode_chat_is_given_reports() {
     scene.model.then(vec![spawn("the first report")]);
     let window = scene.chat(&["--harness", "opencode"]);
     window.enter("begin with this");
-    // By itself, beside a draft. In that turn nobody is asked, and it goes on.
+    // By itself, beside a draft. That turn asks the person as any other does, and the draft stays.
     wait_for("the spawn", || scene.model.results() == ["p1\n"]);
     is_idle(&scene, &window, 2);
-    scene.model.then(vec![shell("id -u"), question()]);
+    scene.model.then(vec![shell("id -u")]);
     window.write(DRAFT);
     window.sees("The report of p1 is in");
-    is_idle(&scene, &window, 3);
+    window.sees("Permission required");
+    window.press("Enter");
+    is_idle(&scene, &window, 2);
     let asked = last_asked(&scene);
-    assert_eq!(
-        asked.matches("echo: the first report").count(),
-        1,
-        "{asked}"
-    );
-    let declined = scene.model.results();
-    assert_eq!(declined.len(), 2);
-    for it in &declined {
-        assert!(it.contains("Declined by Meridian"), "{declined:?}");
-    }
+    let times = asked.matches("echo: the first report").count();
+    assert_eq!(times, 1, "{asked}");
+    let answer = &scene.model.results()[0];
+    assert!(answer.trim().parse::<u32>().is_ok(), "{answer}");
     window.sees(DRAFT);
 
-    // The person's own turn asks them. An Esc there holds the next report back until their prompt.
+    // An Esc in a turn of the person's holds the next report back until their prompt.
     scene
         .model
         .then(vec![spawn("the second report"), shell("id -u")]);
@@ -99,7 +89,9 @@ fn live_opencode_chat_is_given_reports() {
         at("echo: the second report") < at("the last question"),
         "{asked}"
     );
-    println!("[LIVE] opencode, a chat: a report by itself, nobody asked, held after an Esc");
+    println!(
+        "[LIVE] opencode, a chat: a report by itself, which asks beside a draft, and one held after an Esc"
+    );
 }
 
 struct Server {

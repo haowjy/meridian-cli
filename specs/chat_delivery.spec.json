@@ -206,14 +206,14 @@
       "crates/meridian-engine/src/tui/opencode/talk.rs#Talk::draw_boundary": "ae0dd5f8d51300abcf78519d9485dbc54fedb7dc2cd16a8c49abd4a9f407cfc0",
       "crates/meridian-engine/src/tui/opencode/talk.rs#Talk::on_request": "8150a8a4502e85cd116eeb3499d2ebd36f6ee6b74fc0c397c1c5771bc1e02e48",
       "crates/meridian-engine/src/tui/opencode/talk.rs#Talk::lost_one": "7446d0768dcb66e5dc8853be3c60355e79a50cf6049c60f89a33651574d727df",
-      "crates/meridian-engine/src/tui/opencode/talk.rs#Talk::disconnected": "beca71f34f7548208f92fba97f496e31504d01f6a2e5d002e690b72b846b2ef8",
+      "crates/meridian-engine/src/tui/opencode/talk.rs#Talk::disconnected": "e34ac9fab5d20c7dc26254b24872ab7989def408d71ae27a67e09c7dbf403f9a",
       "crates/meridian-engine/src/tui/opencode/talk.rs#Talk::tell": "e931048d79ca2ce825deab50da68e089282e7e09c9e1a7463e62cddecb32aa76",
       "crates/meridian/src/shim/opencode/client.rs#Client::hold": "365f064087021e883a942192cf1274e647b1f4617eec51a1240b99f8655b3568",
       "crates/meridian/src/shim/opencode/client.rs#Client::start_to_give": "8ebbc104397f0781128560910bdb0f6811e178e9b02e33ebc06f1f0a111af0eb",
       "crates/meridian/src/shim/opencode/client.rs#Client::give": "9e5dfd927f4f8cd238435623e891d9e5b6f4155649b040bcebe666784f80fad8",
       "crates/meridian/src/shim/opencode/client.rs#Client::look_for": "6288668d5dd4b54edff42e45af3ad1227fb91a69e77746258e7a6116fbc2983a"
     },
-    "fingerprint": "a3620782e6da3be7724e6d04b8ece7721ce365172e24778d6914c5c25f124958",
+    "fingerprint": "f8dd3bd01d4cf9fd5f439e137922e82db2ec384801130e13ddd6c3e81f7e1192",
     "specFingerprint": "0d3ae04a947d8b690bf19171b9ae984f0ae2765acf717ec7798be63ba4da5f79"
   }
 }

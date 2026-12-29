@@ -1,29 +1,15 @@
 //! What goes on in the conversations of a person's OpenCode, by what its TUI asks for and by the TUI's own stream of events:
-//! where the person is, whether a turn runs there, whether they have stopped it, and who answers when the agent asks something.
+//! where the person is, whether a turn runs there, and whether they have stopped it.
 //!
 //! **Both pass through the shim one after the other**, so there is one order, and one clock that counts it.
 //!
 //! **Only a prompt that came after the last boundary brings the person back** ([`Talk::draw_boundary`]). OpenCode names it
 //! by the ID that the TUI gave it when a turn takes it in. What has no ID, such as a command, brings nobody back.
-//!
-//! **A turn is ours if the first that it takes in is a post of ours, until something that the person sent joins it.** Each
-//! stream is judged by what has passed on it alone. On one that began in the middle of a turn nobody knows, so the person is
-//! asked.
 
-use super::gate::OURS;
-use super::{Asks, encoded, request, text};
-use crate::contract::HttpRequest;
+use super::{Asks, text};
 use crate::events::HarnessEvent;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-
-/// What OpenCode asks the person in a turn that a report or a message has started is declined, as nobody may be there. Were
-/// the TUI asked, the turn would wait for a person, and a key that was meant for their draft could approve it.
-const DECLINES_IN_OUR_TURN: bool = true;
-
-/// The agent gets it as the answer, and its turn goes on.
-const NOBODY_IS_THERE: &str = "[Meridian] Declined by Meridian, not by the person: a report or a message has started this turn, \
-    and nobody may be there to answer. Go on without it, and say in your answer what you could not do.";
 
 /// For the chat's client. **Each names its conversation**: what comes late for another than the one that the person is in changes
 /// nothing there.
@@ -47,16 +33,6 @@ pub enum News {
     TakesNothing { native_id: String },
 }
 
-/// What an event is to the shim. It goes on to the TUI unless it is declined.
-#[derive(Debug, PartialEq)]
-pub enum Heard {
-    Nothing,
-    /// For the log.
-    Active(HarnessEvent),
-    /// The TUI isn't asked, and OpenCode is told this instead.
-    Decline(HttpRequest),
-}
-
 #[derive(Debug, Default)]
 pub struct Talk {
     shown: Option<String>,
@@ -71,28 +47,11 @@ pub struct Talk {
     /// They have shown that they take nothing of ours.
     refused: BTreeSet<String>,
     /// In the order in which they were opened. The chat hears of the first alone, or it would hear all twice.
-    streams: Vec<Stream>,
+    streams: Vec<u64>,
     opened: u64,
     active: BTreeSet<String>,
     context_tokens: BTreeMap<String, u64>,
     news: Vec<News>,
-}
-
-/// A TUI's stream of events.
-#[derive(Debug, Default)]
-struct Stream {
-    number: u64,
-    turns: BTreeMap<String, Turn>,
-    /// What waits in the inboxes and that the person didn't send, such as the result of a subagent.
-    by_itself: BTreeSet<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Turn {
-    /// It has taken in nothing yet.
-    Began,
-    Ours,
-    Theirs,
 }
 
 impl Talk {
@@ -185,23 +144,20 @@ impl Talk {
     /// A TUI has a stream of events. Returns its number.
     pub fn connected(&mut self) -> u64 {
         self.opened += 1;
-        self.streams.push(Stream {
-            number: self.opened,
-            ..Stream::default()
-        });
+        self.streams.push(self.opened);
         self.opened
     }
 
     pub fn disconnected(&mut self, number: u64) {
         let was_heard = self.is_heard(number);
-        self.streams.retain(|it| it.number != number);
+        self.streams.retain(|it| *it != number);
         if was_heard {
             self.stop();
         }
     }
 
     fn is_heard(&self, number: u64) -> bool {
-        self.streams.first().is_some_and(|it| it.number == number)
+        self.streams.first() == Some(&number)
     }
 
     /// The conversations in which a turn runs, by what OpenCode says once the stream is open. What changed before that nobody
@@ -228,43 +184,21 @@ impl Talk {
         is_new.then_some(HarnessEvent::ConversationActive { native_id, active })
     }
 
-    /// An event of a TUI's stream, before the TUI has it. Most are of no use here and aren't read.
-    pub fn on_event(&mut self, number: u64, event: &str) -> Heard {
-        const USED: [&str; 5] = [
+    /// An event of a TUI's stream, before the TUI has it. Most are of no use here and aren't read. Returns what goes into the log.
+    pub fn on_event(&mut self, number: u64, event: &str) -> Option<HarnessEvent> {
+        const USED: [&str; 3] = [
             "\"session.execution.",
-            "\"session.inbox.",
+            "\"session.inbox.delivered\"",
             "\"session.step.ended\"",
-            "\"permission.asked\"",
-            "\"form.created\"",
         ];
-        if !USED.iter().any(|it| event.contains(it)) {
-            return Heard::Nothing;
+        if !self.is_heard(number) || !USED.iter().any(|it| event.contains(it)) {
+            return None;
         }
         let event = serde_json::from_str::<Value>(event).unwrap_or_default();
-        let is_heard = self.is_heard(number);
-        let mut streams = self.streams.iter_mut();
-        let (Some(stream), Some(kind)) = (
-            streams.find(|it| it.number == number),
-            text(&event, "/type"),
-        ) else {
-            return Heard::Nothing;
-        };
-        let data = &event["data"];
-        let native_id = text(data, "/sessionID").or(text(data, "/form/sessionID"));
-        let native_id = native_id.unwrap_or_default();
-        if let "permission.asked" | "form.created" = kind {
-            let is_ours = stream.turns.get(native_id) == Some(&Turn::Ours);
-            let declined = is_ours && DECLINES_IN_OUR_TURN;
-            let decline = declined.then(|| decline(native_id, kind, data)).flatten();
-            return decline.map_or(Heard::Nothing, Heard::Decline);
-        }
-        stream.hear(native_id, kind, data);
-        if !is_heard {
-            return Heard::Nothing;
-        }
-        let is_active = self.tell(native_id, kind, data);
-        let event = is_active.and_then(|it| self.set_active(native_id, it));
-        event.map_or(Heard::Nothing, Heard::Active)
+        let (kind, data) = (text(&event, "/type")?, &event["data"]);
+        let native_id = text(data, "/sessionID").unwrap_or_default();
+        let is_active = self.tell(native_id, kind, data)?;
+        self.set_active(native_id, is_active)
     }
 
     /// Returns whether a turn runs from now on, if it says so.
@@ -314,56 +248,6 @@ impl Talk {
             _ => None,
         }
     }
-}
-
-impl Stream {
-    fn hear(&mut self, native_id: &str, kind: &str, data: &Value) {
-        let item = || text(data, "/inboxID").unwrap_or_default().to_owned();
-        match kind {
-            "session.execution.started" => {
-                self.turns.insert(native_id.to_owned(), Turn::Began);
-            }
-            "session.execution.succeeded"
-            | "session.execution.failed"
-            | "session.execution.interrupted" => {
-                self.turns.remove(native_id);
-            }
-            "session.inbox.enqueued" => {
-                if text(data, "/item/type").is_some_and(|it| it != "user") {
-                    self.by_itself.insert(item());
-                }
-            }
-            "session.inbox.cancelled" => {
-                self.by_itself.remove(&item());
-            }
-            "session.inbox.delivered" => {
-                let item = item();
-                // One that was put in before this stream began may be the person's.
-                let is_by_itself = self.by_itself.remove(&item);
-                if let Some(turn) = self.turns.get_mut(native_id) {
-                    *turn = match *turn {
-                        _ if !is_by_itself => Turn::Theirs,
-                        Turn::Began if item.starts_with(OURS) => Turn::Ours,
-                        Turn::Began => Turn::Theirs,
-                        known => known,
-                    };
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-/// Without a reason the turn would end.
-fn decline(native_id: &str, kind: &str, data: &Value) -> Option<HttpRequest> {
-    if kind == "form.created" {
-        let id = encoded(text(data, "/form/id")?);
-        let path = format!("/form/{id}?message={}", encoded(NOBODY_IS_THERE));
-        return Some(request("DELETE", native_id, &path, None));
-    }
-    let path = format!("/permission/{}/reply", encoded(text(data, "/id")?));
-    let body = json!({ "decision": "reject", "message": NOBODY_IS_THERE });
-    Some(request("POST", native_id, &path, Some(body)))
 }
 
 #[cfg(test)]

@@ -117,19 +117,14 @@ pub fn tui(url: &str, session: Option<&str>) {
 struct Server {
     streams: Vec<Sender<Value>>,
     active: BTreeSet<String>,
-    /// What to do with the next post, or with the next answer to a request for permission.
+    /// What to do with the next post.
     next: Value,
-    /// Those to requests for permission.
-    answers: Vec<Value>,
-    asked: usize,
 }
 
 static SERVER: Mutex<Server> = Mutex::new(Server {
     streams: Vec::new(),
     active: BTreeSet::new(),
     next: Value::Null,
-    answers: Vec::new(),
-    asked: 0,
 });
 
 impl Server {
@@ -385,14 +380,6 @@ fn answer(method: &str, path: &str, body: &Value, number: usize) -> (u16, Value)
             return (204, Value::Null);
         }
         ("POST", ["wait"]) => return (204, Value::Null),
-        ("POST", ["permission", ..]) | ("DELETE", ["form", ..]) => {
-            if let Some(status) = server.next.take()["status"].as_u64() {
-                return (u16::try_from(status).unwrap(), Value::Null);
-            }
-            let answer = json!({ "path": path, "query": query, "body": body });
-            server.answers.push(answer);
-            return (204, Value::Null);
-        }
         other => panic!("{other:?}"),
     }
     (200, json!({ "data": session }))
@@ -417,7 +404,6 @@ fn test(what: &str, body: &Value) -> Value {
     let mut server = lock();
     match what {
         "next" => server.next = body.clone(),
-        "answers" => return json!(server.answers),
         "end" => server.end(&mut session(), body["how"].as_str().unwrap()),
         // A subagent has finished, or a job.
         "begin" => {
@@ -431,15 +417,8 @@ fn test(what: &str, body: &Value) -> Value {
             server.streams.clear();
         }
         "ask" => {
-            server.asked += 1;
-            let id = format!("per_{}", server.asked);
-            let data = json!({ "id": id, "sessionID": body["session"] });
+            let data = json!({ "id": "per_1", "sessionID": body["session"] });
             server.tell("permission.asked", data);
-            return json!(id);
-        }
-        "question" => {
-            let form = json!({ "id": "frm_1", "sessionID": body["session"] });
-            server.tell("form.created", json!({ "form": form }));
         }
         _ => panic!("{what}"),
     }

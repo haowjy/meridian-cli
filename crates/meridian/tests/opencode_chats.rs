@@ -360,7 +360,7 @@ fn is_marked(text: &str) -> bool {
 }
 
 #[test]
-fn a_report_begins_a_turn_in_which_nobody_is_asked() {
+fn a_report_begins_a_turn_of_its_own() {
     let home = Home::new();
     let mut lead = Lead::new(&home);
     lead.spawn("the work");
@@ -368,28 +368,13 @@ fn a_report_begins_a_turn_in_which_nobody_is_asked() {
     let given = lead.given();
     assert!(given[0].contains("echo: the work") && !is_marked(&given[0]));
     wait_for(|| !lead.is_idle());
+    // It asks as in any other turn.
     lead.test("ask", json!({}));
-    lead.test("question", json!({}));
-    wait_for(|| lead.test("answers", json!({})).as_array().unwrap().len() == 2);
-    let answers = lead.test("answers", json!({}));
-    let message = answers[0]["body"]["message"].as_str().unwrap();
-    assert!(message.contains("Declined by Meridian"), "{answers}");
-    let query = answers[1]["query"].as_str().unwrap();
-    assert!(query.contains("Declined%20by%20Meridian"), "{answers}");
-
-    // The person joins it.
-    lead.chat.prompt(&lead.session.clone());
-    let asked = lead.test("ask", json!({}));
-    let heard = lead.chat.event("permission.asked");
-    assert_eq!(heard["data"]["id"], asked, "the ones before were left out");
+    lead.chat.event("permission.asked");
     lead.end("succeeded");
     wait_for(|| lead.is_idle());
 
-    // Whoever began the next one, it wasn't Meridian.
     lead.test("begin", json!({}));
-    let asked = lead.test("ask", json!({}));
-    assert_eq!(lead.chat.event("permission.asked")["data"]["id"], asked);
-
     // It works on while the person is elsewhere, so nobody else opens it.
     let other = lead.chat.begin(json!({}));
     lead.chat.turn(&other);
@@ -545,15 +530,6 @@ fn whoever_misses_events_waits_for_the_person() {
     wait_for(|| lead.held_up() == Some(HeldUp::WaitsForPerson));
     lead.turn();
     lead.wait_given(1);
-
-    // A request that can't be declined has the TUI come again, which then asks for what is open.
-    lead.end("succeeded");
-    lead.spawn("more");
-    lead.wait_given(2);
-    lead.chat.events.clear();
-    lead.test("next", json!({ "status": 500 }));
-    lead.test("ask", json!({}));
-    lead.chat.event("server.connected");
     lead.chat.exit();
 }
 

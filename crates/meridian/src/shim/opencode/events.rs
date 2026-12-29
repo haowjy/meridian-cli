@@ -1,10 +1,9 @@
-//! A TUI's stream of events, on its way from the server. Each event keeps its place. One in which the person would be asked what
-//! Meridian declines is left out, and what they are to see of Meridian's comes between two others.
+//! A TUI's stream of events, on its way from the server. Each passes as it came, and what the person is to see of Meridian's comes
+//! between two of them.
 
 use super::Link;
 use http_body_util::BodyExt;
 use hyper::body::{Body, Bytes, Frame, Incoming};
-use meridian_engine::adapter::opencode_tui::Heard;
 use std::convert::Infallible;
 use std::pin::Pin;
 use std::rc::Rc;
@@ -71,39 +70,24 @@ impl Link {
         Events(events)
     }
 
-    /// Returns what goes on to the TUI: all events that are whole now, but for those that are declined.
+    /// Returns what goes on to the TUI: all events that are whole now.
     fn look_at(&self, number: u64, rest: &mut Vec<u8>, data: &[u8]) -> Bytes {
         // An end may lie across two pieces.
         let mut searched = rest.len().saturating_sub(3);
         rest.extend_from_slice(data);
-        let mut passes = Vec::new();
         let mut begin = 0;
         while let Some(end) = end_of_event(rest, searched) {
-            let event = &rest[begin..end];
-            if self.may_pass_on(number, event) {
-                passes.extend_from_slice(event);
-            }
+            self.hear(number, &rest[begin..end]);
             (begin, searched) = (end, end);
         }
-        rest.drain(..begin);
-        passes.into()
+        rest.drain(..begin).collect()
     }
 
-    fn may_pass_on(&self, number: u64, event: &[u8]) -> bool {
+    fn hear(&self, number: u64, event: &[u8]) {
         let text = String::from_utf8_lossy(event);
-        let Some(data) = text.lines().find_map(|it| it.strip_prefix("data:")) else {
-            return true;
-        };
-        match self.client.on_event(number, data) {
-            Heard::Nothing => true,
-            Heard::Active(event) => {
-                self.log_active(event);
-                true
-            }
-            Heard::Decline(ask) => {
-                self.client.decline(number, ask);
-                false
-            }
+        let data = text.lines().find_map(|it| it.strip_prefix("data:"));
+        if let Some(event) = data.and_then(|it| self.client.on_event(number, it)) {
+            self.log_active(event);
         }
     }
 
