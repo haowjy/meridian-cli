@@ -470,10 +470,6 @@ def run_primary_launch(
     context_sources = tuple(
         resolve_context_ref(project_root, ref) for ref in fork_resolution.resolved_context_from
     )
-    # Lineage names a chat in this machine's records; another machine's is no such chat.
-    context_source = (
-        context_sources[0] if context_sources and context_sources[0].machine is None else None
-    )
     if context_sources:
         from_ref_str = fork_resolution.resolved_context_from[0]
         inherited = resolve_from_launch(project_root, from_ref_str, context_sources[0])
@@ -553,12 +549,8 @@ def run_primary_launch(
                     autocompact_pct=autocompact_pct,
                 ),
                 launch_policy_snapshot=continue_launch_policy_snapshot,
-                session=continue_session.model_copy(
+                session=continue_session.given_context(context_sources).model_copy(
                     update={
-                        "context_from_chat_id": context_source.chat_id if context_source else None,
-                        "context_from_history_id": context_source.history_id
-                        if context_source
-                        else None,
                         "requested_harness_session_id": continue_harness_session_id,
                         "continue_harness": continue_harness,
                         "continue_chat_id": continue_chat_id,

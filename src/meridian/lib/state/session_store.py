@@ -39,6 +39,7 @@ from meridian.lib.state.native_identity import (
     NativeHarnessAmbiguous,
     NativeKeyFields,
     NativeSessionUnavailable,
+    Operation,
 )
 from meridian.lib.state.paths import RuntimePaths, normalize_path_for_write
 from meridian.lib.state.policy_store import read_policy, resolve_policy, write_policy
@@ -370,10 +371,9 @@ def _append_session_rows(data_path: Path, rows: Iterable[BaseModel]) -> None:
                 event, (SessionUpdateEvent, SessionStopEvent, SessionRelocateEvent)
             ),
         )
-        if payload.get("launch_policy_snapshot") is None:
-            payload.pop("launch_policy_snapshot", None)
-        if payload.get("launch_policy_hash") is None:
-            payload.pop("launch_policy_hash", None)
+        for name in ("launch_policy_snapshot", "launch_policy_hash", "context_from_chat_ids"):
+            if not payload.get(name):
+                payload.pop(name, None)
         unsupported = UnsupportedSessionRecords()
         if not supported_session_event_version(payload, unsupported):
             unsupported.require_supported(data_path)
@@ -602,6 +602,7 @@ def start_session(
     forked_from_history_id: uuid.UUID | None = None,
     context_from_chat_id: str | None = None,
     context_from_history_id: uuid.UUID | None = None,
+    context_from_chat_ids: tuple[str, ...] = (),
     mux_terminal: MuxTerminal | None = None,
     control_root: str | None = None,
     task_cwd: str | None = None,
@@ -656,6 +657,7 @@ def start_session(
             forked_from_history_id=forked_from_history_id,
             context_from_chat_id=ChatId(context_from_chat_id) if context_from_chat_id else None,
             context_from_history_id=context_from_history_id,
+            context_from_chat_ids=tuple(ChatId(chat) for chat in context_from_chat_ids),
             mux_terminal=mux_terminal,
             model_selection_protocol=model_selection_protocol,
         )
@@ -1438,9 +1440,14 @@ def get_or_create_observed_chat(
     session_id: str,
     *,
     spawn_id: str,
+    operation: Operation | None,
     native_exists: Callable[[], bool] | None = None,
-    forked: bool = False,
 ) -> str | None:
+    """The chat for the native session *spawn_id*'s process is in now, made when it has none.
+
+    *operation* is how the harness says it opened that session, or ``None`` when it doesn't.
+    """
+
     from meridian.lib.state.spawn.model import SpawnRecord
     from meridian.lib.state.spawn.repository import (
         Applied,
@@ -1466,7 +1473,7 @@ def get_or_create_observed_chat(
                 native_store=native_store,
                 session_id=session_id,
                 spawn_id=spawn_id,
-                forked=forked,
+                operation=operation,
             )
             return row.model_copy(update={"current_chat_id": chat_id})
 
@@ -1491,8 +1498,8 @@ def _get_or_create_observed_chat_locked(
     harness: str,
     native_store: str,
     session_id: str,
-    spawn_id: str | None = None,
-    forked: bool = False,
+    spawn_id: str,
+    operation: Operation | None,
 ) -> str:
     source = chat_record(runtime_root, source_chat_id, require_supported=True)
     if source is None:
@@ -1519,6 +1526,7 @@ def _get_or_create_observed_chat_locked(
         source.launch_policy_hash is not None
         and read_policy(runtime_root, source.launch_policy_hash) is not None
     )
+    forked = operation == "fork"
     source_snapshot = (
         get_session_launch_policy_snapshot(runtime_root, source)
         if forked or not has_stored_policy
@@ -1547,6 +1555,8 @@ def _get_or_create_observed_chat_locked(
         session_instance_id=generation,
         started_at=now,
         spawn_id=spawn_id,
+        # A resumed session is older work the person went back to, not this chat's.
+        moved_from_chat_id=source.chat_id if operation != "resume" else None,
         **settings,
     )
     for event in (
