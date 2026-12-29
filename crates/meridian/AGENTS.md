@@ -313,7 +313,9 @@ What it doesn't hold, and a person has to be told:
 - **A chat's client may never cost the person anything**: their prompt waits less than 500 ms for it, their draft is left alone,
   no turn begins after an interrupt, an error or a "no", and when it breaks the CLI goes on without it. In Claude and Pi the client is
   Meridian's plugin; for a CLI with a server behind it, which is Codex or OpenCode, it is the server's shim (`shim/client.rs`). For `agy`,
-  which has neither, it is `meridian-next chat` itself (`chat/agy.rs`), with the same client.
+  which has neither, it is `meridian-next chat` itself (`chat/agy.rs`), with the same client. **Which of the three a CLI has is said once**,
+  in `HarnessCapabilities::chat_client`, and the daemon hears nobody else for that chat, whatever they can prove (`Daemon::chat_of_shim`,
+  `Daemon::own_tui`).
 - **OpenCode's and `agy`'s chats are given nothing yet**, and say so by `Chat::takes_nothing` for each conversation that comes on the screen: the
   daemon then offers nothing, and whoever asks reads why (`HeldUp::NotWithThisCli`).
 - **The client's rules are written twice, and one list of cases holds both to them**: `chat.ts` in the engine's `clients/`, as a plugin
@@ -351,18 +353,28 @@ What it doesn't hold, and a person has to be told:
   `tui_plugin` has for the CLI), so a conversation that is resumed without Meridian runs nothing of ours. A written-out
   directory never changes.
 - **`agy` takes no plugin as an argument, so each launch has a directory in the place of the person's `~/.gemini`** (`procs/<n>.links`,
-  by `chat/agy.rs`): Meridian's plugin, and a link to everything else that is theirs. What a new version of `agy` keeps in there needs
+  by `chat/agy.rs`): Meridian's plugin, `config/plugins.json` that names it, and a link to everything else that is theirs. What a new version of `agy` keeps in there needs
   nothing from us. **It is made once and never written to, linked anew or deleted**: another launch gets another one, so a window that is
   open keeps the plugin of its build, and nothing of ours ever goes through a link into the person's files. `platform::link` makes only
   links that a recursive delete takes away without what they lead to: a symlink, and on Windows a junction or a hard link. Don't clear
   these directories away: a conversation names files by their paths in them.
-- **Limit: what `agy` changes in `config/` itself counts for that launch alone**: plugins installed, uninstalled, turned on or off, MCP servers,
-  permissions "for all projects". Uninstalling a plugin there deletes only the link. The person is told when the chat ends (`Links::left_behind`), as `agy` has no place for a notice before that. Don't copy
-  it back: another `agy` may have saved something there meanwhile.
+- **`agy` may move a person's files only in their own home, so a chat has `agy agents` set that up before it lays a link**
+  (`set_up`, only while `config/.migrated` is missing). In a chat it would move their rules, skills and hooks into the launch's directory. Where that command
+  doesn't do it, the chat isn't opened. Limit: what a later `agy` moves when it first runs after an update isn't known beforehand, as `agy` notes nowhere
+  which version ran last. In a chat such files would end up in the launch's directory, with links to them from the person's home, and the person is told at the end. Nobody deletes that
+  directory. `live_agy_chat` fails with an `agy` that has another migration: then have it done in `set_up` too.
+- **What stands directly in the launch's own directories (`agy_tui::OWN`) and is no longer the link that was made counts for that launch alone**, and the
+  person is told when the chat ends (`Links::differs`), as `agy` has no place for a notice before that. There is no list of what `agy` changes, so a new
+  kind of file is told too. It is so for what `agy` saves by a rename: plugins turned on or off, MCP servers, permissions "for all projects",
+  and the first global hook. Don't copy it back: another `agy` may have saved something there meanwhile.
+- **A file of theirs that can't be linked stops the chat**, by name and with what to do (`unlinked`): without it their hooks or permissions could be missing.
 - **Nothing in `agy` says which conversation is on its screen, so `meridian-next chat` looks** which lock it holds (`Links::follow`). It
   proves with its shim key that it speaks for the chat, since it is the TUI's parent and not its child. Limits: a call of the tool in
   the first quarter of a second of a chat is refused and has to be made again, and once `meridian-next` is killed nobody tells of a
   change of the conversation.
+- **A look costs by what `agy` has open, not by how many conversations there are** (`platform::open_in`): about 1 ms on Windows and 0.1 ms on
+  Linux and macOS with 5,000. On Windows it asks about `agy`'s own handles, and a question about a pipe can hang there, so it takes only
+  handles opened to read and to write, and runs on a thread that nobody waits for (`Links::look`).
 - **A plugin reaches the daemon through `meridian-next chat-bridge`** (`bridge.rs`), its own child and so the TUI's, by
   which the daemon knows it (`Daemon::own_tui`). The token is in its environment alone.
 - **A chat has no assignment, and its TUI no shim** (`State::is_chat`): `meridian-next` starts it and relays nothing

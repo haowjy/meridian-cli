@@ -13,7 +13,7 @@ use meridian::wire::HeldUp;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 const AGY: [&str; 4] = [
@@ -79,12 +79,30 @@ impl Person {
         files
     }
 
+    /// One of which [`end`] gives what `meridian-next` said beside it.
+    fn chat_heard(&self, args: &[&str]) -> Chat {
+        let mut command = self.command(args);
+        command.stderr(Stdio::piped());
+        Chat::start_with(command)
+    }
+
     /// The directory that this chat's process had in the place of `~/.gemini`.
     fn links(&self, handle: &str, process: u32) -> PathBuf {
         let thread = self.home.journal(handle);
         let thread = thread.parent().unwrap();
         thread.join("procs").join(format!("{process}.links"))
     }
+}
+
+/// What the person reads once it is over.
+fn end(mut chat: Chat) -> String {
+    chat.enter("exit 0");
+    let mut chat = chat.next;
+    let mut said = String::new();
+    let mut stderr = chat.stderr.take().unwrap();
+    std::io::Read::read_to_string(&mut stderr, &mut said).unwrap();
+    assert!(chat.wait().unwrap().success());
+    said
 }
 
 fn given(chat: &Chat) -> Vec<String> {
@@ -139,6 +157,13 @@ fn an_agy_chat_is_followed_from_one_conversation_to_the_next() {
         "Python Meridian's plugin would take it for its own"
     );
 
+    // Its client is the program that started it, and nothing inside.
+    chat.enter("bridge");
+    let heard = chat.json();
+    assert_eq!(heard["answer"], "refused", "{heard}");
+    let why = heard["message"].as_str().unwrap();
+    assert!(why.contains("another program follows it"), "{why}");
+
     // A daemon that comes later is told where the chat has gone meanwhile.
     home.kill_daemon();
     chat.enter("show a");
@@ -159,55 +184,52 @@ fn an_agy_chat_is_followed_from_one_conversation_to_the_next() {
 #[test]
 fn an_agy_chat_leaves_a_persons_files_as_they_are() {
     let person = Person::new();
-    // Nobody ever ran it: what it saves at its first start has to last.
-    person.chat(&AGY).exit();
-    assert!(person.own.join(".gemini/config/projects").is_dir());
-    assert!(person.files().is_empty());
-
     person.save("settings.json", "top");
-    person.save(
-        "config/config.json",
-        r#"{"plugins":{"theirs":{"enabled":false}}}"#,
-    );
+    person.save("config/config.json", "{}");
+    person.save("config/skills/theirs/SKILL.md", "a skill");
     person.save("config/plugins/theirs/plugin.json", r#"{"name":"theirs"}"#);
-    person.save(
-        "config/plugins/meridian/plugin.json",
-        r#"{"name":"meridian"}"#,
-    );
+    person.save("config/plugins.json", r#"{"entries":[]}"#);
     let allow = json!({ "permissions": { "allow": ["command(echo)"], "deny": ["command(rm)"] } });
     person.save("antigravity-cli/settings.json", &allow.to_string());
+    person.save("config/.migrated", "");
     let before = person.files();
 
-    let mut command = person.command(&AGY);
-    let mut chat = Chat::start_with({
-        command.stderr(Stdio::piped());
-        command
-    });
+    let mut chat = person.chat_heard(&AGY);
     let ours = "mcp(meridian-next_meridian/*)";
     assert_eq!(allowed(&chat), json!(["command(echo)", ours]));
-    let links = person.links("c2", 1);
+    let links = person.links("c1", 1);
     let through = |path: &str| fs::read_to_string(links.join(path)).unwrap();
     assert_eq!(through("settings.json"), "top");
     assert!(through("config/plugins/theirs/plugin.json").contains("theirs"));
-    // What agy writes there by itself is nothing to speak of, and this is.
-    chat.enter(
-        r#"save config.json {"plugins":{"theirs":{"enabled":true},"swarm":{"enabled":true}}}"#,
+    let registered: Value = serde_json::from_str(&through("config/plugins.json")).unwrap();
+    let theirs = person.own.join(".gemini/config/plugins.json");
+    let inherited = registered["inherits"][0]["path"].as_str().unwrap();
+    assert_eq!(Path::new(inherited), theirs);
+    // What is saved through a link is theirs, and what stands beside the links isn't.
+    for path in ["antigravity-cli/history", "config/plugins/new"] {
+        fs::write(links.join(path), "kept").unwrap();
+    }
+    for name in ["config.json", "hooks.json"] {
+        chat.enter(&format!("save {name} {{\"new\":true}}"));
+        assert_eq!(chat.line(), "saved");
+    }
+    fs::remove_dir_all(links.join("config/skills")).unwrap();
+    let said = end(chat);
+    for what in [
+        "config.json is another one than yours",
+        "hooks.json is only here",
+        "skills is gone here",
+    ] {
+        assert!(said.contains(what), "{what}: {said}");
+    }
+    assert!(
+        !said.contains(".meridian-next") && !said.contains("plugins"),
+        "{said}"
     );
-    assert_eq!(chat.line(), "saved");
-    // What is saved through a link is theirs.
-    fs::write(links.join("antigravity-cli/history"), "kept").unwrap();
-    // Uninstalling a plugin takes the link away, which the person has to be told too.
-    fs::remove_dir_all(links.join("config/plugins/theirs")).unwrap();
-    chat.enter("exit 0");
-    let mut chat = chat.next;
-    let mut said = String::new();
-    let mut stderr = chat.stderr.take().unwrap();
-    std::io::Read::read_to_string(&mut stderr, &mut said).unwrap();
-    assert!(chat.wait().unwrap().success());
-    assert!(said.contains("counted for this chat alone"), "{said}");
-    assert!(said.contains("config.json and"), "{said}");
-    assert!(said.contains("theirs. To keep it"), "{said}");
-    fs::remove_file(person.own.join(".gemini/antigravity-cli/history")).unwrap();
+    for path in ["antigravity-cli/history", "config/plugins/new"] {
+        fs::remove_file(person.own.join(".gemini").join(path)).unwrap();
+    }
+    fs::remove_dir(person.own.join(".gemini/config/projects")).unwrap();
     assert_eq!(person.files(), before);
 
     // Whoever clears it away deletes nothing of theirs.
@@ -217,7 +239,34 @@ fn an_agy_chat_leaves_a_persons_files_as_they_are() {
     person.save("config/plugins/meridian-next/plugin.json", "{}");
     let refused = person.refusal(&AGY);
     assert!(refused.contains("needs that name"), "{refused}");
-    assert!(!person.links("c3", 1).exists(), "it was made all the same");
+    assert!(!person.links("c2", 1).exists(), "it was made all the same");
+}
+
+/// In a launch's directory `agy` would move them into that, and leave links there in the person's home.
+#[test]
+fn agy_moves_a_persons_files_only_in_their_own_home() {
+    let person = Person::new();
+    // Nobody ever ran it, and again.
+    for _ in 0..2 {
+        assert_eq!(end(person.chat_heard(&AGY)), "");
+    }
+    assert!(person.own.join(".gemini/config/projects").is_dir());
+
+    let person = Person::new();
+    person.save("antigravity-cli/rules/old.md", "a rule");
+    person.save("antigravity-cli/hooks.json", "a hook");
+    let mut command = person.command(&AGY);
+    command.env("FAKE_NEVER_SET_UP", "1");
+    let refused = text(&command.output().unwrap().stderr);
+    assert!(refused.contains("Start agy once by itself"), "{refused}");
+    assert!(!person.links("c1", 1).exists(), "it was made all the same");
+    assert_eq!(end(person.chat_heard(&AGY)), "");
+    let own = person.own.canonicalize().unwrap();
+    for (path, text) in [("rules/old.md", "a rule"), ("hooks.json", "a hook")] {
+        let path = own.join(".gemini/config").join(path);
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        assert_eq!(path.canonicalize().unwrap(), path);
+    }
 }
 
 #[test]

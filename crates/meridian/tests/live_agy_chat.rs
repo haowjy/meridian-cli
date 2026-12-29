@@ -1,6 +1,6 @@
 //! What a chat rests on that `agy` documents nowhere: `--gemini_dir`, a plugin's rules and server at the first turn, a rule for
-//! that server in `--settings`, the lock of the conversation on the screen, and what it says of a call. `agy` is real, in a tmux
-//! of the test's own, and its model isn't, so it needs no sign-in and costs nothing. After an update of `agy`, run:
+//! that server in `--settings`, the lock of the conversation on the screen, what it says of a call, and where and when it moves a
+//! person's files. `agy` is real, in a tmux of the test's own, and its model isn't, so it needs no sign-in and costs nothing. After an update of `agy`, run:
 //! `cargo test --locked -p meridian --test live_agy_chat -- --ignored --nocapture`
 
 #![cfg(unix)]
@@ -25,6 +25,9 @@ use std::time::{Duration, Instant};
 use window::Window;
 
 const PLUGIN: &str = "meridian-next";
+/// What agy 1.6.5 has done to a home that it set up, in its own words.
+const DONE: [u32; 4] = [3, 4, 5, 11];
+const RULE: &str = "---\ntrigger: always_on\n---\nThe person likes short answers.";
 const SPAWN: [&str; 6] = ["spawn", "--bg", "--harness", "fake", "--prompt", "hello"];
 
 struct Scene {
@@ -126,9 +129,62 @@ impl Scene {
         self.model.asked()[0]["systemInstruction"].to_string()
     }
 
+    fn save(&self, path: &str, text: &str) {
+        let path = self.person.join(".gemini").join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    /// The migrations that `agy` says it is done with in the person's home, one line of each.
+    fn migrations(&self) -> Vec<String> {
+        let state = self
+            .person
+            .join(".gemini/antigravity-cli/jetski_state.pbtxt");
+        let state = fs::read_to_string(state).unwrap();
+        let migrations = state.split("migrations:").skip(1);
+        migrations
+            .map(|it| it.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect()
+    }
+
+    /// After a chat: `agy` made, moved and replaced nothing directly in the launch's directories, and nothing of the person's
+    /// leads there.
+    fn is_theirs_alone(&self) {
+        let own = self.person.join(".gemini");
+        let root = self.home.root.path().canonicalize().unwrap();
+        for path in find(&root, &["-name", "*.links"]) {
+            let mut here = find(&path, &["-maxdepth", "2", "!", "-type", "l"]);
+            here.sort();
+            let ours = [
+                "",
+                ".meridian-next",
+                ".meridian-next/meridian-next",
+                "config",
+                "config/plugins.json",
+            ];
+            assert_eq!(here, ours.map(|it| path.join(it)), "agy wrote here");
+            for link in find(&path, &["-maxdepth", "2", "-type", "l"]) {
+                let theirs = own.join(link.strip_prefix(&path).unwrap());
+                assert_eq!(fs::read_link(&link).unwrap(), theirs);
+                assert!(theirs.symlink_metadata().is_ok(), "{link:?} is moved");
+            }
+        }
+        for link in find(&own, &["-type", "l"]) {
+            let to = fs::read_link(&link).unwrap();
+            assert!(!to.starts_with(&root), "{link:?} leads to {to:?}");
+        }
+    }
+
     fn parent(&self, spawn: &str) -> Option<String> {
         self.home.show(spawn).parent
     }
+}
+
+fn find(directory: &Path, args: &[&str]) -> Vec<PathBuf> {
+    let mut find = Command::new("find");
+    let found = find.arg(directory).args(args).output().unwrap();
+    let found = home::text(&found.stdout);
+    found.lines().map(PathBuf::from).collect()
 }
 
 fn meridian(args: &[&str]) -> Call {
@@ -230,4 +286,51 @@ fn live_agy_chat_is_known_and_leaves_nothing_of_itself() {
     println!(
         "[LIVE] agy: Meridian knows each conversation of a chat, and alone they have nothing of it"
     );
+}
+
+/// Whatever `agy` moves in a home when it starts, a chat is no place for it.
+#[test]
+#[ignore = "live: runs a real Antigravity with a scripted model"]
+fn live_agy_sets_up_a_home_only_where_it_is() {
+    // One of an older version, with files where that one had them.
+    let scene = Scene::new();
+    scene.save("antigravity-cli/rules/short.md", RULE);
+    scene.save(
+        "antigravity-cli/plugins/mine/plugin.json",
+        r#"{"name":"mine"}"#,
+    );
+    let window = scene.chat(&["chat", "--harness", "agy"]);
+    scene.turn(&window, "hello", vec![]);
+    let asked = scene.model.asked()[0].to_string();
+    assert!(asked.contains("likes short answers"), "{asked}");
+    window.close();
+    scene.home.end("c1");
+    let moved = scene.person.join(".gemini/config/rules/short.md");
+    assert_eq!(fs::read_to_string(moved).unwrap(), RULE);
+    scene.is_theirs_alone();
+
+    // One that 1.6.5 has set up.
+    let scene = Scene::new();
+    let done = DONE.map(|key| {
+        format!("migrations: {{\n  key: {key}\n  value: MIGRATION_STATUS_COMPLETED\n}}\n")
+    });
+    scene.save("antigravity-cli/jetski_state.pbtxt", &done.concat());
+    scene.save("config/.migrated", "");
+    scene.save("config/rules/short.md", RULE);
+    scene.save("config/plugins/mine/plugin.json", r#"{"name":"mine"}"#);
+    scene.save("config/hooks.json", "{}");
+    scene.save("config/mcp_config.json", "{}");
+    scene.save("config/config.json", "{}");
+    let before = scene.migrations();
+    let window = scene.chat(&["chat", "--harness", "agy"]);
+    scene.turn(&window, "hello", vec![]);
+    window.close();
+    scene.home.end("c1");
+    let after = scene.migrations();
+    assert_eq!(
+        after, before,
+        "this agy has more to migrate than 1.6.5, and did it in a chat: `chat::agy::set_up` has to have it done before"
+    );
+    scene.is_theirs_alone();
+    println!("[LIVE] agy: it moves a person's files only in their own home");
 }

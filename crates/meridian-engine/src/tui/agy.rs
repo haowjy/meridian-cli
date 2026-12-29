@@ -1,6 +1,6 @@
 //! Antigravity's TUI. It has no option for a plugin, a server or instructions, and remembers for good what `--add-dir` brings
 //! into a conversation. So each launch has a directory in the place of the person's `~/.gemini`: links to all that is in
-//! that one, and Meridian's plugin. A conversation is saved through the links, and opened by `agy` alone it has nothing of ours.
+//! that one, and beside them Meridian's plugin. A conversation is saved through the links, and opened by `agy` alone it has nothing of ours.
 
 use super::{Instructions, Tui, TuiRequest, utf8};
 use crate::agy::rules::{Rest, rules};
@@ -14,19 +14,24 @@ pub use crate::agy::runner_marker;
 
 /// Where it keeps all that is the person's, below their home.
 pub const PERSONS: &str = ".gemini";
-/// These must be there before the links are made: at its first start it would make them in the launch's directory, and what it
-/// saves in them would be gone with that.
-pub const LASTING: [&str; 2] = ["antigravity-cli", "config/projects"];
-/// The directories that a launch has for itself, each with a link for everything that the person's has. In the last one is
-/// the plugin.
-pub const OWN: [&str; 3] = ["", "config", "config/plugins"];
-/// Where the person's plugins may be.
-pub const PLUGINS: [&str; 2] = ["config/plugins", "antigravity-cli/plugins"];
+/// It made this file once it had moved what older versions kept elsewhere into `config`, which it does at a start with
+/// [`MIGRATE`] too, without a turn, a window or a sign-in. In a launch's directory it would move the person's files into that.
+pub const MIGRATED: &str = "config/.migrated";
+pub const MIGRATE: [&str; 1] = ["agents"];
+/// Made before the links, as it would make them in the launch's directory: what the person installs there, or gives a project, has to
+/// last.
+pub const LASTING: [&str; 2] = ["config/plugins", "config/projects"];
+/// The directories that a launch has for itself, each with a link for everything that the person's has but [`REGISTERED`].
+pub const OWN: [&str; 2] = ["", "config"];
+/// It names the directories with plugins that aren't in `config/plugins`: Meridian's, and all that the person's names.
+pub const REGISTERED: &str = "config/plugins.json";
+/// In the launch's directory. `agy` knows a plugin by the name of its directory, and looks into this one for such.
+pub const OURS: &str = ".meridian-next";
 /// Python Meridian's is `meridian`, and may be there too.
 pub const PLUGIN: &str = "meridian-next";
+/// Where a plugin of the person's has its name.
+pub const PLUGINS: &str = "config/plugins";
 pub const SETTINGS: &str = "antigravity-cli/settings.json";
-/// In `config`, and written anew by a rename. So what it saves in them replaces the link, and stays in the launch's directory.
-pub const REPLACED: [&str; 2] = ["config.json", "mcp_config.json"];
 /// It holds the lock `<ID>.lock` in there for the conversation on its screen, from the first prompt on.
 pub const PRESENCE: &str = "antigravity-cli/presence";
 
@@ -100,8 +105,26 @@ fn option(arg: &str) -> Option<(&str, Option<&str>)> {
     })
 }
 
-/// The files of the plugin, by their paths in this directory of it. An agent reads there what doesn't fit into the rules.
-pub fn plugin(directory: &Path, meridian: &str, prompt: Option<&str>) -> Vec<(PathBuf, String)> {
+/// What Meridian puts into the launch's directory, with whole paths. An agent reads there what doesn't fit into the rules.
+/// `registered` is the person's [`REGISTERED`], if they have one.
+pub fn files(
+    launch: &Path,
+    meridian: &str,
+    prompt: Option<&str>,
+    registered: Option<&Path>,
+) -> Vec<(PathBuf, String)> {
+    let plugins = launch.join(OURS);
+    let path = |it: &Path| json!([{ "path": it }]);
+    let mut names = json!({ "entries": path(&plugins) });
+    if let Some(theirs) = registered {
+        names["inherits"] = path(theirs);
+    }
+    let mut files = plugin(&plugins.join(PLUGIN), meridian, prompt);
+    files.push((launch.join(REGISTERED), names.to_string()));
+    files
+}
+
+fn plugin(directory: &Path, meridian: &str, prompt: Option<&str>) -> Vec<(PathBuf, String)> {
     let server = McpServer {
         name: SERVER.to_owned(),
         program: meridian.into(),
@@ -168,19 +191,4 @@ pub fn with_settings(
     allow.push(server_rule(PLUGIN, SERVER).into());
     let ours = ["--settings".to_owned(), Value::from(settings).to_string()];
     Ok(ours.into_iter().chain(others).collect())
-}
-
-/// What one of [`REPLACED`] says beyond what `agy` writes into it by itself: which plugins there are, all of them on.
-pub fn chosen(text: &str) -> Value {
-    let mut chosen: Value = serde_json::from_str(text).unwrap_or_default();
-    if let Some(all) = chosen.as_object_mut() {
-        if let Some(plugins) = all.get_mut("plugins").and_then(Value::as_object_mut) {
-            plugins.retain(|_, it| *it != json!({ "enabled": true }));
-        }
-        all.retain(|_, it| !matches!(it, Value::Object(it) if it.is_empty()));
-        if all.is_empty() {
-            return Value::Null;
-        }
-    }
-    chosen
 }

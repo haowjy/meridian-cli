@@ -34,7 +34,7 @@
 //!
 //! Given `--remote` or `app-server`, it is one of Codex's two halves (`fake_codex.rs`), and given `--server` or `serve` one of
 //! OpenCode's (`fake_opencode.rs`). Given `-p`, `acp`
-//! or `--gemini_dir=`, it is `agy` (`fake_agy.rs`), and given `launch-bundle`, Mars (`fake_mars.rs`).
+//! `agents` or `--gemini_dir=`, it is `agy` (`fake_agy.rs`), and given `launch-bundle`, Mars (`fake_mars.rs`).
 
 #[path = "fake_agy.rs"]
 mod fake_agy;
@@ -577,6 +577,7 @@ fn main() {
         Some("acp") => return fake_agy::server(),
         Some("serve") => return fake_opencode::server(),
         Some("-p") => return fake_agy::headless(options.value("--conversation")),
+        Some("agents") => return fake_agy::agents(),
         _ => {}
     }
     let mut args = options.0.iter();

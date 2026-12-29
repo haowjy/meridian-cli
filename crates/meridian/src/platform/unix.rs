@@ -366,6 +366,11 @@ pub fn link(target: &Path, link: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(target, link)
 }
 
+/// Whether that link is still there. What is at the target may have changed.
+pub fn is_link(target: &Path, link: &Path) -> bool {
+    fs::read_link(link).is_ok_and(|it| it == target)
+}
+
 /// Have the connection say that it is full once a little waits to be sent. By itself the system takes megabytes, and
 /// what must go first can't pass those: on a slow link a ping would be answered too late.
 #[cfg(target_os = "linux")]

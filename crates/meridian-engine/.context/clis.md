@@ -244,12 +244,25 @@ without an account. Run it after each update of `agy`. As seen with 1.6.5 on Lin
 
 - **`--gemini_dir=<directory>` takes the place of `~/.gemini`**, and `agy` follows links in it. `--add-dir` won't do for a chat: the
   conversation remembers that directory, so a bare `agy --conversation` would go on with our text, and one that `/clear` begins has it too.
-- **A plugin in `config/plugins/` has its `rules/` and MCP server from the first turn on**, in every conversation of that window and in none
+- **`config/plugins.json` names directories of plugins elsewhere** (`entries`) and other such files (`inherits`), so ours stands beside the
+  person's `config/plugins/` and theirs is inherited. A broken one of theirs is skipped, as without us. On Windows a path may have either
+  separator, but no `/` before the drive.
+- **A plugin has its `rules/` and MCP server from the first turn on**, in every conversation of that window and in none
   of another. A bare `agy` has nothing of it later. The two rule files that ours takes at most are sent whole.
 - **`agy` replaces `config/config.json` and `config/mcp_config.json` by a rename**, which puts a file in the place of the link.
-  Uninstalling a plugin in `/plugin` deletes the link and not what it leads to.
+  Turning a plugin on or off in `/plugin` is the first of these. Installing or uninstalling one happens in `config/plugins/`, which is the person's own.
   `antigravity-cli/settings.json` it writes through the link: `/model`, `/theme` and "always allow" are kept. So are the
   permissions for one project, in `config/projects/`.
+- **`agy` moves a person's files when a server of it starts**, so in the TUI, `-p`, `agents` and `models`, but not in `--version`, `plugin list` or
+  `mcp list`. Without `config/.migrated` it renames `rules/`, `skills/`, `plugins/`, `hooks.json` and `mcp_config.json` from
+  `antigravity-cli/` into `config/`, leaves links with whole paths in the old places, and then writes that empty file. It does so in a home with nothing
+  to move too. `agy agents` does it without a turn, a sign-in, a window or the network, in about a second; with `config/.migrated` there it
+  would start the person's MCP servers. What else it has migrated stands in `antigravity-cli/jetski_state.pbtxt` (3, 4, 5 and 11), without
+  a word about which version did it. With one missing there it writes a `config/config.json` anew.
+- **It deletes `antigravity-cli/plugin_data/<name>` at each start for a plugin that isn't installed.** Those of the person's plugins stay in a chat, as
+  it finds them through the link. With `inherits` it doesn't clean there at all.
+- **Its onboarding offers to import a Gemini CLI's extensions.** They land in `config/plugins/`, and only the first
+  `config/import_manifest.json` in the launch.
 - **In the person's `~/.gemini` stay** `antigravity-cli/mcp/meridian-next_meridian/meridian.json`, the description of our tool, and sometimes the
   empty directory `antigravity-cli/plugin_data/meridian-next/`. `agy` makes both, runs nothing by them, and doesn't tell its model of them.
 - **Only the last `--settings` counts, and a list in it takes the place of the saved one.** So what the person passed, or else saved, goes into

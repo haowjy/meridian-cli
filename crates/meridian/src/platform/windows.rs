@@ -12,7 +12,7 @@ mod no_directory;
 #[path = "tasks.rs"]
 pub mod service;
 
-pub use links::{link, open_in};
+pub use links::{is_link, link, open_in};
 pub use service::run_as_service;
 
 use meridian_engine::ATTEMPT_VARIABLE;

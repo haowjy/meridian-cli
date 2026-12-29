@@ -24,7 +24,7 @@ pub mod wire;
 #[cfg_attr(windows, path = "platform/windows.rs")]
 mod platform;
 
-pub use platform::{Detached, ignore_interrupts, link, open_in};
+pub use platform::{Detached, ignore_interrupts, is_link, link, open_in};
 
 use std::ffi::OsString;
 use std::fs::File;

@@ -120,7 +120,7 @@ pub async fn chat(
         }
     };
     ignore_interrupts(false)?;
-    for warning in links.iter().flat_map(agy::Links::left_behind) {
+    for warning in links.iter().flat_map(agy::Links::differs) {
         aside(&format!("Warning: {}", plain(&warning)));
     }
     let shown = match client.ask(exited(exit.code, exit.signal)).await {

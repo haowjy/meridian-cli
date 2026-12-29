@@ -1,22 +1,27 @@
 //! Links that need no right of an administrator's, unlike a symlink, and who has a file open.
 
-use super::{check, wide};
-use std::fs::{self, OpenOptions};
+use super::{check, identity, path_of, wide};
+use meridian_engine::plain_path;
+use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
-use windows_sys::Wdk::Storage::FileSystem::{
-    FileProcessIdsUsingFileInformation, NtQueryInformationFile,
+use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessHandleInformation};
+use windows_sys::Win32::Foundation::{
+    DUPLICATE_SAME_ACCESS, DuplicateHandle, RtlNtStatusToDosError, STATUS_INFO_LENGTH_MISMATCH,
 };
-use windows_sys::Win32::Foundation::{RtlNtStatusToDosError, STATUS_INFO_LENGTH_MISMATCH};
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_DATA, FILE_TYPE_DISK,
+    FILE_WRITE_DATA, GetFileType,
 };
-use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
+use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
 use windows_sys::Win32::System::SystemServices::IO_REPARSE_TAG_MOUNT_POINT;
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, PROCESS_DUP_HANDLE, PROCESS_QUERY_INFORMATION,
+};
 
 /// Make `link` mean what is at `target`, a whole path: a junction to a directory, and another name for a file, which has to be
 /// on the same drive. Whoever deletes the link, or the directory that it is in, leaves the target as it is.
@@ -29,7 +34,7 @@ pub fn link(target: &Path, link: &Path) -> io::Result<()> {
 
 fn junction(target: &Path, link: &Path) -> io::Result<()> {
     // The system takes only its own separator there.
-    let target: PathBuf = meridian_engine::plain_path(target).components().collect();
+    let target: PathBuf = plain_path(target).components().collect();
     let name = wide(&target);
     let mut names = wide(r"\??\");
     names.pop();
@@ -81,40 +86,79 @@ fn junction(target: &Path, link: &Path) -> io::Result<()> {
     made
 }
 
-/// The files directly in this directory that a process of this user has open.
+/// Whether that link is still there and means what is at `target` now. A file that was replaced since, on either side, is another one.
+pub fn is_link(target: &Path, link: &Path) -> bool {
+    match fs::read_link(link) {
+        Ok(to) => plain_path(&to) == plain_path(target).components().collect::<PathBuf>(),
+        Err(_) => identity(link).is_ok_and(|it| identity(target).is_ok_and(|other| it == other)),
+    }
+}
+
+/// The files directly in this directory that a process of this user has open, by what that process has open: to ask each file
+/// in the directory who uses it takes milliseconds of each.
+///
+/// **It may hang**, as the system waits with some questions about a pipe until a read of it is over. So don't ask it where
+/// somebody waits. It asks only of what was opened to read and to write, which no end of a plain pipe is.
 pub fn open_in(pid: u32, directory: &Path) -> io::Result<Vec<PathBuf>> {
+    const BOTH: u32 = FILE_READ_DATA | FILE_WRITE_DATA;
+    let directory = directory.canonicalize()?;
+    // SAFETY: it only opens the process, and what comes back is owned here.
+    let process = unsafe {
+        let access = PROCESS_QUERY_INFORMATION | PROCESS_DUP_HANDLE;
+        let process = OpenProcess(access, 0, pid);
+        if process.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        OwnedHandle::from_raw_handle(process)
+    };
     let mut found = Vec::new();
-    for entry in fs::read_dir(directory)? {
-        let path = entry?.path();
-        // One that is gone meanwhile isn't open.
-        if users(&path).is_ok_and(|it| it.contains(&(pid as usize))) {
+    for it in handles(&process)?
+        .iter()
+        .filter(|it| it.access & BOTH == BOTH)
+    {
+        // One that is closed meanwhile isn't open.
+        if let Some(file) = its_file(&process, it.handle)
+            && let Ok(Some(path)) = path_of(&file)
+            && path.parent() == Some(&directory)
+        {
             found.push(path);
         }
     }
     Ok(found)
 }
 
-/// The processes that have this file open. Looking takes no lock and keeps nobody else out.
-fn users(path: &Path) -> io::Result<Vec<usize>> {
-    let file = OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES)
-        .open(path)?;
-    // Their number, and then each. The last fields are padded to a whole one.
-    let mut found = vec![0_usize; 64];
+/// `PROCESS_HANDLE_TABLE_ENTRY_INFO`, which `windows-sys` leaves out.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Open {
+    handle: usize,
+    handles: usize,
+    pointers: usize,
+    access: u32,
+    kind: u32,
+    attributes: u32,
+    reserved: u32,
+}
+
+fn handles(process: &OwnedHandle) -> io::Result<Vec<Open>> {
+    // Their number, a word that means nothing, and then each. Room for as many as a usual process has.
+    const HEAD: usize = 2;
+    const EACH: usize = size_of::<Open>() / size_of::<usize>();
+    let mut found = vec![0_usize; HEAD + 1024 * EACH];
     loop {
-        // SAFETY: the handle is open, the status is plain data, and the system writes at most as much as there is room for.
+        let mut needed = 0;
+        // SAFETY: the handle is open, and the system writes at most as much as there is room for.
         let status = unsafe {
-            let mut about: IO_STATUS_BLOCK = std::mem::zeroed();
-            NtQueryInformationFile(
-                file.as_raw_handle(),
-                &mut about,
+            NtQueryInformationProcess(
+                process.as_raw_handle(),
+                ProcessHandleInformation,
                 found.as_mut_ptr().cast(),
                 size_of_val(&found[..]) as u32,
-                FileProcessIdsUsingFileInformation,
+                &mut needed,
             )
         };
         match status {
-            STATUS_INFO_LENGTH_MISMATCH => found = vec![0; found.len() * 4],
+            STATUS_INFO_LENGTH_MISMATCH => found = vec![0; found.len() * 2],
             0.. => break,
             // SAFETY: it only looks the number up.
             _ => {
@@ -124,6 +168,28 @@ fn users(path: &Path) -> io::Result<Vec<usize>> {
             }
         }
     }
-    let count = found[0] as u32 as usize;
-    Ok(found[1..].iter().take(count).copied().collect())
+    let each = found[HEAD..].chunks_exact(EACH).take(found[0]);
+    // SAFETY: the system wrote one there, all of whose bits are plain data.
+    Ok(each
+        .map(|it| unsafe { it.as_ptr().cast::<Open>().read_unaligned() })
+        .collect())
+}
+
+/// What the process has open by this handle, if it is a file on a disk.
+fn its_file(process: &OwnedHandle, handle: usize) -> Option<File> {
+    // SAFETY: both processes are open, and what comes back is owned here.
+    unsafe {
+        let mut file = null_mut();
+        let made = DuplicateHandle(
+            process.as_raw_handle(),
+            handle as _,
+            GetCurrentProcess(),
+            &mut file,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        );
+        let file = (made != 0).then(|| File::from_raw_handle(file))?;
+        (GetFileType(file.as_raw_handle()) == FILE_TYPE_DISK).then_some(file)
+    }
 }
