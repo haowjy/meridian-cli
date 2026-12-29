@@ -92,6 +92,10 @@ impl Harness for OpenCode {
         "opencode"
     }
 
+    fn asked_fields(&self) -> &'static [&'static str] {
+        &["resources"]
+    }
+
     fn session_variable(&self) -> Option<&'static str> {
         Some("OPENCODE_SESSION_ID")
     }

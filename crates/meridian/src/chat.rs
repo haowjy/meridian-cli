@@ -12,10 +12,10 @@
 
 use crate::client::{Client, unexpected};
 use crate::command::how_to_continue;
-use crate::plain::{aside, plain};
 use meridian::config::schema::{KEY_CATALOG, ReadBy};
 use meridian::ignore_interrupts;
 use meridian::limits::{PROXY_SECRET_VARIABLE, child_environment, is_variable, with_configured};
+use meridian::plain::{aside, plain};
 use meridian::transport::Home;
 use meridian::wire::{ChatLaunch, ChatStartRequest, ClientRequest, ClientResponse, TerminalInfo};
 use meridian_engine::adapter::{capabilities, is_session_saved};

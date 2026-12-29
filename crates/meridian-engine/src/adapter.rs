@@ -18,6 +18,7 @@ pub use crate::tui::{
 
 use crate::contract::{CliAdapter, Harness, ProjectFile};
 use crate::resolve::plain_path;
+use serde_json::Value;
 use std::collections::BTreeSet;
 
 /// One list for both, or a CLI could be driven and not be found by its name.
@@ -159,6 +160,17 @@ pub(crate) fn for_cli(request: &LaunchRequest) -> LaunchRequest {
 /// Whether this CLI, started with these arguments, may ask before it does something or refuse to.
 pub fn may_hold_back(kind: HarnessKind, args: &[String]) -> bool {
     kind.harness().may_hold_back(args)
+}
+
+/// Of a permission's detail, what is to be done, on one line. All of it where this CLI has no field for that.
+pub fn asked_input(kind: HarnessKind, detail: &Value) -> String {
+    let fields = kind.harness().asked_fields().iter();
+    let fields = fields.filter_map(|it| detail.get(it).filter(|it| !it.is_null()));
+    let fields: Vec<_> = fields.map(Value::to_string).collect();
+    match fields.is_empty() {
+        true => detail.to_string(),
+        false => fields.join(" "),
+    }
 }
 
 /// How many seconds this CLI's provider keeps the prompt cache, where what it is started with says so.

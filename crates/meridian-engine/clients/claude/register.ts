@@ -9,7 +9,7 @@
 // Claude refuses a module in which `$` is anything but the beginning of a call: it can't be passed or kept.
 
 import type { Register } from "claude-code";
-import { Chat, NOTHING, fill, lineOf, proofOf } from "./chat.ts";
+import { Chat, type Line, NOTHING, fill, lineOf, proofOf } from "./chat.ts";
 import { MERIDIAN } from "./program.ts";
 
 /** This plugin's, in `plugin.json`: what it submits is from that. */
@@ -25,6 +25,8 @@ export const register: Register = (on) => {
 	let ours: { isEmpty: boolean } | undefined;
 	/** The turn of ours that had nothing in it any more. */
 	let empty: string | undefined;
+	/** What stands above the box. No row of the conversation has it. */
+	let shown: Line[] = [];
 
 	on("session.start", async ($, e, next) => {
 		const started = await next(e);
@@ -72,10 +74,22 @@ export const register: Register = (on) => {
 					const isThere = texts.some((it) => it.split("\n").includes(proofOf(offer)));
 					return isThere ? "arrived" : "unknown";
 				},
+				show(lines) {
+					shown = lines;
+					$.ui.invalidate("ui.render");
+				},
 			});
 			chat.start();
 		}
 		return started;
+	});
+
+	// A toast would be gone before the person is back, and without a button nothing here takes a key.
+	on("ui.render", { component: "AbovePrompt" }, ($, e, next) => {
+		if (shown.length === 0) return next(e);
+		const { Box, Text } = $.ui.resolve(e);
+		const children = shown.map(({ text, isFirst }) => Text({ color: isFirst ? "warning" : undefined, children: text }));
+		return Box({ flexDirection: "column", children });
 	});
 
 	on("session.end", ($, e, next) => {
