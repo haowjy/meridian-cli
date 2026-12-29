@@ -216,13 +216,16 @@ impl Daemon {
                     format!("{}{stays}", unusable(&problem)),
                 )
             })?;
-            if asked.caller.is_owner()
-                && let Some(root) = root
-            {
-                self.confirm_project(&self.project_at(root)?)?;
-            }
             (report.generation, report.diff, report.warnings)
         };
+        let (mut confirmed, mut unconfirmed) = (Vec::new(), Vec::new());
+        if let Some(directory) = directory.and_then(|it| it.canonicalize().ok()) {
+            let project = self.project_at(&directory)?;
+            match dry_run || !asked.caller.is_owner() {
+                true => unconfirmed = self.unconfirmed(&project, &directory)?,
+                false => confirmed = self.confirm_project(&project, &directory)?,
+            }
+        }
         let forced = match force {
             true => Some(self.rebuild_warm(user_before, dry_run).await?),
             false => None,
@@ -242,6 +245,8 @@ impl Daemon {
                 .map(|it| notice(it, &asked.caller))
                 .collect(),
             forced,
+            confirmed,
+            unconfirmed,
         }))
     }
 

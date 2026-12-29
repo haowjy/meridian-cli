@@ -197,6 +197,7 @@ impl Scene {
             home: &self.home,
             other_homes: &[self.at("all/python")],
             password_file: None,
+            projects: &[],
             must_hold: &[],
         });
         made.unwrap().unwrap()

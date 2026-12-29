@@ -30,6 +30,7 @@ pub enum ApplyTier {
 #[serde(rename_all = "kebab-case")]
 pub enum ConfigScope {
     UserOnly,
+    /// Each of these is judged by what an agent could do with it, in `JUDGED` in `tests/config.rs`.
     Project,
     /// Not from the committed `meridian.toml`.
     UserAndLocal,
@@ -1814,7 +1815,7 @@ fn canonical(meta: &ConfigKeyMeta, path: &[String]) -> KeyPath {
 }
 
 /// The key as it is written in TOML.
-fn render_key(path: &[String]) -> String {
+pub(crate) fn render_key(path: &[String]) -> String {
     let is_bare = |part: &str| {
         let is_plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
         !part.is_empty() && part.chars().all(is_plain)

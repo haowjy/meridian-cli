@@ -27,10 +27,13 @@ use meridian_engine::adapter::{HarnessKind, NetworkPolicy, tui_takes_instruction
 use meridian_engine::{LaunchMode, plain_path};
 use serde_json::json;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tokio::task::spawn_blocking;
 
 const LONGEST_NAME: usize = 200;
+/// Of asking Mars, when its files change meanwhile.
+const TRIES: usize = 3;
 
 /// An agent by its profile, as Mars resolved it for one launch.
 pub struct Profile {
@@ -286,8 +289,7 @@ impl Daemon {
         env.push(("MERIDIAN_MANAGED".to_owned(), "1".to_owned()));
         let root = project.root.clone();
         let root = root.unwrap_or_else(|| directory.to_owned());
-        let ask = move || run_launch_bundle(Path::new("mars"), &root, &args, &env);
-        let bundle = spawn_blocking(ask).await?.map_err(mars_failed)?;
+        let bundle = self.ask_mars(root, args, env).await?;
         let has_skills_inline = config.spawn.skill_delivery == SkillDelivery::Inline;
         let system_prompt = compose_system_prompt(&bundle, has_skills_inline);
         let routed = HarnessKind::named(&bundle.routing.harness);
@@ -321,6 +323,32 @@ impl Daemon {
             bundle,
             system_prompt,
         })
+    }
+
+    /// **What it goes by has to be what the owner has confirmed, also at the moment when it reads that** (`confirmed.rs`).
+    async fn ask_mars(
+        &self,
+        root: PathBuf,
+        args: LaunchBundleArgs,
+        env: Vec<(String, String)>,
+    ) -> io::Result<LaunchBundle> {
+        let mut before = self.confirmed_for_mars(&root)?;
+        let ask = Arc::new(move || {
+            let answer = run_launch_bundle(Path::new("mars"), &root, &args, &env);
+            (answer, root.clone())
+        });
+        for _ in 0..TRIES {
+            let ask = ask.clone();
+            let (answer, root) = spawn_blocking(move || ask()).await?;
+            let after = self.confirmed_for_mars(&root)?;
+            if after == before {
+                return answer.map_err(mars_failed);
+            }
+            before = after;
+        }
+        Err(refused(
+            "the files that say what this agent is held to change while Mars reads them. Wait until whoever writes them is done",
+        ))
     }
 
     /// The profile that an ended thread's next process needs anew: after `config reload --force`, or for

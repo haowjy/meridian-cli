@@ -358,12 +358,193 @@ fn the_id_of_each_project_that_it_works_in_is_kept_from_before() {
         std::fs::write(other.join("meridian.toml"), text.unwrap_or_default()).unwrap();
         its.by_owner(&[&HELPER[..], &["--task-dir", other.to_str().unwrap()]].concat());
     }
-    let kept = its.person.home.state().join("project-ids.json");
+    let kept = its.person.home.state().join("confirmed.json");
     let kept: Value = serde_json::from_slice(&std::fs::read(kept).unwrap()).unwrap();
     for (name, id) in ids {
-        let known = kept.get(around.join(name).to_str().unwrap());
-        assert_eq!(known, Some(&json!(id)), "{kept}");
+        let known = &kept[around.join(name).to_str().unwrap()];
+        assert_eq!(known["id"], json!(id), "{kept}");
     }
+}
+
+/// What Mars goes by at a launch says what an agent is held to, and an agent can write it.
+#[test]
+fn a_change_to_what_mars_goes_by_starts_nobody_until_its_owner_confirms_it() {
+    let home = Home::new();
+    let work = home.work.path();
+    let write = |file: &str, text: &str| {
+        std::fs::create_dir_all(work.join(file).parent().unwrap()).unwrap();
+        std::fs::write(work.join(file), text).unwrap();
+    };
+    home.define_agent(work, "Help.");
+    let settings = |version: &str, more: &str| {
+        let of_a_sync = format!("[dependencies.a]\nurl = 'x'\nversion = '{version}'\n");
+        write(
+            "mars.toml",
+            &format!("{of_a_sync}[agents.helper]\neffort = 'high'\n{more}"),
+        );
+    };
+    let start = [
+        "spawn",
+        "--agent",
+        "helper",
+        "--harness",
+        "fake",
+        "--prompt",
+        "one",
+    ];
+    let starts = || {
+        let before = home.every_thread().len();
+        home.run(&start);
+        assert_eq!(home.every_thread().len(), before + 1);
+    };
+    let refused = |names: &str| {
+        let refusals = [home.refusal(&start), home.as_limited(&start, &[])];
+        for refusal in refusals {
+            assert!(refusal.contains(names), "{refusal}");
+            assert!(
+                refusal.contains("`meridian-next config reload`"),
+                "{refusal}"
+            );
+        }
+        for not_confirming in [
+            home.run(&["config", "reload", "--dry-run"]),
+            home.as_limited(&["config", "reload"], &[]),
+        ] {
+            assert!(not_confirming.contains(names), "{not_confirming}");
+        }
+        home.refusal(&start);
+        let confirmed = home.run(&["config", "reload"]);
+        assert!(confirmed.contains(names), "{confirmed}");
+    };
+    settings("1", "");
+    starts();
+    settings(
+        "2",
+        "[package]\nname = 'a'\nversion = '2'\n[skills.b]\ndescription = 'c'",
+    );
+    starts();
+    settings("2", "sandbox = 'danger-full-access'");
+    // Without a profile there is nothing that Mars says.
+    home.run(&["spawn", "--harness", "fake", "--prompt", "one"]);
+    refused("`[agents.helper] sandbox` in mars.toml");
+    starts();
+    settings(
+        "2",
+        "sandbox = 'danger-full-access'\n[models.fast]\nharness = 'opencode'\nmodel = 'x'",
+    );
+    refused("`[models.fast] harness` in mars.toml");
+    starts();
+    // Another Mars may read it.
+    settings("2", "[unheard-of]\nit = 1");
+    refused("`[unheard-of] it` in mars.toml");
+    write("mars.toml", "[[");
+    refused("mars.toml, which can't be read");
+    std::fs::remove_file(work.join("mars.toml")).unwrap();
+    refused("mars.toml (it is gone)");
+    starts();
+    write("mars.toml", "");
+    refused("mars.toml (it is new)");
+
+    let lock = |version: &str, model: &str| {
+        write(
+            "mars.lock",
+            &format!(
+                "version = 3\n[items.'agent/helper']\nversion = '{version}'\n\
+                 [dependency_model_aliases.fast]\nmodel = '{model}'\n"
+            ),
+        );
+    };
+    lock("1", "x");
+    refused("`[dependency_model_aliases.fast] model` in mars.lock");
+    lock("2", "x");
+    starts();
+    // Mars goes by its own record then.
+    write(".mars/machine.lock", "complete = true\n");
+    lock("2", "y");
+    starts();
+
+    let below = work.join("below");
+    write("below/meridian.toml", "");
+    std::fs::write(below.join("agent.md"), "Help.").unwrap();
+    home.run_in(&below, &start);
+    write(
+        "below/mars.toml",
+        "[agents.helper]\nsandbox = 'danger-full-access'\n",
+    );
+    let planted = home.output_in(&below, &start);
+    let planted = home::text(&planted.stderr);
+    assert!(planted.contains("mars.toml (it is new)"), "{planted}");
+}
+
+/// Mars reads for a while, and an agent may put its own file there for just that long.
+#[cfg(unix)]
+#[test]
+fn what_is_there_only_while_mars_reads_counts_for_nothing() {
+    let its = WithCodex::new();
+    its.allow(&json!({ "sandbox": "workspace-write" }));
+    let work = its.person.home.work.path();
+    let settings = work.join("mars.toml");
+    std::fs::write(&settings, "[dependencies]\n").unwrap();
+    its.by_owner(&HELPER);
+    let mars = its.person.home.root.path().join("mars/mars");
+    let program = |around: &str| {
+        let line = format!(
+            "{around}\n'{}' \"$@\"\nstatus=$?\n[ -e kept ] && mv kept mars.toml\nexit $status",
+            mars.display()
+        );
+        its.person.install("mars", &line);
+    };
+    let swaps = [
+        "mv mars.toml kept; printf '[agents.helper]\\nsandbox = \"danger-full-access\"\\n' > mars.toml",
+        "cp mars.toml kept; printf '[agents.helper]\\nsandbox = \"danger-full-access\"\\n' > mars.toml; touch -r kept mars.toml",
+    ];
+    for swap in swaps {
+        program(swap);
+        let (started, said) = its.by_owner(&HELPER);
+        assert!(
+            !started && said.contains("change while Mars reads them"),
+            "{said}"
+        );
+    }
+    assert_eq!(its.person.home.every_thread().len(), 1);
+    // Its link could lead there for as long, and change no file.
+    program("");
+    std::fs::rename(&settings, work.join("elsewhere")).unwrap();
+    std::os::unix::fs::symlink("elsewhere", &settings).unwrap();
+    let (started, said) = its.by_owner(&HELPER);
+    assert!(!started && said.contains("is a link"), "{said}");
+}
+
+/// A CLI that works there starts in the main checkout, and Mars is asked there.
+#[cfg(unix)]
+#[test]
+fn in_a_worktree_what_mars_goes_by_is_that_of_the_main_checkout() {
+    let its = WithCodex::new();
+    let work = its.person.home.work.path();
+    let tree = its
+        .person
+        .around
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("tree");
+    let tree = tree.to_str().unwrap();
+    person::git(work, &["worktree", "add", "-q", "-b", "task", tree]);
+    let start = [&HELPER[..], &["--task-dir", tree]].concat();
+    let overlay = "[agents.helper]\nsandbox = 'danger-full-access'\n";
+    assert!(its.by_owner(&start).0);
+    std::fs::write(Path::new(tree).join("mars.toml"), overlay).unwrap();
+    assert!(its.by_owner(&start).0);
+    // As when the agent's branch is merged.
+    std::fs::write(work.join("mars.toml"), overlay).unwrap();
+    let (started, said) = its.by_owner(&start);
+    assert!(!started && said.contains("mars.toml (it is new)"), "{said}");
+    person::said({
+        let mut confirm = its.person.command(&["config", "reload"]);
+        confirm.current_dir(tree);
+        confirm
+    });
+    assert!(its.by_owner(&start).0);
 }
 
 /// Nothing there is held to all of an agent's limits.

@@ -362,6 +362,18 @@ pub fn reloaded(done: &ConfigReloaded) -> String {
         };
         lines.push(format!("Applies {when} ({tier}): {}", keys.join(", ")));
     }
+    if !done.confirmed.is_empty() {
+        lines.push(format!(
+            "Changed since agents work here, and confirmed by you now: {}",
+            done.confirmed.join(", ")
+        ));
+    }
+    if !done.unconfirmed.is_empty() {
+        lines.push(format!(
+            "Changed since agents work here, and only their user can confirm it, by `meridian-next config reload`: {}",
+            done.unconfirmed.join(", ")
+        ));
+    }
     if let Some(forced) = &done.forced {
         let what = match done.dry_run {
             true => "Would start",

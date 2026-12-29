@@ -105,15 +105,44 @@ meridian-next message p12 --wake --held h1
 ```
 
 **On another machine** the helper gets the same place in the same project, found by `project.id` in
-`meridian.toml`. An agent can edit that file. So Meridian remembers the ID that a checkout had when
-an agent was first started in it, also that it had none. If you give it one later, or change it,
-sandboxed agents start nothing on or from that checkout across machines until you have looked at it, on
-each machine:
+`meridian.toml`. An agent can edit that file, so a changed ID counts once you have
+[confirmed it](#confirm-what-changed-in-a-projects-settings), on each machine.
+
+## Confirm what changed in a project's settings
+
+Your agents' limits can come from `mars.toml`, which an agent in the checkout can edit. Two lines there
+would give the next `triage` no sandbox at all:
+
+```toml
+[agents.triage]
+sandbox = "danger-full-access"
+```
+
+So Meridian remembers what a project's settings were when an agent was first started there. After a
+change no agent starts there by its profile, whoever asks, until you say that the change is right:
+
+```
+meridian-next: no agent starts by its profile in /code/app: since agents work there, this was changed
+or added, and it can say what they are held to: `[agents.triage] sandbox` in mars.toml. ...
+```
+
+Look at the change, undo it if it isn't yours, and confirm the rest from your own shell in that project:
 
 ```bash
-git diff meridian.toml
+git diff mars.toml meridian.toml
 meridian-next config reload
 ```
+
+It prints what you confirmed. An agent that runs the same command confirms nothing.
+
+- **Your own edits need it too**, also if none of your agents has a sandbox: a file doesn't say who
+  wrote it. So does the first `mars.toml` of a project where agents worked before, and a change that
+  came with `git pull` or with switching branches.
+- **What only `mars sync` reads needs nothing**: versions, packages, `[skills]`. Neither does a sync.
+- What runs goes on, and so do `spawn --continue` and a start without `--agent`.
+- In a linked worktree the main checkout's `mars.toml` counts, so look and confirm there.
+- After a change of `project.id` alone, agents start here as before. Only sandboxed agents start nothing
+  on or from that checkout across machines.
 
 ## What is refused, and what to do
 
@@ -123,6 +152,8 @@ meridian-next config reload
 | `an argument of its own for the CLI (--arg) could undo that` | Leave out `--arg`. |
 | `a sandboxed agent can't write in ...: what is in ... decides what you run yourself` | Don't give it your home directory or `~/.config`. Give it a directory further in. |
 | `either it or p7, which runs now, could put a link in the place of ...` | Wait for `p7`, or keep the worktree beside the checkout and not inside it. |
+| `no agent starts by its profile in ...` | [Look at the change it names](#confirm-what-changed-in-a-projects-settings), then run `meridian-next config reload` there. |
+| `mars.toml is a link` | Put the file itself there. Where a link leads can change while Meridian reads it. |
 | `another build of Meridian than the one that started it has answered` | Start it again. You updated Meridian just then. |
 
 You are only warned of the link when both agents are yours. It happens on Linux with a Codex whose
@@ -150,9 +181,18 @@ come after:
 
 - **What it writes in the checkout is code.** Your next build or test runs it, and so does git if
   `core.hooksPath` names a directory in the checkout.
+- **`mars sync` installs what an agent wrote into `mars.toml` or `.mars-src/`**: agents without a
+  sandbox, packages, and hooks and servers that your CLIs then run. Before you sync a checkout where an agent
+  worked, look at `git diff HEAD -- mars.toml .mars-src` and at `git status` for new files there. Where git
+  ignores one of them, look at the file itself.
+- **It can change where a branch points and what is staged**, since it can commit. Look at
+  `git status` and `git log` before you push, and at `git diff --cached` before you commit.
+- **The next agent reads its texts.** `AGENTS.md`, `CLAUDE.md` and the like can tell an agent without
+  a sandbox to do what the first one couldn't.
 - **It can add a repository of its own inside the checkout.** `git status` in the checkout then
   reads that one's settings, which can name a program. The same goes for a `.claude` or `.codex`
-  in a subdirectory, once you start a CLI there.
+  in a subdirectory, once you start a CLI there, unless that is a project where you have started agents
+  with Meridian.
 - **It reads your other files.** Without a network it can't send them from a command, but they are
   in its conversation, which its model's provider gets.
 - **It can take a tracked `meridian.local.toml` out of git**, though it can't write the file. If a

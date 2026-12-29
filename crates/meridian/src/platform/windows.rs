@@ -575,6 +575,14 @@ pub fn identity(path: &Path) -> io::Result<Identity> {
     Ok((found.dwVolumeSerialNumber.into(), index))
 }
 
+/// Good enough here, where no agent is held to a sandbox: whoever writes a file can set its time back.
+pub type Stamp = (Identity, std::time::SystemTime);
+
+pub fn stamp(path: &Path) -> io::Result<Stamp> {
+    let found = std::fs::metadata(path)?;
+    Ok((identity(path)?, found.modified()?))
+}
+
 /// Where the file this process runs is by now: an install moves it aside.
 pub fn running_image() -> io::Result<PathBuf> {
     let mut name = vec![0_u16; 32 << 10];

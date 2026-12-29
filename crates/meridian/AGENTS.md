@@ -293,7 +293,13 @@ and its CLI's own sandbox holds it to that.
 - **A secret that is a file by itself isn't safe on Linux**, `config.toml` among them: once it is replaced, a command
   that already runs can read the new one. In `secrets/` it is.
 - **What a CLI runs or obeys is named by its adapter** (`Harness::project_files`), and Meridian's own files by `UNTRACKED` in
-  `config/load.rs`. Never list one here. `meridian.toml` and `mars.toml` stay open, since a diff shows a change to them.
+  `config/load.rs`. Never list one here. `meridian.toml` and `mars.toml` stay open, since agents work on them for their owner. What
+  counts of them at a launch is therefore held otherwise.
+- **Whatever a launch takes from a place that an agent can write is held by something, or has a reason not to be**:
+  [.context/launch-inputs.md](.context/launch-inputs.md) lists all of it. Read it before a launch reads something new, or a project may set
+  something new. `whatever_a_project_sets_is_judged_by_what_an_agent_could_do_with_it` in `tests/config.rs` fails for a key nobody has judged.
+- **Mars is asked by `Daemon::ask_mars` alone** (`daemon/launch.rs`), which compares what Mars reads with what the owner has
+  confirmed. `ONLY_AT_A_SYNC` in `mars_settings.rs` names what asks nobody. When Mars reads something else at a launch, change that file.
 - **A `meridian.local.toml` that git tracks is ignored whole** (`git::tracks`, asked by `config/load.rs`): a clone brought it. That is the one
   place where git is run, without what the repository's settings would have it run. Git's answer isn't among what is watched
   for changes, so a new one counts from the next `config reload`.
@@ -310,7 +316,8 @@ and its CLI's own sandbox holds it to that.
 - **What an agent can write is never proof.** A `.git` file opens a repository only if that repository has the worktree
   at this place, and the agent was given it (`Making::open_worktree`).
 - **After a change to a policy, or an update of a CLI, run `tests/live_confinement.rs` and `tests/live_limited.rs`** on Linux
-  and macOS. They run the real CLIs on a scripted model: the first by the policy alone, the second through `meridian-next`.
+  and macOS. They run the real CLIs on a scripted model: the first by the policy alone, the second through `meridian-next`. The second
+  asks the real `mars` too: the one on `PATH`, or the one that `LIVE_MARS` names.
 
 What it doesn't hold, and a person has to be told (`docs/sandboxing.md` does, with what is refused and what to do then, so a change
 to either belongs there too):
@@ -429,10 +436,11 @@ to either belongs there too):
   `remote_scope`. Before you give it one, take out in `make_portable` what means something on one machine only, such
   as a directory, or an environment, which is also secret. An agent's grants cross as places in the project
   (`PortableLimits`), and every part of its limits is required: a build that doesn't know one would let it do more.
-- **The ID that a project has is its owner's word, not its file's** (`daemon/project_ids.rs`), since an agent can write
-  `meridian.toml`, and grants mean a place in whichever project has the ID. What a root had when an agent was first started there is
-  kept, also that it had none, and so is that of every other root that the agent may write in. Another ID counts for a limited agent, and for a
-  machine that asks, once the owner has run `config reload` there. What turns an ID into a root asks `Daemon::may_be`.
+- **The ID that a project has is its owner's word, not its file's**, since an agent can write `meridian.toml`, and grants mean a
+  place in whichever project has the ID. It is in the same record as what Mars goes by (`daemon/confirmed.rs`): what a root had when
+  an agent was first started there, also that it had none, and so for every other root that the agent may write in. Another ID counts for a
+  limited agent, and for a machine that asks, once the owner has run `config reload` there. What turns an ID into a root asks
+  `Daemon::may_be`.
 - **Whom a request is from is settled by the connection** (`Via`). What such a caller may do is said by `Policy` in
   `daemon/remote.rs` and nowhere else. **What makes an agent run here for another machine asks it in the scope `Spawn`**,
   and once more right before the CLI begins (`may_run_for`): by default a sandbox's agents start nothing here

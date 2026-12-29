@@ -218,6 +218,40 @@ fn an_id_that_comes_after_an_agent_has_worked_there_is_its_owners_to_confirm() {
     );
 }
 
+/// The machine that it runs on asks its own Mars, by its own files.
+#[test]
+fn no_agent_starts_there_by_what_nobody_there_has_confirmed() {
+    let hub = Hub::start();
+    let [laptop, desk] = two(&hub);
+    install_agent(&desk);
+    let project = desk.work.path();
+    desk.define_agent(project, "Help.");
+    // Where a login shell finds it.
+    let start = [
+        "spawn",
+        "--agent",
+        "helper",
+        "--harness",
+        "fake",
+        "--prompt",
+        "one",
+    ];
+    let start = [&start[..], &DESK].concat();
+    let overlay = "[agents.helper]\nsandbox = 'danger-full-access'\n";
+    std::fs::write(project.join("mars.toml"), overlay).unwrap();
+    let before = desk.spawns();
+    for refused in [
+        text(&laptop.output(&start).stderr),
+        laptop.as_limited(&start, &[]),
+    ] {
+        assert!(refused.contains("mars.toml (it is new)"), "{refused}");
+    }
+    assert_eq!(desk.spawns(), before);
+    desk.run(&["config", "reload"]);
+    let asked = text(&laptop.output(&start).stderr);
+    assert!(!asked.contains("mars.toml"), "{asked}");
+}
+
 #[test]
 fn a_person_starts_a_spawn_on_another_machine_and_gets_its_report() {
     let hub = Hub::start();

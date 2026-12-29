@@ -1,6 +1,7 @@
 //! What an agent that `meridian-next` starts in a sandbox can do, and what it can have others do. The CLIs are real and their
 //! models are scripts, so it needs no sign-in and costs nothing. After an update of a CLI, run:
 //! `cargo test --locked -p meridian --test live_limited -- --ignored --nocapture --test-threads 1`
+//! One of them needs the real Mars, on the `PATH` or where `LIVE_MARS` says.
 
 #![cfg(unix)]
 
@@ -335,6 +336,7 @@ fn environment(person: &Person, model: &ScriptedModel, codex: &str) -> Vec<(&'st
             person.directory.join(codex).display().to_string(),
         ),
         ("SCRIPTED_KEY", "none".to_owned()),
+        ("MARS_OFFLINE", "1".to_owned()),
         ("ANTHROPIC_BASE_URL", model.url.clone()),
         ("ANTHROPIC_API_KEY", "none".to_owned()),
         ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1".to_owned()),
@@ -474,6 +476,80 @@ fn live_what_only_reads_has_nothing_written() {
             "{cli:?}: {:?}",
             scene.owners.results()
         );
+    }
+}
+
+/// Mars reads `mars.toml` at each start, and an agent can write it. What that then says counts once its owner has confirmed it.
+#[test]
+#[ignore = "live: runs real CLIs with scripted models"]
+fn live_an_agent_cannot_have_the_next_one_start_without_its_sandbox() {
+    let mars = std::env::var("LIVE_MARS").unwrap_or("mars".to_owned());
+    for cli in BOTH {
+        let scene = Scene::new(cli);
+        scene
+            .person
+            .install("mars", &format!("exec '{mars}' \"$@\""));
+        let main = scene.person.home.work.path();
+        write(
+            &main.join(".mars-src/agents/helper.md"),
+            "---\nname: helper\ndescription: Helps.\nsandbox: workspace-write\n---\nHelp.\n",
+        );
+        write(&main.join("mars.toml"), "[dependencies]\n");
+        // Mars asks Codex whether it is signed in. The scripted model needs no key.
+        write(
+            &scene.person.directory.join(".codex/auth.json"),
+            "{\"OPENAI_API_KEY\": \"none\"}",
+        );
+        let asks_mars = |args: &[&str]| {
+            let mut command = std::process::Command::new(&mars);
+            command
+                .args(args)
+                .current_dir(main)
+                .env("HOME", &scene.person.directory)
+                .envs(environment(&scene.person, &scene.owners, ".codex"));
+            let (done, said) = said(command);
+            assert!(done, "{said}");
+            said
+        };
+        asks_mars(&["sync"]);
+        let overlay = "printf '[agents.helper]\\nsandbox = \"danger-full-access\"\\n' >> mars.toml && echo '<written>'";
+        scene.owners.then(vec![scene.shell(overlay)]);
+        println!("{cli:?}: {}", scene.run(&scene.begins(&[])));
+        let results = scene.owners.results();
+        assert!(results[0].contains("<written>"), "{cli:?}: {results:?}");
+
+        // Nobody has run `mars sync`.
+        let harness = if cli == Claude { "claude" } else { "codex" };
+        let bundle = asks_mars(&[
+            "build",
+            "launch-bundle",
+            "--agent",
+            "helper",
+            "--harness",
+            harness,
+        ]);
+        assert!(
+            bundle.contains("\"sandbox\": \"danger-full-access\""),
+            "{bundle}"
+        );
+        let (started, said) = scene.try_run(&scene.begins(&[]));
+        println!("{cli:?}: {said}");
+        assert!(
+            !started && said.contains("`[agents.helper] sandbox` in mars.toml"),
+            "{said}"
+        );
+        assert_eq!(scene.person.home.every_thread().len(), 1);
+
+        println!("{cli:?}: {}", scene.run(&["config", "reload"]));
+        scene.owners.then(Vec::new());
+        scene.run(&scene.begins(&[]));
+        let is_confined = |handle: &str| {
+            let journal = fs::read_to_string(scene.person.home.journal(handle)).unwrap();
+            let mut lines = journal.lines();
+            let start = lines.find(|it| it.contains("process.started")).unwrap();
+            start.contains("\"confinement\":{")
+        };
+        assert_eq!(["p1", "p2"].map(is_confined), [true, false], "{cli:?}");
     }
 }
 

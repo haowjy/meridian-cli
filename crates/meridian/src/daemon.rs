@@ -4,6 +4,7 @@
 mod callers;
 mod chats;
 mod clearance;
+mod confirmed;
 mod context;
 mod converse;
 mod courier;
@@ -30,7 +31,6 @@ mod permissions;
 mod place;
 mod plugins;
 mod process;
-mod project_ids;
 pub mod receipts;
 mod remote;
 mod requests;

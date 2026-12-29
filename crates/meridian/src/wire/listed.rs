@@ -199,6 +199,12 @@ pub struct ConfigReloaded {
     pub changed: BTreeMap<String, Vec<String>>,
     pub warnings: Vec<ConfigNotice>,
     pub forced: Option<ForcedRebuild>,
+    /// What an agent could have written in the project, and counts from now on, since its owner has asked for this.
+    #[serde(default)]
+    pub confirmed: Vec<String>,
+    /// The same where it doesn't count yet: this was a dry run, or no person asked.
+    #[serde(default)]
+    pub unconfirmed: Vec<String>,
 }
 
 /// Which threads `config reload --force` has start by the new configuration next time.

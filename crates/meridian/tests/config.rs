@@ -12,7 +12,7 @@ use meridian::config::load::{
 #[cfg(unix)]
 use meridian::config::schema::RemoteAccess;
 use meridian::config::schema::{
-    Access, ApplyTier, Approval, ConfigScope, HookAction, KEY_CATALOG, ValueKind,
+    Access, ApplyTier, Approval, ConfigScope, HookAction, KEY_CATALOG, MergeOp, ValueKind,
 };
 use meridian::config::snapshot::{ConfigStore, config_row, config_rows};
 use meridian::limits::Sandbox;
@@ -195,6 +195,108 @@ fn a_file_that_is_being_replaced_never_counts_as_missing() {
         opened
     });
     assert_eq!(opened, 0);
+}
+
+/// Each key that `meridian.toml` may set, by what an agent that writes it there can change of what starts later. **A new one belongs in
+/// one of these, or it is the user's alone** (`UserOnly`, `UserAndLocal`). What a launch takes from other files is judged in
+/// `.context/launch-inputs.md`.
+const JUDGED: [(&str, &[&str]); 5] = [
+    (
+        "the owner confirms each change (`daemon/confirmed.rs`)",
+        &["project.id"],
+    ),
+    (
+        "it can only make narrower what the user has set: `Min`, `Union` or `Strictest`",
+        &[
+            "spawn.max_depth",
+            "spawn.deny_headless",
+            "primary.sandbox",
+            "primary.approval",
+            "context.<name>.access",
+        ],
+    ),
+    (
+        "it gives no right: it says when something is done, how long it may take, how it is shown, or what it costs",
+        &[
+            "spawn.auto_bg",
+            "spawn.skill_delivery",
+            "primary.effort",
+            "primary.autocompact",
+            "primary.autocompact_pct",
+            "timeouts.kill_grace_seconds",
+            "timeouts.startup_seconds",
+            "timeouts.wait_seconds",
+            "timeouts.child_idle_seconds",
+            "timeouts.remote_unreachable_seconds",
+            "idle.enabled",
+            "idle.ttl_seconds",
+            "idle.push_seconds",
+            "idle.long_turn_seconds",
+            "idle.quick_turn_push_seconds",
+            "idle.warn_minutes",
+            "idle.warn_email",
+            "idle.late_fire_tolerance_seconds",
+            "idle.wake",
+            "idle.keepwarm",
+            "idle.keepwarm_pings",
+            "idle.state_reminder",
+            "idle.compact_min_tokens",
+            "idle.min_warm_tokens",
+            "harness.<id>.idle.enabled",
+            "harness.<id>.idle.ttl_seconds",
+            "harness.<id>.idle.wake",
+            "harness.<id>.idle.warn_minutes",
+            "harness.<id>.idle.keepwarm",
+            "harness.<id>.idle.keepwarm_pings",
+            "harness.<id>.idle.state_reminder",
+            "harness.<id>.idle.compact_min_tokens",
+            "harness.<id>.idle.min_warm_tokens",
+            "output.format",
+        ],
+    ),
+    (
+        "it names texts for the owner's own agents, in the project or in a clone that the user has, and grants nothing. A limited \
+         agent's are the user's alone. Before a grant is made of one, its owner has to confirm it",
+        &[
+            "context.<name>.source",
+            "context.<name>.path",
+            "context.<name>.archive",
+            "context.<name>.remote",
+        ],
+    ),
+    (
+        "nothing reads it yet, and it could give more rights: another agent or account, a `mars sync` that installs what an agent \
+         wrote, a push, or a CLI without what Meridian puts in it. Before something reads it, its owner has to confirm it",
+        &[
+            // Only some of these variables are held back.
+            "env.<name>",
+            "primary.agent",
+            "primary.account",
+            "primary.auto_update",
+            "spawn.builtin_agents",
+            "harness.agy.custom_agent",
+            "harness.pi.managed_bash",
+            "context.<name>.autosync",
+        ],
+    ),
+];
+
+#[test]
+fn whatever_a_project_sets_is_judged_by_what_an_agent_could_do_with_it() {
+    let of_a_project = KEY_CATALOG
+        .iter()
+        .filter(|it| it.scope == ConfigScope::Project);
+    let mut set: Vec<_> = of_a_project.map(|it| it.key).collect();
+    let mut judged: Vec<_> = JUDGED.iter().flat_map(|(_, keys)| *keys).copied().collect();
+    set.sort_unstable();
+    judged.sort_unstable();
+    assert_eq!(set, judged, "see `JUDGED`: each key once");
+    let narrowing = JUDGED[1].1.iter();
+    for key in narrowing {
+        let meta = KEY_CATALOG.iter().find(|it| it.key == *key).unwrap();
+        let narrows = [MergeOp::Min, MergeOp::Union, MergeOp::Strictest];
+        assert!(narrows.contains(&meta.merge), "{key}");
+    }
 }
 
 #[test]

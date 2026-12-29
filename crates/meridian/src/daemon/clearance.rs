@@ -240,6 +240,7 @@ impl Daemon {
         let password_file = self.configuration(None)?;
         let password_file = &password_file.user_config.notify.smtp_password_file;
         let password_file = password_file.clone();
+        let projects = self.agents_roots()?;
         let env = launching.env.clone();
         // The token isn't there yet, and nothing goes by what it is.
         let env = child_environment(env, &home.root, &home.launchers(), String::new())?;
@@ -253,6 +254,7 @@ impl Daemon {
                 home: &home,
                 other_homes: &other_homes(),
                 password_file: password_file.as_deref(),
+                projects: &projects,
                 must_hold: match launching.must_hold {
                     true => &Axis::ALL,
                     false => &[],

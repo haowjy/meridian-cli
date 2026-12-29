@@ -292,6 +292,18 @@ pub fn identity(path: &Path) -> io::Result<Identity> {
     Ok((found.dev(), found.ino()))
 }
 
+/// Another one after each change to a file or to what is in a directory, which nobody can take back, as they can its time.
+pub type Stamp = (Identity, i64, i64);
+
+pub fn stamp(path: &Path) -> io::Result<Stamp> {
+    let file = open_without_waiting(path)?;
+    // What is written through a mapping changes it only the first time, until the file is on the disk.
+    let _ = file.sync_all();
+    let found = file.metadata()?;
+    let which = (found.dev(), found.ino());
+    Ok((which, found.ctime(), found.ctime_nsec()))
+}
+
 /// Leads to the file this process runs, on Linux even when it is no longer where it was.
 pub fn running_image() -> io::Result<PathBuf> {
     match cfg!(target_os = "linux") {

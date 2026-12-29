@@ -104,6 +104,8 @@ pub struct Bounds<'a> {
     pub other_homes: &'a [PathBuf],
     /// `notify.smtp_password_file`.
     pub password_file: Option<&'a Path>,
+    /// Where agents were started before. One may be further in than the agent may write.
+    pub projects: &'a [PathBuf],
     /// Without these the agent isn't started. All of them for one that was given limits, and none where they are its
     /// owner's wish.
     pub must_hold: &'a [Axis],
@@ -161,6 +163,13 @@ impl Confinement {
             let is_root = is_root || Kind::of(&path).is_checkout();
             if is_root && making.is_writable(&path) {
                 making.protect(&path)?;
+            }
+        }
+        for path in bounds.projects {
+            // By now it may be gone, or something else.
+            let is_there = fs::canonicalize(path).is_ok_and(|it| it == *path) && path.is_dir();
+            if is_there && making.is_writable(path) && !making.kept.contains(&path.join(".mars")) {
+                making.protect_within(path)?;
             }
         }
         making.hold_in_place();
@@ -462,6 +471,17 @@ impl Making {
             }
         }
         self.keep_from_becoming_a_repository(directory)
+    }
+
+    /// Another project in what can be written. Nothing is asked of its repository, which may be a submodule.
+    fn protect_within(&mut self, directory: &Path) -> io::Result<()> {
+        for name in kept_everywhere() {
+            self.keep(directory.join(name))?;
+        }
+        match Kind::of(directory) {
+            Kind::Main => self.keep_in(&directory.join(".git"), &OF_A_REPOSITORY),
+            _ => Ok(()),
+        }
     }
 
     /// An agent can spoil the `.git` of a checkout, and git then asks whether the root is a repository itself, and obeys its
