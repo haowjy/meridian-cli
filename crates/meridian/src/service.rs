@@ -18,6 +18,7 @@
 //! variable that the person has set. It passes on only `Home::environment`. On Unix it then becomes the daemon. On
 //! Windows it stays and starts the daemon again when it ends, because the scheduler doesn't.
 
+use crate::ShimLock;
 use crate::limits::{Claim, Origin};
 use crate::platform;
 use crate::transport::{DaemonLog, Home, START_LIMIT, blocking, error, replace_private};
@@ -170,24 +171,41 @@ pub fn wanted(root: &Path) -> Option<Home> {
 
 /// Returns once the daemon has stopped, and whether there was one.
 pub async fn ask_to_stop(home: &Home, origin: Origin) -> io::Result<bool> {
-    let Ok(mut daemon) = home.connect().await else {
-        return Ok(false);
-    };
-    daemon
-        .send(&Opening::client(origin, None, ClientRequest::DaemonStop))
-        .await?;
-    match daemon.receive().await {
-        Ok(Some(ClientResponse::Error { message, code })) => {
-            return Err(refusal(message, code));
+    let until = Instant::now() + LIMIT;
+    let mut was_running = false;
+    // One whose program was replaced leaves when it is asked, and doesn't answer. Another may have come by then.
+    while Instant::now() < until {
+        let Ok(mut daemon) = home.connect().await else {
+            if was_running && matches!(ShimLock::is_free(&home.run("daemon.lock")), Ok(false)) {
+                sleep(Duration::from_millis(5)).await;
+                continue;
+            }
+            return Ok(was_running);
+        };
+        was_running = true;
+        let stop = Opening::client(origin.clone(), None, ClientRequest::DaemonStop);
+        let answer = match daemon.send(&stop).await {
+            Ok(()) => daemon.receive().await,
+            Err(error) => Err(error),
+        };
+        match answer {
+            Ok(Some(ClientResponse::Error { message, code })) => {
+                return Err(refusal(message, code));
+            }
+            Ok(Some(ClientResponse::Stopping)) => {
+                // It keeps the connection open until it has stopped.
+                while let Ok(Some(_)) = daemon.receive::<ClientResponse>().await {}
+                return Ok(true);
+            }
+            Ok(Some(other)) => {
+                return Err(io::Error::other(format!("unexpected answer {other:?}")));
+            }
+            Ok(None) | Err(_) => {}
         }
-        Ok(Some(ClientResponse::Stopping)) => {}
-        Ok(Some(other)) => return Err(io::Error::other(format!("unexpected answer {other:?}"))),
-        // It was just leaving by itself, its program having been replaced.
-        Ok(None) | Err(_) => {}
     }
-    // It keeps the connection open until it has stopped.
-    while let Ok(Some(_)) = daemon.receive::<ClientResponse>().await {}
-    Ok(true)
+    Err(io::Error::other(
+        "the daemon was asked to stop, and is still there",
+    ))
 }
 
 /// Whether the daemon that answers is the service's.
