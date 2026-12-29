@@ -138,6 +138,7 @@ impl Chat {
             shown: true,
             tool_use_id: None,
             instructions: None,
+            chat: None,
         };
         let answer = self.ask(session, &shows);
         let is_done = matches!(answer, ClientResponse::ConversationReported { .. });

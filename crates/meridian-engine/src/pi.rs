@@ -1,9 +1,9 @@
 //! Pi, as `pi --mode rpc`: commands one way, their responses and the session's events the other.
 
 use crate::contract::{
-    AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    NewInstructions, Owed, Phase, ProjectFile, Readiness, SessionMode, Timer, Usage, UsersPlace,
-    cancelled, failed, text, withdrawn,
+    AdapterStep, ChatClient, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan,
+    LaunchRequest, NewInstructions, Owed, Phase, ProjectFile, Readiness, SessionMode, Timer, Usage,
+    UsersPlace, cancelled, failed, text, withdrawn,
 };
 use crate::events::HarnessEvent;
 use crate::sandbox::{Approvals, EnforcementReport};
@@ -81,7 +81,7 @@ impl Harness for Pi {
             needs_program: false,
             needs_whole_session_id: true,
             late_results_follow_the_screen: false,
-            tui_has_server: false,
+            chat_client: ChatClient::InTheTui,
             closing_check: false,
             default_cache_lifetime_secs: None,
             min_version: "1.11.0",

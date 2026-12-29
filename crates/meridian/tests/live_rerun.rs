@@ -13,6 +13,8 @@ mod home;
 mod real_opencode;
 #[path = "../../meridian-engine/tests/support/scripted_model.rs"]
 mod scripted_model;
+#[path = "support/window.rs"]
+mod window;
 
 use meridian::wire::Status;
 use real_opencode::{Scene, shell, wait_for};

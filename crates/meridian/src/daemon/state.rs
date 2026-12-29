@@ -17,7 +17,7 @@ use crate::wire::{
     TerminalInfo, Undelivered,
 };
 use meridian_engine::LaunchMode;
-use meridian_engine::adapter::{HarnessKind, capabilities};
+use meridian_engine::adapter::{ChatClient, HarnessKind, capabilities};
 use meridian_engine::core::ExecutionText;
 use meridian_engine::events::HarnessEvent;
 use serde::de::Error;
@@ -976,12 +976,15 @@ impl ProcessState {
             .is_some_and(|recipe| recipe.mode == LaunchMode::NativeTui)
     }
 
+    /// Who follows it, if it is a chat's TUI.
+    pub fn chat_client(&self) -> Option<ChatClient> {
+        let recipe = self.recipe().filter(|_| self.is_tui())?;
+        Some(capabilities(recipe.harness).chat_client)
+    }
+
     /// Whether the TUI is a client of a server that a shim runs, so that there is a log.
     pub fn has_server(&self) -> bool {
-        self.is_tui()
-            && self
-                .recipe()
-                .is_some_and(|it| capabilities(it.harness).tui_has_server)
+        self.chat_client() == Some(ChatClient::ServersShim)
     }
 
     /// Whether it is known how it exited, or why it never ran.

@@ -12,14 +12,17 @@ mod home;
 mod real_opencode;
 #[path = "../../meridian-engine/tests/support/scripted_model.rs"]
 mod scripted_model;
+#[path = "support/window.rs"]
+mod window;
 
-use real_opencode::{Scene, Window, shell, wait_for};
+use real_opencode::{Scene, shell, wait_for};
 use scripted_model::Call;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
 use std::time::Duration;
+use window::Window;
 
 const DRAFT: &str = "half a thought";
 
