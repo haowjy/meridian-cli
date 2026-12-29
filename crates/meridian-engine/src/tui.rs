@@ -10,7 +10,7 @@ mod pi;
 use crate::agy::Agy;
 use crate::claude::Claude;
 use crate::codex::Codex;
-use crate::contract::{CliAdapter, Harness, HarnessKind, NESTED_VARIABLE, text};
+use crate::contract::{Harness, HarnessKind, NESTED_VARIABLE, text};
 use crate::fake::Fake;
 use crate::opencode::OpenCode;
 use crate::pi::Pi;
@@ -61,11 +61,6 @@ trait Tui: Harness {
     /// What of the TUI's arguments a headless run takes that goes on from its conversation.
     fn headless_args(&self, passed: &[String]) -> Vec<String> {
         passed.to_vec()
-    }
-
-    /// An adapter for a conversation that is open in the TUI.
-    fn attach(&self, _native_id: &str) -> Option<Box<dyn CliAdapter>> {
-        None
     }
 
     /// Of the CLI's environment, what a host that itself runs in one has, and a new one mustn't.
@@ -400,11 +395,6 @@ pub fn plan_tui_server(request: &TuiServerRequest) -> Result<TuiServerPlan, &'st
 /// The variable in the environment of this CLI's TUI that has to hold the secret. None if it takes any ([`TuiServer`]).
 pub fn tui_secret_variable(kind: HarnessKind) -> Option<&'static str> {
     tui_of(kind)?.secret_variable()
-}
-
-/// An adapter for a conversation that a person has open in a TUI. For [`crate::core::Engine::attached`].
-pub(crate) fn attach_to_tui(kind: HarnessKind, native_id: &str) -> Option<Box<dyn CliAdapter>> {
-    tui_of(kind)?.attach(native_id)
 }
 
 /// The port that a TUI's server listens on by now, from the line that says so.

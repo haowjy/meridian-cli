@@ -5,7 +5,6 @@ mod acp;
 mod agy;
 mod claude;
 mod codex;
-mod codex_attached;
 mod opencode;
 mod pi;
 mod replay;

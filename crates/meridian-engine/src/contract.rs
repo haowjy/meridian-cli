@@ -460,14 +460,6 @@ pub enum StreamState {
     Lost,
 }
 
-impl StreamState {
-    /// The `StreamLine` that a host gives an engine.
-    pub fn line(self, detail: Option<String>) -> String {
-        let stream = self;
-        json!(StreamLine { stream, detail }).to_string()
-    }
-}
-
 /// A line to a CLI that is a server.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HttpRequest {
@@ -686,14 +678,9 @@ pub enum Readiness {
     Never(String),
 }
 
-/// After each of these but `capabilities` and `is_shared`, the core asks for the `readiness` again.
+/// After each of these but `capabilities`, the core asks for the `readiness` again.
 pub trait CliAdapter: Send {
     fn capabilities(&self) -> HarnessCapabilities;
-    /// Whether a person has this conversation open too, so that an execution which began without a message of ours is
-    /// theirs, to interrupt and to answer.
-    fn is_shared(&self) -> bool {
-        false
-    }
     /// `on_send_message` comes only when it is ready, and an interrupt or an answer never while it is behind, so an
     /// adapter holds nothing back.
     fn readiness(&self) -> Readiness {
