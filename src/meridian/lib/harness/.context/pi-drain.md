@@ -14,8 +14,10 @@ A missing private-work file means no blocker; an unreadable or invalid file is
 unknown evidence, not an empty snapshot. `done` cannot bypass an active turn,
 owed delivery or unknown evidence. It publishes a plain `complete`: the spawns still
 running are cancelled afterwards by the stream-exit check (`stream_exit_decision`), so
-removing that check would leave them running. Receipt persistence precedes the public event:
-until the exact delivery is observed, admission remains unknown, and the parent
+removing that check would leave them running.
+
+A delivery's public event comes first and its receipt second. A receipt whose event has
+not been read yet is unknown evidence, and the parent
 must subsequently become idle. Never fabricate a missing observation after a crash.
 
 Child-wave, unknown-evidence and delivery windows are separate and anchored;

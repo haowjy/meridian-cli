@@ -415,7 +415,8 @@ Meridian package, so a launch builds nothing.
 - **meridian-spawn-watch**, when `harness.pi.spawn_watch.enabled` is true (default): the
   `/spawn` commands to see children and wait, and delivery of finished children's results at a
   tool boundary or when the lead is idle. It never starts a turn on a resumed or reloaded lead
-  before you act.
+  before you act. After you stop a turn with Esc, or a turn ends in an error, results wait too:
+  they arrive once a turn you prompt for ends normally. To read one sooner, use `/spawn`.
 - **session-boundary**, always, no toggle: records Pi's own lifecycle so Meridian can verify
   which session exited. Only a clean `quit` counts; a session switch or reload does not.
 - **user-append-prompt**, launches without an agent, no toggle: adds your own
@@ -426,7 +427,8 @@ Meridian package, so a launch builds nothing.
   ([notifications.md](notifications.md)).
 - **meridian-message**, interactive primaries only: serves the primary's control socket from
   inside Pi, so `meridian message` reaches it. A message becomes a steering user turn; an idle
-  Pi starts a turn. Pi returns nothing for it, so the sender sees `posted`, not `acknowledged`.
+  Pi starts a turn. One that arrives just after you press Enter waits for your turn to start and
+  joins it, for up to 30 seconds. Pi returns nothing for it, so the sender sees `posted`, not `acknowledged`.
   During a manual `/compact` the extension refuses the message (kind `refused`: nothing was
   sent, so send it again once compaction ends). If the socket cannot be set
   up, Pi shows a "Meridian messaging is off" notice.

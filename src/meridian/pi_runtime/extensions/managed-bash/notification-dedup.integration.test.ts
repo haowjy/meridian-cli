@@ -74,6 +74,20 @@ function makeManagedBashHost(): {
   };
 }
 
+type SpawnWatchHost = Parameters<SpawnWatchRuntime["runSettled"]>[1];
+
+/** An idle Pi whose session holds `entries`. */
+function idlePi(entries: unknown[] = []): SpawnWatchHost {
+  return { isIdle: () => true, sessionManager: { getEntries: () => entries } } as unknown as SpawnWatchHost;
+}
+
+/** A run ends normally, as Pi reports it. */
+async function settle(spawnWatch: SpawnWatchRuntime, host: SpawnWatchHost): Promise<void> {
+  spawnWatch.runStarted();
+  spawnWatch.attemptEnded([{ role: "assistant", stopReason: "stop" }]);
+  await spawnWatch.runSettled(false, host);
+}
+
 describe("managed bash and spawn-watch completion notifications", () => {
   afterEach(() => restoreEnv());
 
@@ -86,10 +100,9 @@ describe("managed bash and spawn-watch completion notifications", () => {
     const { tools } = host;
 
     const messages: unknown[] = [];
-    let idle = false;
     const spawnWatch = new SpawnWatchRuntime({
       sendMessage: (message: unknown) => messages.push(message),
-    } as unknown as ConstructorParameters<typeof SpawnWatchRuntime>[0], () => idle);
+    } as unknown as ConstructorParameters<typeof SpawnWatchRuntime>[0]);
     spawnWatch.start();
 
     try {
@@ -109,8 +122,9 @@ describe("managed bash and spawn-watch completion notifications", () => {
       const recordsPath = path.join(runtimeRoot, "pi-bash", "p-notification-dedup", "bash-records.json");
       const records = await waitForTerminalRecord(recordsPath, bashId);
       expect(typeof records.records[bashId]?.notification_consumed_at_ms).toBe("number");
-      idle = true;
-      spawnWatch.observeIdle(() => idle);
+      const entries: unknown[] = [];
+      const pi = idlePi(entries);
+      await settle(spawnWatch, pi);
       await new Promise((resolve) => setTimeout(resolve, 400));
       expect(messages).toHaveLength(0);
 
@@ -121,7 +135,8 @@ describe("managed bash and spawn-watch completion notifications", () => {
       const unattendedBashId = (unattended.details as { bash_id: string }).bash_id;
       await waitForTerminalRecord(recordsPath, unattendedBashId);
       await waitForMessages(messages);
-      await spawnWatch.admitMessage({role: "custom", ...(messages[0] as object)});
+      entries.push({ type: "custom_message", ...(messages[0] as object) });
+      await spawnWatch.confirmArrival(pi);
       await new Promise((resolve) => setTimeout(resolve, 600));
 
       expect(messages).toHaveLength(1);
@@ -141,10 +156,9 @@ describe("managed bash and spawn-watch completion notifications", () => {
     const host = makeManagedBashHost();
     const { tools } = host;
     const messages: unknown[] = [];
-    let idle = false;
     const spawnWatch = new SpawnWatchRuntime({
       sendMessage: (message: unknown) => messages.push(message),
-    } as unknown as ConstructorParameters<typeof SpawnWatchRuntime>[0], () => idle);
+    } as unknown as ConstructorParameters<typeof SpawnWatchRuntime>[0]);
     spawnWatch.start();
 
     try {
@@ -162,8 +176,7 @@ describe("managed bash and spawn-watch completion notifications", () => {
       const records = JSON.parse(await readFile(recordsPath, "utf-8")) as BashRecordsFile;
       expect(typeof records.records[bashId]?.notification_consumed_at_ms).toBe("number");
 
-      idle = true;
-      spawnWatch.observeIdle(() => idle);
+      await settle(spawnWatch, idlePi());
       await new Promise((resolve) => setTimeout(resolve, 400));
       expect(messages).toHaveLength(0);
     } finally {
@@ -183,8 +196,9 @@ describe("managed bash and spawn-watch completion notifications", () => {
     const messages: unknown[] = [];
     const spawnWatch = new SpawnWatchRuntime({
       sendMessage: (message: unknown) => messages.push(message),
-    } as unknown as ConstructorParameters<typeof SpawnWatchRuntime>[0], () => true);
+    } as unknown as ConstructorParameters<typeof SpawnWatchRuntime>[0]);
     spawnWatch.start();
+    await settle(spawnWatch, idlePi());
 
     try {
       const bashId = ((await tools.get("bash")!.execute("call", {

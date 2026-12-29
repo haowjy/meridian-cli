@@ -21,6 +21,74 @@ Meridian launch, where the watcher scopes itself to the current spawn. Logs, tim
 origin sidecars, and remembered scans cannot supply child authority. A candidate cache reduces idle reads but is not authority: revalidate canonical
 state and the exact parent before delivery. Continued launches and past owed launches
 remain independent obligations.
+
+## When delivery is open
+
+`mayDeliver` in `meridian-spawn-watch` is the whole rule. It reads how the chat's last run
+ended, which is known only at `agent_settled`: `agent_end` can be followed by a retry or a
+compaction. A run ended normally when it was not aborted and its last reply did not stop on
+an error.
+
+| Last run | At a tool boundary | While idle |
+|---|---|---|
+| none yet since the session opened (start, resume, reload, new, fork) | yes | no |
+| ended normally | yes | yes |
+| interrupted or failed | no | no |
+| interrupted or failed, and the person has prompted since | no | no |
+
+- After an interrupt or an error, only a run that ends normally *after a prompt from the
+  person* reopens delivery. A run another extension starts, such as an incoming
+  `meridian message`, does not, unless the person types into it while it is going. A prompt
+  another extension swallowed before any run started does not count.
+- A session that opens, or an extension that reloads, starts from what the session holds: when its
+  last assistant message has `stopReason` `aborted` or `error`, the last run was interrupted or
+  failed. Pi saves that message even when Esc comes before the first token or during a tool.
+  Known gap: when an incoming message's run ends normally after the interrupt, a `/reload` then
+  forgets the interrupt.
+- Idle delivery also waits from a prompt's `input` event to its `agent_start`. Pi says it is
+  idle there, and a delivery that takes the run makes Pi refuse and drop the typed prompt. The
+  `input` handler must never await. Another extension can swallow a prompt, and then no run
+  follows, so the wait ends by itself after 30 seconds. `shared/prompt_in_flight.ts` keeps this
+  fact for `meridian-message` too: a message that arrives there is held, unanswered, and joins the
+  prompt's run. If a second prompt is on its way at the first prompt's deadline, the
+  held message is refused rather than starting a run or outwaiting the sender.
+- One delivery is outstanding at a time.
+- A session start opens nothing while idle because a resumed lead's prompt cache is cold: a turn
+  the user did not ask for re-bills the whole context for a status ping.
+
+A spawn has no person at the keyboard; its prompts arrive over RPC and count as the person's.
+A spawn whose run is aborted or fails is over: Python records the failure at `agent_settled` and
+cancels its children, so the closed gate cannot strand it.
+
+## What counts as arrived
+
+**A delivery has arrived when its `delivery_id` is in the session's entries.** Pi runs the
+handlers of `message_start` and `message_end` before it saves the message, so neither proves
+arrival. The receipt is written at `context`, the first event after the save, and before the
+model request that reads the report. `agent_settled` checks again for a run that was stopped
+before it reached `context`.
+
+| What happened | Result |
+|---|---|
+| Pi dies before the save | no entry, no receipt: owed, and delivered again |
+| Pi dies after the save, before the receipt | the reopened session has the entry: the collector writes the receipt and does not send it again |
+| the receipt write fails | the same, and `delivery-fault.json` says so until a write works |
+| Esc drops a delivery queued into a running turn (Pi sends no event for it) | owed again at the next run that ends normally |
+
+A dropped delivery is released only at a normal end, not at the interrupt: Pi has emptied its
+queue by then, so what is still missing cannot turn up later.
+
+Nothing is carried across `/reload`. Pi refuses a reload during a run, so the entries already
+say what arrived.
+
+For a spawn, Python must not take a receipt as finished work while it still has the delivery's
+run to read. It records each delivery's public `message_start` in `delivery-observations.json`,
+and a receipt without that record blocks completion and then fails with a diagnostic. The event
+comes first and the receipt second; Python accepts either order. Never invent the missing
+record or delete the receipt to force readiness.
+
+## Collecting
+
 Before sending a bare Bash result, rediscover after terminal state: cached
 absence cannot prove that a child has not taken over its obligation. Revalidate
 that discovery through claim and send. Failed or superseded full discovery stays
@@ -55,40 +123,22 @@ one final evidence snapshot, and subtracts consumed, leased, claimed, or changed
 initial members. It never substitutes new arrivals. Unrelated root churn cannot
 withhold an otherwise stable selected child. Excluded, new, and unstable work
 remain owed. Delivery before the next inference is not guaranteed when an attempt
-cannot obtain stable, readable evidence. One message identity reserves the exact
-published IDs through native admission. Its custom message contains
-`details.delivery_id` and `details.work_ids`; the native `message_start` hook
-persists precisely that membership before the public RPC event.
+cannot obtain stable, readable evidence. The custom message carries
+`details.delivery_id` and `details.work_ids`; its receipt records exactly those.
 
 Steer joins Pi's native queue and is ordered by Pi with any other queued input; it
-is not a priority channel over user steering. Native admission means the message
-entered the context, not that the model acted on it. Queueing closes automatic
-publication for that native opportunity. If Pi never admits the message (for
-example, the queue is cleared), its IDs remain reserved and unrelated automatic
-publication can also pause until a later real native lifecycle callback, reload,
-or restart reopens collection; timer and watcher wakeups alone do not. This failure mode is not yet reproduced.
+is not a priority channel over user steering. Arrival means the message entered the
+context, not that the model acted on it.
 
 The boundary path carries the native operation abort signal and publishes only for
 completed outcomes with actual tool results. Error, aborted and non-tool turns do
 not open a publication window or force continuation. Every shutdown stops watcher
-timers before Pi invalidates the old context. Hot reload retains the launch-scoped
-owner and queued claims, then rebinds and restarts it at fresh session startup. A cold
-restart has no old native queue: unreceipted terminal results retry, receipts and
-explicit consumption stay consumed. Neither a reload nor a restart delivers on its
-own: a session start (`startup`, `resume`, `reload`, `new`, `fork`) starts the
-watchers but opens no idle stretch, because a resumed lead's prompt cache is cold
-and an automatic turn before the user acts would re-bill the whole context for a
-status ping. Results owed from before it stay owed until the next main-loop
-`agent_end`. A receipt without its Python public-event
-observation blocks completion and fails with a bounded diagnostic; never invent
-the missing acknowledgement or delete the receipt to force readiness. Native
-session admission and disk writes cannot guarantee atomic exactly-once delivery
-across a process crash.
+timers before Pi invalidates the old context.
 
 Python's `harness/command_ports.consumed_launches` (CLI observations from
 `state/spawn_observations.py`, Pi's receipts and dismissals from
 `lib/harness/pi_private_state.py`) and the watcher independently read
-admission receipts, CLI observations and dismissals across all owned parent
+delivery receipts, CLI observations and dismissals across all owned parent
 generations. Keep their consumption semantics aligned. A damaged source is not
 empty: core warns and skips it; the watcher fails closed for its current parent,
 but warns and skips an older parent's damaged source so it cannot silence the
