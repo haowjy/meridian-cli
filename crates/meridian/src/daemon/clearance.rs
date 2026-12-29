@@ -200,7 +200,10 @@ impl Daemon {
                 Seen::Launch(launching, found) => (launching, found),
             };
             if !checked.is_needed(&launching) {
-                return Ok(Seen::Launch(self.let_through(launching, checked)?, found));
+                return Ok(Seen::Launch(
+                    self.let_through(launching, checked, &asked.caller)?,
+                    found,
+                ));
             }
             checked = self.check(launching).await?;
         }
@@ -240,7 +243,7 @@ impl Daemon {
         let password_file = self.configuration(None)?;
         let password_file = &password_file.user_config.notify.smtp_password_file;
         let password_file = password_file.clone();
-        let projects = self.agents_roots()?;
+        let projects: Vec<_> = self.agents_roots()?.into_iter().collect();
         let env = launching.env.clone();
         // The token isn't there yet, and nothing goes by what it is.
         let env = child_environment(env, &home.root, &home.launchers(), String::new())?;
@@ -276,13 +279,19 @@ impl Daemon {
     }
 
     /// `checked` is about this launch, or it needed no check.
-    fn let_through(&self, launching: Launching, checked: Checked) -> io::Result<Cleared> {
+    fn let_through(
+        &self,
+        launching: Launching,
+        checked: Checked,
+        caller: &Caller,
+    ) -> io::Result<Cleared> {
         let mut warnings = Vec::new();
         let mut confinement = None;
         if launching.is_limited() {
             let (policy, unheld) = checked.confined.expect("a limited launch is checked");
             warnings = unheld;
             warnings.extend(self.led_astray(launching.recipe.harness, &policy)?);
+            self.remember_projects(&launching.recipe.limits, caller)?;
             confinement = Some(policy);
         }
         let Launching {

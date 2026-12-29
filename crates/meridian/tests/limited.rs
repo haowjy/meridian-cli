@@ -364,6 +364,43 @@ fn the_id_of_each_project_that_it_works_in_is_kept_from_before() {
         let known = &kept[around.join(name).to_str().unwrap()];
         assert_eq!(known["id"], json!(id), "{kept}");
     }
+    // It was started from here, but can write nothing here.
+    assert_eq!(kept.as_object().unwrap().len(), 2, "{kept}");
+}
+
+/// Whoever was started there, and what is there by then asks nothing.
+#[cfg(unix)]
+#[test]
+fn a_project_further_in_is_kept_from_whoever_works_around_it() {
+    let its = WithCodex::new();
+    let work = its.person.home.work.path();
+    let inner = work.join("inner");
+    std::fs::create_dir(&inner).unwrap();
+    for (file, text) in [
+        ("agent.md", "Help."),
+        ("meridian.toml", ""),
+        ("mars.toml", ""),
+    ] {
+        std::fs::write(inner.join(file), text).unwrap();
+    }
+    let in_there = || {
+        let mut start = its.person.command(&HELPER);
+        start.current_dir(&inner);
+        person::said(start)
+    };
+    assert!(in_there().0);
+    its.allow(&json!({ "sandbox": "workspace-write" }));
+    its.by_owner(&HELPER);
+    let policy = its.policy("p2", 1).to_string();
+    let settings = inner.canonicalize().unwrap().join(".claude");
+    assert!(policy.contains(settings.to_str().unwrap()), "{policy}");
+    assert!(in_there().0);
+    std::fs::write(inner.join("mars.toml"), "[agents.helper]\neffort = 'low'").unwrap();
+    let (started, said) = in_there();
+    assert!(
+        !started && said.contains("`[agents.helper] effort` in mars.toml"),
+        "{said}"
+    );
 }
 
 /// What Mars goes by at a launch says what an agent is held to, and an agent can write it.
@@ -416,8 +453,37 @@ fn a_change_to_what_mars_goes_by_starts_nobody_until_its_owner_confirms_it() {
         let confirmed = home.run(&["config", "reload"]);
         assert!(confirmed.contains(names), "{confirmed}");
     };
+    let limited = |sandbox: &str| {
+        home.hold_agent(work, Some(sandbox));
+        starts();
+        home.hold_agent(work, None);
+    };
+    let asks_nothing = || {
+        starts();
+        let reloaded = home.run(&["config", "reload"]);
+        assert!(!reloaded.contains("Changed since"), "{reloaded}");
+    };
+    // None that starts here could write it and do no more. One that only reads can't write it either.
+    for before in [None, Some("read-only")] {
+        before.map(limited);
+        settings("1", "");
+        asks_nothing();
+        settings("1", "sandbox = 'danger-full-access'");
+        asks_nothing();
+        std::fs::remove_file(work.join("mars.toml")).unwrap();
+        asks_nothing();
+        #[cfg(unix)]
+        {
+            write("elsewhere", "[agents.helper]\neffort = 'low'\n");
+            std::os::unix::fs::symlink("elsewhere", work.join("mars.toml")).unwrap();
+            asks_nothing();
+            std::fs::remove_file(work.join("mars.toml")).unwrap();
+        }
+        assert!(!home.state().join("confirmed.json").exists());
+    }
+
     settings("1", "");
-    starts();
+    limited("workspace-write");
     settings(
         "2",
         "[package]\nname = 'a'\nversion = '2'\n[skills.b]\ndescription = 'c'",
@@ -531,6 +597,7 @@ fn in_a_worktree_what_mars_goes_by_is_that_of_the_main_checkout() {
     let tree = tree.to_str().unwrap();
     person::git(work, &["worktree", "add", "-q", "-b", "task", tree]);
     let start = [&HELPER[..], &["--task-dir", tree]].concat();
+    its.allow(&json!({ "sandbox": "workspace-write" }));
     let overlay = "[agents.helper]\nsandbox = 'danger-full-access'\n";
     assert!(its.by_owner(&start).0);
     std::fs::write(Path::new(tree).join("mars.toml"), overlay).unwrap();

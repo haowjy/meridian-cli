@@ -437,8 +437,9 @@ to either belongs there too):
   as a directory, or an environment, which is also secret. An agent's grants cross as places in the project
   (`PortableLimits`), and every part of its limits is required: a build that doesn't know one would let it do more.
 - **The ID that a project has is its owner's word, not its file's**, since an agent can write `meridian.toml`, and grants mean a
-  place in whichever project has the ID. It is in the same record as what Mars goes by (`daemon/confirmed.rs`): what a root had when
-  an agent was first started there, also that it had none, and so for every other root that the agent may write in. Another ID counts for a
+  place in whichever project has the ID. It is in the same record as what Mars goes by (`daemon/confirmed.rs`): what a project
+  had when a limited agent that may write there was first started, also that it had none. Before that nothing is kept, compared or
+  refused, since an agent without limits does all that its user can (`Daemon::remember_projects`). Later another ID counts for a
   limited agent, and for a machine that asks, once the owner has run `config reload` there. What turns an ID into a root asks
   `Daemon::may_be`.
 - **Whom a request is from is settled by the connection** (`Via`). What such a caller may do is said by `Policy` in

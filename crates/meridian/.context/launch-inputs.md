@@ -1,7 +1,8 @@
 # What a launch takes from where an agent can write
 
 A `workspace-write` agent writes in the checkout it works in. The next start there, by its owner or by another agent, reads some of
-that. This page says for each such thing what it can change of a later launch, and what holds it. **A new input gets its line here
+that. An agent without a sandbox isn't meant here: it does
+all that its user can. This page says for each such thing what it can change of a later launch, and what holds it. **A new input gets its line here
 before a launch reads it.** The settings of `meridian.toml` are judged one by one in `JUDGED` in `tests/config.rs`, which fails for a
 key that nobody has judged.
 
@@ -9,7 +10,8 @@ There are three ways to hold one. Take the first that fits:
 
 1. **The sandbox keeps the file as it is** (`Harness::project_files`, `UNTRACKED` in `config/load.rs`, git's own list in `sandbox.rs`).
    For what no agent has a reason to change.
-2. **Its owner confirms each change** (`daemon/confirmed.rs`, one record of all of that for each project). For what an agent does change
+2. **Its owner confirms each change** (`daemon/confirmed.rs`, one record of all of that for each project), from when a limited agent
+   that may write there is first started. Before that nothing is kept or compared. For what an agent does change
    for its owner, in a file they both work on.
 3. **Only the user can set it** (`UserOnly` and `UserAndLocal` in `config/schema.rs`). For what no project has to say.
 
@@ -26,7 +28,7 @@ There are three ways to hold one. Take the first that fits:
 | `.mars/` | everything: these are the agents that Mars has installed | kept by the sandbox |
 | `.mars-src/` and packages by `path` | nothing before `mars sync` | nothing; `docs/sandboxing.md` tells the owner to look first |
 | `mars.curated.toml` | what a list shows | nothing |
-| `.claude`, `.codex`, `.mcp.json` and what else a CLI runs or obeys | hooks, servers and settings of the CLI | kept by the sandbox, in the checkout and in each project further in where an agent was started. Elsewhere further down nothing: `docs/sandboxing.md` says so |
+| `.claude`, `.codex`, `.mcp.json` and what else a CLI runs or obeys | hooks, servers and settings of the CLI | kept by the sandbox, in the checkout and in each project further in where any agent was started, limited or not. Elsewhere further down nothing: `docs/sandboxing.md` says so |
 | `AGENTS.md`, `CLAUDE.md` and other texts that a CLI reads | what the next agent is told, also one without a sandbox | nothing; `docs/sandboxing.md` says so. It grants nothing |
 | `.git/config`, hooks and what else has git run something | a program that runs as the user | kept by the sandbox |
 | `.git/HEAD`, the index, refs and objects | which files are checked out, so also a committed `mars.toml` | writable, or nobody could commit. What is checked out is compared like any other file |
@@ -48,6 +50,10 @@ owner still has to confirm.
 
 ## What is accepted
 
-- **A clone counts as it comes.** Nothing is known of a root before an agent is first started there, so a repository can bring
+- **What is there when the first limited agent comes counts as it is.** Nothing is known of a project before that, so a clone can bring
   agents without a sandbox. Its owner has cloned it, and starts them.
-- **The owner's own edits have to be confirmed too**, also where none of their agents has a sandbox: nothing says who wrote a file.
+- **The owner's own edits have to be confirmed too**, once a limited agent has worked there: nothing says who wrote a file.
+- **A limited agent in a linked worktree counts as one in the main checkout**, though it can only read that one: its commits end up
+  there. One that only reads counts nowhere, since it writes nothing, and what it starts gets no more than it has.
+- **A session that the released Meridian holds to a sandbox is known from its first start of something here.** By then it may have
+  written the files. So its `project.id` isn't taken before the owner has confirmed it, but what Mars goes by is kept as it is.

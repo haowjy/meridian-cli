@@ -57,13 +57,17 @@ pub struct Reading {
     stamps: Vec<Option<Stamp>>,
 }
 
+/// Where Mars finds its project when it is asked there.
+pub fn root_for(directory: &Path) -> Option<&Path> {
+    let home = std::env::home_dir();
+    let mut above = directory.ancestors();
+    above.find(|it| home.as_deref() != Some(it) && it.join(MANIFEST).exists())
+}
+
 impl MarsSettings {
     /// As Mars finds them when it is asked there. What it can't make sense of is a setting too, and another one once it can.
     pub fn read(directory: &Path) -> io::Result<Self> {
-        let home = std::env::home_dir();
-        let mut above = directory.ancestors();
-        let root = above.find(|it| home.as_deref() != Some(it) && it.join(MANIFEST).exists());
-        let Some(root) = root else {
+        let Some(root) = root_for(directory) else {
             return Ok(Self::default());
         };
         let mut settings = Settings::new();
@@ -95,8 +99,8 @@ impl MarsSettings {
 
     /// The same, for whoever asks Mars in between and then reads again. An agent works from `agents_from` on, and may write the files at
     /// that moment: two equal readings say that nobody has.
-    pub fn read_to_compare(directory: &Path, agents_from: Option<&Path>) -> io::Result<Reading> {
-        let of_agents = |it: &&Path| agents_from.is_some_and(|from| it.starts_with(from));
+    pub fn read_to_compare(directory: &Path, agents_from: &Path) -> io::Result<Reading> {
+        let of_agents = |it: &&Path| it.starts_with(agents_from);
         let mut stamps = Vec::new();
         for place in directory.ancestors().take_while(of_agents) {
             // Its sandbox keeps the local file and the record of what is installed.

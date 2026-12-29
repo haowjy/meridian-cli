@@ -1005,14 +1005,10 @@ impl Daemon {
         cleared: Cleared,
         report_to: Option<ReportTo>,
     ) -> io::Result<ClientResponse> {
-        let caller = &asked.caller;
         let work = self.work_of(asked, task.work.clone())?;
         warnings.extend(cleared.warnings);
         let launch = cleared.launch;
         let recipe = launch.recipe();
-        if !caller.is_limited() {
-            self.remember_projects(&project, &recipe.limits)?;
-        }
         let thread = self.next_thread(&project.id, 'p')?;
         let copied = match source {
             Source::Copy(copied) => Some(copied),
@@ -1236,9 +1232,6 @@ impl Daemon {
             }
             false => (None, launch.into_parts(&thread.borrow())?.0),
         };
-        if !asked.caller.is_limited() {
-            self.remember_projects(project, &recipe.limits)?;
-        }
         let kept = asked.record(&ClientResponse::ChatLaunch(answer.clone()))?;
         let mut facts = Vec::new();
         if is_new {

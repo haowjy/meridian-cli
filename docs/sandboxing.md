@@ -105,12 +105,12 @@ meridian-next message p12 --wake --held h1
 ```
 
 **On another machine** the helper gets the same place in the same project, found by `project.id` in
-`meridian.toml`. An agent can edit that file, so a changed ID counts once you have
-[confirmed it](#confirm-what-changed-in-a-projects-settings), on each machine.
+`meridian.toml`. A sandboxed agent can edit that file, so once one has worked there, a changed ID counts
+when you have [confirmed it](#confirm-what-changed-in-a-projects-settings), on each machine.
 
 ## Confirm what changed in a project's settings
 
-Your agents' limits can come from `mars.toml`, which an agent in the checkout can edit. Two lines there
+Your agents' limits can come from `mars.toml`, which a sandboxed agent in the checkout can edit. Two lines there
 would give the next `triage` no sandbox at all:
 
 ```toml
@@ -118,12 +118,12 @@ would give the next `triage` no sandbox at all:
 sandbox = "danger-full-access"
 ```
 
-So Meridian remembers what a project's settings were when an agent was first started there. After a
-change no agent starts there by its profile, whoever asks, until you say that the change is right:
+So Meridian remembers what a project's settings were when an agent with `sandbox: workspace-write` was
+first started there. After a change no agent starts there by its profile, whoever asks, until you say that the change is right:
 
 ```
-meridian-next: no agent starts by its profile in /code/app: since agents work there, this was changed
-or added, and it can say what they are held to: `[agents.triage] sandbox` in mars.toml. ...
+meridian-next: no agent starts by its profile in /code/app: since a sandboxed agent has worked there,
+this was changed or added, and it can say what they are held to: `[agents.triage] sandbox` in mars.toml. ...
 ```
 
 Look at the change, undo it if it isn't yours, and confirm the rest from your own shell in that project:
@@ -135,12 +135,14 @@ meridian-next config reload
 
 It prints what you confirmed. An agent that runs the same command confirms nothing.
 
-- **Your own edits need it too**, also if none of your agents has a sandbox: a file doesn't say who
-  wrote it. So does the first `mars.toml` of a project where agents worked before, and a change that
-  came with `git pull` or with switching branches.
+- **A project where no such agent has worked never asks.** An agent without a sandbox can do all that you
+  can, so asking you would stop nothing, and a `read-only` one can't change the files.
+- **Once one has worked there, your own edits need it too**: a file doesn't say who wrote it. So does the
+  first `mars.toml` of the project, and a change that came with `git pull` or with switching branches.
 - **What only `mars sync` reads needs nothing**: versions, packages, `[skills]`. Neither does a sync.
 - What runs goes on, and so do `spawn --continue` and a start without `--agent`.
-- In a linked worktree the main checkout's `mars.toml` counts, so look and confirm there.
+- In a linked worktree the main checkout's `mars.toml` counts, so look and confirm there. A sandboxed agent
+  in a worktree counts as one in the main checkout, since its commits end up there.
 - After a change of `project.id` alone, agents start here as before. Only sandboxed agents start nothing
   on or from that checkout across machines.
 
@@ -153,7 +155,7 @@ It prints what you confirmed. An agent that runs the same command confirms nothi
 | `a sandboxed agent can't write in ...: what is in ... decides what you run yourself` | Don't give it your home directory or `~/.config`. Give it a directory further in. |
 | `either it or p7, which runs now, could put a link in the place of ...` | Wait for `p7`, or keep the worktree beside the checkout and not inside it. |
 | `no agent starts by its profile in ...` | [Look at the change it names](#confirm-what-changed-in-a-projects-settings), then run `meridian-next config reload` there. |
-| `mars.toml is a link` | Put the file itself there. Where a link leads can change while Meridian reads it. |
+| `mars.toml is a link` | Put the file itself there. A sandboxed agent has worked in this project, and where a link leads can change while Meridian reads it. |
 | `another build of Meridian than the one that started it has answered` | Start it again. You updated Meridian just then. |
 
 You are only warned of the link when both agents are yours. It happens on Linux with a Codex whose

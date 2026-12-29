@@ -114,7 +114,7 @@ impl Daemon {
             if !is_it {
                 return None;
             }
-            // An agent that works there may have given it this ID.
+            // A sandboxed agent that works there may have given it this ID.
             if !self.may_be(&root, project).ok()? {
                 unconfirmed = Some(root);
                 return None;
@@ -128,8 +128,8 @@ impl Daemon {
             ([], Some(root)) => Err(refused_as(
                 "project_unknown",
                 format!(
-                    "{} there says that it is this project, but it said something else when an agent was first started in it, and an \
-                     agent may have written that. If it is right, its user runs `meridian-next config reload` in it",
+                    "{} there says that it is this project, but it said something else when a sandboxed agent was first started in it, \
+                     which may have written that. If it is right, its user runs `meridian-next config reload` in it",
                     plain_path(&root).display()
                 ),
             )),

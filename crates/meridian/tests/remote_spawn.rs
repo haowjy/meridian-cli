@@ -117,6 +117,16 @@ fn a_limited_session_names_no_program_for_another_machine() {
     assert_eq!((laptop.spawns(), desk.spawns()), (0, 1));
 }
 
+/// Held to where it works, and able to write there.
+fn limited_one(home: &Home) {
+    let project = home.work.path();
+    home.define_agent(project, "Help.");
+    home.hold_agent(project, Some("workspace-write"));
+    let args = ["spawn", "--agent", "helper", "--harness", "fake"];
+    home.run(&[&args[..], &["--prompt", "limited"]].concat());
+    home.hold_agent(project, None);
+}
+
 /// An agent can write its project's file, and with another project's ID there it would be given that one's directory.
 #[test]
 fn a_project_with_another_id_is_what_its_owner_says_it_is() {
@@ -128,12 +138,13 @@ fn a_project_with_another_id_is_what_its_owner_says_it_is() {
         let start = ["spawn", "--harness", "fake", "--prompt", "one"];
         laptop.as_limited(&[&start[..], &DESK].concat(), &[])
     };
+    // It is of the released Meridian, and may have written the ID itself.
     let unknown = limited();
     assert!(
         unknown.contains("isn't one that the user has confirmed"),
         "{unknown}"
     );
-    zero(&laptop);
+    laptop.run(&["config", "reload"]);
     // It gets that far.
     let known = limited();
     assert!(known.contains("desk answers: "), "{known}");
@@ -162,6 +173,9 @@ fn a_project_with_another_id_is_what_its_owner_says_it_is() {
     // And over there, where another machine asks for a project by its ID.
     rename(&laptop, "bbb");
     rename(&desk, "bbb");
+    limited_one(&desk);
+    rename(&laptop, "ccc");
+    rename(&desk, "ccc");
     zero(&desk);
     let answer = || text(&laptop.output(&start("one", &[])).stderr);
     let nowhere = answer();
@@ -174,15 +188,40 @@ fn a_project_with_another_id_is_what_its_owner_says_it_is() {
     assert!(found.status.success(), "{found:?}");
 }
 
+/// None but the owner's own could have written it.
+#[test]
+fn an_id_asks_nothing_where_no_limited_agent_has_worked() {
+    let hub = Hub::start();
+    let both = trusting(&hub);
+    let [laptop, desk] = &both;
+    for id in ["aaa", "bbb"] {
+        for home in &both {
+            let file = home.work.path().join("meridian.toml");
+            std::fs::write(file, format!("[project]\nid = \"{id}\"\n")).unwrap();
+            std::thread::sleep(Duration::from_secs(1));
+            zero(home);
+        }
+        let found = laptop.output(&start("one", &[]));
+        let said = text(&found.stderr);
+        assert!(
+            found.status.success() && !said.contains("project.id"),
+            "{said}"
+        );
+    }
+    for home in [laptop, desk] {
+        assert!(!home.state().join("confirmed.json").exists());
+    }
+}
+
 /// So can one that works where there was none, or below that.
 #[test]
-fn an_id_that_comes_after_an_agent_has_worked_there_is_its_owners_to_confirm() {
+fn an_id_that_comes_after_a_limited_agent_has_worked_there_is_its_owners_to_confirm() {
     let hub = Hub::start();
     let [laptop, desk] = trusting(&hub);
     install_agent(&desk);
     for home in [&laptop, &desk] {
         std::fs::write(home.work.path().join("meridian.toml"), "").unwrap();
-        zero(home);
+        limited_one(home);
         home.share();
         std::thread::sleep(Duration::from_secs(1));
         // The owner may not have seen it.
@@ -225,7 +264,8 @@ fn no_agent_starts_there_by_what_nobody_there_has_confirmed() {
     let [laptop, desk] = two(&hub);
     install_agent(&desk);
     let project = desk.work.path();
-    desk.define_agent(project, "Help.");
+    limited_one(&laptop);
+    limited_one(&desk);
     // Where a login shell finds it.
     let start = [
         "spawn",

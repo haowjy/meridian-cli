@@ -99,6 +99,13 @@ impl Home {
         }
     }
 
+    /// The next profile that is asked for holds its agent to where it works.
+    #[allow(dead_code, reason = "not every test needs one")]
+    pub fn hold_agent(&self, root: &Path, sandbox: Option<&str>) {
+        let policy = serde_json::json!({ "sandbox": sandbox });
+        std::fs::write(root.join("policy.json"), policy.to_string()).unwrap();
+    }
+
     /// As a session that Python Meridian holds to its workspace runs it, with variables of its own.
     #[allow(dead_code, reason = "not every test needs one")]
     #[track_caller]
