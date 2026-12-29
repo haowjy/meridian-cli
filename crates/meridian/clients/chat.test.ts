@@ -111,6 +111,15 @@ function withClock(name: string, run: () => Promise<void>): void {
 	});
 }
 
+withClock("says that it is ready again to a daemon that is new behind the same bridge", async () => {
+	const stand = await ready();
+	const before = stand.last("ready")!.id;
+	stand.connect();
+	await pass(5_000);
+	assert.notEqual(stand.last("ready")!.id, before);
+	assert.equal(stand.bridges, 1);
+});
+
 withClock("nothing is ready before a turn has ended by itself, and after a prompt", async () => {
 	const stand = new Stand();
 	stand.chat.start();

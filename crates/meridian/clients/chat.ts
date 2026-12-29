@@ -273,6 +273,7 @@ export class Chat {
 		for (const [offer, { fate }] of this.offers) {
 			if (fate !== undefined) this.say({ say: fate, offer });
 		}
+		this.lookSoon(LOOK_AGAIN);
 	}
 
 	private take(to: string, id: string, text: string): void {
