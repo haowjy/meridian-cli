@@ -86,7 +86,6 @@ impl ScriptedModel {
 
     #[allow(dead_code, reason = "not every test needs it")]
     /// Of each call what the CLI answered. A call that never ran has none.
-    #[allow(dead_code, reason = "not every test needs it")]
     pub fn results(&self) -> Vec<String> {
         let state = self.state.lock().unwrap();
         let all = 0..state.calls.len();
