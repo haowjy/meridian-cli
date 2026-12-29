@@ -19,6 +19,7 @@ mod index;
 mod launch;
 mod link;
 mod live;
+pub mod offers;
 mod openings;
 mod peers;
 mod permissions;

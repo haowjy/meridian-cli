@@ -5,6 +5,7 @@
 //! CLI died, and the lines just before it look like an ordinary failure.
 
 use super::held::{HeldMessage, HeldMessages};
+use super::offers::{ChatOffer, Offers};
 use super::permissions::Told;
 use super::receipts::{Fate, Receipts};
 use crate::limits::{Audience, Limits, Who, is_handle};
@@ -371,14 +372,25 @@ pub enum Fact {
     /// Once for each of those whose message that machine didn't take.
     #[serde(rename = "report.not_owed_to")]
     ReportNotOwedTo { assignment: String, to: String },
-    /// An answer to this thread's `spawn wait` gives it these reports. The two after it say whether that was printed.
+    /// An answer to this thread's `spawn wait` gives it these reports, or an offer to the chat that shows it. The two
+    /// after it say what became of that.
     #[serde(rename = "reports.given")]
-    ReportsGiven { id: String, debts: Vec<Debt> },
+    ReportsGiven {
+        id: String,
+        debts: Vec<Debt>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offer: Option<ChatOffer>,
+    },
     #[serde(rename = "reports.confirmed")]
     ReportsConfirmed { id: String },
     /// Nobody can tell.
     #[serde(rename = "reports.lost")]
-    ReportsLost { id: String },
+    ReportsLost {
+        id: String,
+        /// It is certain that they didn't arrive.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        never_arrived: bool,
+    },
     /// The answer to a `spawn wait` has told this thread of these permission requests.
     #[serde(rename = "permissions.told")]
     PermissionsTold { asks: Vec<Ask> },
@@ -749,6 +761,8 @@ pub struct State {
     pub held: HeldMessages,
     /// What it knows that its spawns ask for.
     pub told: Told,
+    /// What it was given while a chat had it open.
+    pub offers: Offers,
     /// The processes of a cancel made here that isn't complete.
     pub cancel: Option<Vec<(String, u32)>>,
 
@@ -933,7 +947,17 @@ impl State {
         self.settle_brought();
     }
 
-    /// What has become of all that other messages bring.
+    /// Of the answer to a wait, or an offer to a chat.
+    fn settle_intent(&mut self, id: &str, fate: Fate) {
+        self.receipts.settle(id, fate);
+        self.offers.settle(id, fate);
+        self.held.settle(id, fate, None);
+        if fate == Fate::NotArrived {
+            self.told.take_back(id);
+        }
+    }
+
+    /// What has become of all that messages bring.
     fn settle_brought(&mut self) {
         let messages = self.assignments.last().map(|it| &it.messages);
         for message in messages.into_iter().flatten() {
@@ -1131,9 +1155,22 @@ impl State {
                     it.joined_there.remove(at);
                 }
             }
-            Fact::ReportsGiven { id, debts } => self.receipts.intend(&id, &debts),
-            Fact::ReportsConfirmed { id } => self.receipts.settle(&id, Fate::Arrived),
-            Fact::ReportsLost { id } => self.receipts.settle(&id, Fate::Unknown),
+            Fact::ReportsGiven { id, debts, offer } => {
+                self.receipts.intend(&id, &debts);
+                if let Some(offer) = offer {
+                    self.held.carry(&offer.held, &id);
+                    self.told.tell(Some(&id), offer.asks.clone());
+                    self.offers.make(&id, offer);
+                }
+            }
+            Fact::ReportsConfirmed { id } => self.settle_intent(&id, Fate::Arrived),
+            Fact::ReportsLost { id, never_arrived } => self.settle_intent(
+                &id,
+                match never_arrived {
+                    true => Fate::NotArrived,
+                    false => Fate::Unknown,
+                },
+            ),
             Fact::PermissionsTold { asks } => {
                 self.told.tell(None, asks);
             }
@@ -1554,7 +1591,7 @@ impl State {
 
     /// Whether the daemon has something to do for it, so that it stays in memory and the next daemon reads it.
     pub fn is_open(&self) -> bool {
-        self.is_alive() || self.owes()
+        self.is_alive() || self.owes() || self.offers.open().next().is_some()
     }
 
     /// The ID of the next message to be journaled.

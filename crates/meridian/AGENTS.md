@@ -75,6 +75,9 @@ is said at its head: read that before you change it.
   thread has adopted the spawn since. So never cancel a spawn because a report of it is owed.
 - **What became of a report is in the journal of the thread that is owed it** (`receipts.rs`), never in the spawn's. An
   intent names its reports before anything is sent. Its text is never made again, and a resend is a new intent.
+- **An offer to a person's chat is an intent too, and also carries held messages and permission requests**
+  (`offers.rs`). It belongs to the conversation that is owed them, whichever process shows that. Only the chat's client,
+  or the end of the process that took it, says what became of it: no clock does. `specs/chat_delivery.qnt` is its model.
 - **`follow_up` runs after every change**, so it may cost only what is still open: `Index::owed_to` keeps the reports that
   aren't over in memory, and reads the others once.
 - **A message has arrived once it is saved** (`Message::is_saved`), and not when an execution begins with it.

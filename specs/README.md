@@ -27,6 +27,7 @@ What runs, and what it covers:
 |---|---|
 | `shim_protocol` | a daemon, its shims and their CLIs, on one machine |
 | `remote_spawn` | a spawn on another machine: the journals of both, and the connections between them |
+| `chat_delivery` | a person's chat that is given reports: the daemon's journal, the client inside the CLI, and the CLI |
 
 ## A daemon and its shims
 
@@ -77,6 +78,30 @@ OS/filesystem implementation.
 
 The model has one process for each start. Where a shim runs a CLI once more before that, to make a fork
 (`shim/fork.rs`), that run isn't in it: it is sent no message and settles nothing. `tests/forks.rs` cancels one.
+
+## A person's chat
+
+`chat_delivery.qnt` is about reports that go into a conversation in which a person types. It takes what is owed from
+`shim_delivery.qnt`, as the code takes it from `receipts.rs`; `offers.rs` is what comes with it. The client is Meridian's
+plugin inside the CLI. **The daemon's rules are tied to the code. The client's aren't yet**: they are what each plugin has
+to do, and whoever builds one compares it with them.
+
+What must hold: only a text that was saved in the conversation that asked consumes a report; no other conversation gets it;
+one that may have arrived is sent again only with a mark, and offered twice at most; nothing of ours starts a turn after Esc,
+a refused permission, a switch or a start, until the person's next prompt; and from every state no report stays
+reserved once everything runs again. For each `Rule` a scenario leaves it out and shows which of these breaks.
+
+`isSure` is the difference between the CLIs. In Pi's session a row that isn't found was never there. In Claude's a
+compaction may have hidden it, so there "not found" is "nobody can tell".
+
+The random search has two reports, six texts and four processes of the CLI, TLC one report, three texts and two. Coarser than the code:
+
+- What the client says arrives at once or not at all. What the daemon says may be on its way for any time.
+- That the person has the box in use, and that a prompt has waited long enough, can happen at any moment.
+- A second TUI in the same conversation isn't in it: then neither is given anything.
+- Held messages and permission requests aren't either. They go with an offer as its reports do, and none is sent again
+  when its fate is unknown.
+- That an agent interrupts its own `spawn wait` is one that ends without `Printed`.
 
 ## A spawn on another machine
 

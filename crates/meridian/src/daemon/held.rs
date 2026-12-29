@@ -120,6 +120,7 @@ impl HeldMessages {
                 Fate::Unknown => it.may_have_arrived = true,
                 _ => {
                     it.carried_by = None;
+                    it.may_have_arrived = false;
                     it.refusal = refusal.map(str::to_owned);
                 }
             }

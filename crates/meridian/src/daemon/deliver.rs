@@ -7,6 +7,7 @@
 //!
 //! **No report starts a CLI**, so only a thread with an open assignment is given any.
 
+use super::offers::ChatOffer;
 use super::openings::{Opening, OpeningKind};
 use super::permissions::{self, asks_of};
 use super::receipts::Receipts;
@@ -311,11 +312,13 @@ impl Daemon {
             }
             let (lost, covers) = {
                 let state = &thread.borrow().state;
-                (self.lost_waits(state), state.cancel.clone())
+                (self.lost(state), state.cancel.clone())
             };
             for id in lost {
-                let lost = || vec![Fact::ReportsLost { id: id.clone() }];
-                act(&thread, &|it| it.record(lost()));
+                act(&thread, &|it| {
+                    let (id, never_arrived) = (id.clone(), false);
+                    it.record(vec![Fact::ReportsLost { id, never_arrived }])
+                });
             }
             if covers.is_some_and(|covers| !covers.iter().any(|it| self.is_running(&it.0, it.1))) {
                 act(&thread, &|it| it.record(vec![Fact::CancelCompleted]));
@@ -481,10 +484,23 @@ impl Daemon {
         state
     }
 
-    /// Answers to a `spawn wait` that were given by a daemon or a connection that is gone.
-    fn lost_waits(&self, state: &State) -> Vec<String> {
-        let open = state.receipts.open_intents();
-        let lost = open.filter(|it| is_of_wait(it) && !self.waits.is_open(&state.handle, it));
-        lost.map(str::to_owned).collect()
+    /// What nobody will say anything of any more: answers to a `spawn wait` that were given by a daemon or on a connection
+    /// that is gone, and offers to a chat whose process has ended.
+    fn lost(&self, state: &State) -> Vec<String> {
+        let threads = self.threads.borrow();
+        let runs = |it: &ChatOffer| {
+            let thread = threads.get(&it.thread);
+            thread.is_some_and(|thread| {
+                let state = &thread.borrow().state;
+                state.running_process(it.proc_num).is_some()
+            })
+        };
+        let intents = state.receipts.open_intents();
+        let waits = intents.filter(|it| is_of_wait(it) && !self.waits.is_open(&state.handle, it));
+        let offers = state.offers.open().filter(|it| !runs(it.1));
+        waits
+            .chain(offers.map(|it| it.0))
+            .map(str::to_owned)
+            .collect()
     }
 }

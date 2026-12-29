@@ -94,7 +94,7 @@
       "crates/meridian-engine/src/core.rs#MessageState": "8ce319bb35a8db640a608d76e5635354a24114d4cc84bdd470a34508231d0f97",
       "crates/meridian-engine/src/core.rs#ProcessState": "c5c381074f80396ee71c05a4008ac6f539fe98ebca73bc72fdd4b6ce5e986e34",
       "crates/meridian/src/daemon/state.rs#State::apply": "033d78b8581f331d3b7e9fd734a03e04f68a1e6ee862961d938a29f3b0b37e40",
-      "crates/meridian/src/daemon/state.rs#State::apply_fact": "c9504cc5fa3ba9c763fba716b5081bc0ee89bd2bd76a1a16f3d6449da9f46e02",
+      "crates/meridian/src/daemon/state.rs#State::apply_fact": "755e53b133ecf9e0c9aaee9206dbbc7ed6dd8e9815b6141cf47c45e37f7a9230",
       "crates/meridian/src/daemon/state.rs#State::see": "3892b3a28ea900af147fa94bdb22d5d91b18e34d2ff1a8edc88dab8ea739e134",
       "crates/meridian/src/daemon/state.rs#State::end_execution": "70d1d22cea59e2cfbb785801a94af86479630567bf2089d845333025d44a97f4",
       "crates/meridian/src/daemon/state.rs#State::settle": "47e8edba796ed1b84c4c716b3843513e4bf0ff2412f4bd9910c3562449be87d6",
@@ -117,7 +117,7 @@
       "crates/meridian/src/daemon/deliver.rs#holds_of": "c73362eeca67347d024a2ff612e35811770eaf9f3c2c04e5faf8022cd623dec5",
       "crates/meridian/src/daemon/deliver.rs#Daemon::next_step": "66e64894de3b784d53062685c8d878bd45e3b8bc385f938a6c56ca24e26826d6"
     },
-    "fingerprint": "37974ff35baafdb2844efde0e8077ef4ca09dd2a551019ed69a3f64a67ea7c0e",
+    "fingerprint": "c0aeb1723758853df389dc2b9468b08fc6d8455af2dc659d162bbaab97c5ffb6",
     "specFingerprint": "fb91aed183cb86bb68f4efad9a7001171a19b8549540e55b4873624231673826"
   }
 }

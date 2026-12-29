@@ -1,0 +1,74 @@
+{
+  "spec": "./chat_delivery.qnt",
+  "extraSpecs": [
+    "./shim_delivery.qnt",
+    "./chat_delivery_scenarios.qnt"
+  ],
+  "main": "chat_delivery",
+  "invariant": "safety",
+  "simulation": {
+    "maxSamples": 20000,
+    "maxSteps": 60
+  },
+  "tests": {
+    "spec": "./chat_delivery_scenarios.qnt",
+    "maxSamples": 1
+  },
+  "verify": {
+    "backend": "tlc",
+    "init": "initSmall",
+    "step": "stepSmall"
+  },
+  "targets": [
+    {
+      "file": "crates/meridian/src/daemon/offers.rs",
+      "symbols": [
+        "ChatOffer",
+        "Offers::make",
+        "Offers::settle",
+        "Offers::open"
+      ]
+    },
+    {
+      "file": "crates/meridian/src/daemon/state.rs",
+      "symbols": [
+        "State::settle_intent"
+      ]
+    },
+    {
+      "file": "crates/meridian/src/daemon/receipts.rs",
+      "symbols": [
+        "Receipts::intend",
+        "Receipts::settle",
+        "Receipts::keeps_open",
+        "Receipts::is_free",
+        "Receipts::may_have_arrived"
+      ]
+    },
+    {
+      "file": "crates/meridian/src/daemon/deliver.rs",
+      "symbols": [
+        "due",
+        "Daemon::lost"
+      ]
+    }
+  ],
+  "approval": {
+    "symbols": {
+      "crates/meridian/src/daemon/offers.rs#ChatOffer": "4ea980dddae5c9921f069a9e7fd0f15b84a8128a85715dbca839e3d38e3e77f6",
+      "crates/meridian/src/daemon/offers.rs#Offers::make": "e612557dd0697cbca7c398870af6fd74e57f8425e33fe559798a7b2395d68ae7",
+      "crates/meridian/src/daemon/offers.rs#Offers::settle": "8ac8ceb4ac90a269811f178162741bbdaa5319549ea5856f054898fd17671111",
+      "crates/meridian/src/daemon/offers.rs#Offers::open": "a4eae92df3e6b630df84acaf03670c2a0d58b790781bb1333d502ee3de93ab40",
+      "crates/meridian/src/daemon/state.rs#State::settle_intent": "6983ef4eaa25c96d0e1e7544b1c9e26069c52260e773b500bfdbd7a2773a0d32",
+      "crates/meridian/src/daemon/receipts.rs#Receipts::intend": "3122dede1f8e11d33fc3784f9ef02e3bcea897ee3cac181456803cd1cb0b53bf",
+      "crates/meridian/src/daemon/receipts.rs#Receipts::settle": "158e8cf3145218e56b4d3a51dcb8c819c9868c8a7c39e6f2c699bc69bc65e558",
+      "crates/meridian/src/daemon/receipts.rs#Receipts::keeps_open": "5c1ece918704b9243adeb5fb67fa8a645b21b1c1bbe31ca70fddcd485f1f1145",
+      "crates/meridian/src/daemon/receipts.rs#Receipts::is_free": "2f24769af4af769f60b473020c306356892b9f390f571a7359b20031d327455a",
+      "crates/meridian/src/daemon/receipts.rs#Receipts::may_have_arrived": "899029377191781ec08b2e57cb4edc6300c82796be5d7cf97897af12f452559f",
+      "crates/meridian/src/daemon/deliver.rs#due": "61e379301e7d553bb527b0e053310fd234975b015842da346ec41802800dff97",
+      "crates/meridian/src/daemon/deliver.rs#Daemon::lost": "86431f5fab48bafa9811b5ff72cdbeda443ad7ee4bb651aa044c4f6bb183a0de"
+    },
+    "fingerprint": "685785f404f100bd8d867cfcdcb00d0bf142968d1f04ebf13ff7041b2f0369d7",
+    "specFingerprint": "a30eefa7ff1e255cdb6594588113195d2398f4f32e9ef1335e1090ad5839c529"
+  }
+}
