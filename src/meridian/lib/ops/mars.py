@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, cast
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from meridian.lib.catalog.agent import AgentProfile, parse_agent_profile
 from meridian.lib.catalog.mars_cli import (
@@ -606,6 +606,66 @@ def sync_mars_project(project_root: Path) -> MarsSyncOutcome:
     )
 
 
+class PackageAgent(BaseModel):
+    """The agent a project's packages say to start in, and the package that says it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    agent: str
+    source: str
+
+
+class _PackageAgentReport(BaseModel):
+    root: MarsRoot
+    primary: PackageAgent | None = None
+
+
+def mars_package_agent(project_root: Path) -> PackageAgent | Literal["sync-pending"] | None:
+    """What ``mars list --json`` reports as ``primary``, which the last sync worked out.
+
+    None when no package names one, no Mars project encloses *project_root*, or Mars cannot
+    answer. ``sync-pending`` when a launch here would sync first and could find one.
+    """
+
+    executable = resolve_mars_executable()
+    if executable is None:
+        return None
+    location = mars_location(project_root)
+    try:
+        result = subprocess.run(
+            # `primary` is there whatever the kind; hooks are the shortest list.
+            location.command(executable, "list", "--json", "--kind", "hooks"),
+            cwd=location.cwd,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            env=mars_env(),
+        )
+        report = _PackageAgentReport.model_validate_json(result.stdout)
+    except (OSError, subprocess.TimeoutExpired, ValidationError):
+        _logger.debug("mars list unavailable", exc_info=True)
+        return None
+    if report.root.kind != "project":
+        return None
+    if report.primary is None and _launch_syncs(report.root):
+        return "sync-pending"
+    return report.primary
+
+
+def _launch_syncs(root: MarsRoot) -> bool:
+    """Whether a launch in this project syncs first: its ``.mars/machine.lock`` is missing or
+    from another build."""
+
+    try:
+        # The config the sync reads (that of the Mars root it runs at), not this project's:
+        # a mismatch would sync on every launch without ever matching.
+        config = load_config(root.path)
+        return host_sync_needed(root, builtin_agents=config.builtin_agents)
+    except ValueError:
+        return False
+
+
 def try_mars_agent_inventory(
     project_root: Path | None,
     *,
@@ -623,33 +683,25 @@ def try_mars_agent_inventory(
     except ValueError:
         _logger.debug("mars agents list unavailable", exc_info=True)
         return None
-    if sync_if_stale and inventory.root.kind == "project":
-        try:
-            # The config the sync reads (that of the Mars root it runs at), not this project's:
-            # a mismatch would sync on every launch without ever matching.
-            config = load_config(inventory.root.path)
-            needs_sync = host_sync_needed(inventory.root, builtin_agents=config.builtin_agents)
-        except ValueError:
-            needs_sync = False
-        if needs_sync:
-            outcome = sync_mars_project(inventory.root.path)
-            if outcome.error is not None:
-                return inventory.model_copy(
-                    update={
-                        "sync_error": (
-                            "This project's last Mars sync predates this Meridian build or its "
-                            f"spawn.builtin_agents, and '{outcome.command}' failed, so this "
-                            f"launch uses the agents that sync recorded: {outcome.error}"
-                        )
-                    }
-                )
-            elif outcome.ran:
-                try:
-                    inventory = mars_agent_inventory(project_root)
-                except ValueError:
-                    _logger.debug("mars agents list unavailable after sync", exc_info=True)
-                    return None
-                return inventory.model_copy(update={"sync_left_out": outcome.left_out})
+    if sync_if_stale and inventory.root.kind == "project" and _launch_syncs(inventory.root):
+        outcome = sync_mars_project(inventory.root.path)
+        if outcome.error is not None:
+            return inventory.model_copy(
+                update={
+                    "sync_error": (
+                        "This project's last Mars sync predates this Meridian build or its "
+                        f"spawn.builtin_agents, and '{outcome.command}' failed, so this "
+                        f"launch uses the agents that sync recorded: {outcome.error}"
+                    )
+                }
+            )
+        elif outcome.ran:
+            try:
+                inventory = mars_agent_inventory(project_root)
+            except ValueError:
+                _logger.debug("mars agents list unavailable after sync", exc_info=True)
+                return None
+            return inventory.model_copy(update={"sync_left_out": outcome.left_out})
     return inventory
 
 
@@ -724,11 +776,13 @@ __all__ = [
     "MarsRootReport",
     "MarsRoute",
     "MarsSyncOutcome",
+    "PackageAgent",
     "UpgradeAvailability",
     "check_upgrade_availability",
     "format_upgrade_availability",
     "mars_agent_inventory",
     "mars_agent_view",
+    "mars_package_agent",
     "mars_root_report",
     "sync_mars_project",
     "try_mars_agent_inventory",

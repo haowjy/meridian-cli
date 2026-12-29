@@ -490,6 +490,10 @@ source's chosen agent puts that agent's profile above the source's choices; othe
 source's choices sit above the profile. `--from` carries no skills. Meridian prints an
 `Inherited from <ref>:` note listing what came from the source.
 
+So when nobody typed an agent for the source, `meridian --from c123` starts in today's default:
+`primary.agent`, else the one the project's packages name, even if `c123` ran with no agent. Add
+`-a ""` to start with none.
+
 - **`--fork`:** continues a native transcript, so it additionally pins the source's harness,
   checkout (offering to relocate to the project root in a terminal, or failing with a relocate
   command otherwise), agent (including no agent if it ran without one, and failing with a

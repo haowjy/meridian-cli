@@ -34,6 +34,7 @@ from meridian.lib.ops.config_surface import (
     ConfigSurfaceWorkspace,
     build_config_surface,
 )
+from meridian.lib.ops.default_agent import default_agent
 from meridian.lib.ops.runtime import (
     RuntimeAuthoritySnapshot,
     resolve_runtime_authority_for_read,
@@ -88,18 +89,29 @@ class ConfigResolvedValue(BaseModel):
 
     key: str
     value: object
-    source: Literal["builtin", "file", "user-config", "env var"]
+    source: Literal["builtin", "file", "user-config", "env var", "package"]
     env_var: str | None = None
+    # The package that supplies it, with source "package".
+    package: str | None = None
+    # Mars has recorded no default agent yet: a launch syncs first, and may find one.
+    sync_pending: bool = False
     # The lower value in force here, when the session that launched this one set a limit.
     held_to: int | None = None
 
     def format_text(self, ctx: FormatContext | None = None) -> str:
         _ = ctx
-        source_note = self.source if self.env_var is None else f"{self.source} ({self.env_var})"
+        source_from = self.env_var or self.package
+        source_note = self.source if source_from is None else f"{self.source} ({source_from})"
         line = f"{self.key}: {_format_value_for_text(self.value)} [source: {source_note}]"
         if self.held_to is not None:
             line += (
                 f" (not in force: the session that launched this one holds it to {self.held_to})"
+            )
+        if self.sync_pending:
+            sync = command_for_reader("meridian mars sync")
+            line += (
+                " (no Mars sync has recorded the packages' default agent yet: a launch syncs "
+                f"first, or run `{sync}`)"
             )
         return line
 
@@ -330,7 +342,7 @@ def _source_for_path(
     surface: ConfigSurface,
     path: tuple[str, ...],
 ) -> tuple[Literal["builtin", "file", "user-config", "env var"], str | None]:
-    source = next((entry for entry in surface.config_sources if entry.path == path), None)
+    source = next((entry for entry in surface.loaded.sources if entry.path == path), None)
     if source is None:
         return "builtin", None
     return source.source, source.env_var
@@ -338,7 +350,7 @@ def _source_for_path(
 
 def _format_value_for_text(value: object) -> str:
     payload = to_jsonable(value)
-    if isinstance(payload, str):
+    if isinstance(payload, str) and payload:
         return payload
     return json.dumps(payload, sort_keys=True)
 
@@ -382,8 +394,8 @@ def _scaffold_template() -> str:
             "",
             "# -- Primary agent defaults -------------------------------------------------",
             "[primary]",
-            "# Default agent profile launched when running `meridian` without `-a`.",
-            "# Without this, meridian launches with no profile.",
+            "# Agent `meridian` starts without `-a`. Unset, the project's packages choose it;",
+            '# "" starts with no agent.',
             '# agent = "product-manager"',
             "# The rest are unset by default; the values below are examples.",
             "# The primary's model comes from its agent's models list, or -m for one launch.",
@@ -601,6 +613,15 @@ def config_init_sync(payload: ConfigInitInput) -> ConfigInitOutput:
 
 
 def _resolved_value(surface: ConfigSurface, option: ConfigOptionDescriptor) -> ConfigResolvedValue:
+    if option.canonical_key == "primary.agent" and surface.resolved_config.primary.agent is None:
+        default = default_agent(surface.loaded, surface.project_root)
+        return ConfigResolvedValue(
+            key=option.canonical_key,
+            value=default.agent,
+            source=default.source,
+            package=default.package,
+            sync_pending=default.sync_pending,
+        )
     source, env_var = _source_for_path(surface, option.field_path)
     configured = surface.resolved_config.max_depth
     in_force = bound_max_depth(configured)

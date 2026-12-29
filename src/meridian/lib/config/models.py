@@ -454,7 +454,7 @@ class PrimaryConfig(ConfigModel):
         str | None,
         config_field(
             "primary.agent",
-            value_kind="str",
+            value_kind="str_or_empty",
             file_aliases=(file_alias("primary", "agent"),),
             env_vars=("MERIDIAN_AGENT",),
         ),
@@ -493,7 +493,12 @@ class PrimaryConfig(ConfigModel):
     ] = "upgrade"
     timeout: float | None = None
 
-    @field_validator("agent", "effort", "sandbox", "approval", mode="before")
+    @field_validator("agent")
+    @classmethod
+    def _strip_agent(cls, value: str | None) -> str | None:
+        return None if value is None else value.strip()
+
+    @field_validator("effort", "sandbox", "approval", mode="before")
     @classmethod
     def _validate_string_fields(cls, value: object, info: ValidationInfo) -> object:
         if value is None or not isinstance(value, str):

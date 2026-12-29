@@ -2,7 +2,8 @@
 
 Where Meridian reads settings, what each key does, and which variable overrides it. To change a
 setting, edit the file or run `meridian config set KEY VALUE`; to check what took effect, run
-`meridian config show`, which prints each value with its source (`builtin`, `file`, `env`).
+`meridian config show`, which prints each value with its source (`builtin`, `file`, `user-config`,
+`env var`, or `package` for a `primary.agent` that comes from one of the project's packages).
 
 ```toml
 # meridian.toml — every table here is valid; run `meridian config show` to see it applied
@@ -148,7 +149,7 @@ it overrides the file.
 | `harness.<h>.wait_yield_seconds` | float | Claude, Codex: 3000; others: the spawn default | Wait yield for a caller on that harness (`claude`, `codex`, `opencode`, `pi`) | `MERIDIAN_HARNESS_WAIT_YIELD_SECONDS_<H>` |
 | `harness.opencode.version` | `auto`\|`v1`\|`v2` | `auto` | OpenCode backend version | `MERIDIAN_HARNESS_OPENCODE_VERSION` |
 | `harness.agy.custom_agent` | bool | `true` | Run the profile as an agy custom agent (`--agent`); turn off if custom-agent billing changes, and the plugin delivers it instead. Spawns without an agent file compose the profile into their first message. Takes effect at the next fresh launch; sync updates native agent files | `MERIDIAN_HARNESS_AGY_CUSTOM_AGENT` |
-| `primary.agent` | str | unset | Agent a bare `meridian` launches; `-a ""` clears it for one launch | `MERIDIAN_AGENT` |
+| `primary.agent` | str | the project's packages choose | Agent a bare `meridian` launches. `""` launches with no agent and doesn't ask the packages; `-a ""` does so for one launch. See [Make an agent the default](../agents.md#make-an-agent-the-default-for-meridian) | `MERIDIAN_AGENT` |
 | `primary.autocompact` | int | unset | Compaction threshold in context tokens (1000 or more) | `MERIDIAN_AUTOCOMPACT` |
 | `primary.autocompact_pct` | int | unset | Compaction threshold as a percentage of the window (1-100) | `MERIDIAN_AUTOCOMPACT_PCT` |
 | `primary.effort` | str | unset | Reasoning effort of the primary (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `auto`) | |

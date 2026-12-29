@@ -58,6 +58,7 @@ class ConfigValueSource(BaseModel):
     path: tuple[str, ...]
     source: ConfigSourceName
     env_var: str | None = None
+    file: Path | None = None
 
 
 class LoadedConfig(BaseModel):
@@ -318,15 +319,17 @@ def _record_layer_sources(
     layer: _NormalizedConfigLayer,
     *,
     source: Literal["file", "user-config"],
+    file: Path,
 ) -> None:
     for option in OPTION_CATALOG.options:
         if _path_is_present(layer.values, option.field_path):
             sources[option.field_path] = ConfigValueSource(
                 path=option.field_path,
                 source=source,
+                file=file,
             )
     for path in _iter_dynamic_source_paths(layer.dynamic):
-        sources[path] = ConfigValueSource(path=path, source=source)
+        sources[path] = ConfigValueSource(path=path, source=source, file=file)
 
 
 def load_config_with_sources(
@@ -367,6 +370,7 @@ def load_config_with_sources(
             sources,
             normalized,
             source="user-config" if layer.name == "user" else "file",
+            file=layer.path,
         )
     env_values, env_sources = _env_alias_overrides()
     values = merge_nested_dict_values(values, env_values)
