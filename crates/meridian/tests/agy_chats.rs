@@ -10,7 +10,6 @@ mod spawning;
 
 use chats::Chat;
 use home::{Home, kill, text};
-use meridian::transport;
 use meridian::wire::HeldUp;
 use serde_json::{Value, json};
 use spawning::wait_for;
@@ -230,6 +229,8 @@ fn an_agy_chat_leaves_a_persons_files_as_they_are() {
         fs::remove_file(person.own.join(".gemini").join(path)).unwrap();
     }
     fs::remove_dir(person.own.join(".gemini/config/projects")).unwrap();
+    // Where `agy` writes how to reach it, but on Linux.
+    let _ = fs::remove_dir_all(person.own.join(".gemini/antigravity-cli/daemon"));
     assert_eq!(person.files(), before);
 
     // Whoever clears it away deletes nothing of theirs.
@@ -697,6 +698,7 @@ fn an_agy_that_nobody_can_reach_is_woken_by_nobody() {
 }
 
 /// All that is in this directory.
+#[cfg(target_os = "linux")]
 fn texts(directory: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut texts = Vec::new();
     let mut directories = vec![directory.to_owned()];
@@ -737,7 +739,7 @@ fn the_token_of_an_agy_is_written_nowhere() {
     let mut lead = Lead::with(&person, command);
     let tui = lead.chat.tui;
     let token = variable(tui, TOKEN).unwrap();
-    assert!(transport::is_random_id(&token), "{token}");
+    assert!(meridian::transport::is_random_id(&token), "{token}");
     for name in ["ANTIGRAVITY_CSRF_TOKEN", "ANTIGRAVITY_LS_ADDRESS"] {
         assert_eq!(variable(tui, name), None, "{name}");
     }
