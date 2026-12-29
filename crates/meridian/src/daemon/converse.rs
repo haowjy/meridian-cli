@@ -7,7 +7,7 @@
 //! dropped, with nothing journaled.
 
 use super::deliver::{LONGEST, MOST_IN_CHAT};
-use super::held::{HeldMessage, expires_ms};
+use super::held::HeldMessage;
 use super::launch::{Profile, check_headless};
 use super::openings::Opening;
 use super::process::Start;
@@ -227,6 +227,16 @@ impl Daemon {
         if held_up == Some(HeldUp::OpenTwice) {
             return Err(self.is_open_twice(handle));
         }
+        let waits_for_person = held_up == Some(HeldUp::WaitsForPerson);
+        if let Some(id) = &delivery.held
+            && waits_for_person
+            && thread.borrow().state.held.is_waiting(id)
+        {
+            return Err(invalid(format!(
+                "{handle} is idle, and only its person's next prompt starts a turn there. {id} goes along with that, and \
+                 stays as it is"
+            )));
+        }
         let mut message = match &delivery.held {
             // As it was sent, whoever has it sent now.
             Some(id) => {
@@ -255,6 +265,7 @@ impl Daemon {
         }
         let because = match self.chats.opening(handle) {
             _ if held_up == Some(HeldUp::NoClient) => HeldBecause::NoClient,
+            _ if waits_for_person => HeldBecause::WaitsForPerson,
             Some(opening) if !message.at_once => {
                 let holds_back = self.holds_back(thread, Some(&opening))?;
                 holds_back.unwrap_or(HeldBecause::InChat)
@@ -262,12 +273,14 @@ impl Daemon {
             _ => HeldBecause::InChat,
         };
         let mut thread = thread.borrow_mut();
+        let instead_of = message.instead_of.as_deref();
+        let expires_ms = thread.state.held.expires_ms(instead_of, now_ms());
         let response = ClientResponse::Held(HeldBack {
             handle: handle.clone(),
             held: message.id.clone(),
             refused: false,
             because,
-            expires_at: Some(utc(expires_ms(now_ms()))),
+            expires_at: Some(utc(expires_ms)),
             context_tokens: thread.state.context_tokens(),
         });
         thread.record_request(vec![Fact::MessageHeld(message)], asked.record(&response)?)?;

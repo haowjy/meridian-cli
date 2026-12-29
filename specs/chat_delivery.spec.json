@@ -85,15 +85,15 @@
       "crates/meridian/src/daemon/deliver.rs#Daemon::offer": "3691c276e95b0c3febc0e8935db6f42bd5efb29039020446b9edbc2f9fd7b7d1",
       "crates/meridian/src/daemon/deliver.rs#Daemon::offer_along": "6eb4825a1feb4943cdb603f58d518c06a7c274a87ec58f2cbafa471815427ef5",
       "crates/meridian/src/daemon/deliver.rs#Daemon::lost": "86431f5fab48bafa9811b5ff72cdbeda443ad7ee4bb651aa044c4f6bb183a0de",
-      "crates/meridian/src/daemon/chats.rs#Chats::opening": "45c30be2eda6c098fe564d142ea969aa83c8190ef27f709e7de20952a21a9777",
-      "crates/meridian/src/daemon/chats.rs#Chats::asked_of": "df8a8e18a05c5b456cd23dd1e0bc7ddf1771f89e01622f61f69d5bd2858e21b4",
-      "crates/meridian/src/daemon/chats.rs#Chats::send_offer": "68d363dd195b73f187f1d3cabdd18a4c354935e4f532007dea2963f459cb7848",
+      "crates/meridian/src/daemon/chats.rs#Chats::opening": "cb36ff5827e7af28e7858a5c8824dfd9a2641a581d79b91a2f17f2a064e5b1da",
+      "crates/meridian/src/daemon/chats.rs#Chats::asked_of": "67ba8924677d28b9ff2d85b996acb670dadc2fdd5834862c1a25fe29ec15dc46",
+      "crates/meridian/src/daemon/chats.rs#Chats::send_offer": "1d90775c47c7985caa5dcba287f9f6eadd2f1f5dd82af7c339e624de02095e5a",
       "crates/meridian/src/daemon/chats.rs#Daemon::in_question": "a65f9bf16e665ac278afc3ea05c229a2b56bb433389f4ae2e4a0f6e06d2a465c",
       "crates/meridian/src/daemon/chats.rs#Daemon::look_at_chats": "5139c1675218bcd2146c3b4b0ea5c0b89e67126b76adb887a81d73f778f64c83",
-      "crates/meridian/src/daemon/chats.rs#Daemon::take_word": "27d76048c08939955a5bc477ad1d269fbfb86244f8f4cadddce0af8aa8f1d0f6",
+      "crates/meridian/src/daemon/chats.rs#Daemon::take_word": "2af9bf47ae459f000cc9c426934faf9b92cbb7dbbd2022b1276af374d2ebd96c",
       "crates/meridian/src/daemon/chats.rs#Daemon::settle_offer": "c89780eb90a126e3f580648f398290ebd40bd075476971431977fdee876dca60"
     },
-    "fingerprint": "8753df0b94ba64d3a2e595beb3595b75449904e360a64fb9bbd0d48f70e2d260",
+    "fingerprint": "41247c74b74fce45f3387f732e9b11cddbb80561e73978025b28ed15ef1912cf",
     "specFingerprint": "9bdc759b6db6741cb843a675b18d5bc2db259194fe3d4c60fc902be9f6294f1a"
   }
 }

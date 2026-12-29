@@ -16,8 +16,6 @@ import { MERIDIAN } from "./program.ts";
 const NAME = "meridian-next";
 /** Where the person's own prompts come from. */
 const PERSONS = ["composer", "bridge"];
-/** Claude's last row of a turn that the person stopped, by Esc or by a "no". */
-const STOPPED = "[Request interrupted by user";
 
 export const register: Register = (on) => {
 	let chat: Chat | undefined;
@@ -76,16 +74,6 @@ export const register: Register = (on) => {
 				},
 			});
 			chat.start();
-		}
-		if (chat !== undefined && e.isInteractive) {
-			const opened = chat;
-			const readEnd = async () => {
-				const [id, rows] = await Promise.all([$.session.id(), $.session.messages({ last: 5 })]);
-				// Claude puts a reply of its own behind it when it opens the conversation.
-				const last = Array.isArray(rows) ? rows.findLast((it) => it.role === "user") : undefined;
-				if (last?.text.startsWith(STOPPED)) opened.turnEnded(id, false);
-			};
-			void readEnd().catch(() => {});
 		}
 		return started;
 	});

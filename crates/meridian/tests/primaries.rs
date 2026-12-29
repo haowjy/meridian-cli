@@ -408,8 +408,20 @@ fn a_chat_that_was_left_can_be_opened_again_and_two_in_one_are_told() {
     assert_eq!(home.show("c1").status, Status::Running, "in the second");
     third.exit();
     assert!(home.show("c2").ended);
-    let again = Chat::start(&home, &["--continue", "c2"]);
+    let mut again = Chat::start(&home, &["--continue", "c2"]);
     assert_eq!(native_id(&home, "c2"), "session-b");
+    home.end("p1");
+    let left = again.go_to("session-d");
+    let left = left["systemMessage"].as_str().unwrap();
+    assert!(
+        left.contains("that you left (c2) don't come here. Ready: p1. /resume"),
+        "{left}"
+    );
+    assert_eq!(
+        again.go_to("session-b"),
+        Value::Null,
+        "nothing is left there"
+    );
     again.exit();
     second.exit();
     assert_eq!(home.show("c1").exit_code, Some(0));

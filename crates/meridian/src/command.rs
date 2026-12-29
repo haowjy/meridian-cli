@@ -75,8 +75,8 @@ pub const USAGE: &str = "\
   meridian-next spawn wait [<handle>] [--timeout <seconds>]
       Wait for the report of what it is working on now, by default `timeouts.wait_seconds`, 1800. Without a
       handle: for every report that you are owed. A spawn, or a chat in Claude or Pi, is given the reports of the spawns
-      it started by itself, once its turn has ended, so waiting is for when you need one before you go on. A report that you got from
-      here doesn't come again. It also returns when the spawn asks for a permission that is yours to give, both
+      it started by itself, once its turn has ended, so waiting is for when you need one before you go on. That starts a
+      turn, also when the prompt cache has expired. A report that you got from here doesn't come again. It also returns when the spawn asks for a permission that is yours to give, both
       with exit code 3. It cancels nothing and can be repeated. For a spawn on another machine all of this is the same. It also returns, once for each spawn and
       with exit code 3, when nothing has come from that machine for `timeouts.remote_unreachable_seconds`, 600:
       the spawn isn't over then, and `spawn show` says why and what to do.
@@ -95,7 +95,8 @@ pub const USAGE: &str = "\
       spawn too. --held sends one that was kept, by the ID that the answer and `spawn show` give. `idle.wake` says
       when a message wakes a spawn by itself.
       A chat that is open gets a message as soon as it has nothing to do, or with its person's next prompt. While
-      it is cold only the prompt brings it. --wake doesn't wait for that. After 7 days without either the message
+      it is cold only the prompt brings it. --wake doesn't wait for that. After the person stopped its turn, or before
+      their first prompt since it was opened, nothing but their prompt brings it, --wake or not. After 7 days without either the message
       has expired: it stays in `spawn show`, and only --held sends it. A chat that isn't open takes none.
   meridian-next spawn cancel <handle> [--give-up]
       End it and every spawn below it, and wait until they are gone. One on a machine that is away is cancelled
@@ -1145,6 +1146,11 @@ fn held_text(held: &HeldBack, json: bool) -> String {
                 "It gets the message as soon as it has nothing to do, or with the person's next prompt.",
             );
         }
+        (HeldBecause::WaitsForPerson, _) => {
+            return in_chat(
+                "It is idle, and only the person's next prompt starts a turn there. The message goes along with that.",
+            );
+        }
         (HeldBecause::NoClient, _) => {
             return in_chat(
                 "Nothing in that chat takes messages now: Meridian's plugin isn't there. It gets this once it is.",
@@ -1246,7 +1252,11 @@ fn at_home(state: &ThreadState) -> (String, &str) {
 
 pub fn describe(state: &ThreadState) -> String {
     let status = json!(state.status);
-    let status = status.as_str().unwrap_or_default().replace('_', " ");
+    let held_up = state.chat_reports.as_ref().and_then(|it| it.held_up);
+    let status = match held_up {
+        Some(HeldUp::WaitsForPerson) => "idle".to_owned(),
+        _ => status.as_str().unwrap_or_default().replace('_', " "),
+    };
     let mut text = format!("{} {status}", state.handle);
     if let Some(reason) = state.reason.as_ref().filter(|it| **it != status) {
         text += &format!(": {reason}");
@@ -1450,10 +1460,17 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
         }
         let why = match held_up {
             None | Some(HeldUp::NotOpen) => None,
-            Some(HeldUp::OpenTwice) => Some("it is open in two programs at once"),
-            Some(HeldUp::NoClient) => Some("Meridian's plugin isn't there in this chat"),
+            Some(HeldUp::WaitsForPerson) => Some(
+                "It is idle and waits for its person: reports and messages come with their next prompt",
+            ),
+            Some(HeldUp::OpenTwice) => {
+                Some("It gets no reports or messages by itself: it is open in two programs at once")
+            }
+            Some(HeldUp::NoClient) => Some(
+                "It gets no reports or messages by itself: Meridian's plugin isn't there in this chat",
+            ),
         };
-        lines.extend(why.map(|it| format!("It gets no reports or messages by itself: {it}")));
+        lines.extend(why.map(str::to_owned));
     }
     if let Some(other) = &state.moved_to {
         lines.push(format!("Its program runs on and shows {other} now"));

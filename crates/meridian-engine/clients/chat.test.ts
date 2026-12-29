@@ -98,6 +98,7 @@ async function ready(): Promise<Stand> {
 	const stand = new Stand();
 	stand.chat.start();
 	stand.connect();
+	stand.chat.wrote();
 	stand.chat.turnEnded("A", true, 1000);
 	await pass(20_000);
 	return stand;
@@ -123,25 +124,36 @@ withClock("says that it is ready again to a daemon that is new behind the same b
 	assert.equal(stand.bridges, 1);
 });
 
-withClock("nothing is ready before a turn has ended by itself, and after a prompt", async () => {
+withClock("it waits for its person until a turn of theirs has ended by itself, and says so once", async () => {
 	const stand = new Stand();
+	const words = () => stand.said.map(({ id: _, ...it }) => it);
+	stand.box = "a draft";
 	stand.chat.start();
 	stand.connect();
 	await pass(60_000);
-	assert.deepEqual(stand.said, []);
-	stand.chat.turnEnded("A", false);
+	assert.deepEqual(words(), [{ say: "waits", native_id: "A" }]);
+	stand.box = "";
+	stand.chat.wrote();
+	stand.chat.turnEnded("A", false, 55);
 	await pass(60_000);
-	assert.deepEqual(stand.said, []);
+	const { since_ms, ...stopped } = words()[1];
+	assert.ok(since_ms > 1_000_000_000);
+	assert.deepEqual(stopped, { say: "waits", native_id: "A", context_tokens: 55 });
+	stand.conversation = "B";
+	stand.chat.switched();
+	await pass(60_000);
+	assert.deepEqual(words().slice(2), [{ say: "waits", native_id: "B" }]);
+	stand.conversation = "A";
 	stand.chat.wrote();
 	stand.chat.turnEnded("A", true, 77);
 	await pass(1_500);
-	assert.deepEqual(stand.said, []);
+	assert.equal(stand.said.length, 3);
 	await pass(1_500);
 	const { id, ...rest } = stand.last("ready")!;
 	assert.deepEqual(rest, { say: "ready", native_id: "A", since_ms: rest.since_ms, context_tokens: 77 });
 	void stand.chat.prompt("A");
 	await pass(60_000);
-	assert.equal(stand.said.length, 2);
+	assert.equal(stand.said.length, 5);
 });
 
 withClock("after a turn was stopped, one that something else began doesn't make it ready", async () => {
@@ -205,13 +217,14 @@ withClock("an offer is only looked for in the conversation that it was made to",
 		stand.tell({ answer: "ask", native_id, offers: ["c1.a"] });
 		await pass(500);
 	};
-	const said = stand.said.length;
+	const fates = () => stand.said.filter((it) => "offer" in it).length;
+	const said = fates();
 	stand.conversation = "B";
 	await ask("A");
 	stand.chat.switched();
 	stand.conversation = "A";
 	await pass(5_000);
-	assert.equal(stand.said.length, said);
+	assert.equal(fates(), said);
 	const find = stand.find.bind(stand);
 	// The person goes on to another one while it looks.
 	stand.find = (offer) => {
@@ -221,12 +234,12 @@ withClock("an offer is only looked for in the conversation that it was made to",
 		return fate;
 	};
 	await ask("A");
-	assert.equal(stand.said.length, said);
+	assert.equal(fates(), said);
 	stand.find = find;
 	// The daemon has heard that they are back before the CLI has made the switch.
 	stand.chat.switched();
 	await ask("A");
-	assert.equal(stand.said.length, said);
+	assert.equal(fates(), said);
 	stand.conversation = "A";
 	await pass(2_500);
 	assert.deepEqual(stand.said.at(-1), { say: "arrived", offer: "c1.a" });
@@ -301,7 +314,7 @@ withClock("a prompt goes out at once when its bridge ends", async () => {
 	assert.equal(stand.bridges, 2);
 });
 
-withClock("what the CLI refuses isn't offered again before another turn", async () => {
+withClock("what the CLI refuses isn't offered again before the person's next prompt", async () => {
 	const stand = await ready();
 	stand.canSubmit = false;
 	const first = stand.last("ready")!.id;
@@ -309,6 +322,7 @@ withClock("what the CLI refuses isn't offered again before another turn", async 
 	await pass(60_000);
 	assert.equal(stand.last("not_arrived")!.offer, "c1.a");
 	assert.equal(stand.last("ready")!.id, first);
+	stand.chat.wrote();
 	stand.chat.turnEnded("A", true, 1000);
 	await pass(20_000);
 	assert.notEqual(stand.last("ready")!.id, first);

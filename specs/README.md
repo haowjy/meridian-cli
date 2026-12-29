@@ -105,6 +105,8 @@ The random search has two reports, six texts and four processes of the CLI, TLC 
 - A question about an offer is there as soon as the client is, and answered at any time after. That one is still on its way
   when the person goes to another conversation isn't in it: it names its conversation, and `clients/chat.ts`
   answers only while that is shown.
+- A plugin that is reloaded in the middle of a turn waits for the person's next prompt. In the model that turn's end lets it
+  start one too.
 - Held messages and permission requests aren't either. They go with an offer as its reports do, and none is sent again
   when its fate is unknown.
 - That an agent interrupts its own `spawn wait` is one that ends without `Printed`.

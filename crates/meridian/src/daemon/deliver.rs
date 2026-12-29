@@ -36,7 +36,6 @@ pub const LONGEST: usize = 64 << 10;
 pub const MOST_IN_CHAT: usize = LONGEST - 64;
 /// Of each report in an offer, if it is that long. With less, it goes in the next.
 const LEAST_OF_REPORT: usize = 1 << 10;
-const CUT: &str = "[Cut here]";
 /// Of why one failed.
 const LONGEST_REASON: usize = 1 << 10;
 
@@ -108,39 +107,44 @@ fn holds_of(receipts: &Receipts, owed: &[Owed]) -> Vec<Debt> {
 struct Part {
     head: String,
     body: String,
+    /// In place of what there is no room for.
+    cut: String,
 }
 
 impl Part {
     fn new(debt: &Debt, state: io::Result<Box<ThreadState>>, may_have_arrived: bool) -> Self {
         let spawn = &debt.spawn;
+        // An agent that has all of it would run this to read it again.
+        let all_of_it = format!("All of it: {}", debt.show_command());
         let (mut head, body) = match state {
             Err(error) => {
-                let head = format!("## {spawn}\nIts report can't be read now: {error}");
+                let head =
+                    format!("## {spawn}\nIts report can't be read now: {error}\n{all_of_it}");
                 (head, String::new())
             }
             Ok(state) => (head_of(spawn, &state), body_of(*state)),
         };
-        head += &format!("\nAll of it: {}", debt.show_command());
         if may_have_arrived {
             head +=
                 "\nYou may have had this report before: nobody could tell whether it reached you.";
         }
-        Self { head, body }
+        let cut = format!("[Cut here. {all_of_it}]");
+        Self { head, body, cut }
     }
 
     /// Without the body, and as if that had to be cut.
     fn length(&self) -> usize {
-        self.head.len() + CUT.len() + 6
+        self.head.len() + self.cut.len() + 6
     }
 
     fn text(&self, room: usize) -> String {
-        let Self { head, body } = self;
+        let Self { head, body, cut } = self;
         match body.len() {
             0 => head.clone(),
             length if length <= room => format!("{head}\n\n{body}"),
             _ => {
                 let kept = &body[..body.floor_char_boundary(room)];
-                format!("{head}\n\n{kept}\n\n{}", CUT)
+                format!("{head}\n\n{kept}\n\n{cut}")
             }
         }
     }

@@ -50,7 +50,6 @@ export default function (pi: ExtensionAPI): void {
 			find: (offer) => find(ctx, offer),
 		});
 		chat = copy;
-		if (["aborted", "error"].includes(lastStop(ctx) ?? "")) copy.turnEnded(ctx.sessionManager.getSessionId(), false);
 		stopListening = ctx.ui.onTerminalInput(() => {
 			copy.touched();
 			return undefined;

@@ -46,14 +46,17 @@ interface Rest {
 	context_tokens?: number;
 }
 
+/** `word`: the daemon has been told so, by this one. */
 type Turn =
-	/** One was stopped, failed or was refused something, and none has had a prompt of the person's since. */
-	| { is: "stopped" }
-	/** One runs or is about to. So it is until the first has ended. */
+	/**
+	 * Only a prompt of the person's opens it: there was none since this copy began or the conversation came on the screen,
+	 * or the last turn was stopped, failed or was refused something.
+	 */
+	| { is: "waits"; rest?: Rest; word?: string }
+	/** One runs or is about to. */
 	| { is: "busy" }
-	| { is: "resting"; rest: Rest }
-	/** The daemon has been told so, by this word. */
-	| { is: "ready"; rest: Rest; word: string };
+	/** One of ours may start, once nothing else is in its way. */
+	| { is: "resting"; rest: Rest; word?: string };
 
 type Offer =
 	/** The CLI hasn't got it yet, so it can be taken back. It starts a turn of its own, or goes along with a prompt. */
@@ -110,7 +113,7 @@ export class Chat {
 	private isOver = false;
 	private restart = FIRST_RESTART;
 
-	private turn: Turn = { is: "busy" };
+	private turn: Turn = { is: "waits" };
 	private touched_ms = 0;
 	private isLooking = false;
 	/** Counts the switches and the lost connections. After each the daemon asks anew what it still wants to know. */
@@ -151,26 +154,20 @@ export class Chat {
 
 	/** A turn has begun that isn't one of ours being ended. Whatever began it, that doesn't bring the person back. */
 	turnBegan(): void {
-		if (this.turn.is !== "stopped") this.turn = { is: "busy" };
+		if (this.turn.is !== "waits") this.turn = { is: "busy" };
 	}
 
 	/** A turn has a prompt of the person's: it begins with it, or takes it in while it runs. */
 	wrote(): void {
-		if (this.turn.is === "stopped") this.turn = { is: "busy" };
+		if (this.turn.is === "waits") this.turn = { is: "busy" };
 	}
 
-	/**
-	 * Not for a turn of ours that was ended before it did anything. For a conversation that is opened, it says so of its
-	 * last turn if that was stopped.
-	 */
+	/** Not for a turn of ours that was ended before it did anything. */
 	turnEnded(native_id: string, isByItself: boolean, context_tokens?: number): void {
-		if (!isByItself) {
-			this.turn = { is: "stopped" };
-			// The CLI may have its line in a queue already. What goes along with a prompt is the person's to send.
-			this.takeBack((it) => it.startsTurn);
-		} else if (this.turn.is !== "stopped") {
-			this.turn = { is: "resting", rest: { native_id, since_ms: Date.now(), context_tokens } };
-		}
+		const rest = { native_id, since_ms: Date.now(), context_tokens };
+		this.turn = { is: isByItself && this.turn.is !== "waits" ? "resting" : "waits", rest };
+		// The CLI may have its line in a queue already. What goes along with a prompt is the person's to send.
+		if (!isByItself) this.takeBack((it) => it.startsTurn);
 		this.lookSoon(AFTER_TURN);
 	}
 
@@ -183,8 +180,9 @@ export class Chat {
 	switched(): void {
 		this.changes += 1;
 		this.takeAllBack();
-		this.turnBegan();
+		this.turn = { is: "waits" };
 		this.waiting?.give();
+		this.lookSoon(LOOK_AGAIN);
 	}
 
 	/**
@@ -254,14 +252,14 @@ export class Chat {
 	}
 
 	/** What was said of it counts no more. */
-	private unready(): void {
-		if (this.turn.is === "ready") this.turn = { is: "resting", rest: this.turn.rest };
+	private unsay(): void {
+		if (this.turn.is !== "busy") this.turn = { ...this.turn, word: undefined };
 	}
 
 	private disconnected(): void {
 		this.changes += 1;
 		this.isAnswering = false;
-		this.unready();
+		this.unsay();
 		this.waiting?.give();
 	}
 
@@ -292,8 +290,8 @@ export class Chat {
 			case "nothing":
 				if (heard.to === this.waiting?.id) return this.waiting?.give();
 				// The daemon hasn't heard yet that this conversation is on the screen.
-				if (this.turn.is === "ready" && heard.to === this.turn.word) {
-					this.unready();
+				if (this.turn.is !== "busy" && heard.to === this.turn.word) {
+					this.unsay();
 					this.lookSoon(LOOK_AGAIN);
 				}
 				return;
@@ -312,7 +310,7 @@ export class Chat {
 
 	private connected(): void {
 		this.restart = FIRST_RESTART;
-		this.unready();
+		this.unsay();
 		for (const [offer, it] of this.offers) {
 			if (it.is === "settling") this.say({ say: it.fate, offer });
 		}
@@ -324,8 +322,8 @@ export class Chat {
 		if (waiting?.id === to) {
 			this.offers.set(id, { is: "held", native_id: waiting.native_id, text, startsTurn: false });
 			waiting.give(id);
-		} else if (turn.is === "ready" && turn.word === to) {
-			this.unready();
+		} else if (turn.is === "resting" && turn.word === to) {
+			this.unsay();
 			this.offers.set(id, { is: "held", native_id: turn.rest.native_id, text, startsTurn: true });
 			void this.begin(id);
 		} else {
@@ -350,8 +348,8 @@ export class Chat {
 		} catch {
 			// Then nothing of it has reached the conversation.
 		}
-		// It would refuse the next one as well. The person's prompt takes it along, or the next turn's end is another chance.
-		if (isAsked && !isTaken && this.turn === turn) this.turn = { is: "busy" };
+		// It would refuse the next one as well. The person's prompt takes it along.
+		if (isAsked && !isTaken && this.turn === turn && turn.is === "resting") this.turn = { is: "waits", rest: turn.rest };
 		if (!isTaken && isWanted()) this.settle(id, "not_arrived");
 	}
 
@@ -390,7 +388,7 @@ export class Chat {
 	private isRested(): boolean {
 		const now = Date.now();
 		const { turn } = this;
-		return "rest" in turn && now - turn.rest.since_ms >= AFTER_TURN && now - this.touched_ms >= AFTER_TOUCH;
+		return turn.is === "resting" && now - turn.rest.since_ms >= AFTER_TURN && now - this.touched_ms >= AFTER_TOUCH;
 	}
 
 	private lookSoon(ms: number): void {
@@ -398,14 +396,16 @@ export class Chat {
 		this.isLooking = true;
 		this.cli.after(ms, () => {
 			this.isLooking = false;
-			void this.sayReady();
+			void this.sayHow();
 		});
 	}
 
-	private async sayReady(): Promise<void> {
+	/** Tells the daemon what may open this conversation, once for each time that this changes. */
+	private async sayHow(): Promise<void> {
 		const { turn } = this;
 		// Once it is connected, or a turn has ended, somebody looks again.
-		if (turn.is !== "resting" || !this.isAnswering || this.isOver) return;
+		if (turn.is === "busy" || turn.word !== undefined || !this.isAnswering || this.isOver) return;
+		if (turn.is === "waits") return this.sayWaits(turn);
 		let isFree = false;
 		try {
 			isFree = this.isRested() && (await this.cli.isFree());
@@ -418,7 +418,21 @@ export class Chat {
 		this.takeAllBack();
 		if (this.inserted().length > 0) return this.lookSoon(LOOK_AGAIN);
 		const word = this.word();
-		this.turn = { is: "ready", rest: turn.rest, word };
+		this.turn = { ...turn, word };
 		this.say({ say: "ready", id: word, ...turn.rest });
+	}
+
+	private async sayWaits(turn: Turn & { is: "waits" }): Promise<void> {
+		let shown = "";
+		try {
+			shown = await this.cli.shown();
+		} catch {
+			// The CLI can't say it just now.
+		}
+		if (this.turn !== turn) return;
+		if (shown === "") return this.lookSoon(LOOK_AGAIN);
+		const word = this.word();
+		this.turn = { ...turn, word };
+		this.say({ say: "waits", id: word, native_id: shown, ...turn.rest });
 	}
 }

@@ -37,10 +37,21 @@ struct Ready {
     since_ms: u64,
 }
 
+/// What may start a turn there now, by the client's word.
+enum Turn {
+    /// One is under way, or the client hasn't said yet.
+    Works,
+    /// Only the person's prompt, in this conversation.
+    Waits {
+        native_id: String,
+    },
+    Ready(Ready),
+}
+
 struct Client {
     number: u64,
     answers: UnboundedSender<ChatAnswer>,
-    ready: Option<Ready>,
+    turn: Turn,
     /// The conversation on its screen, whose thread this keeps in memory.
     shows: Option<(Conversation, Shared)>,
     /// The offers it was sent or asked about since it shows that one. It says by itself what it learns of them.
@@ -60,7 +71,9 @@ impl Chats {
     pub fn opening(&self, handle: &str) -> Option<Opening> {
         let clients = self.clients.borrow();
         clients.iter().find_map(|(process, client)| {
-            let ready = client.ready.as_ref()?;
+            let Turn::Ready(ready) = &client.turn else {
+                return None;
+            };
             let (shown, _) = client.shows.as_ref()?;
             let is_it = shown.thread == handle && shown.native_id == ready.native_id;
             is_it.then(|| Opening {
@@ -82,16 +95,28 @@ impl Chats {
     /// The offers to this conversation of which one that shows it is still to say what became of them.
     fn asked_of(&self, handle: &str) -> BTreeSet<String> {
         let clients = self.clients.borrow();
-        let shows_it =
-            |it: &&Client| matches!(&it.shows, Some((shown, _)) if shown.thread == handle);
-        let asked = clients.values().filter(shows_it).flat_map(|it| &it.asked);
-        asked.cloned().collect()
+        let showing = clients.values().filter(|it| it.shows(handle).is_some());
+        showing.flat_map(|it| it.asked.iter().cloned()).collect()
+    }
+
+    /// Whether the client of this chat says that a turn is under way, or hasn't said otherwise yet.
+    fn is_at_work(&self, process: &Process) -> bool {
+        let clients = self.clients.borrow();
+        let client = clients.get(process);
+        client.is_some_and(|it| matches!(it.turn, Turn::Works))
+    }
+
+    fn waits_for_person(&self, process: &Process, handle: &str) -> bool {
+        let clients = self.clients.borrow();
+        clients.get(process).is_some_and(|it| {
+            matches!((&it.turn, it.shows(handle)), (Turn::Waits { native_id }, Some(shown)) if shown.native_id == *native_id)
+        })
     }
 
     /// It is given something, so it isn't ready any more.
     pub fn send_offer(&self, process: &Process, to: String, offer: String, text: String) {
         if let Some(client) = self.clients.borrow_mut().get_mut(process) {
-            client.ready = None;
+            client.turn = Turn::Works;
             client.knows.insert(offer.clone());
             client.answer(ChatAnswer::Offer { to, offer, text });
         }
@@ -99,6 +124,12 @@ impl Chats {
 }
 
 impl Client {
+    /// This thread's conversation, if it is the one on the screen.
+    fn shows(&self, handle: &str) -> Option<&Conversation> {
+        let shown = self.shows.as_ref().map(|it| &it.0);
+        shown.filter(|it| it.thread == handle)
+    }
+
     /// Once its connection is gone, nobody reads it.
     fn answer(&self, answer: ChatAnswer) {
         let _ = self.answers.send(answer);
@@ -176,7 +207,7 @@ impl Daemon {
             those.map(Awaited::from).collect()
         };
         Ok(Some(ChatReports {
-            come_by_themselves: held_up.is_none(),
+            come_by_themselves: matches!(held_up, None | Some(HeldUp::WaitsForPerson)),
             held_up,
             ready: those(&|it| {
                 receipts.is_free(it) && receipts.keeps_open(it) && !in_question.contains(it)
@@ -185,13 +216,16 @@ impl Daemon {
         }))
     }
 
-    /// Why nothing goes by itself to a conversation that belongs into a chat, if so.
+    /// Why nothing can start a turn now in a conversation that belongs into a chat, if so. One that works isn't held up.
     pub fn held_up(&self, thread: &Thread) -> Option<HeldUp> {
         let handle = &thread.handle;
         match self.shown_in(handle) {
             None => Some(HeldUp::NotOpen),
             Some(_) if self.is_shared(handle) => Some(HeldUp::OpenTwice),
             Some(chat) if !self.chats.has_client(&chat) => Some(HeldUp::NoClient),
+            Some(chat) if self.chats.waits_for_person(&chat, handle) => {
+                Some(HeldUp::WaitsForPerson)
+            }
             Some(_) => None,
         }
     }
@@ -209,6 +243,11 @@ impl Daemon {
         let is_own_chat = |it: &&mut ThreadSummary| it.kind == "chat" && it.machine.is_none();
         for row in list.threads.iter_mut().filter(is_own_chat) {
             row.chat_reports = self.chat_reports(&self.thread(&row.handle)?.borrow())?;
+            // The journal has only the ends of turns.
+            let shown_in = self.shown_in(&row.handle);
+            if shown_in.is_some_and(|it| self.chats.is_at_work(&it)) {
+                row.idle = None;
+            }
         }
         Ok(())
     }
@@ -220,7 +259,7 @@ impl Daemon {
         let client = Client {
             number,
             answers: sender,
-            ready: None,
+            turn: Turn::Works,
             shows: None,
             knows: BTreeSet::new(),
             asked: BTreeSet::new(),
@@ -287,19 +326,33 @@ impl Daemon {
                 };
                 let since_ms = since_ms.min(now_ms());
                 self.mark_idle(process, &thread, since_ms, context_tokens);
-                if let Some(client) = self.chats.clients.borrow_mut().get_mut(process) {
-                    client.ready = Some(Ready {
+                self.set_turn(
+                    process,
+                    Turn::Ready(Ready {
                         id,
                         native_id,
                         since_ms,
-                    });
+                    }),
+                );
+                None
+            }
+            ChatWord::Waits {
+                id,
+                native_id,
+                since_ms,
+                context_tokens,
+            } => {
+                let Some(thread) = self.on_screen(process, &native_id) else {
+                    return self.answer_chat(process, ChatAnswer::Nothing { to: id });
+                };
+                if let Some(since_ms) = since_ms {
+                    self.mark_idle(process, &thread, since_ms.min(now_ms()), context_tokens);
                 }
+                self.set_turn(process, Turn::Waits { native_id });
                 None
             }
             ChatWord::Prompt { id, native_id } => {
-                if let Some(client) = self.chats.clients.borrow_mut().get_mut(process) {
-                    client.ready = None;
-                }
+                self.set_turn(process, Turn::Works);
                 let thread = self.on_screen(process, &native_id);
                 let is_given = thread.is_some_and(|thread| {
                     let given = self.offer_along(&thread, process, &id);
@@ -319,6 +372,12 @@ impl Daemon {
             self.answer_chat(process, answer);
         }
         self.follow_up();
+    }
+
+    fn set_turn(&self, process: &Process, turn: Turn) {
+        if let Some(client) = self.chats.clients.borrow_mut().get_mut(process) {
+            client.turn = turn;
+        }
     }
 
     fn answer_chat(&self, process: &Process, answer: ChatAnswer) {

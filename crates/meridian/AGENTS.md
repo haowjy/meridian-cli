@@ -85,6 +85,8 @@ is said at its head: read that before you change it.
 - **While a client is asked what became of an offer, no report that was in it is offered again** (`Daemon::in_question`): the
   proof may be about to come. Only an open `spawn wait` gets it then, as its agent asked for it.
 - **Whether a chat takes something now, and why not, is `Daemon::held_up`.** Everything that shows or refuses it asks that.
+  A chat works, is free, or waits for its person, whose next prompt alone opens it (`ChatWord::Waits`): after an Esc, an
+  error or a "no", and before their first prompt since it was opened. So `--wake` can't promise a turn there.
 - **A chat has no assignment, and is given something only while its client says that it can be** (`chats.rs`: `Ready`, or
   the person's `Prompt`). Which conversation is meant follows from what the TUI last reported to show, never from the
   client's word. An offer is journaled before it is sent, and has to fit into `deliver::LONGEST` with its mark.

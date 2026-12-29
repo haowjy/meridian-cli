@@ -12,12 +12,13 @@
 //! (`Daemon::must_show_token`): `env -i` in an agent's shell makes nobody the owner. Where a person works at a terminal
 //! below one of our CLIs, and what has detached itself, passes: `meridian_engine::agent_behind` says how that is told.
 
+use super::deliver::Owed;
 use super::index::ToolCall;
 use super::process::tui_attempt;
 use super::remote::Via;
 use super::requests::{Asked, invalid};
 use super::settings::Project;
-use super::state::{Conversation, Created, Fact, Recipe};
+use super::state::{Conversation, Created, Debt, Fact, Recipe};
 use super::thread::{Thread, Visit};
 use super::{Daemon, Shared};
 use crate::limits::{Caller, Claim, Origin, TOKEN_VARIABLE, refused};
@@ -25,7 +26,7 @@ use crate::places::{Place, look_at};
 use crate::platform::{ServerStream, client_pid};
 use crate::registry::{OperationSpec, lookup};
 use crate::transport::error;
-use crate::wire::{ClientHello, ClientResponse, now_ms, refused_as};
+use crate::wire::{ClientHello, ClientResponse, LeftBehind, now_ms, refused_as};
 use meridian_engine::adapter::capabilities;
 use meridian_engine::events::HarnessEvent;
 use meridian_engine::{
@@ -360,6 +361,11 @@ impl Daemon {
             told_by: None,
             shown,
         };
+        let before = {
+            let thread = thread.borrow();
+            let process = thread.state.running_process(proc_num);
+            process.and_then(|it| it.shown.clone())
+        };
         let visited = self.visit(&thread.borrow(), proc_num, visit);
         let (handle, facts) = visited?;
         let is_new = !facts.is_empty();
@@ -379,10 +385,33 @@ impl Daemon {
             // A client of that chat may be ready there, or in a conversation that nothing else has open any more.
             self.follow_up();
         }
+        let left = before.filter(|it| shown && it.thread != handle);
+        let left = left.map(|it| self.left_behind(&it.thread)).transpose()?;
         Ok(ClientResponse::ConversationReported {
             handle,
             conflicted_with: self.conflicts(&own),
+            left: left.flatten(),
         })
+    }
+
+    /// What the agent of this conversation is still owed.
+    fn left_behind(&self, handle: &str) -> io::Result<Option<LeftBehind>> {
+        let thread = self.thread(handle)?;
+        let state = &thread.borrow().state;
+        let mut owed = self.all_owed_to(state)?;
+        owed.retain(|it| state.receipts.keeps_open(&it.debt));
+        let (ready, running): (Vec<_>, Vec<_>) =
+            owed.into_iter().partition(|it| it.ready_ms.is_some());
+        let spawns = |owed: Vec<Owed>| {
+            let debts: Vec<_> = owed.into_iter().map(|it| it.debt).collect();
+            Debt::spawns(&debts)
+        };
+        let is_any = !ready.is_empty() || !running.is_empty();
+        Ok(is_any.then(|| LeftBehind {
+            handle: handle.to_owned(),
+            ready: spawns(ready),
+            running: spawns(running),
+        }))
     }
 
     /// The process whose TUI this program is a direct child of, as that's hooks and plugins are.

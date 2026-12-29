@@ -34,9 +34,12 @@ pub struct HeldMessage {
     /// The one with the same text that this takes the place of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instead_of: Option<String>,
-    /// When it was journaled.
+    /// When it was journaled, or the first one with this text was.
     #[serde(skip)]
     pub at_ms: u64,
+    /// When it goes no longer by itself.
+    #[serde(skip)]
+    expires_ms: u64,
     #[serde(skip)]
     status: Status,
 }
@@ -54,10 +57,7 @@ enum Status {
     Unknown(String),
 }
 
-/// When one that was sent then goes no longer by itself.
-pub fn expires_ms(at_ms: u64) -> u64 {
-    at_ms + HELD_DAYS * 24 * 60 * 60 * 1000
-}
+const HELD_MS: u64 = HELD_DAYS * 24 * 60 * 60 * 1000;
 
 impl HeldMessage {
     pub fn new(
@@ -76,6 +76,7 @@ impl HeldMessage {
             at_once: false,
             instead_of: None,
             at_ms: 0,
+            expires_ms: 0,
             status: Status::Kept,
         }
     }
@@ -94,7 +95,7 @@ impl HeldMessage {
     }
 
     fn is_expired(&self) -> bool {
-        self.is_waiting() && now_ms() >= expires_ms(self.at_ms)
+        self.is_waiting() && now_ms() >= self.expires_ms
     }
 
     pub fn state(&self) -> Held {
@@ -135,9 +136,19 @@ impl HeldMessages {
         format!("h{}", self.count + 1)
     }
 
-    pub fn hold(&mut self, message: HeldMessage) {
-        if let Some(id) = &message.instead_of {
-            self.all.retain(|it| it.id != *id);
+    /// Until when one goes by itself that is sent at this time. That it is sent once more doesn't make it newer, but one
+    /// that has expired goes again.
+    pub fn expires_ms(&self, instead_of: Option<&str>, at_ms: u64) -> u64 {
+        let first = self.all.iter().find(|it| Some(&*it.id) == instead_of);
+        let until = first.map(|it| it.expires_ms).filter(|it| at_ms < *it);
+        until.unwrap_or(at_ms + HELD_MS)
+    }
+
+    pub fn hold(&mut self, mut message: HeldMessage) {
+        let instead_of = message.instead_of.as_deref();
+        message.expires_ms = self.expires_ms(instead_of, message.at_ms);
+        if let Some(at) = self.all.iter().position(|it| Some(&*it.id) == instead_of) {
+            message.at_ms = self.all.remove(at).at_ms;
         }
         self.count += 1;
         self.all.push(message);
@@ -176,6 +187,11 @@ impl HeldMessages {
     pub fn listed(&self) -> impl Iterator<Item = &HeldMessage> {
         let all = self.all.iter();
         all.filter(|it| !matches!(it.status, Status::OnItsWay(_)))
+    }
+
+    /// Whether this one goes by itself.
+    pub fn is_waiting(&self, id: &str) -> bool {
+        self.waiting().any(|it| it.id == id)
     }
 
     /// Those that go by themselves.

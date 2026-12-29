@@ -8,12 +8,14 @@
 //! So the hooks run without a shell (`args` in the hook's settings), and the `meridian` tool can't report one.
 
 use crate::client::{Client, unexpected};
-use meridian::limits::Claim;
-use meridian::wire::{ClientRequest, ClientResponse};
+use meridian::limits::{Audience, Claim};
+use meridian::wire::{ClientRequest, ClientResponse, LeftBehind};
 use meridian_engine::adapter::{HarnessKind, TuiHook, read_tui_hook};
 use serde_json::{Value, json};
 use std::io;
 use std::process::ExitCode;
+
+const MOST_NAMED: usize = 5;
 
 /// A failure leaves nobody knowing whose the call of the tool is, and the daemon then refuses it. Nothing
 /// is ever answered about the call itself: an answer that changes its input makes Claude's auto mode refuse it,
@@ -39,20 +41,49 @@ pub async fn run(cli: &str, event: &str) -> io::Result<ExitCode> {
         shown,
         tool_use_id,
     };
-    let conflicted_with = match client.ask(report).await? {
+    let (conflicted_with, left) = match client.ask(report).await? {
         ClientResponse::ConversationReported {
-            conflicted_with, ..
-        } => conflicted_with,
+            conflicted_with,
+            left,
+            ..
+        } => (conflicted_with, left),
         other => return Err(unexpected(&other)),
     };
-    // It is shown to the person, and not to the agent.
+    let mut texts = Vec::from_iter(left.map(|it| left_text(&it)));
     if shown && !conflicted_with.is_empty() {
         let others = conflicted_with.join(", ");
-        let text = format!(
+        texts.push(format!(
             "Meridian: this conversation is open in another program too ({others}), and each may write \
              over the other. End one of them."
-        );
-        println!("{}", json!({ "systemMessage": text }));
+        ));
+    }
+    // It is shown to the person, and not to the agent.
+    if !texts.is_empty() {
+        println!("{}", json!({ "systemMessage": texts.join("\n") }));
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn left_text(left: &LeftBehind) -> String {
+    let LeftBehind {
+        handle,
+        ready,
+        running,
+    } = left;
+    let named = |what: &str, spawns: &[String]| match spawns.split_at_checked(MOST_NAMED) {
+        _ if spawns.is_empty() => String::new(),
+        Some((first, others)) if !others.is_empty() => {
+            format!(" {what}: {} and {} more.", first.join(", "), others.len())
+        }
+        _ => format!(" {what}: {}.", spawns.join(", ")),
+    };
+    let spawn = ready.first().or(running.first());
+    let spawn = spawn.map_or("<spawn>", String::as_str);
+    format!(
+        "Meridian: reports for the conversation that you left ({handle}) don't come here.{}{} /resume takes you back \
+         to it, and `{} spawn show {spawn}` shows one.",
+        named("Ready", ready),
+        named("Still working", running),
+        Audience::Person.program()
+    )
 }

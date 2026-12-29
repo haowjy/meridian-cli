@@ -632,7 +632,7 @@ fn an_offer_never_gets_longer_than_a_chat_takes() {
     for spawn in &spawns {
         assert!(text.contains(&format!("spawn show {spawn}")), "{spawn}");
     }
-    assert_eq!(text.matches("[Cut here]").count(), 4);
+    assert_eq!(text.matches("[Cut here. All of it: ").count(), 4);
     lead.settle("arrived", &id);
     lead.chat.exit();
 }
@@ -747,6 +747,71 @@ fn a_message_to_a_cold_chat_waits_for_its_person_unless_it_is_to_wake_it() {
     let (id, text) = offer(&lead.prompt());
     assert!(text.contains("later"));
     lead.settle("arrived", &id);
+    lead.chat.exit();
+}
+
+/// It had no turn yet, or its person stopped the last one.
+#[test]
+fn a_chat_that_waits_for_its_person_says_so_and_only_their_prompt_brings_it_anything() {
+    let home = Home::new();
+    let mut lead = Lead::new(&home);
+    let handle = lead.handle.clone();
+    let spawn = lead.spawn(&home, "the work", &[]);
+    home.end(&spawn);
+    message(&home, &[&handle, "sent while it works"]);
+    let before = home.show(&handle).held;
+    assert!(before[0].may_wake);
+    let id = lead.word();
+    lead.chat
+        .say(json!({"say": "waits", "id": id, "native_id": lead.session}));
+    lead.is_heard();
+    let row = |home: &Home| {
+        let live = home.run(&["live"]);
+        let row = live.lines().find(|it| it.starts_with(&handle));
+        row.unwrap_or_else(|| panic!("{live}")).to_owned()
+    };
+    assert!(
+        row(&home).contains("  idle, waits for its person, reports ready: 1  "),
+        "{}",
+        row(&home)
+    );
+    let shown = home.run(&["spawn", "show", &handle]);
+    assert!(shown.starts_with(&format!("{handle} idle\n")), "{shown}");
+    assert!(shown.contains("come with their next prompt"), "{shown}");
+    let args = ["message", &handle, "--wake", "--held", "h1"];
+    let refused = home.output(&args);
+    assert_eq!(refused.status.code(), Some(1));
+    let refused = String::from_utf8(refused.stderr).unwrap();
+    assert!(
+        refused.contains("only its person's next prompt"),
+        "{refused}"
+    );
+    let after = home.show(&handle).held;
+    assert_eq!((&after[0].id, &after[0].at), (&before[0].id, &before[0].at));
+    assert!(!after[0].may_wake);
+    for wake in [&[][..], &["--wake"]] {
+        let told = message(&home, &[&[&*handle, "sent while it waits"], wake].concat());
+        assert_eq!(told["because"], "waits_for_person");
+    }
+    assert_eq!(lead.offered(&home), 0);
+    let (id, text) = offer(&lead.prompt());
+    assert!(text.contains("sent while it works") && text.contains("echo: the work"));
+    assert_eq!(text.matches("sent while it waits").count(), 2);
+    lead.settle("arrived", &id);
+    assert!(!row(&home).contains("idle"), "{}", row(&home));
+    // They stopped that turn.
+    let id = lead.word();
+    let since_ms = now_ms() - 100_000;
+    lead.chat.say(
+        json!({"say": "waits", "id": id, "native_id": lead.session, "since_ms": since_ms,
+        "context_tokens": 100}),
+    );
+    lead.is_heard();
+    assert!(
+        row(&home).contains("  idle 1m") && row(&home).contains("), waits for its person"),
+        "{}",
+        row(&home)
+    );
     lead.chat.exit();
 }
 

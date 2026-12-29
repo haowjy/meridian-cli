@@ -735,9 +735,12 @@ impl Daemon {
             Some(HeldUp::OpenTwice) => false,
             // Only its person continues a chat.
             Some(HeldUp::NotOpen) => !(state.ended && is_elsewhere) && !thread.state.is_chat(),
-            Some(HeldUp::NoClient) | None => true,
+            Some(HeldUp::NoClient | HeldUp::WaitsForPerson) | None => true,
         };
+        let waits_for_person = self.held_up(thread) == Some(HeldUp::WaitsForPerson);
         for it in &mut state.held {
+            // It goes along with the prompt already, and nothing else brings it.
+            let can_wake = can_wake && !(waits_for_person && it.goes_along);
             let is_senders = caller.is_owner() || it.from == key;
             it.may_wake = can_wake && is_senders && thread.state.held.named(&it.id).is_some();
         }

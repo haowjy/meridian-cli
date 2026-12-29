@@ -803,6 +803,17 @@ pub enum ChatWord {
         #[serde(default)]
         context_tokens: Option<u64>,
     },
+    /// Only the person's next prompt starts a turn in this conversation: it has had none since it is on the screen, or
+    /// the last one was interrupted, failed or was refused something. Until this client says something else.
+    Waits {
+        id: String,
+        native_id: String,
+        /// When the last turn ended, of one that this client has seen.
+        #[serde(default)]
+        since_ms: Option<u64>,
+        #[serde(default)]
+        context_tokens: Option<u64>,
+    },
     /// The person's prompt is going out in this conversation, and takes along what is given now. Answered at once.
     Prompt { id: String, native_id: String },
     /// The CLI has saved it.
@@ -881,6 +892,9 @@ pub enum ClientResponse {
     ConversationReported {
         handle: String,
         conflicted_with: Vec<String>,
+        /// The conversation that this TUI has just left, if its agent is still owed anything there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        left: Option<LeftBehind>,
     },
     ChatInstructions {
         /// Holds them. Absent when its agent is told nothing of ours.
@@ -990,6 +1004,8 @@ pub enum HeldBecause {
     InChat,
     /// The same, but nothing in that chat says now when that is.
     NoClient,
+    /// It is on a chat's screen, and only the person's next prompt brings it, however the message was sent.
+    WaitsForPerson,
 }
 
 /// One assignment of a spawn, whose report somebody waits for.
@@ -1199,7 +1215,17 @@ pub struct Held {
     pub may_wake: bool,
 }
 
-/// Why nothing goes by itself into a chat's conversation.
+/// A conversation that a chat has gone on from, whose spawns' reports come there and nowhere else.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LeftBehind {
+    pub handle: String,
+    /// The spawns whose reports are there.
+    pub ready: Vec<String>,
+    /// Those that still work.
+    pub running: Vec<String>,
+}
+
+/// Why nothing can start a turn in a chat's conversation now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum HeldUp {
@@ -1209,14 +1235,18 @@ pub enum HeldUp {
     OpenTwice,
     /// Meridian's plugin isn't there in the chat that shows it. A message is kept until it is.
     NoClient,
+    /// It is idle, and what is there for it goes along with the person's next prompt: they stopped its last turn or refused
+    /// it something, it failed, or it has had none since it was opened.
+    WaitsForPerson,
 }
 
 /// The reports of its spawns that a chat's agent hasn't had.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ChatReports {
-    /// Something in the chat gives it these by itself. Otherwise its agent has to ask.
+    /// Something in the chat gives it these by itself, at the latest with the person's next prompt. Otherwise its agent has
+    /// to ask.
     pub come_by_themselves: bool,
-    /// Why they don't.
+    /// Why none starts a turn now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_up: Option<HeldUp>,
     pub ready: Vec<Awaited>,
