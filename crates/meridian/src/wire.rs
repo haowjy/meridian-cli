@@ -1379,7 +1379,7 @@ pub enum HeldUp {
     /// Something that its person asked for there runs without an answer yet, such as a shell command. Until that is done, what
     /// is there for it only goes along with their next prompt.
     RequestOpen,
-    /// Its CLI's server didn't say in time what became of a report, and may still begin a turn with it. So reports and
+    /// Meridian can't have its CLI begin a turn: that didn't say in time what became of an earlier one, or can't be reached. So reports and
     /// messages only go along with its person's prompts, until the chat is opened again.
     OnlyWithPrompts,
 }
