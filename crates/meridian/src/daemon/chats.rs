@@ -15,16 +15,17 @@
 use super::courier::until;
 use super::openings::{Opening, OpeningKind, Taker};
 use super::permissions::Asking;
-use super::state::{Conversation, Debt, Fact, Idle};
+use super::state::{Conversation, Debt, Fact, Idle, ProcessState};
 use super::thread::Thread;
 use super::{Daemon, Shared};
-use crate::limits::{Origin, refused};
+use crate::limits::refused;
 use crate::platform::ServerStream;
 use crate::transport::Connection;
 use crate::wire::{
     Awaited, ChatAnswer, ChatReports, ChatWord, ClientResponse, Fate, HeldUp, ShimOf, ThreadList,
     ThreadSummary, now_ms,
 };
+use meridian_engine::adapter::ChatClient;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -196,15 +197,10 @@ impl Drop for Present {
 }
 
 impl Daemon {
-    /// The chat that this program is Meridian's plugin in.
-    pub fn chat_of_plugin(&self, origin: &Origin, program: u32) -> io::Result<Process> {
-        let (thread, proc_num) = self.own_tui(origin, program)?;
-        let handle = thread.borrow().handle.clone();
-        Ok((handle, proc_num))
-    }
-
-    /// The chat whose server this shim runs. The token would be no proof: what the agent runs has it.
-    pub fn chat_of_shim(&self, shim: &ShimOf) -> io::Result<Process> {
+    /// The chat whose server this shim runs, or which this program was allowed to start ([`ChatClient`]). The token would be no
+    /// proof: what the agent runs has it. One that is followed from inside its TUI is spoken for by nobody else, whatever they know
+    /// ([`Daemon::own_tui`]).
+    pub fn chat_of_shim(&self, shim: &ShimOf) -> io::Result<(Shared, u32)> {
         let ShimOf {
             thread_handle,
             proc_num,
@@ -215,21 +211,27 @@ impl Daemon {
             return Err(refused());
         }
         let thread = self.thread(thread_handle)?;
-        let state = &thread.borrow().state;
-        let process = state.running_process(*proc_num);
-        let process = process.filter(|it| it.is_tui() && it.has_server());
-        process.ok_or_else(refused)?;
-        Ok((thread_handle.clone(), *proc_num))
+        let is_its_own = {
+            let state = &thread.borrow().state;
+            state
+                .running_process(*proc_num)
+                .and_then(ProcessState::chat_client)
+                .is_some_and(|it| it != ChatClient::InTheTui)
+        };
+        if !is_its_own {
+            return Err(refused());
+        }
+        Ok((thread, *proc_num))
     }
 
     /// For as long as the client stays.
     pub async fn follow_chat(
         self: &Rc<Self>,
-        chat: io::Result<Process>,
+        chat: io::Result<(Shared, u32)>,
         mut connection: Connection<ServerStream>,
     ) -> io::Result<()> {
         let process = match chat {
-            Ok(process) => process,
+            Ok((thread, proc_num)) => (thread.borrow().handle.clone(), proc_num),
             Err(error) => return connection.send(&super::refusal(&error)).await,
         };
         connection.send(&ClientResponse::Done).await?;

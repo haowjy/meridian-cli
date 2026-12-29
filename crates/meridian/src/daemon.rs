@@ -334,8 +334,13 @@ impl Daemon {
                     shown,
                     tool_use_id,
                     instructions,
+                    chat,
                 } => {
-                    let reporter = client_pid(connection.stream())?;
+                    let process = match chat {
+                        Some(chat) => self.chat_of_shim(&chat),
+                        None => client_pid(connection.stream())
+                            .and_then(|it| self.own_tui(&hello.origin, it)),
+                    };
                     let goes_by = match instructions {
                         None => GoesBy::Unsaid,
                         Some(HookedInstructions::OfTheTui) => GoesBy::OfTheProcess,
@@ -348,13 +353,13 @@ impl Daemon {
                         goes_by,
                     };
                     let call = tool_use_id.as_deref();
-                    let reported = self.report_conversation(&hello.origin, reporter, visit, call);
+                    let reported = process.and_then(|it| self.report_conversation(it, visit, call));
                     let answer = reported.unwrap_or_else(|error| refusal(&error));
                     connection.send(&answer).await
                 }
                 ClientRequest::ChatFollow => {
                     let chat = client_pid(connection.stream())
-                        .and_then(|it| self.chat_of_plugin(&hello.origin, it));
+                        .and_then(|it| self.own_tui(&hello.origin, it));
                     self.follow_chat(chat, connection).await
                 }
                 ClientRequest::ChatInstructions { native_id } => {

@@ -10,9 +10,9 @@ mod sandbox;
 pub(crate) use attached::attach;
 
 use crate::contract::{
-    AdapterStep, CALL_LIMIT_SECS, CliAdapter, Harness, HarnessCapabilities, LaunchError,
-    LaunchPlan, LaunchRequest, NewInstructions, Owed, Phase, ProjectFile, Readiness, SessionMode,
-    Usage, UserFiles, UsersPlace, cancelled, failed, text, text_if_any, withdrawn,
+    AdapterStep, CALL_LIMIT_SECS, ChatClient, CliAdapter, Harness, HarnessCapabilities,
+    LaunchError, LaunchPlan, LaunchRequest, NewInstructions, Owed, Phase, ProjectFile, Readiness,
+    SessionMode, Usage, UserFiles, UsersPlace, cancelled, failed, text, text_if_any, withdrawn,
 };
 use crate::events::HarnessEvent;
 use crate::sandbox::{System, UserSetup};
@@ -105,7 +105,7 @@ impl Harness for Codex {
             needs_program: false,
             needs_whole_session_id: false,
             late_results_follow_the_screen: false,
-            tui_has_server: true,
+            chat_client: ChatClient::ServersShim,
             closing_check: true,
             default_cache_lifetime_secs: Some(1800),
             min_version: "0.179.0",
