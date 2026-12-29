@@ -197,10 +197,8 @@ def build_capabilities_prompt(
     offer: SpawnOffer | None,
     project_root: Path,
     control_root: Path,
-    task_dir: Path,
     task_link: Path | None = None,
     work_link: Path | None = None,
-    paths_in_user_turn: bool = False,
     session_facts_follow: bool = False,
     chat_id: str | None = None,
     context_config: ContextConfig | None = None,
@@ -287,7 +285,6 @@ def build_capabilities_prompt(
 
     lines.extend(_chat_lines(chat_id, project_root, env=shell_env))
 
-    task_path = task_dir.as_posix()
     control_path = control_root.as_posix()
     spawn_suffix = (
         "; set the work item's task directory with `meridian work task-dir`, or one "
@@ -295,7 +292,6 @@ def build_capabilities_prompt(
         if offer is not None
         else ""
     )
-    task_env = _env_ref("MERIDIAN_TASK_DIR", shown=shell_env)
     project_env = _env_ref("MERIDIAN_PROJECT_DIR", shown=shell_env)
     if session_facts_follow:
         # The agy hook sends the session facts once its row exists.
@@ -315,7 +311,7 @@ def build_capabilities_prompt(
                 env=shell_env,
             )
         )
-    elif paths_in_user_turn:
+    else:
         # The user turn names the link, and warns there when the shell starts outside the
         # task directory; naming either directory here would be a second answer to "where do I
         # work", and would split the cache prefix sibling spawns share.
@@ -323,17 +319,6 @@ def build_capabilities_prompt(
             "- Your work directory and task directory are the links in this spawn's "
             "`# Meridian spawn` block. Write those literal paths, never the directories "
             f"they resolve to; inspect: `meridian task-dir`{spawn_suffix}."
-        )
-    elif task_dir == control_root:
-        lines.append(
-            f"- `{task_path}` — task directory{task_env} and shell cwd{project_env}; "
-            f"inspect: `meridian task-dir`{spawn_suffix}."
-        )
-    else:
-        lines.append(
-            f"- `{task_path}` — task directory{task_env}; shell cwd is "
-            f"`{control_path}`{project_env}, so use absolute paths; inspect: "
-            f"`meridian task-dir`{spawn_suffix}."
         )
 
     if resolved_context.kb_root is None:
@@ -514,7 +499,9 @@ def build_guidance_blocks(
         # Its own heading, after the capabilities: as the last line of the spawn rules a
         # model read it as one of them and reported no waiting messages.
         blocks.append(
-            CompositionBlock("inbox", GuidancePhase.GUIDANCE, 6, f"# Inbox\n\n{inbox_line}")
+            CompositionBlock(
+                "inbox", GuidancePhase.GUIDANCE, 6, f"# Inbox\n\n{inbox_line}", one_time=True
+            )
         )
     if offer is not None:
         blocks.append(

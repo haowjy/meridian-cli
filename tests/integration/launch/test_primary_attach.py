@@ -135,7 +135,7 @@ def _build_spec() -> ResolvedLaunchSpec:
 
 
 class FakeManagedConnection:
-    append_instructions_refused: str | None = None
+    instructions_refused: str | None = None
 
     def __init__(
         self,

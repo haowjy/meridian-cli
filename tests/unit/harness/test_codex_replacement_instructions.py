@@ -1,4 +1,4 @@
-"""A continued Codex thread gets the per-model instructions it lacks, once Codex accepts them."""
+"""A continued Codex thread gets the instructions it lacks, once Codex accepts them."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ from typing import Any, Literal, cast
 import pytest
 
 from meridian.lib.core.caller_boundary import CALLER_BOUNDARY_ENV
-from meridian.lib.core.domain import AppendInstructionPiece
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.core.types import HarnessId, SpawnId
 from meridian.lib.harness.bundle import bind_launch_runtime
@@ -115,10 +114,11 @@ def _start_codex_recording_rpc(
     return connection, calls
 
 
-def _policy(model: str, *texts: str, held: str | None = "") -> LaunchPolicySnapshot:
-    pieces = tuple(AppendInstructionPiece(source="alias", text=text) for text in texts)
+def _policy(text: str, *, held: str | None = None) -> LaunchPolicySnapshot:
+    """A launch composed with ``text``; each text stands in for its own digest."""
+
     return LaunchPolicySnapshot(
-        model=model, harness="codex", append_instructions=pieces, held_append_instructions=held
+        model="luna", harness="codex", instructions_digest=text, held_instructions_digest=held
     )
 
 
@@ -144,6 +144,7 @@ def _launch(
         prompt="hi",
         continue_session_id=None if operation == "fresh" else "source-thread",
         continue_fork=operation == "fork",
+        developer_instructions=policy.instructions_digest,
     )
     spec = bind_launch_runtime(HarnessId.CODEX, spec, env={CALLER_BOUNDARY_ENV: "x"}, policy=policy)
     native_run = bind_entry(
@@ -170,77 +171,53 @@ def _launch(
     return connection, injected, stored
 
 
-LUNA = "# Instructions for luna\n\nLUNA"
-TERRA = "# Instructions for terra\n\nTERRA"
+ALPHA = "alpha's skills"
+BETA = "beta's skills"
 
 
 def test_a_continued_thread_is_sent_only_what_it_lacks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _, injected, stored = _launch(tmp_path, monkeypatch, _policy("luna", "LUNA"), operation="fresh")
+    _, injected, stored = _launch(tmp_path, monkeypatch, _policy(ALPHA), operation="fresh")
     assert injected == []
-    assert stored.held_append_instructions == LUNA
+    assert stored.held_instructions_digest == ALPHA
 
-    _, injected, _ = _launch(tmp_path, monkeypatch, _policy("luna", "LUNA", held=LUNA))
+    _, injected, _ = _launch(tmp_path, monkeypatch, _policy(ALPHA, held=ALPHA))
     assert injected == []
 
-    for operation in ("resume", "fork"):
+    # None is a session an older build made: it may hold another agent's.
+    for operation, held in (("resume", ALPHA), ("fork", ALPHA), ("resume", None)):
         _, injected, stored = _launch(
-            tmp_path, monkeypatch, _policy("terra", "TERRA", held=LUNA), operation=operation
+            tmp_path, monkeypatch, _policy(BETA, held=held), operation=operation
         )
-        assert len(injected) == 1 and injected[0].endswith(TERRA) and "replace" in injected[0]
-        assert stored.held_append_instructions == TERRA
-
-    # A session an older build made records neither, and may hold nothing.
-    _, injected, _ = _launch(tmp_path, monkeypatch, _policy("plain"))
-    assert injected == []
+        assert len(injected) == 1 and injected[0].endswith(BETA) and "replace" in injected[0]
+        assert stored.held_instructions_digest == BETA
 
 
-def test_a_retry_after_a_failed_start_sends_the_text_again(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("fails", ["thread/resume", "thread/inject_items"])
+def test_a_continue_after_a_refusal_sends_the_text_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: str
 ) -> None:
-    connection, _, stored = _launch(
-        tmp_path, monkeypatch, _policy("terra", "TERRA", held=LUNA), fails="thread/resume"
-    )
-    assert connection.state == "failed"
-    assert stored.held_append_instructions is None
-
-    _, injected, stored = _launch(tmp_path, monkeypatch, stored)
-    assert len(injected) == 1 and injected[0].endswith(TERRA)
-    assert stored.held_append_instructions == TERRA
-
-
-@pytest.mark.parametrize(("texts", "sent"), [(("TERRA",), TERRA), ((), "disregard")])
-def test_a_continue_after_a_refused_injection_sends_it_again(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, texts: tuple[str, ...], sent: str
-) -> None:
-    connection, _, stored = _launch(
-        tmp_path,
-        monkeypatch,
-        _policy("terra", *texts, held=LUNA),
-        fails="thread/inject_items",
-    )
-    # The launch goes on, and says what the model did not get.
-    assert connection.state == "connected"
-    assert connection.append_instructions_refused is not None
-    assert stored.held_append_instructions is None
-    assert stored.append_instructions == _policy("terra", *texts).append_instructions
+    connection, _, stored = _launch(tmp_path, monkeypatch, _policy(BETA, held=ALPHA), fails=fails)
+    # A refused injection lets the launch go on, and says what the model did not get.
+    refused_injection = fails == "thread/inject_items"
+    assert connection.state == ("connected" if refused_injection else "failed")
+    assert (connection.instructions_refused is not None) == refused_injection
+    assert stored.held_instructions_digest is None
 
     connection, injected, stored = _launch(tmp_path, monkeypatch, stored)
-    assert connection.append_instructions_refused is None
-    assert len(injected) == 1 and sent in injected[0]
-    assert stored.held_append_instructions == (TERRA if texts else "")
+    assert connection.instructions_refused is None
+    assert len(injected) == 1 and injected[0].endswith(BETA)
+    assert stored.held_instructions_digest == BETA
 
 
-@pytest.mark.parametrize(("texts", "sent"), [(("LUNA",), LUNA), ((), "disregard")])
-def test_a_continue_after_an_unrecorded_change_sends_even_the_earlier_block(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, texts: tuple[str, ...], sent: str
+def test_a_continue_after_an_unrecorded_change_sends_even_the_earlier_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    held = LUNA if texts else ""
-    _, _, stored = _launch(tmp_path, monkeypatch, _policy("terra", "TERRA", held=held), dies=True)
-    assert stored.held_append_instructions is None
+    _, _, stored = _launch(tmp_path, monkeypatch, _policy(BETA, held=ALPHA), dies=True)
+    assert stored.held_instructions_digest is None
 
-    # Back to what was recorded before: the thread may hold terra's, so it is told again.
-    _, injected, stored = _launch(tmp_path, monkeypatch, _policy("luna", *texts, held=None))
-    assert len(injected) == 1 and sent in injected[0]
-    assert stored.held_append_instructions == held
+    # Back to alpha: the thread may hold beta's, so it is told again.
+    _, injected, stored = _launch(tmp_path, monkeypatch, _policy(ALPHA, held=None))
+    assert len(injected) == 1 and injected[0].endswith(ALPHA)
+    assert stored.held_instructions_digest == ALPHA

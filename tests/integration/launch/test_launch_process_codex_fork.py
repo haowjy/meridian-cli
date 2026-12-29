@@ -134,7 +134,7 @@ def test_tracked_codex_fork_runs_shell_in_recorded_namespace(
         )
         assert target is not None and target != source
         assert json.loads(target.read_text().splitlines()[0])["payload"]["id"] == target_id
-        on_connected(SimpleNamespace(session_id=target_id, append_instructions_refused=None))
+        on_connected(SimpleNamespace(session_id=target_id, instructions_refused=None))
         observed.append(target_id)
         return PrimaryAttachOutcome(exit_code=0, session_id=target_id, tui_pid=None)
 
