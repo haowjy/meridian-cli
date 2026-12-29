@@ -515,6 +515,8 @@ fn test(what: &str, body: &Value) -> Value {
             let parent = body["session"].as_str().unwrap();
             let id = format!("ses_of_{parent}");
             let mut session = json!({ "id": id, "parentID": parent, "time": {} });
+            // It is there before it works.
+            keep(&session);
             server.run(&mut session);
             return json!(id);
         }
