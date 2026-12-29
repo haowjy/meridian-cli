@@ -251,7 +251,7 @@ fn a_request_that_a_daemon_doesnt_know_or_may_not_take_is_refused_in_words() {
         for request in [
             json!({"op": "daemon_stop"}),
             json!({"op": "config.show"}),
-            json!({"op": "hub.trust_all"}),
+            json!({"op": "hub.trust", "machine": "x", "fingerprint": "x"}),
             json!({"op": "chat_exited", "handle": "c1", "proc_num": 1, "code": null, "signal": null}),
         ] {
             let answer = ask(hello(owner.clone(), request.clone())).await;
