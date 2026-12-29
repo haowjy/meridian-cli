@@ -1,7 +1,7 @@
 //! What `agy` has saved of a conversation, which is a SQLite database of its own. It is only read, and opened anew for each look: once
 //! nobody has it open, `agy` tidies up beside it.
 
-use meridian_engine::adapter::agy_tui::{Before, End, Mark, Saved, Seen, Watch, read_end};
+use meridian_engine::adapter::agy_tui::{End, Look, Mark, Open, Saved, Seen, read_end};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::io;
 use std::path::Path;
@@ -22,76 +22,82 @@ fn open(path: &Path) -> io::Result<Connection> {
     Ok(saved)
 }
 
-fn end(saved: &[u8]) -> io::Result<(End, i64)> {
-    read_end(saved)
-        .ok_or_else(|| io::Error::other("agy saves the end of a turn in another way now"))
+/// All at one instant. A new `agy` may keep one of them in another way, and the others count all the same.
+pub fn look(path: &Path, look: &Look) -> Seen {
+    let read = || -> io::Result<Seen> {
+        let mut saved = open(path)?;
+        let saved = saved.transaction().map_err(io::Error::other)?;
+        let ended = ended(&saved, look.since).ok();
+        let last = ended.as_ref().map(|it| it.last().copied());
+        let since = look
+            .since
+            .or(last.map(|it| it.map_or(Mark::NONE, |it| it.0)));
+        Ok(Seen {
+            prompts: since.and_then(|it| prompts(&saved, it.step).ok()),
+            offers: offers(&saved, &look.offers).ok(),
+            ended,
+        })
+    };
+    read().unwrap_or_default()
 }
 
-/// Asked before a call of the model, when the person's prompt is saved already.
-pub fn before(path: &Path) -> io::Result<Before> {
-    let saved = open(path)?;
+/// Whether it is there, for whoever wasn't there when it was given.
+pub fn find(path: &Path, offer: &str) -> io::Result<Saved> {
+    of_offer(&open(path)?, -1, offer).map_err(io::Error::other)
+}
+
+/// From the last one back, as [`Seen::ended`] says.
+fn ended(saved: &Connection, since: Option<Mark>) -> io::Result<Vec<(Mark, End)>> {
     let ask = "SELECT idx, data FROM executor_metadata ORDER BY idx DESC";
     let mut turns = saved.prepare(ask).map_err(io::Error::other)?;
     let mut turns = turns.query([]).map_err(io::Error::other)?;
-    let (mut last, mut how) = (None, None);
+    let mut ended = Vec::new();
     while let Some(turn) = turns.next().map_err(io::Error::other)? {
         let data: Vec<u8> = turn.get(1).map_err(io::Error::other)?;
-        let (end, step) = end(&data)?;
+        let (end, step) = read_end(&data)
+            .ok_or_else(|| io::Error::other("agy saves the end of a turn in another way now"))?;
         let turn = turn.get(0).map_err(io::Error::other)?;
-        last.get_or_insert(Mark { turn, step });
-        if end != End::Compacted {
-            how = Some(end);
+        ended.push((Mark { turn, step }, end));
+        if end != End::Compacted && since.is_none_or(|it| turn <= it.turn) {
             break;
         }
     }
-    let mark = last.unwrap_or(Mark::NONE);
-    Ok(Before {
-        mark,
-        was_stopped: how == Some(End::Stopped),
-        has_prompt: has_prompt(&saved, mark.step, None)?,
-    })
+    ended.reverse();
+    Ok(ended)
 }
 
-/// Between these steps, the last of them included.
-fn has_prompt(saved: &Connection, after: i64, until: Option<i64>) -> io::Result<bool> {
-    let ask = "SELECT EXISTS (SELECT 1 FROM steps WHERE idx > ?1 AND idx <= ?2 AND step_type = ?3)";
-    let row = params![after, until.unwrap_or(i64::MAX), PROMPT];
-    let has = saved.query_row(ask, row, |it| it.get(0));
-    has.map_err(io::Error::other)
+fn prompts(saved: &Connection, after: i64) -> rusqlite::Result<Vec<i64>> {
+    let ask = "SELECT idx FROM steps WHERE idx > ?1 AND step_type = ?2 ORDER BY idx";
+    let mut steps = saved.prepare(ask)?;
+    let steps = steps.query_map([after, PROMPT], |it| it.get(0))?;
+    steps.collect()
 }
 
-pub fn look(path: &Path, watch: &Watch) -> io::Result<Seen> {
-    let saved = open(path)?;
-    // Asked first: all that a turn has was saved before its end was.
-    let ask = "SELECT data FROM executor_metadata WHERE idx > ?1 ORDER BY idx LIMIT 1";
-    let data = saved.query_row(ask, [watch.since.turn], |it| it.get::<_, Vec<u8>>(0));
-    let data = data.optional().map_err(io::Error::other)?;
-    let end = data.map(|it| end(&it)).transpose()?;
-    let state = match &watch.offer {
-        None => Saved::No,
-        Some(offer) => of_offer(&saved, watch.since.step, offer).map_err(io::Error::other)?,
-    };
-    Ok(Seen {
-        end: end.map(|it| it.0),
-        has_prompt: has_prompt(&saved, watch.since.step, end.map(|it| it.1))?,
-        saved: state,
-    })
+/// If there are none, whether any could be found: then nothing is given that nobody could look for later.
+fn offers(saved: &Connection, offers: &[Open]) -> rusqlite::Result<Vec<Saved>> {
+    if offers.is_empty() {
+        of_offer(saved, i64::MAX, "")?;
+    }
+    let offers = offers.iter();
+    offers
+        .map(|it| of_offer(saved, it.since.step, &it.offer))
+        .collect()
 }
 
 /// The end of its text names it, and nothing else has that before the agent has read it.
 fn of_offer(saved: &Connection, after: i64, offer: &str) -> rusqlite::Result<Saved> {
     let ask =
         "SELECT idx FROM steps WHERE idx > ?1 AND instr(step_payload, ?2) ORDER BY idx LIMIT 1";
+    let mut step = saved.prepare(ask)?;
+    let ask =
+        "SELECT step_type FROM steps WHERE idx > ?1 AND step_type IN (?2, ?3) ORDER BY idx LIMIT 1";
+    let mut next = saved.prepare(ask)?;
     let mark = format!("[meridian:{offer}]");
-    let step = saved.query_row(ask, params![after, mark.as_bytes()], |it| {
-        it.get::<_, i64>(0)
-    });
+    let step = step.query_row(params![after, mark.as_bytes()], |it| it.get::<_, i64>(0));
     let Some(step) = step.optional()? else {
         return Ok(Saved::No);
     };
-    let ask =
-        "SELECT step_type FROM steps WHERE idx > ?1 AND step_type IN (?2, ?3) ORDER BY idx LIMIT 1";
-    let next = saved.query_row(ask, params![step, RESPONSE, CHECKPOINT], |it| it.get(0));
+    let next = next.query_row(params![step, RESPONSE, CHECKPOINT], |it| it.get(0));
     Ok(match next.optional()? {
         None => Saved::Yes,
         Some(CHECKPOINT) => Saved::Compacted,

@@ -597,6 +597,84 @@ fn a_report_that_agy_may_have_summed_up_comes_once_more() {
     lead.chat.exit();
 }
 
+/// The last line of a text is looked for, so no cut goes through that: with these lengths it would be in its midst.
+#[test]
+fn a_long_text_that_agy_took_arrived() {
+    let person = Person::new();
+    let mut lead = Lead::new(&person);
+    lead.work(&"X".repeat(46_920), "normal");
+    assert!(lead.model().len() > 2, "it goes in as parts");
+    lead.enter("end normal");
+    lead.wait_settled();
+    assert_eq!(lead.home.count("c1", "reports.confirmed"), 1);
+    lead.home.run(&["message", "c1", &"é".repeat(23_450)]);
+    assert!(lead.model().len() > 2);
+    lead.enter("end normal");
+    wait_for(|| lead.home.count("c1", "reports.confirmed") == 2);
+    assert_eq!(lead.turn("go on"), ["go on"]);
+    lead.chat.exit();
+}
+
+/// The message comes too late for its report, which a prompt took. That prompt's turn fails, and the empty one begins before
+/// anybody has looked.
+#[test]
+fn a_failed_turn_counts_though_the_next_begins_at_once() {
+    let person = Person::new();
+    let mut lead = Lead::new(&person);
+    lead.enter("later");
+    lead.work("the work", "normal");
+    assert_eq!(lead.chat.line(), "LATER");
+    assert!(lead.prompt("go on")[1].contains("echo: the work"));
+    lead.enter("end fail");
+    assert!(lead.model()[0].starts_with(WAKE));
+    lead.enter("end normal");
+    lead.wait_settled();
+    wait_for(|| lead.held_up() == Some(HeldUp::WaitsForPerson));
+    lead.home.run(&["message", "c1", "a word"]);
+    // Nothing begins for that: this is the next that the model is asked.
+    std::thread::sleep(Duration::from_secs(5));
+    let asked = lead.turn("again");
+    assert!(
+        asked[0] == "again" && asked[1].contains("a word"),
+        "{asked:?}"
+    );
+    lead.chat.exit();
+}
+
+/// A new `agy` may keep the texts in another way than the ends of the turns.
+#[test]
+fn a_report_that_nobody_can_look_for_doesnt_stay_on_its_way() {
+    let person = Person::new();
+    let mut lead = Lead::new(&person);
+    lead.work("the work", "normal");
+    assert!(lead.model()[0].contains("echo: the work"));
+    lead.enter("rename step_payload content");
+    lead.enter("end normal");
+    lead.wait_settled();
+    wait_for(|| lead.held_up() == Some(HeldUp::NotWithThisCli));
+    assert_eq!(lead.home.count("c1", "reports.lost"), 1);
+    // It isn't given again and again.
+    assert_eq!(lead.turn("go on"), ["go on"]);
+    assert_eq!(lead.turn("again"), ["again"]);
+    assert_eq!(lead.home.count("c1", "reports.given"), 1);
+    lead.enter("rename content step_payload");
+    let asked = lead.model();
+    assert!(
+        asked[0].contains("echo: the work") && is_marked(&asked[0]),
+        "{asked:?}"
+    );
+    assert_eq!(lead.held_up(), None);
+    lead.enter("end normal");
+    lead.wait_settled();
+    // Nor is anything given while it can't be known whether the person has written.
+    lead.enter("rename step_type kind");
+    assert_eq!(lead.turn("once more"), ["once more"]);
+    wait_for(|| lead.held_up() == Some(HeldUp::NotWithThisCli));
+    lead.enter("rename kind step_type");
+    wait_for(|| lead.held_up() != Some(HeldUp::NotWithThisCli));
+    lead.chat.exit();
+}
+
 /// Whoever goes on with the conversation has it once, whichever program was killed and when.
 #[test]
 fn a_report_survives_the_end_of_agy_of_its_client_and_of_the_daemon() {

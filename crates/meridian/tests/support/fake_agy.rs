@@ -10,7 +10,8 @@
 //! that runs. Before each call of the model it runs the hooks, puts in what they say and prints `MODEL [...]`, all that is new to the model. `go on` is one
 //! more call, `late TEXT` a prompt beside a message that was left from before, and `end HOW` ends the turn: `normal`, `esc`, `fail` or `compact`. All of that is in its database, in the order in which the real one saves it.
 //! With `FAKE_UNREACHABLE` nobody finds the server for that message.
-//! `lose` has it ignore what the next hook says, `summarize` gives the model a summary in the place of the next that is put in, and `unread` leaves the next message where it is and says so.
+//! `lose` has it ignore what the next hook says, `summarize` gives the model a summary in the place of the next that is put in, `unread` leaves the next message where it is and says so,
+//! and `later` takes it in only once a turn has ended. `rename FROM TO` is what a new version may do to a column of the steps.
 //!
 //! It begins, as `agents` too, by moving what an older `agy` kept elsewhere into `config` of its home, unless it did so before.
 //! `FAKE_NEVER_SET_UP` keeps `agents` from that.
@@ -86,7 +87,10 @@ pub fn tui(directory: &Path, args: &[String]) {
         let line = match it {
             Heard::Sent(to, text) => {
                 // The real one runs a turn in one that was just left, where the hook finds nothing for it.
-                if to == chat.id {
+                if to == chat.id && std::mem::take(&mut chat.comes_later) {
+                    chat.later.push(text);
+                    say_line("LATER");
+                } else if to == chat.id {
                     chat.unread.push(text);
                     chat.read_messages();
                 }
@@ -118,6 +122,12 @@ pub fn tui(directory: &Path, args: &[String]) {
             "lose" => chat.loses = true,
             "summarize" => chat.summarizes = true,
             "unread" => chat.leaves_unread = true,
+            "later" => chat.comes_later = true,
+            "rename" => {
+                let (from, to) = rest.split_once(' ').expect("two names");
+                let ask = format!("ALTER TABLE steps RENAME COLUMN {from} TO {to}");
+                chat.saved().execute_batch(&ask).expect("another name");
+            }
             "tool" => {
                 let (id, input) = rest.split_once(' ').expect("a conversation and an input");
                 say_line(&call(&plugin, id, input));
@@ -217,6 +227,8 @@ struct Conversation {
     calls: Option<u32>,
     unread: Vec<String>,
     leaves_unread: bool,
+    later: Vec<String>,
+    comes_later: bool,
     loses: bool,
     summarizes: bool,
     /// Up to this step the model knows all.
@@ -234,6 +246,8 @@ impl Conversation {
             calls: None,
             unread: Vec::new(),
             leaves_unread: false,
+            later: Vec::new(),
+            comes_later: false,
             loses: false,
             summarizes: false,
             asked: -1,
@@ -323,11 +337,15 @@ impl Conversation {
         }
         let asked = self.asked;
         self.asked = self.last("steps");
-        let ask = "SELECT step_payload FROM steps WHERE idx > ?1 AND step_type != 15 ORDER BY idx";
+        // Whatever its columns are called.
+        let ask = "SELECT * FROM steps WHERE idx > ?1 ORDER BY idx";
         let mut new = self.saved().prepare(ask).expect("a query");
-        let new = new.query_map([asked], |it| it.get::<_, Vec<u8>>(0));
+        let new = new.query_map([asked], |it| Ok((it.get(1)?, it.get(2)?)));
         let new = new.expect("rows").map(|it| it.expect("a row"));
-        let new: Vec<_> = new.map(|it| String::from_utf8(it).expect("text")).collect();
+        let new = new.filter(|it: &(i64, Vec<u8>)| it.0 != 15);
+        let new: Vec<_> = new
+            .map(|it| String::from_utf8(it.1).expect("text"))
+            .collect();
         say_line(&format!("MODEL {}", json!(new)));
     }
 
@@ -385,6 +403,7 @@ impl Conversation {
             .saved()
             .execute("INSERT INTO executor_metadata VALUES (?1, ?2)", row);
         done.expect("a row");
+        self.unread.append(&mut self.later);
         self.read_messages();
     }
 }

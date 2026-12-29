@@ -1,7 +1,8 @@
 //! What goes on in the conversations of a person's `agy`, by its hook before each call of the model and by what it has saved.
 //!
 //! **Each has one thing to say.** The hook says that a turn begins, and only it can put a text in. What `agy` has saved says
-//! that a turn has ended, and how, whether a prompt is the person's, and what became of a text. An Esc runs no hook, and that the
+//! that a turn has ended, and how, whether a prompt is the person's, and what became of a text. Several may have ended since anybody
+//! looked, so all count that ended since the last one that was told of, in their order ([`Look`]). An Esc runs no hook, and that the
 //! hook has printed a text proves nothing: `agy` may have stopped waiting for it.
 //!
 //! **A text waits in here for the turn that `agy` was asked to begin for it** ([`Talk::hold`]), and the first call of the model in that
@@ -9,6 +10,7 @@
 
 use crate::tui::Fate;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 /// What `agy` is sent to begin a turn. It has it saved only after the hook, so behind the text that the hook puts in. After an Esc
 /// it may get to the agent much later, beside a prompt of the person's.
@@ -93,16 +95,6 @@ pub fn put_in(texts: &[String]) -> Value {
     json!({ "injectSteps": steps.collect::<Vec<_>>() })
 }
 
-/// What was saved of the turns before.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Before {
-    pub mark: Mark,
-    /// The person stopped the last one, but for those that only made the conversation shorter.
-    pub was_stopped: bool,
-    /// Their prompt is there, and none of those turns had it.
-    pub has_prompt: bool,
-}
-
 /// Where the last turn ended: its number, and the last step that it knew of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mark {
@@ -136,40 +128,98 @@ pub enum Saved {
     Compacted,
 }
 
-/// What to look for in the files of a conversation: how the first turn after the mark ended and, if one is named, what became of an offer.
+/// What to read of a conversation. Both the hook and whoever looks from time to time read the same, and [`Talk`] hears of each turn once,
+/// whoever comes first.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Watch {
+pub struct Look {
     pub native_id: String,
-    pub since: Mark,
-    pub offer: Option<String>,
+    /// All since here. None: nobody knows yet where the last turn ended.
+    pub since: Option<Mark>,
+    pub offers: Vec<Open>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// An offer that a hook was given, for the turn behind this mark. Nobody knows yet whether the model has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Open {
+    pub offer: String,
+    pub native_id: String,
+    pub since: Mark,
+}
+
+/// What was found, at one instant. **Each part counts by itself**, and is None if nobody can read that.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Seen {
-    pub end: Option<End>,
-    /// That turn has a prompt of the person's.
-    pub has_prompt: bool,
-    pub saved: Saved,
+    /// The turns that have ended, in their order: all since [`Look::since`], and before those as many as it takes to have one that did
+    /// more than make the conversation shorter.
+    pub ended: Option<Vec<(Mark, End)>>,
+    /// The steps with a prompt of the person's since then.
+    pub prompts: Option<Vec<i64>>,
+    /// Of each offer.
+    pub offers: Option<Vec<Saved>>,
+}
+
+impl Seen {
+    fn is_whole(&self) -> bool {
+        self.ended.is_some() && self.prompts.is_some() && self.offers.is_some()
+    }
+
+    /// Behind the first and up to the second, if there is one.
+    fn has_prompt(&self, since: Mark, until: Option<Mark>) -> bool {
+        let is_in = |it: &i64| *it > since.step && until.is_none_or(|until| *it <= until.step);
+        self.prompts.iter().flatten().any(is_in)
+    }
 }
 
 /// What the hook is to answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Answer {
     Nothing,
-    /// The person's prompt begins a turn, so something may go along: [`Talk::along`].
-    Ask,
+    /// The person's prompt begins the turn behind this mark, so something may go along: [`Talk::along`].
+    Ask(Mark),
     Give(Vec<String>),
 }
 
 #[derive(Debug, Default)]
 pub struct Talk {
     shown: Option<String>,
-    /// One runs in the conversation on the screen, since here.
-    turn: Option<Mark>,
+    /// How far that conversation is told of. None: nobody has read it since it is on the screen.
+    told: Option<Told>,
+    is_unreadable: bool,
     held: Option<Gift>,
-    /// The offers that a hook was given, and nobody knows yet whether the model has them.
-    open: Vec<Watch>,
+    open: Vec<Open>,
     news: Vec<News>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Told {
+    /// The end of the last turn that has ended.
+    mark: Mark,
+    /// The person stopped the last one that did more than make the conversation shorter.
+    was_stopped: bool,
+    /// One has begun since.
+    runs: bool,
+}
+
+impl Told {
+    const NOTHING: Self = Self {
+        mark: Mark::NONE,
+        was_stopped: false,
+        runs: false,
+    };
+
+    /// Somebody else has read more since.
+    fn is_ahead_of(&self, seen: &Seen) -> bool {
+        let ended = seen.ended.as_ref();
+        ended.is_some_and(|it| it.last().map_or(-1, |it| it.0.turn) < self.mark.turn)
+    }
+
+    fn hear(&mut self, mark: Mark, end: End) {
+        self.mark = mark;
+        self.runs = false;
+        if end != End::Compacted {
+            self.was_stopped = end == End::Stopped;
+        }
+    }
 }
 
 impl Talk {
@@ -189,7 +239,8 @@ impl Talk {
             self.settle(gift.offer, Fate::NotArrived);
         }
         self.shown = Some(native_id.to_owned());
-        self.turn = None;
+        self.told = None;
+        self.is_unreadable = false;
         self.news.push(News::Shown {
             native_id: native_id.to_owned(),
         });
@@ -215,137 +266,176 @@ impl Talk {
         }
     }
 
-    /// `before` is None if nobody can read it.
-    pub fn called(&mut self, call: &Call, before: Option<Before>) -> Answer {
+    /// What to read for [`Talk::called`].
+    pub fn look(&self, native_id: &str) -> Look {
+        let offers = self.open.iter();
+        let offers = offers.filter(|it| it.native_id == native_id).cloned();
+        let offers: Vec<_> = offers.collect();
+        let told = self.told.filter(|_| self.is_shown(native_id));
+        let marks = offers.iter().map(|it| it.since);
+        Look {
+            native_id: native_id.to_owned(),
+            since: marks.chain(told.map(|it| it.mark)).min_by_key(|it| it.turn),
+            offers,
+        }
+    }
+
+    /// What to read now, for [`Talk::saw`]. Nothing while nothing goes on.
+    pub fn looks(&self) -> Vec<Look> {
+        let is_awaited = self.is_unreadable || self.told.is_some_and(|it| it.runs);
+        let shown = self.shown.iter().filter(|_| is_awaited);
+        let left = self.open.iter().map(|it| &it.native_id);
+        let conversations: BTreeSet<_> = shown.chain(left).collect();
+        conversations.into_iter().map(|it| self.look(it)).collect()
+    }
+
+    /// `is_over`: `agy` is gone, so nothing more is saved.
+    pub fn saw(&mut self, look: &Look, seen: &Seen, is_over: bool) {
+        let native_id = &look.native_id;
+        let is_shown = self.is_shown(native_id);
+        for (mark, end) in seen.ended.iter().flatten() {
+            if is_shown && let Some(told) = self.told.filter(|it| it.mark.turn < mark.turn) {
+                self.ended(
+                    native_id,
+                    seen.has_prompt(told.mark, Some(*mark)),
+                    *mark,
+                    *end,
+                );
+            }
+            self.settle_open(look, seen, |it| it.since.turn < mark.turn);
+        }
+        self.settle_open(look, seen, |_| is_over);
+        if !is_shown {
+            return;
+        }
+        self.is_unreadable = !seen.is_whole();
+        self.news.push(News::IsUnreadable {
+            native_id: native_id.clone(),
+            is_so: self.is_unreadable,
+        });
+        // The hook may have missed it: `agy` asks it before it saves a prompt that comes while a message begins the turn.
+        if let Some(told) = self.told.filter(|it| it.runs)
+            && !told.is_ahead_of(seen)
+            && seen.has_prompt(told.mark, None)
+        {
+            self.wrote(native_id);
+        }
+    }
+
+    fn ended(&mut self, native_id: &str, has_prompt: bool, mark: Mark, end: End) {
+        if let Some(told) = &mut self.told {
+            told.hear(mark, end);
+        }
+        if has_prompt {
+            self.wrote(native_id);
+        }
+        // What was offered before that waits for the person too.
+        if end == End::Failed
+            && let Some(gift) = self.held.take()
+        {
+            self.settle(gift.offer, Fate::NotArrived);
+        }
+        self.news.push(News::Ended {
+            native_id: native_id.to_owned(),
+            is_by_itself: end != End::Failed,
+        });
+    }
+
+    /// Of those of which `is_over` says that their turn has ended, or `agy` has, something is said in any case.
+    fn settle_open(&mut self, look: &Look, seen: &Seen, is_over: impl Fn(&Open) -> bool) {
+        for (at, it) in look.offers.iter().enumerate() {
+            if !self.open.contains(it) {
+                continue;
+            }
+            let saved = seen.offers.as_ref().map(|offers| offers[at]);
+            let fate = match saved {
+                Some(Saved::Answered) => Fate::Arrived,
+                Some(Saved::Compacted) => Fate::Unknown,
+                _ if !is_over(it) => continue,
+                // Whoever goes on with the conversation has it.
+                Some(Saved::Yes) => Fate::Arrived,
+                Some(Saved::No) => Fate::NotArrived,
+                None => Fate::Unknown,
+            };
+            self.open.retain(|open| open != it);
+            self.settle(it.offer.clone(), fate);
+            if fate == Fate::NotArrived {
+                self.waits(it.native_id.clone());
+            }
+        }
+    }
+
+    /// `agy` waits for the answer before it asks the model. `look` was read for that.
+    pub fn called(&mut self, call: &Call, look: &Look, seen: &Seen) -> Answer {
         let native_id = &call.native_id;
+        self.saw(look, seen, false);
         if !self.is_shown(native_id) {
             return Answer::Nothing;
         }
-        self.is_unreadable(native_id, before.is_none());
-        let Some(before) = before else {
+        let told = match self.told {
+            // This call is of a turn that has ended meanwhile.
+            Some(told) if told.is_ahead_of(seen) => return Answer::Nothing,
+            Some(told) => Some(told),
+            None => seen.ended.as_deref().map(|ended| {
+                let mut told = Told::NOTHING;
+                ended.iter().for_each(|(mark, end)| told.hear(*mark, *end));
+                told
+            }),
+        };
+        let is_first = told.is_some_and(|it| !it.runs);
+        self.told = told.map(|it| Told { runs: true, ..it });
+        if is_first {
+            self.news.push(News::Began {
+                native_id: native_id.clone(),
+            });
+        }
+        let Some(told) = told.filter(|_| seen.is_whole()) else {
             if let Some(gift) = &self.held {
                 let offer = gift.offer.clone();
                 self.give_up(&offer);
             }
             return Answer::Nothing;
         };
-        // One that begins behind another end than the turn that is known. The number that `agy` gives its calls says nothing more.
-        let is_first = self.turn != Some(before.mark);
-        if is_first {
-            self.turn = Some(before.mark);
-            self.news.push(News::Began {
-                native_id: native_id.clone(),
-            });
+        let has_prompt = seen.has_prompt(told.mark, None);
+        if has_prompt {
+            self.wrote(native_id);
         }
-        if before.has_prompt {
-            self.news.push(News::Wrote {
-                native_id: native_id.clone(),
-            });
-        }
-        let is_prompt = is_first && before.has_prompt;
+        let is_prompt = is_first && has_prompt;
         // The summary would swallow it.
         if is_prompt && call.is_to_compact {
             return Answer::Nothing;
         }
         if let Some(gift) = self.held.take() {
-            let is_after_stop = is_first && !before.has_prompt && before.was_stopped;
-            return self.give(gift, before.mark, is_after_stop);
+            let is_after_stop = is_first && !has_prompt && told.was_stopped;
+            return self.give(gift, told.mark, is_after_stop);
         }
         match is_prompt {
-            true => Answer::Ask,
+            true => Answer::Ask(told.mark),
             false => Answer::Nothing,
         }
     }
 
     /// It goes along with the prompt for which the hook asked.
-    pub fn along(&mut self, gift: Gift) -> Answer {
-        match self.turn {
-            Some(since) if self.is_shown(&gift.native_id) => self.give(gift, since, false),
-            _ => {
-                self.settle(gift.offer, Fate::NotArrived);
-                Answer::Nothing
-            }
+    pub fn along(&mut self, gift: Gift, since: Mark) -> Answer {
+        let runs = self.told.is_some_and(|it| it.runs && it.mark == since);
+        if runs && self.is_shown(&gift.native_id) {
+            return self.give(gift, since, false);
         }
+        self.settle(gift.offer, Fate::NotArrived);
+        Answer::Nothing
     }
 
     fn give(&mut self, gift: Gift, since: Mark, is_after_stop: bool) -> Answer {
-        let Gift {
-            offer,
-            native_id,
-            text,
-        } = gift;
-        self.open.push(Watch {
-            native_id,
-            since,
-            offer: Some(offer),
-        });
         let text = match is_after_stop {
-            true => format!("{STOPPED}\n\n{text}"),
-            false => text,
+            true => format!("{STOPPED}\n\n{}", gift.text),
+            false => gift.text,
         };
-        Answer::Give(parts(&text))
-    }
-
-    /// What to look for now, in this order.
-    pub fn watches(&self) -> Vec<Watch> {
-        let shown = self.shown.clone().zip(self.turn);
-        let turn = shown.map(|(native_id, since)| Watch {
-            native_id,
+        self.open.push(Open {
+            offer: gift.offer,
+            native_id: gift.native_id,
             since,
-            offer: None,
         });
-        turn.into_iter().chain(self.open.iter().cloned()).collect()
-    }
-
-    /// What was found, or None if nobody can read it. `is_over`: `agy` is gone, so nothing more is saved.
-    pub fn saw(&mut self, watch: &Watch, seen: Option<Seen>, is_over: bool) {
-        match &watch.offer {
-            Some(offer) => self.saw_offer(watch, offer, seen, is_over),
-            None => self.saw_turn(watch, seen),
-        }
-    }
-
-    fn saw_turn(&mut self, watch: &Watch, seen: Option<Seen>) {
-        let native_id = &watch.native_id;
-        // It may have changed while somebody looked.
-        if !self.is_shown(native_id) || self.turn != Some(watch.since) {
-            return;
-        }
-        self.is_unreadable(native_id, seen.is_none());
-        // The hook may have missed it: `agy` asks it before it saves a prompt that comes while a message begins the turn.
-        if seen.is_some_and(|it| it.has_prompt) {
-            self.news.push(News::Wrote {
-                native_id: native_id.clone(),
-            });
-        }
-        if let Some(end) = seen.and_then(|it| it.end) {
-            self.turn = None;
-            self.news.push(News::Ended {
-                native_id: native_id.clone(),
-                is_by_itself: end != End::Failed,
-            });
-        }
-    }
-
-    fn saw_offer(&mut self, watch: &Watch, offer: &str, seen: Option<Seen>, is_over: bool) {
-        if !self.open.contains(watch) {
-            return;
-        }
-        let is_over = is_over || seen.is_some_and(|it| it.end.is_some());
-        let fate = match seen.map(|it| it.saved) {
-            Some(Saved::Answered) => Fate::Arrived,
-            Some(Saved::Compacted) => Fate::Unknown,
-            _ if !is_over => return,
-            // Whoever goes on with the conversation has it.
-            Some(Saved::Yes) => Fate::Arrived,
-            Some(Saved::No) => Fate::NotArrived,
-            None => Fate::Unknown,
-        };
-        self.open.retain(|it| it != watch);
-        self.settle(offer.to_owned(), fate);
-        if fate == Fate::NotArrived {
-            self.waits(watch.native_id.clone());
-        }
+        Answer::Give(parts(&text))
     }
 
     /// `agy` is gone, and [`Talk::saw`] has heard so of every watch.
@@ -355,10 +445,9 @@ impl Talk {
         }
     }
 
-    fn is_unreadable(&mut self, native_id: &str, is_so: bool) {
-        self.news.push(News::IsUnreadable {
+    fn wrote(&mut self, native_id: &str) {
+        self.news.push(News::Wrote {
             native_id: native_id.to_owned(),
-            is_so,
         });
     }
 
@@ -371,11 +460,16 @@ impl Talk {
     }
 }
 
-/// `agy` saves them one after the other, so whoever finds the end of the last one finds all.
+/// `agy` saves them one after the other, so whoever finds the last line, which names the offer, finds all. That line stays whole.
 fn parts(mut text: &str) -> Vec<String> {
+    let last_line = text.len() - text.rfind('\n').unwrap_or(0);
     let mut parts = Vec::new();
     while text.len() > MOST_IN_ONE {
-        let (part, rest) = text.split_at(text.floor_char_boundary(MOST_IN_ONE));
+        let most = match text.len().saturating_sub(last_line) {
+            0 => MOST_IN_ONE,
+            before => before.min(MOST_IN_ONE),
+        };
+        let (part, rest) = text.split_at(text.floor_char_boundary(most));
         parts.push(part.to_owned());
         text = rest;
     }

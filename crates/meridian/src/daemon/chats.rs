@@ -69,7 +69,7 @@ struct Client {
     number: u64,
     answers: UnboundedSender<ChatAnswer>,
     turn: Turn,
-    /// The conversation to which its CLI takes nothing, whatever goes on there.
+    /// The conversation to which its CLI takes nothing, whatever goes on there, until the client says otherwise.
     refuses: Option<String>,
     /// The conversation on its screen, whose thread this keeps in memory.
     shows: Option<(Conversation, Shared)>,
@@ -429,6 +429,9 @@ impl Daemon {
                 let Some(thread) = self.on_screen(process, &native_id) else {
                     return self.answer_chat(process, ChatAnswer::Nothing { to: id });
                 };
+                if let Some(client) = self.chats.clients.borrow_mut().get_mut(process) {
+                    client.refuses = None;
+                }
                 let since_ms = since_ms.min(now_ms());
                 self.mark_idle(process, &thread, since_ms, context_tokens);
                 self.set_turn(

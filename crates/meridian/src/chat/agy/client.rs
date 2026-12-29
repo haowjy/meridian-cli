@@ -16,7 +16,7 @@ use meridian::shim::client;
 use meridian::transport::{Connection, Home, Listener, blocking};
 use meridian::wire::{ClientRequest, ClientResponse, Fate, HeldUp, ShimOf};
 use meridian_engine::adapter::agy_tui::{
-    Answer, Gift, Mark, News, Saved, Seen, Talk, WAKE, Watch, message, put_in, read_call,
+    Answer, Gift, Look, News, Saved, Seen, Talk, WAKE, message, put_in, read_call,
 };
 use meridian_engine::adapter::{HookedInstructions, agy_tui};
 use serde_json::Value;
@@ -188,14 +188,11 @@ impl Client {
             Act::Find { native_id, offer } => {
                 let client = self.clone();
                 spawn_local(async move {
-                    let watch = Watch {
-                        native_id,
-                        since: Mark::NONE,
-                        offer: Some(offer.clone()),
-                    };
-                    let seen = client.see(watch).await;
-                    let fate = match seen.map(|it| it.saved) {
-                        Some(Saved::Yes | Saved::Answered) => Fate::Arrived,
+                    let path = client.database(&native_id);
+                    let named = offer.clone();
+                    let saved = blocking(move || saved::find(&path, &named)).await;
+                    let fate = match saved {
+                        Ok(Saved::Yes | Saved::Answered) => Fate::Arrived,
                         _ => Fate::Unknown,
                     };
                     client.chat.run(|chat| chat.settle(offer, fate));
@@ -268,10 +265,10 @@ impl Client {
         if !self.state.borrow().talk.is_shown(&call.native_id) {
             return None;
         }
-        let path = self.database(&call.native_id);
-        let before = blocking(move || saved::before(&path)).await.ok();
-        let answer = match self.with(|talk| talk.called(&call, before)) {
-            Answer::Ask => {
+        let look = self.state.borrow().talk.look(&call.native_id);
+        let seen = self.see(look.clone()).await;
+        let answer = match self.with(|talk| talk.called(&call, &look, &seen)) {
+            Answer::Ask(since) => {
                 let (sender, given) = oneshot::channel();
                 self.state.borrow_mut().prompts.push_back(sender);
                 self.chat.run(|chat| chat.prompt(call.native_id.clone()));
@@ -281,13 +278,13 @@ impl Client {
                         .run(|chat| chat.settle(given.offer, Fate::NotArrived));
                     return None;
                 }
-                self.with(|talk| talk.along(gift(given)))
+                self.with(|talk| talk.along(gift(given), since))
             }
             answer => answer,
         };
         match answer {
             Answer::Give(texts) => Some(put_in(&texts)),
-            Answer::Ask | Answer::Nothing => None,
+            Answer::Ask(_) | Answer::Nothing => None,
         }
     }
 
@@ -301,16 +298,17 @@ impl Client {
     }
 
     async fn look_at_saved(&self, is_over: bool) {
-        let watches = self.state.borrow().talk.watches();
-        for watch in watches {
-            let seen = self.see(watch.clone()).await;
-            self.with(|talk| talk.saw(&watch, seen, is_over));
+        let looks = self.state.borrow().talk.looks();
+        for look in looks {
+            let seen = self.see(look.clone()).await;
+            self.with(|talk| talk.saw(&look, &seen, is_over));
         }
     }
 
-    async fn see(&self, watch: Watch) -> Option<Seen> {
-        let path = self.database(&watch.native_id);
-        blocking(move || saved::look(&path, &watch)).await.ok()
+    async fn see(&self, look: Look) -> Seen {
+        let path = self.database(&look.native_id);
+        let seen = blocking(move || Ok(saved::look(&path, &look))).await;
+        seen.unwrap_or_default()
     }
 
     fn database(&self, native_id: &str) -> PathBuf {

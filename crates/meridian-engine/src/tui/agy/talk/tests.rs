@@ -1,22 +1,13 @@
 use super::*;
 
 const HERE: &str = "here";
+/// The turns that have ended, each in its steps.
 const LAST: Mark = Mark { turn: 3, step: 9 };
-
-/// The last turn ended by itself, and nobody has written since.
-const QUIET: Before = Before {
-    mark: LAST,
-    was_stopped: false,
-    has_prompt: false,
-};
-const PROMPTED: Before = Before {
-    has_prompt: true,
-    ..QUIET
-};
-const STOPPED_BEFORE: Before = Before {
-    was_stopped: true,
-    ..QUIET
-};
+const NEXT: Mark = Mark { turn: 4, step: 19 };
+const THEN: Mark = Mark { turn: 5, step: 29 };
+/// The last turn ended by itself. A prompt of the person's behind it is in the step 10, and in the turn after that in 20.
+const QUIET: [(Mark, End); 1] = [(LAST, End::Finished)];
+const STOPPED_BEFORE: [(Mark, End); 1] = [(LAST, End::Stopped)];
 
 fn call(typed: &str) -> Call {
     let payload = json!({
@@ -72,18 +63,25 @@ fn given(answer: Answer) -> String {
     }
 }
 
-fn seen(end: Option<End>, saved: Saved) -> Seen {
+fn seen(look: &Look, ended: &[(Mark, End)], prompts: &[i64], saved: Saved) -> Seen {
     Seen {
-        end,
-        has_prompt: false,
-        saved,
+        ended: Some(ended.to_vec()),
+        prompts: Some(prompts.to_vec()),
+        offers: Some(look.offers.iter().map(|_| saved).collect()),
     }
 }
 
-/// What the look at each is, in the order of [`Talk::watches`].
-fn look(talk: &mut Talk, end: Option<End>, saved: Saved) -> Vec<String> {
-    for watch in talk.watches() {
-        talk.saw(&watch, Some(seen(end, saved)), false);
+/// What the hook is answered. Of what is still open nothing is saved.
+fn hook(talk: &mut Talk, typed: &str, ended: &[(Mark, End)], prompts: &[i64]) -> Answer {
+    let look = talk.look(HERE);
+    let seen = seen(&look, ended, prompts, Saved::No);
+    talk.called(&call(typed), &look, &seen)
+}
+
+/// Whoever looks from time to time, with the same of each offer.
+fn looks(talk: &mut Talk, ended: &[(Mark, End)], prompts: &[i64], saved: Saved) -> Vec<String> {
+    for look in talk.looks() {
+        talk.saw(&look, &seen(&look, ended, prompts, saved), false);
     }
     news(talk)
 }
@@ -93,126 +91,233 @@ fn what_is_held_goes_into_the_turn_that_the_message_begins() {
     let mut talk = talk();
     talk.hold(gift("o"));
     assert!(talk.holds("o") && news(&mut talk).is_empty());
-    let text = given(talk.called(&call("earlier"), Some(QUIET)));
+    let text = given(hook(&mut talk, "earlier", &QUIET, &[]));
     assert_eq!(text, "a report\n[meridian:o]");
     assert!(!talk.holds("o"));
     assert_eq!(news(&mut talk), ["began"]);
     // It didn't come too late.
     talk.give_up("o");
-    assert!(look(&mut talk, None, Saved::No).is_empty());
-    assert!(look(&mut talk, None, Saved::Yes).is_empty());
-    assert_eq!(look(&mut talk, None, Saved::Answered), ["o Arrived"]);
+    assert!(looks(&mut talk, &QUIET, &[], Saved::No).is_empty());
+    assert!(looks(&mut talk, &QUIET, &[], Saved::Yes).is_empty());
     assert_eq!(
-        look(&mut talk, Some(End::Finished), Saved::Answered),
-        ["ended"]
+        looks(&mut talk, &QUIET, &[], Saved::Answered),
+        ["o Arrived"]
     );
-    assert!(talk.watches().is_empty(), "nothing is left to look for");
+    let ended = [QUIET[0], (NEXT, End::Finished)];
+    assert_eq!(looks(&mut talk, &ended, &[], Saved::Answered), ["ended"]);
+    assert!(talk.looks().is_empty(), "nothing is left to look for");
 }
 
 #[test]
 fn after_an_esc_it_says_that_the_work_stays_stopped() {
-    let says_so = |talk: &mut Talk, before| {
+    let says_so = |talk: &mut Talk, ended, prompts| {
         talk.hold(gift("o"));
-        given(talk.called(&call(""), Some(before))).contains("pressed Esc")
+        given(hook(talk, "", ended, prompts)).contains("pressed Esc")
     };
-    assert!(says_so(&mut talk(), STOPPED_BEFORE));
-    assert!(!says_so(&mut talk(), QUIET));
+    assert!(says_so(&mut talk(), &STOPPED_BEFORE, &[]));
+    assert!(!says_so(&mut talk(), &QUIET, &[]));
+    let shorter = [STOPPED_BEFORE[0], (NEXT, End::Compacted)];
+    assert!(says_so(&mut talk(), &shorter, &[]));
     // The person has gone on since, or the turn runs already.
-    let prompted = Before {
-        has_prompt: true,
-        ..STOPPED_BEFORE
-    };
-    assert!(!says_so(&mut talk(), prompted));
+    assert!(!says_so(&mut talk(), &STOPPED_BEFORE, &[10]));
     let mut talk = talk();
-    talk.called(&call(""), Some(STOPPED_BEFORE));
-    assert!(!says_so(&mut talk, STOPPED_BEFORE));
+    hook(&mut talk, "", &STOPPED_BEFORE, &[]);
+    assert!(!says_so(&mut talk, &STOPPED_BEFORE, &[]));
 }
 
 #[test]
 fn a_persons_prompt_asks_for_what_goes_along() {
     let mut talk = talk();
-    assert_eq!(talk.called(&call("hello"), Some(PROMPTED)), Answer::Ask);
+    assert_eq!(hook(&mut talk, "hello", &QUIET, &[10]), Answer::Ask(LAST));
     assert_eq!(news(&mut talk), ["began", "wrote"]);
-    assert!(given(talk.along(gift("o"))).contains("a report"));
+    assert!(given(talk.along(gift("o"), LAST)).contains("a report"));
     // Nothing more with the calls after it.
-    assert_eq!(talk.called(&call("hello"), Some(PROMPTED)), Answer::Nothing);
+    assert_eq!(hook(&mut talk, "hello", &QUIET, &[10]), Answer::Nothing);
+    news(&mut talk);
+    let ended = [QUIET[0], (NEXT, End::Stopped)];
     assert_eq!(
-        look(&mut talk, Some(End::Stopped), Saved::Yes),
+        looks(&mut talk, &ended, &[10], Saved::Yes),
         ["wrote", "ended", "o Arrived"]
     );
 
     // The person was first, so theirs is the turn that takes what was held.
     talk.hold(gift("p"));
-    given(talk.called(&call("again"), Some(PROMPTED)));
+    given(hook(&mut talk, "again", &ended[1..], &[20]));
     assert_eq!(news(&mut talk), ["began", "wrote"]);
 
-    // They stopped it before the answer came.
-    look(&mut talk, Some(End::Stopped), Saved::Yes);
-    assert_eq!(talk.along(gift("q")), Answer::Nothing);
-    assert_eq!(news(&mut talk), ["q NotArrived"]);
+    // They stopped it before the answer came, and another one may run by then.
+    assert_eq!(talk.along(gift("q"), LAST), Answer::Nothing);
+    let ended = [ended[1], (THEN, End::Stopped)];
+    looks(&mut talk, &ended, &[20], Saved::Yes);
+    assert_eq!(talk.along(gift("r"), NEXT), Answer::Nothing);
+    assert_eq!(news(&mut talk), ["r NotArrived"]);
 }
 
 /// `agy` hadn't saved it yet when it asked the hook.
 #[test]
 fn a_prompt_that_the_hook_missed_counts_too() {
     let mut talk = talk();
-    assert_eq!(talk.called(&call(""), Some(QUIET)), Answer::Nothing);
-    let turn = talk.watches().remove(0);
-    let end = Seen {
-        has_prompt: true,
-        ..seen(Some(End::Finished), Saved::No)
+    assert_eq!(hook(&mut talk, "", &QUIET, &[]), Answer::Nothing);
+    news(&mut talk);
+    let ended = [QUIET[0], (NEXT, End::Finished)];
+    assert_eq!(
+        looks(&mut talk, &ended, &[10], Saved::No),
+        ["wrote", "ended"]
+    );
+}
+
+/// The person's prompt took what was held, and its turn failed. The message began another one behind it.
+#[test]
+fn every_turn_since_the_last_look_counts() {
+    let taken = || {
+        let mut talk = talk();
+        talk.hold(gift("o"));
+        given(hook(&mut talk, "hello", &QUIET, &[10]));
+        assert_eq!(news(&mut talk), ["began", "wrote"]);
+        talk
     };
-    talk.saw(&turn, Some(end), false);
-    assert_eq!(news(&mut talk), ["began", "wrote", "ended"]);
+    let failed = [QUIET[0], (NEXT, End::Failed)];
+    let both = [failed[0], failed[1], (THEN, End::Finished)];
+
+    // Somebody looks before the hook is asked,
+    let mut talk = taken();
+    let first = ["wrote", "failed", "o Arrived"];
+    assert_eq!(looks(&mut talk, &failed, &[10], Saved::Yes), first);
+    hook(&mut talk, "hello", &failed, &[]);
+    assert_eq!(news(&mut talk), ["began"]);
+    assert_eq!(looks(&mut talk, &both, &[], Saved::Yes), ["ended"]);
+
+    // the hook is asked before anybody looks,
+    let mut talk = taken();
+    let look = talk.look(HERE);
+    let answer = talk.called(
+        &call("hello"),
+        &look,
+        &seen(&look, &failed, &[10], Saved::Yes),
+    );
+    assert_eq!(answer, Answer::Nothing);
+    assert_eq!(news(&mut talk), ["wrote", "failed", "o Arrived", "began"]);
+    assert_eq!(looks(&mut talk, &both, &[], Saved::Yes), ["ended"]);
+
+    // or nobody does before both have ended, and the hook was lost.
+    let mut talk = taken();
+    let all = ["wrote", "failed", "o Arrived", "ended"];
+    assert_eq!(looks(&mut talk, &both, &[10], Saved::Yes), all);
+
+    // The next is the person's, so what `agy` didn't take has its word before that.
+    let mut talk = taken();
+    let ended = [QUIET[0], (NEXT, End::Finished)];
+    let answer = hook(&mut talk, "again", &ended, &[10, 20]);
+    assert_eq!(answer, Answer::Ask(NEXT));
+    let all = ["wrote", "ended", "o NotArrived", "waits", "began", "wrote"];
+    assert_eq!(news(&mut talk), all);
+}
+
+/// Two may read at the same time, and the one that has seen less comes last.
+#[test]
+fn what_was_read_before_changes_nothing_later() {
+    let mut talk = talk();
+    hook(&mut talk, "hello", &QUIET, &[10]);
+    let look = talk.look(HERE);
+    let ended = [QUIET[0], (NEXT, End::Failed)];
+    looks(&mut talk, &ended, &[10], Saved::No);
+    let earlier = seen(&look, &QUIET, &[10], Saved::No);
+    talk.saw(&look, &earlier, false);
+    let answer = talk.called(&call("hello"), &look, &earlier);
+    assert_eq!(answer, Answer::Nothing);
+    assert!(news(&mut talk).is_empty() && talk.looks().is_empty());
 }
 
 #[test]
 fn nothing_is_put_before_a_summary() {
     let mut talk = talk();
     talk.hold(gift("o"));
-    let compact = call("/compact keep the names");
-    assert_eq!(talk.called(&compact, Some(PROMPTED)), Answer::Nothing);
+    let typed = "/compact keep the names";
+    assert_eq!(hook(&mut talk, typed, &QUIET, &[10]), Answer::Nothing);
     assert!(talk.holds("o"));
     // The message that came meanwhile begins a turn after it, and what they typed last is still that.
-    given(talk.called(&compact, Some(QUIET)));
+    let ended = [QUIET[0], (NEXT, End::Compacted)];
+    given(hook(&mut talk, typed, &ended, &[10]));
 }
 
 #[test]
 fn what_became_of_it_is_what_was_saved() {
+    use End::{Failed, Finished};
     let rules = [
-        (Some((None, Saved::Compacted)), false, vec!["o Unknown"]),
+        (None, Some(Saved::Compacted), false, vec!["o Unknown"]),
         (
-            Some((Some(End::Finished), Saved::Yes)),
+            Some(Finished),
+            Some(Saved::Yes),
             false,
             vec!["ended", "o Arrived"],
         ),
         // The hook was too slow, or somebody else took it. It would be the same again.
         (
-            Some((Some(End::Finished), Saved::No)),
+            Some(Finished),
+            Some(Saved::No),
             false,
             vec!["ended", "o NotArrived", "waits"],
         ),
         (
-            Some((Some(End::Failed), Saved::Yes)),
+            Some(Failed),
+            Some(Saved::Yes),
             false,
             vec!["failed", "o Arrived"],
         ),
-        (None, false, vec!["unreadable"]),
+        // Nobody can look for it.
+        (None, None, false, vec!["unreadable"]),
+        (
+            Some(Finished),
+            None,
+            false,
+            vec!["ended", "o Unknown", "unreadable"],
+        ),
         // `agy` is gone.
-        (Some((None, Saved::Yes)), true, vec!["o Arrived"]),
-        (Some((None, Saved::No)), true, vec!["o NotArrived", "waits"]),
-        (None, true, vec!["unreadable", "o Unknown"]),
+        (None, Some(Saved::Yes), true, vec!["o Arrived"]),
+        (None, Some(Saved::No), true, vec!["o NotArrived", "waits"]),
+        (None, None, true, vec!["o Unknown", "unreadable"]),
     ];
-    for (seen, is_over, expected) in rules {
+    for (end, saved, is_over, expected) in rules {
         let mut talk = talk();
         talk.hold(gift("o"));
-        given(talk.called(&call(""), Some(QUIET)));
+        given(hook(&mut talk, "", &QUIET, &[]));
         news(&mut talk);
-        let seen = seen.map(|(end, saved)| self::seen(end, saved));
-        for watch in talk.watches() {
-            talk.saw(&watch, seen, is_over);
+        let ended: Vec<_> = QUIET.into_iter().chain(end.map(|it| (NEXT, it))).collect();
+        for look in talk.looks() {
+            let mut seen = seen(&look, &ended, &[], Saved::No);
+            seen.offers = saved.map(|it| vec![it]);
+            talk.saw(&look, &seen, is_over);
         }
-        assert_eq!(news(&mut talk), expected, "{seen:?} {is_over}");
+        assert_eq!(news(&mut talk), expected, "{end:?} {saved:?} {is_over}");
+    }
+}
+
+/// Until all can be read again, whatever it is, nothing is given, and somebody looks whether it can.
+#[test]
+fn what_cant_be_read_is_said_until_it_can() {
+    let without: [fn(&mut Seen); 3] = [
+        |it| it.ended = None,
+        |it| it.prompts = None,
+        |it| it.offers = None,
+    ];
+    for take_away in without {
+        let mut talk = talk();
+        talk.hold(gift("o"));
+        let look = talk.look(HERE);
+        let whole = seen(&look, &QUIET, &[10], Saved::No);
+        let mut seen = whole.clone();
+        take_away(&mut seen);
+        assert_eq!(talk.called(&call(""), &look, &seen), Answer::Nothing);
+        let news_then = news(&mut talk);
+        assert_eq!(news_then[0], "unreadable");
+        assert_eq!(news_then[news_then.len() - 2..], ["o NotArrived", "waits"]);
+        for look in talk.looks() {
+            talk.saw(&look, &seen, false);
+        }
+        assert_eq!(news(&mut talk)[0], "unreadable");
+        let look = talk.looks().remove(0);
+        talk.saw(&look, &whole, false);
+        assert!(!news(&mut talk).contains(&"unreadable".to_owned()));
     }
 }
 
@@ -230,7 +335,7 @@ fn every_way_out_settles_what_is_held() {
     assert_eq!(left(Talk::end), ["o NotArrived"]);
     assert_eq!(
         left(|it| {
-            it.called(&call(""), None);
+            it.called(&call(""), &it.look(HERE), &Seen::default());
         }),
         ["unreadable", "o NotArrived", "waits"]
     );
@@ -245,23 +350,40 @@ fn every_way_out_settles_what_is_held() {
     assert_eq!(news(&mut talk), ["o NotArrived", "b shown", "q NotArrived"]);
 }
 
+/// A turn with a prompt that no hook was asked for fails, and the message for what is held comes after it.
+#[test]
+fn what_is_held_waits_for_the_person_after_an_error() {
+    let mut talk = talk();
+    hook(&mut talk, "", &QUIET, &[]);
+    let ended = [QUIET[0], (NEXT, End::Finished)];
+    looks(&mut talk, &ended, &[], Saved::No);
+    talk.hold(gift("o"));
+    let ended = [ended[1], (THEN, End::Failed)];
+    assert_eq!(hook(&mut talk, "", &ended, &[20]), Answer::Nothing);
+    assert_eq!(
+        news(&mut talk),
+        ["wrote", "o NotArrived", "failed", "began"]
+    );
+}
+
 #[test]
 fn a_conversation_that_they_left_changes_nothing_where_they_are() {
     let mut talk = talk();
     talk.hold(gift("o"));
-    given(talk.called(&call(""), Some(QUIET)));
-    let turn = talk.watches().remove(0);
+    given(hook(&mut talk, "", &QUIET, &[]));
+    let before = talk.looks().remove(0);
     talk.show("b");
     news(&mut talk);
-    assert_eq!(talk.called(&call(""), Some(QUIET)), Answer::Nothing);
-    let end = seen(Some(End::Finished), Saved::Yes);
-    talk.saw(&turn, Some(end), false);
+    assert_eq!(hook(&mut talk, "", &QUIET, &[]), Answer::Nothing);
     assert!(news(&mut talk).is_empty());
     // It is still looked for, there.
-    assert_eq!(
-        look(&mut talk, Some(End::Finished), Saved::Yes),
-        ["o Arrived"]
-    );
+    assert_eq!(talk.looks(), [before]);
+    let ended = [QUIET[0], (NEXT, End::Finished)];
+    assert_eq!(looks(&mut talk, &ended, &[10], Saved::Yes), ["o Arrived"]);
+    // Back there, what went on before counts no more, and so do all turns from there on.
+    talk.show(HERE);
+    hook(&mut talk, "", &ended, &[10]);
+    assert_eq!(news(&mut talk), ["shown", "began"]);
 }
 
 #[test]
@@ -272,13 +394,25 @@ fn a_subagent_is_nobody_to_the_chat() {
     assert_eq!(read_call(&payload), None);
 }
 
+/// Whoever looks for it finds the last line, wherever that would have been cut.
 #[test]
 fn a_long_text_is_put_in_whole() {
-    let text = format!("a{}", "é".repeat(MOST_IN_ONE));
-    let parts = parts(&text);
-    assert_eq!(parts.len(), 3);
-    assert!(parts.iter().all(|it| it.len() <= MOST_IN_ONE));
-    assert_eq!(parts.concat(), text);
+    const NAME: &str = "[meridian:c1.0123456789ab]";
+    for (letter, prefix) in [("X", ""), ("é", ""), ("é", "a"), ("X\n", STOPPED)] {
+        for more in -40_i64..40 {
+            for times in [1, 2] {
+                let long = usize::try_from(i64::try_from(MOST_IN_ONE * times).unwrap() + more);
+                let long = long.unwrap() - prefix.len() - NAME.len();
+                let text = format!("{prefix}{}\n{NAME}", letter.repeat(long / letter.len()));
+                let parts = parts(&text);
+                assert!(parts.iter().all(|it| it.len() <= MOST_IN_ONE));
+                assert!(parts.last().unwrap().ends_with(NAME), "{more}");
+                assert_eq!(parts.concat(), text);
+            }
+        }
+    }
+    // Without such a line it is cut anywhere.
+    assert_eq!(parts(&format!("a{}", "é".repeat(MOST_IN_ONE))).len(), 3);
 }
 
 /// As 1.6.5 saved them, with only the first bytes of what is in the longer fields.

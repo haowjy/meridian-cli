@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 pub use crate::agy::runner_marker;
 pub use talk::{
-    Answer, Before, Call, End, Gift, Mark, News, Saved, Seen, Talk, WAKE, Watch, put_in, read_call,
+    Answer, Call, End, Gift, Look, Mark, News, Open, Saved, Seen, Talk, WAKE, put_in, read_call,
     read_end,
 };
 
