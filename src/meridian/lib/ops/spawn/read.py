@@ -803,9 +803,14 @@ def spawn_subagents_sync(
     declared = frozenset(caller.subagents) if caller is not None else frozenset[str]()
     if spawner_row is not None and runtime_root is not None:
         # A session keeps the list it started with; the catalog's is for one that recorded none.
-        started_with = recorded_agent_profile(get_row_launch_policy(runtime_root, spawner_row))
+        snapshot = get_row_launch_policy(runtime_root, spawner_row)
+        started_with = recorded_agent_profile(snapshot)
         if started_with is not None:
-            declared = frozenset(started_with.subagents)
+            declared = frozenset(started_with.subagents) | (
+                frozenset(snapshot.subagents) if snapshot is not None else frozenset[str]()
+            )
+        elif snapshot is not None and snapshot.subagents:
+            declared = frozenset(snapshot.subagents)
     if payload.all:
         entries = catalog
     elif declared:
