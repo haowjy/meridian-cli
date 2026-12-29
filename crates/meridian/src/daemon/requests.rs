@@ -21,7 +21,7 @@ use super::thread::{LogReader, PIECE, Thread};
 use super::views::Listing;
 use super::waits::Wanted;
 use super::{Daemon, Shared, refusal};
-use crate::limits::{Authority, Caller, Claim, Origin, PROXY_SECRET_VARIABLE, with_configured};
+use crate::limits::{Authority, Caller, Origin, PROXY_SECRET_VARIABLE, with_configured};
 use crate::places::Places;
 use crate::registry::{OperationSpec, lookup};
 use crate::transport::{Connection, error, hash, is_random_id, random_uuid};
@@ -300,9 +300,10 @@ impl Daemon {
         policy.check(&asked.caller, target, asked.forced, is_own)
     }
 
-    /// The thread that asks, if one does.
-    pub fn calling_thread(&self, asked: &Asked) -> Option<Shared> {
-        self.thread(asked.caller.handle()?).ok()
+    /// The thread that asks, if one does. One that can't be read isn't the same as none.
+    pub fn calling_thread(&self, asked: &Asked) -> io::Result<Option<Shared>> {
+        let handle = asked.caller.handle();
+        handle.map(|handle| self.thread(handle)).transpose()
     }
 
     /// The project that a new thread is to begin in, and where it is to work. **The project never follows from `--task-dir`**,
@@ -315,27 +316,20 @@ impl Daemon {
     ) -> io::Result<(Project, PathBuf)> {
         let nowhere = || invalid("no directory says where it is to work");
         let stands_in = caller_dir.or_else(|| named.clone()).ok_or_else(nowhere)?;
-        let project = self.project_for(asked, &stands_in)?;
-        let task_dir = named.or_else(|| self.own_task_dir(asked));
+        let base = self.base(asked)?;
+        let project = base
+            .project
+            .map_or_else(|| self.project_at(&stands_in), Ok)?;
+        let task_dir = named.or(base.task_dir);
         Ok((project, task_dir.unwrap_or(stands_in)))
-    }
-
-    /// Where the agent that asks works. Its commands run elsewhere, so what it starts would otherwise go to the wrong tree.
-    fn own_task_dir(&self, asked: &Asked) -> Option<PathBuf> {
-        match &asked.origin.claim {
-            Claim::Python(session) | Claim::PythonWithin { session, .. }
-                if session.task_dir.is_some() =>
-            {
-                session.task_dir.clone()
-            }
-            _ => self.calling_thread(asked)?.borrow().state.task_dir.clone(),
-        }
     }
 
     /// In the journal of the thread that asked, for its person to see.
     pub fn note_refusal(&self, asked: &Asked, why: &io::Error) {
-        let Some(caller) = self.calling_thread(asked) else {
-            return;
+        let caller = match self.calling_thread(asked) {
+            Ok(Some(caller)) => caller,
+            Ok(None) => return,
+            Err(error) => return super::daemon_log!("can't note a refusal: {error}"),
         };
         let target = asked.target.as_deref();
         let mut caller = caller.borrow_mut();
@@ -1230,10 +1224,9 @@ impl Daemon {
         // Absent when its TUI never got as far as one, where the harness names it.
         let native_id = state.native_id.clone();
         let mut recipe = recipe.clone();
-        (recipe.places, recipe.limits) =
-            asked
-                .caller
-                .waking_limits(granted, &recipe.places, false, max_depth)?;
+        recipe.limits = asked
+            .caller
+            .waking_limits(granted, &recipe.places, false, max_depth)?;
         recipe.resume = native_id.clone().filter(|_| !begin_again);
         recipe.follow_model(state.model.clone());
         Ok((native_id, recipe))

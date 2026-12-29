@@ -320,7 +320,6 @@ pub(super) fn read_setup(
         is_project_trusted,
         account_dir: Some((files.real)(&account)),
         opened,
-        ..UserSetup::default()
     })
 }
 

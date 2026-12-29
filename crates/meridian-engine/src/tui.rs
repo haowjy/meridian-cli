@@ -124,9 +124,6 @@ pub struct TuiServerRequest<'a> {
     pub meridian: &'a str,
     /// The names of all in the server's environment, which Meridian's MCP server gets too: what it starts runs in that.
     pub variables: &'a [&'a str],
-    /// For the agent of every conversation that begins there. Every user of the machine can read them. They replace the
-    /// person's own (`UserSetup::instructions`), so a host puts those in.
-    pub instructions: Option<&'a str>,
 }
 
 /// The server behind a TUI, on a port of this machine that it picks (`tui_server_port`). `None` for a CLI whose TUI needs

@@ -1,7 +1,7 @@
 //! Codex's TUI, the app-server behind it, and what goes between the two.
 
 use super::{TuiRequest, TuiServerRequest};
-use crate::codex::NO_LOGIN_SHELL;
+use crate::codex::{INSTRUCTIONS, NO_LOGIN_SHELL, add_instructions, config_params};
 use crate::contract::text;
 use crate::events::HarnessEvent;
 use serde::Deserialize;
@@ -32,12 +32,8 @@ pub(super) fn server_args(request: &TuiServerRequest, left_out: &str) -> Vec<Str
         "-c",
         &server,
     ];
-    let args = args.into_iter().chain(NO_LOGIN_SHELL).map(str::to_owned);
-    let instructions = request.instructions.into_iter().flat_map(|text| {
-        let setting = format!("developer_instructions={}", json!(text));
-        ["-c".to_owned(), setting]
-    });
-    args.chain(instructions).collect()
+    let args = args.into_iter().chain(NO_LOGIN_SHELL);
+    args.map(str::to_owned).collect()
 }
 
 /// `  listening on: ws://127.0.0.1:38741`
@@ -157,7 +153,19 @@ pub struct Conversations {
 /// One connection of a TUI's, with its requests for a thread that aren't answered yet.
 #[derive(Debug, Default)]
 pub struct TuiLink {
+    /// For the agent of every conversation that is opened there.
+    instructions: Option<String>,
     asked: BTreeMap<String, bool>,
+    /// Requests that wait for what the person's own instructions are.
+    held: BTreeMap<String, Value>,
+}
+
+/// What becomes of a message of the app-server's.
+#[derive(Debug, Default)]
+pub struct Told {
+    pub events: Vec<HarnessEvent>,
+    /// Goes to the server, and the TUI never hears of the message.
+    pub instead: Option<String>,
 }
 
 /// What decides whether a message is of interest. Most aren't, and are long.
@@ -168,32 +176,69 @@ struct Envelope {
 }
 
 impl TuiLink {
-    /// A message of the TUI's.
-    pub fn asks(&mut self, message: &str) {
+    pub fn new(instructions: Option<String>) -> Self {
+        Self {
+            instructions,
+            ..Self::default()
+        }
+    }
+
+    /// A message of the TUI's. Returns what the server gets in its place, if anything: before a conversation is opened with
+    /// our instructions, the question what the person's own are.
+    pub fn asks(&mut self, message: &str) -> Option<String> {
         const OPENS: [&str; 3] = ["thread/start", "thread/resume", "thread/fork"];
-        let Ok(envelope) = serde_json::from_str::<Envelope>(message) else {
-            return;
-        };
-        let (Some(id), Some(method)) = (envelope.id, envelope.method) else {
-            return;
-        };
+        let envelope = serde_json::from_str::<Envelope>(message).ok()?;
+        let (id, method) = (envelope.id?, envelope.method?);
         if !OPENS.contains(&method.as_str()) {
-            return;
+            return None;
         }
-        let Ok(message) = serde_json::from_str::<Value>(message) else {
-            return;
-        };
+        let message = serde_json::from_str::<Value>(message).ok()?;
         // One for a title or a side question can't be opened again.
-        if message["params"]["ephemeral"] != true {
-            // Its `create_thread` tool opens one that the person doesn't go to.
-            let by_a_tool = id.as_str().is_some_and(|id| id.starts_with("tui-dynamic-"));
-            self.asked.insert(id.to_string(), !by_a_tool);
+        if message["params"]["ephemeral"] == true {
+            return None;
         }
+        // Its `create_thread` tool opens one that the person doesn't go to.
+        let by_a_tool = id.as_str().is_some_and(|id| id.starts_with("tui-dynamic-"));
+        self.asked.insert(id.to_string(), !by_a_tool);
+        self.instructions.as_ref()?;
+        // Under the same ID, so that an error answers the TUI's own request.
+        let params = config_params(&message["params"]["cwd"]);
+        let question = json!({ "id": id, "method": "config/read", "params": params });
+        self.held.insert(id.to_string(), message);
+        Some(question.to_string())
     }
 
     /// A message of the app-server's. What comes of it goes on record before the TUI hears the message, or a
     /// conversation could act before anyone knows of it.
-    pub fn is_told(&mut self, message: &str, all: &mut Conversations) -> Vec<HarnessEvent> {
+    pub fn is_told(&mut self, message: &str, all: &mut Conversations) -> Told {
+        let instead = self.release(message);
+        let events = match instead {
+            Some(_) => Vec::new(),
+            None => self.events(message, all),
+        };
+        Told { events, instead }
+    }
+
+    /// The request that waited for this answer.
+    fn release(&mut self, message: &str) -> Option<String> {
+        if self.held.is_empty() {
+            return None;
+        }
+        let envelope = serde_json::from_str::<Envelope>(message).ok()?;
+        let id = envelope.id.filter(|_| envelope.method.is_none())?;
+        let mut request = self.held.remove(&id.to_string())?;
+        let answer = serde_json::from_str::<Value>(message).ok()?;
+        let config = answer.pointer("/result/config")?;
+        let configured = text(config, INSTRUCTIONS);
+        add_instructions(
+            &mut request["params"],
+            configured,
+            self.instructions.as_ref()?,
+        );
+        Some(request.to_string())
+    }
+
+    fn events(&mut self, message: &str, all: &mut Conversations) -> Vec<HarnessEvent> {
         let Ok(envelope) = serde_json::from_str::<Envelope>(message) else {
             return Vec::new();
         };

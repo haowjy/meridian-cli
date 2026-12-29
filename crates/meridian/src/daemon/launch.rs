@@ -155,9 +155,7 @@ pub fn keep_instructions(
 ) -> io::Result<()> {
     let is_tui = recipe.mode == LaunchMode::NativeTui;
     let harness = capabilities(recipe.harness);
-    // A TUI's server is given them as an argument, which every user of the machine can read.
-    let quotes_file = !(is_tui && harness.tui_has_server);
-    let places = recipe.places.instructions(quotes_file);
+    let places = recipe.places.instructions();
     let places = places.filter(|_| !is_tui || harness.tui_takes_instructions);
     let all: Vec<_> = own.into_iter().chain(places).collect();
     let all = Some(all.join("\n\n")).filter(|it| !it.is_empty());
@@ -354,7 +352,7 @@ impl Daemon {
             check_work(work)?;
             return Ok(wanted);
         }
-        let caller = self.calling_thread(asked);
+        let caller = self.calling_thread(asked)?;
         Ok(caller.and_then(|it| it.borrow().state.work.clone()))
     }
 }

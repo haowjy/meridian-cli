@@ -408,6 +408,11 @@ fn a_conversation_goes_on_where_its_own_thread_says() {
 
     let mut second = Chat::start(&home, &[&CLAUDE[..], &["--task-dir", "sub"]].concat());
     second.go_to(&a);
+    // Until then it is held to what the open CLI was given, and was told where that one works.
+    let (spawn, done) = second.cli(&a, &SPAWN);
+    assert!(done, "{spawn}");
+    assert_eq!(home.show(&spawn).parent.as_deref(), Some("c1"));
+    assert_eq!(home.show(&spawn).task_dir.as_ref(), Some(&sub));
     second.go_to("session-b");
     second.exit();
     let places = ["c1", "c2", "c3"].map(place);
@@ -509,7 +514,9 @@ fn log(home: &Home, handle: &str) -> String {
 #[test]
 fn a_codex_call_acts_as_the_conversation_it_comes_from() {
     let home = Home::new();
-    let (mut codex, a) = Codex::start(&home, &CODEX);
+    std::fs::create_dir(home.work.path().join("sub")).unwrap();
+    let there = [&CODEX[..], &["--task-dir", "sub"]].concat();
+    let (mut codex, a) = Codex::start(&home, &there);
     let shown = |id: &str| format!(r#""type":"conversation.shown","native_id":"{id}""#);
     assert!(log(&home, "c1").contains(&shown(&a)), "before the TUI knew");
     assert_eq!(native_id(&home, "c1"), a);
@@ -544,6 +551,38 @@ fn a_codex_call_acts_as_the_conversation_it_comes_from() {
 
     codex.resume(&a);
     home.wait_until("c1", |it| !it.ended && it.moved_to.is_none());
+    for (params, own, is_told) in [
+        (json!({}), "Mine.", true),
+        // What a TUI says itself takes the place of what is configured, and has it already.
+        (
+            json!({ "developerInstructions": "Mine.\n\nDraw." }),
+            "Mine.\n\nDraw.",
+            true,
+        ),
+        (
+            json!({ "config": { "developer_instructions": "Now." } }),
+            "Now.",
+            true,
+        ),
+        (json!({ "ephemeral": true }), "", false),
+    ] {
+        for method in ["thread/start", "thread/resume"] {
+            let mut params = params.clone();
+            params["threadId"] = json!(a);
+            let asked = codex.ask("", method, params);
+            let told = codex.answer(&asked)["thread"]["told"].take();
+            let told = told.as_str().unwrap_or_default();
+            let ours = told
+                .strip_prefix(own)
+                .unwrap_or_else(|| panic!("{method}: {told}"));
+            assert_eq!(
+                ours.starts_with("\n\n# Where you work\n"),
+                is_told,
+                "{told}"
+            );
+            assert!(!ours.contains("Mine."), "{told}");
+        }
+    }
     codex.chat.exit();
     let ended = home.show("c1");
     assert_eq!((ended.status, ended.exit_code), (Status::Ok, Some(0)));

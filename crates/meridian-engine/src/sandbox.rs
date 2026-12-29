@@ -343,9 +343,6 @@ pub struct UserSetup {
     /// Where the CLI keeps the user's settings, for one that has to be kept out of there.
     pub account_dir: Option<PathBuf>,
     pub opened: Vec<Opening>,
-    /// The user's own for the agent, where the CLI takes one text alone and a launch's would replace them.
-    #[serde(default)]
-    pub instructions: Option<String>,
 }
 
 /// A setting that isn't the engine's and opens again what a policy closes.

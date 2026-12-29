@@ -327,10 +327,6 @@ pub(super) fn read_setup(
         .and_then(|it| it.get("trust_level"));
     let mut setup = UserSetup {
         is_project_trusted: level.and_then(toml::Value::as_str) == Some("trusted"),
-        instructions: config
-            .get("developer_instructions")
-            .and_then(toml::Value::as_str)
-            .map(str::to_owned),
         ..UserSetup::default()
     };
     let mut beside = vec![

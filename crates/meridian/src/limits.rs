@@ -219,7 +219,10 @@ pub struct PythonCaller {
     /// Its spawn or chat.
     pub id: String,
     pub limits: Limits,
-    /// Where it works, if it was told. Its commands run elsewhere.
+    /// The project that it was given, and where it works. Its commands run anywhere. Either may be gone by now: whoever
+    /// starts something there is told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_dir: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_dir: Option<PathBuf>,
 }
@@ -287,11 +290,15 @@ impl PythonCaller {
         };
         let depth: u32 = number("_MERIDIAN_DEPTH")?.unwrap_or(0);
         let deepest = number("_MERIDIAN_CALLER_MAX_DEPTH")?.unwrap_or(PYTHON_MAX_DEPTH);
-        let given = |name: &str| PathBuf::from(text(name)?).canonicalize().ok();
+        let given = |name: &str| {
+            let path = directory.join(text(name)?);
+            Some(path.canonicalize().unwrap_or(path))
+        };
         let task_dir = given("MERIDIAN_TASK_DIR");
         // It was given both, and may work in either. Where one workspace can't hold both, the task directory counts, since
         // its commands start in the other one whatever it works on.
-        let project = given("MERIDIAN_PROJECT_DIR");
+        let project_dir = given("MERIDIAN_PROJECT_DIR");
+        let project = project_dir.clone();
         let project =
             project.filter(|it| task_dir.as_ref().is_none_or(|task| task.starts_with(it)));
         let workspace = match project.or_else(|| task_dir.clone()) {
@@ -316,6 +323,7 @@ impl PythonCaller {
                 workspace,
                 sandbox: boundary.sandbox,
             },
+            project_dir,
             task_dir,
         }))
     }
@@ -568,16 +576,16 @@ impl Caller {
         .enforceable()
     }
 
-    /// Where a dormant thread runs when the caller wakes it, and under what: never more than it was
-    /// given at birth, nor, when the caller asks for work, more than the caller could give a new spawn.
+    /// What a dormant thread runs under when the caller wakes it: never more than it was given at birth, nor, when the
+    /// caller asks for work, more than the caller could give a new spawn.
     pub fn waking_limits(
         &self,
         granted: &Limits,
         places: &Places,
         note: bool,
         max_depth: u32,
-    ) -> io::Result<(Places, Limits)> {
-        let places = places.real()?;
+    ) -> io::Result<Limits> {
+        places.must_be_there()?;
         granted.still_holds(&places.task_dir)?;
         let mut limits = match self.limits()? {
             Some(limits) if note => {
@@ -590,7 +598,7 @@ impl Caller {
         if let Some(ceiling) = self.ceiling() {
             limits.sandbox = limits.sandbox.min(ceiling);
         }
-        Ok((places, limits.enforceable()?))
+        limits.enforceable()
     }
 
     /// What this machine's owner lets another one's callers have a hand in.

@@ -7,14 +7,8 @@
 use crate::transport::error;
 use meridian_engine::plain_path;
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-
-/// The files with a directory's instructions for agents. The first that is there counts, as the other often only names it.
-const INSTRUCTIONS: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
-/// A longer one the agent reads itself.
-const LONGEST_INSTRUCTIONS: u64 = 32 * 1024;
 
 /// Of one process. Its thread's next ones have the same.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,9 +41,27 @@ fn choose_cwd<'a>(project_root: Option<&'a Path>, task_dir: &'a Path) -> &'a Pat
     project_root.unwrap_or(task_dir)
 }
 
-pub fn real_directory(path: &Path) -> io::Result<PathBuf> {
+/// Every directory that a CLI starts or an agent works in goes through here.
+pub fn look_at(path: &Path) -> Result<PathBuf, String> {
+    let shown = plain_path(path);
+    let shown = shown.display();
     let real = path.canonicalize();
-    real.map_err(|problem| error(problem.kind(), format!("{}: {problem}", path.display())))
+    let real = real.map_err(|problem| match problem.kind() {
+        io::ErrorKind::NotFound => format!("{shown} can't be found"),
+        _ => format!("{shown} can't be read: {problem}"),
+    })?;
+    match real.is_dir() {
+        true => Ok(real),
+        false => Err(format!("{shown} isn't a directory")),
+    }
+}
+
+/// One that was named for something new.
+pub fn real_directory(path: &Path) -> io::Result<PathBuf> {
+    look_at(path).map_err(|why| {
+        let problem = format!("{why}. Put it back, or name another with --task-dir");
+        error(io::ErrorKind::InvalidInput, problem)
+    })
 }
 
 impl Places {
@@ -59,23 +71,39 @@ impl Places {
         Self { task_dir, cwd }
     }
 
-    /// As they are now: a link in one may lead elsewhere by then. Looked up for every process.
-    pub fn real(&self) -> io::Result<Self> {
-        Ok(Self {
-            task_dir: real_directory(&self.task_dir)?,
-            cwd: real_directory(&self.cwd)?,
-        })
+    /// Before another process of the thread, or of a copy: its agent was told of these two and is told nothing new.
+    pub fn must_be_there(&self) -> io::Result<()> {
+        for path in [&self.task_dir, &self.cwd] {
+            let why = match look_at(path) {
+                Ok(real) if real == *path => continue,
+                Ok(real) => {
+                    let (path, real) = (plain_path(path), plain_path(&real));
+                    format!(
+                        "{} leads somewhere else now, to {}",
+                        path.display(),
+                        real.display()
+                    )
+                }
+                Err(why) => why,
+            };
+            let problem = format!(
+                "{why}, and this conversation still goes by that path. Put it back, or start a new spawn or chat"
+            );
+            return Err(error(io::ErrorKind::InvalidInput, problem));
+        }
+        Ok(())
     }
 
     /// What its agent has to be told, or it would work in the wrong tree: its commands run in `cwd`. `None` where both are
-    /// one directory. Without `quotes_file` the text only names the file with the directory's instructions.
-    pub fn instructions(&self, quotes_file: bool) -> Option<String> {
+    /// one directory. It names the files with instructions and doesn't quote them: in a worktree they are mostly the ones that
+    /// the CLI has loaded already.
+    pub fn instructions(&self) -> Option<String> {
         if self.task_dir == self.cwd {
             return None;
         }
         let (task_dir, cwd) = (plain_path(&self.task_dir), plain_path(&self.cwd));
         let (task, start) = (task_dir.display(), cwd.display());
-        let mut text = format!(
+        Some(format!(
             "# Where you work\n\
              \n\
              Your task directory is {task}\n\
@@ -88,39 +116,10 @@ impl Places {
              - Begin each command by changing the directory: `cd \"{task}\" && <command>`. Don't count on an earlier `cd`.\n\
              - Give tools that take a path the full one, which begins with {task}\n\
              \n\
-             A spawn that you start works in your task directory as well, unless you give it another with --task-dir. \
-             Instructions for agents in directories above and below your task directory aren't shown to you by \
-             themselves: read those for what you change."
-        );
-        if let Some(own) = self.own_instructions(quotes_file) {
-            text += "\n\n";
-            text += &own;
-        }
-        Some(text)
-    }
-
-    fn own_instructions(&self, quotes_file: bool) -> Option<String> {
-        let mut files = INSTRUCTIONS.iter().map(|name| self.task_dir.join(name));
-        let file = files.find(|it| it.exists())?;
-        let shown = plain_path(&file);
-        let shown = shown.display();
-        let text = quotes_file.then(|| self.read_inside(&file)).flatten();
-        Some(match text {
-            Some(text) => format!("# Instructions of your task directory, from {shown}\n\n{text}"),
-            None => format!(
-                "Your task directory has instructions for you in {shown}\nRead that file before you begin."
-            ),
-        })
-    }
-
-    /// `None` for a file that is really somewhere else: a link that somebody put there would bring a private file into a
-    /// prompt. And for one that is too long, or no text.
-    fn read_inside(&self, file: &Path) -> Option<String> {
-        let real = file.canonicalize().ok()?;
-        let about = fs::metadata(&real).ok()?;
-        let is_fit = real.starts_with(&self.task_dir)
-            && about.is_file()
-            && about.len() <= LONGEST_INSTRUCTIONS;
-        is_fit.then(|| fs::read_to_string(&real).ok())?
+             The `AGENTS.md` or `CLAUDE.md` of your task directory, and those of the directories in it, count for your work \
+             there. Where they differ from what you were shown, read them before you begin.\n\
+             \n\
+             A spawn that you start works in your task directory as well, unless you give it another with --task-dir."
+        ))
     }
 }

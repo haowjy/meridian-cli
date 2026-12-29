@@ -1,4 +1,4 @@
-//! The server behind a person's TUI, and what goes between the two. Everything passes unchanged; what it
+//! The server behind a person's TUI, and what goes between the two. What it
 //! tells of the TUI's conversations is in the log before the TUI hears of it.
 //!
 //! **The process ends once both are gone**, the TUI and the server: the daemon closes the server after the TUI, never
@@ -8,7 +8,9 @@
 //! **A server's shim never leaves by itself** (no `ALONE_LIMIT`): the person's TUI would lose its conversation to a
 //! daemon that is away. A TUI that disconnects means nothing either, as it may come back.
 //!
-//! **The proxy writes down a conversation before the TUI hears of it**, and changes no message. The daemon reads that
+//! **The proxy writes down a conversation before the TUI hears of it.** The one thing that it changes is what a
+//! conversation is opened with: it adds Meridian's instructions, as every user of the machine could read them among the
+//! server's arguments (`TuiLink::asks`). The daemon reads that
 //! log before it refuses a call or opens a chat again (`learn_conversation`, `catch_up_chats`), so a call can't be
 //! earlier than its conversation. It passes on none of the TUI's headers: one of them turns on compression, and then
 //! the proxy could read nothing.
@@ -25,10 +27,8 @@ use crate::transport::{error, hash};
 use crate::wire::{CommandKind, LogEvent, SERVER_COMMANDS, ShimCommand, ShimLaunch};
 use futures_util::{SinkExt, StreamExt};
 use meridian_engine::adapter::{
-    Conversations, LaunchRequest, SessionMode, TuiLink, TuiServerRequest, plan_tui_server,
-    tui_server_port,
+    Conversations, TuiLink, TuiServerRequest, plan_tui_server, tui_server_port,
 };
-use meridian_engine::setup::read_user_setup;
 use meridian_engine::{
     ATTEMPT_VARIABLE, AttemptSpec, DEFAULT_GRACE, EngineError, ExitOutcome, LaunchMode, RunningCli,
     start_cli,
@@ -73,6 +73,7 @@ pub async fn serve(launch: ShimLaunch, log: Log) -> io::Result<()> {
         complaint: Complaint::default(),
         running: None,
         secret: None,
+        instructions: None,
         listen_by: None,
         ends_because: None,
     };
@@ -106,6 +107,8 @@ struct Server {
     running: Option<RunningCli>,
     /// What a TUI must know. Present until the server listens and TUIs are let in.
     secret: Option<String>,
+    /// Meridian's for the chat's agent, until the server listens.
+    instructions: Option<String>,
     /// Until it listens.
     listen_by: Option<Instant>,
     /// Why this shim ends it, unless it was told to.
@@ -191,14 +194,14 @@ impl Server {
         let harness = self.launch.harness;
         let variables = self.launch.env.iter().map(|(name, _)| name.as_str());
         let variables: Vec<_> = variables.chain([ATTEMPT_VARIABLE]).collect();
-        let instructions = self.instructions()?;
+        let file = self.launch.system_prompt_file.as_ref();
+        self.instructions = file.map(fs::read_to_string).transpose()?;
         let secret_hash = hash(&secret);
         let plan = plan_tui_server(&TuiServerRequest {
             kind: harness,
             secret_sha256: &secret_hash,
             meridian,
             variables: &variables,
-            instructions: instructions.as_deref(),
         });
         let plan = plan.ok_or_else(|| io::Error::other("this harness's TUI has no server"))?;
         let env = environment(std::mem::take(&mut self.launch.env), |name| {
@@ -228,22 +231,6 @@ impl Server {
         Ok(())
     }
 
-    /// Meridian's for the chat's agent, after the person's own, whose place they take.
-    fn instructions(&self) -> io::Result<Option<String>> {
-        let launch = &self.launch;
-        let Some(file) = &launch.system_prompt_file else {
-            return Ok(None);
-        };
-        let ours = fs::read_to_string(file)?;
-        let request = LaunchRequest::new(launch.harness, SessionMode::Fresh, launch.cwd.clone());
-        let env = launch.env.iter();
-        let env: Vec<_> = env.map(|(name, it)| (name.into(), it.into())).collect();
-        let own = read_user_setup(&request, &env)?.instructions;
-        Ok(Some(
-            own.map_or(ours.clone(), |own| format!("{own}\n\n{ours}")),
-        ))
-    }
-
     /// The server listens on this port, so TUIs can come.
     async fn open(&mut self, port: u16) -> io::Result<()> {
         let Some(secret) = self.secret.take() else {
@@ -256,6 +243,7 @@ impl Server {
         let link = Link {
             port,
             secret,
+            instructions: self.instructions.take(),
             record,
         };
         spawn_local(let_in(listener, Rc::new(link)));
@@ -308,6 +296,7 @@ impl Server {
 struct Link {
     port: u16,
     secret: String,
+    instructions: Option<String>,
     record: Rc<RefCell<Record>>,
 }
 
@@ -368,13 +357,25 @@ impl Link {
 
         let (mut to_tui, mut from_tui) = tui.split();
         let (mut to_server, mut from_server) = server.split();
-        let link = RefCell::new(TuiLink::default());
+        let link = RefCell::new(TuiLink::new(self.instructions.clone()));
+        let (release, mut released) = mpsc::unbounded_channel();
         let is_own = |message: &Message| matches!(message, Message::Ping(_) | Message::Pong(_));
         let up = async {
-            while let Some(message) = from_tui.next().await {
-                let message = message?;
-                if let Message::Text(text) = &message {
-                    link.borrow_mut().asks(text);
+            loop {
+                let mut message = tokio::select! {
+                    message = from_tui.next() => match message {
+                        Some(message) => message?,
+                        None => break,
+                    },
+                    Some(request) = released.recv() => {
+                        to_server.send(Message::text::<String>(request)).await?;
+                        continue;
+                    }
+                };
+                if let Message::Text(text) = &message
+                    && let Some(instead) = link.borrow_mut().asks(text)
+                {
+                    message = Message::text(instead);
                 }
                 if !is_own(&message) {
                     to_server.send(message).await?;
@@ -388,7 +389,12 @@ impl Link {
                 if let Message::Text(text) = &message {
                     let record = &mut *self.record.borrow_mut();
                     let told = link.borrow_mut().is_told(text, &mut record.conversations);
-                    record.write(told.into_iter().map(LogEvent::Harness).collect());
+                    record.write(told.events.into_iter().map(LogEvent::Harness).collect());
+                    if let Some(request) = told.instead {
+                        // Its other end is in this very task.
+                        let _ = release.send(request);
+                        continue;
+                    }
                 }
                 if !is_own(&message) {
                     to_tui.send(message).await?;
@@ -447,6 +453,7 @@ mod tests {
             complaint: Complaint::default(),
             running: None,
             secret: None,
+            instructions: None,
             listen_by: None,
             ends_because: None,
         };

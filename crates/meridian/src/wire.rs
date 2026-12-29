@@ -683,14 +683,14 @@ pub struct NewSpawn {
     /// The directory that whoever asks is in. It says which project a person means.
     pub caller_dir: Option<PathBuf>,
     /// Where it is to work, if that was said: else where the agent that asks works, or the person is. Of a start on another
-    /// machine, its place below the project's root there.
-    #[serde(alias = "cwd")]
+    /// machine, its place below the project's root there. An earlier build knows it by this name, and starts the CLI in it.
+    #[serde(rename = "cwd")]
     pub task_dir: Option<PathBuf>,
     /// One of the project's agents, which Mars knows.
     pub agent: Option<String>,
     /// A directory on the machine that is to run it, when that is another one. Without it, the one that is to the project
     /// there what the task directory is to it here.
-    #[serde(alias = "cwd_there")]
+    #[serde(rename = "cwd_there")]
     pub task_dir_there: Option<String>,
 }
 

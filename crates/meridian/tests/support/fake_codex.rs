@@ -95,6 +95,9 @@ pub fn server(url: &str, secret_sha256: &str, config: &str) {
         let (_, after) = config.split_once(name).expect("a table with it");
         after.split_once(end).expect("its end").0.to_owned()
     };
+    // Every user of the machine can read them.
+    let shows = |it: String| it.contains("developer_instructions");
+    assert!(!std::env::args().any(shows), "they are an argument");
     let server = Arc::new(Server {
         meridian: serde_json::from_str(&part("command=", ",args=")).unwrap(),
         variables: serde_json::from_str(&part("env_vars=", ",tools=")).unwrap(),
@@ -145,8 +148,10 @@ impl Server {
                     "ephemeral": params["ephemeral"] == true,
                     "parentThreadId": parent,
                     "status": { "type": "idle" },
+                    "told": params["developerInstructions"],
                 }})
             }
+            "config/read" => json!({ "config": { "developer_instructions": "Mine." } }),
             "turn" => {
                 let method = params["is"].as_str().unwrap();
                 let told = json!({ "method": method, "params": { "threadId": thread } });

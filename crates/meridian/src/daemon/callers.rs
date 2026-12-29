@@ -15,11 +15,13 @@
 use super::index::ToolCall;
 use super::process::tui_attempt;
 use super::remote::Via;
-use super::requests::Asked;
-use super::state::{Conversation, Created, Fact, Recipe};
+use super::requests::{Asked, invalid};
+use super::settings::Project;
+use super::state::{Conversation, Created, Fact, ProcessState, Recipe};
 use super::thread::Thread;
 use super::{Daemon, Shared};
 use crate::limits::{Caller, Claim, Origin, TOKEN_VARIABLE, refused};
+use crate::places::look_at;
 use crate::platform::{ServerStream, client_pid};
 use crate::registry::{OperationSpec, lookup};
 use crate::transport::error;
@@ -30,6 +32,15 @@ use meridian_engine::{
     AttemptFile, AttemptRecord, LaunchMode, agent_behind, is_child_of, read_attempt,
 };
 use std::io;
+use std::path::PathBuf;
+
+/// Which project whoever asks is in, and where what it starts works unless that is said. A person has neither: the
+/// directory that they ask from says it.
+#[derive(Default)]
+pub struct Base {
+    pub project: Option<Project>,
+    pub task_dir: Option<PathBuf>,
+}
 
 impl Daemon {
     /// What follows on a wait goes by this again.
@@ -207,6 +218,49 @@ impl Daemon {
             }
         };
         Ok(caller(name))
+    }
+
+    /// **An agent's is that of the process it is in**, as its limits are and as its instructions said, whichever
+    /// conversation is on the screen. Never the directory that its shell is in: it can change what is there, and with that
+    /// which project the directory seems to be in.
+    pub fn base(&self, asked: &Asked) -> io::Result<Base> {
+        let (token, session) = match &asked.origin.claim {
+            Claim::Owner | Claim::Elsewhere(_) => return Ok(Base::default()),
+            Claim::Token(token) => (Some(token), None),
+            Claim::PythonWithin { token, session } => (Some(token), Some(session)),
+            Claim::Python(session) => (None, Some(session)),
+        };
+        let mut base = match token {
+            Some(token) => {
+                let (thread, proc_num) = self.token_process(token)?;
+                let project = Some(self.project_of(&thread)?);
+                let thread = thread.borrow();
+                let process = thread.state.running_process(proc_num);
+                let recipe = process.and_then(ProcessState::recipe);
+                Base {
+                    project,
+                    task_dir: recipe.map(|it| it.places.task_dir.clone()),
+                }
+            }
+            None => {
+                let declared = session.and_then(|it| it.project_dir.as_deref());
+                let declared = declared.map(|it| {
+                    look_at(it).map_err(|why| {
+                        invalid(format!(
+                            "{why}, and this session's project is there. Put it back first"
+                        ))
+                    })
+                });
+                let declared = declared.transpose()?;
+                Base {
+                    project: declared.map(|it| self.project_at(&it)).transpose()?,
+                    task_dir: None,
+                }
+            }
+        };
+        let own = session.and_then(|it| it.task_dir.clone());
+        base.task_dir = own.or(base.task_dir);
+        Ok(base)
     }
 
     /// A call may be here before what its process's log says of its conversation, which is on disk by then.
