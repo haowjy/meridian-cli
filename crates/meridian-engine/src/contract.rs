@@ -204,9 +204,7 @@ pub struct HarnessCapabilities {
     /// Whether a TUI gives the result of a call to the conversation on the screen by then, and not to
     /// the one that made the call.
     pub late_results_follow_the_screen: bool,
-    /// Whether a TUI is a client of a server that Meridian has to run beside it. The server then names
-    /// each new conversation itself, and what it says tells where the TUI is.
-    pub tui_has_server: bool,
+    pub chat_client: ChatClient,
     /// Whether an assignment's report is checked against the request once, before it ends.
     pub closing_check: bool,
     /// An estimate, for when the launch says nothing. Absent where there is none for the CLI.
@@ -214,6 +212,20 @@ pub struct HarnessCapabilities {
     /// The oldest version it was recorded with.
     pub min_version: &'static str,
     pub new_instructions: NewInstructions,
+}
+
+/// Which program follows a person's chat in this CLI: it tells which conversation is on the screen, and gives it what comes for
+/// it. No other program may speak for the chat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatClient {
+    /// What the CLI starts for Meridian's plugin or hook. It is a child of the TUI, and proves itself by that.
+    InTheTui,
+    /// The shim of a server that Meridian has to run beside the TUI, which is a client of it. The server names each new
+    /// conversation itself, and what goes between the two tells where the TUI is.
+    ServersShim,
+    /// The program that started the TUI, as nothing in there tells Meridian anything. It also makes a directory for the launch
+    /// that takes the place of the person's settings.
+    Starter,
 }
 
 /// How a conversation that goes on gets another system prompt than the one it has.

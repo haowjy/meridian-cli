@@ -27,7 +27,7 @@ use crate::platform::{ServerStream, client_pid};
 use crate::registry::{OperationSpec, lookup};
 use crate::transport::error;
 use crate::wire::{ClientHello, ClientResponse, LeftBehind, now_ms, refused_as};
-use meridian_engine::adapter::{NewInstructions, capabilities};
+use meridian_engine::adapter::{ChatClient, NewInstructions, capabilities};
 use meridian_engine::events::HarnessEvent;
 use meridian_engine::{
     AttemptFile, AttemptRecord, LaunchMode, agent_behind, is_child_of, read_attempt,
@@ -475,9 +475,10 @@ impl Daemon {
         let record = {
             let thread = thread.borrow();
             let process = thread.state.running_process(proc_num);
-            // One with a server is followed by what goes between the two.
-            if !process.is_some_and(|it| it.is_tui() && !it.has_server()) {
-                return Err(refused("only a chat's own TUI asks for this"));
+            if process.and_then(ProcessState::chat_client) != Some(ChatClient::InTheTui) {
+                return Err(refused(
+                    "nothing inside this chat's TUI speaks for it: another program follows it",
+                ));
             }
             thread.process_file(proc_num, "pid")
         };

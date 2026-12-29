@@ -34,8 +34,8 @@ use crate::wire::{
     SpawnRequest, Status, Task, ThreadState, ToFollow,
 };
 use meridian_engine::adapter::{
-    HarnessKind, TuiPlan, TuiRequest, TuiServer, plan_tui, refuses_message, takes_new_session_id,
-    tui_has_own_dir, tui_secret_variable,
+    ChatClient, HarnessKind, TuiPlan, TuiRequest, TuiServer, capabilities, plan_tui,
+    refuses_message, takes_new_session_id, tui_secret_variable,
 };
 use meridian_engine::events::HarnessEvent;
 use meridian_engine::{LaunchMode, plain_path};
@@ -1214,7 +1214,7 @@ impl Daemon {
         proc_num: u32,
         recipe: &Recipe,
     ) -> io::Result<Option<ToFollow>> {
-        if !tui_has_own_dir(recipe.harness) {
+        if capabilities(recipe.harness).chat_client != ChatClient::Starter {
             return Ok(None);
         }
         let instructions = recipe.system_prompt_hash.as_ref();

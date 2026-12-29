@@ -70,10 +70,6 @@ impl Tui for Agy {
         Some(Instructions::InOwnDir)
     }
 
-    fn has_own_dir(&self) -> bool {
-        true
-    }
-
     /// Not what opens another conversation or begins a turn, nor settings: a spawn has its own, which hold it to its limits.
     fn headless_args(&self, passed: &[String]) -> Vec<String> {
         let mut kept = Vec::new();

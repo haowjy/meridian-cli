@@ -1,8 +1,8 @@
 //! Which CLIs there are, and all that a host needs to drive one or to open its TUI.
 
 pub use crate::contract::{
-    AcpProgram, Connection, HarnessCapabilities, HarnessKind, HttpRequest, HttpServer, LaunchError,
-    LaunchPlan, LaunchRequest, NewInstructions, Readiness, SessionMode, StreamState,
+    AcpProgram, ChatClient, Connection, HarnessCapabilities, HarnessKind, HttpRequest, HttpServer,
+    LaunchError, LaunchPlan, LaunchRequest, NewInstructions, Readiness, SessionMode, StreamState,
     is_version_from,
 };
 pub use crate::fake::FakeLine;
@@ -21,7 +21,7 @@ pub use crate::tui::opencode as opencode_tui;
 pub use crate::tui::{
     Fate, HookedInstructions, Telling, ToolCaller, TuiConnection, TuiHook, TuiPlan, TuiRequest,
     TuiServer, TuiServerPlan, TuiServerRequest, caller_of_tool, headless_args, is_session_saved,
-    plan_tui, plan_tui_server, read_tui_hook, takes_new_session_id, tui_has_own_dir, tui_plugin,
+    plan_tui, plan_tui_server, read_tui_hook, takes_new_session_id, tui_plugin,
     tui_secret_variable, tui_server_port, tui_takes_instructions,
 };
 

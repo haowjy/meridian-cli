@@ -13,10 +13,10 @@ mod rest;
 pub use rest::{REST_LIMIT_MS, Rest, Said};
 
 use crate::contract::{
-    AdapterStep, CliAdapter, Connection, Harness, HarnessCapabilities, HttpFailure, HttpLine,
-    HttpRequest, HttpServer, LaunchError, LaunchPlan, LaunchRequest, NewInstructions, Owed, Phase,
-    ProjectFile, Readiness, SessionMode, StreamState, Usage, UsersPlace, cancelled, failed, text,
-    withdrawn,
+    AdapterStep, ChatClient, CliAdapter, Connection, Harness, HarnessCapabilities, HttpFailure,
+    HttpLine, HttpRequest, HttpServer, LaunchError, LaunchPlan, LaunchRequest, NewInstructions,
+    Owed, Phase, ProjectFile, Readiness, SessionMode, StreamState, Usage, UsersPlace, cancelled,
+    failed, text, withdrawn,
 };
 use crate::events::HarnessEvent;
 use crate::sandbox::{Approvals, EnforcementReport, SandboxPolicy};
@@ -124,7 +124,7 @@ impl Harness for OpenCode {
             needs_program: false,
             needs_whole_session_id: false,
             late_results_follow_the_screen: false,
-            tui_has_server: true,
+            chat_client: ChatClient::ServersShim,
             closing_check: true,
             default_cache_lifetime_secs: None,
             min_version: "2.6.7",

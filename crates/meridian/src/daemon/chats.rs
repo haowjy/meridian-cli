@@ -15,7 +15,7 @@
 use super::courier::until;
 use super::openings::{Opening, OpeningKind, Taker};
 use super::permissions::Asking;
-use super::state::{Conversation, Debt, Fact, Idle};
+use super::state::{Conversation, Debt, Fact, Idle, ProcessState};
 use super::thread::Thread;
 use super::{Daemon, Shared};
 use crate::limits::refused;
@@ -25,6 +25,7 @@ use crate::wire::{
     Awaited, ChatAnswer, ChatReports, ChatWord, ClientResponse, Fate, HeldUp, ShimOf, ThreadList,
     ThreadSummary, now_ms,
 };
+use meridian_engine::adapter::ChatClient;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -196,8 +197,9 @@ impl Drop for Present {
 }
 
 impl Daemon {
-    /// The chat whose server this shim runs, or which this program was allowed to start. The token would be no proof: what the
-    /// agent runs has it.
+    /// The chat whose server this shim runs, or which this program was allowed to start ([`ChatClient`]). The token would be no
+    /// proof: what the agent runs has it. One that is followed from inside its TUI is spoken for by nobody else, whatever they know
+    /// ([`Daemon::own_tui`]).
     pub fn chat_of_shim(&self, shim: &ShimOf) -> io::Result<(Shared, u32)> {
         let ShimOf {
             thread_handle,
@@ -209,13 +211,14 @@ impl Daemon {
             return Err(refused());
         }
         let thread = self.thread(thread_handle)?;
-        let is_chat = {
+        let is_its_own = {
             let state = &thread.borrow().state;
             state
                 .running_process(*proc_num)
-                .is_some_and(|it| it.is_tui())
+                .and_then(ProcessState::chat_client)
+                .is_some_and(|it| it != ChatClient::InTheTui)
         };
-        if !is_chat {
+        if !is_its_own {
             return Err(refused());
         }
         Ok((thread, *proc_num))

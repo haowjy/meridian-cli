@@ -23,7 +23,7 @@ use meridian::transport::Home;
 use meridian::wire::{
     ChatLaunch, ChatStartRequest, ClientRequest, ClientResponse, ShimOf, TerminalInfo,
 };
-use meridian_engine::adapter::{agy_tui, capabilities, is_session_saved};
+use meridian_engine::adapter::{ChatClient, agy_tui, capabilities, is_session_saved};
 use meridian_engine::{AttemptSpec, LaunchMode, cleanup_attempt, start_cli};
 use serde_json::Value;
 use std::io::{self, IsTerminal};
@@ -51,7 +51,8 @@ pub async fn chat(
         }
         None => request.harness,
     };
-    let has_server = harness.is_some_and(|harness| capabilities(harness).tui_has_server);
+    let has_server =
+        harness.is_some_and(|harness| capabilities(harness).chat_client == ChatClient::ServersShim);
     // Of one that goes on, an agent's profile may be worked out again and the CLI be asked for its version.
     if has_server || request.agent.is_some() || request.resume.is_some() {
         // What the agent runs is the server's, which the daemon starts, as it does those.

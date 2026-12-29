@@ -4,7 +4,7 @@ pub(crate) mod rules;
 mod sandbox;
 
 use crate::contract::{
-    AcpProgram, AdapterStep, CALL_LIMIT_SECS, CliAdapter, Harness, HarnessCapabilities,
+    AcpProgram, AdapterStep, CALL_LIMIT_SECS, ChatClient, CliAdapter, Harness, HarnessCapabilities,
     HarnessKind, LaunchError, LaunchPlan, LaunchRequest, NewInstructions, Owed, Phase, ProjectFile,
     Readiness, SessionMode, Usage, UserFiles, UsersPlace, cancelled, failed, text, text_if_any,
 };
@@ -62,7 +62,7 @@ impl Harness for Agy {
             needs_program: false,
             needs_whole_session_id: false,
             late_results_follow_the_screen: false,
-            tui_has_server: false,
+            chat_client: ChatClient::Starter,
             closing_check: false,
             default_cache_lifetime_secs: Some(1800),
             min_version: "1.6.5",

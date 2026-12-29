@@ -58,12 +58,6 @@ trait Tui: Harness {
         None
     }
 
-    /// Whether each launch has a directory in the place of the person's settings ([`agy`]). Nothing in it tells Meridian which
-    /// conversation is on the screen, so the program that starts the TUI looks.
-    fn has_own_dir(&self) -> bool {
-        false
-    }
-
     /// What of the TUI's arguments a headless run takes that goes on from its conversation.
     fn headless_args(&self, passed: &[String]) -> Vec<String> {
         passed.to_vec()
@@ -195,10 +189,6 @@ pub fn tui_takes_instructions(kind: HarnessKind) -> bool {
     tui_of(kind).is_some_and(|it| it.instructions().is_some())
 }
 
-pub fn tui_has_own_dir(kind: HarnessKind) -> bool {
-    tui_of(kind).is_some_and(Tui::has_own_dir)
-}
-
 pub fn takes_new_session_id(kind: HarnessKind) -> bool {
     tui_of(kind).is_some_and(Tui::takes_new_session_id)
 }
@@ -293,7 +283,7 @@ pub struct TuiRequest<'a> {
     pub meridian: &'a str,
     /// The directory with the files of its plugin ([`tui_plugin`]).
     pub plugin: Option<&'a Path>,
-    /// The launch's own directory, where the TUI has one ([`tui_has_own_dir`]).
+    /// The launch's own directory, where the TUI has one ([`ChatClient::Starter`]).
     pub own_dir: Option<&'a Path>,
     /// The file with Meridian's instructions for its agent.
     pub instructions: Option<&'a Path>,

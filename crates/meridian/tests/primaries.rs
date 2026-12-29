@@ -7,9 +7,10 @@ mod chats;
 mod home;
 
 use chats::{CLAUDE, CODEX, Chat, Codex, PI};
-use home::{Home, kill, output_of, text};
+use home::{Home, in_runtime, kill, output_of, text};
 use meridian::limits::{Claim, Origin};
-use meridian::wire::{ClientRequest, ClientResponse, Status};
+use meridian::transport::{self, DaemonKey};
+use meridian::wire::{ClientRequest, ClientResponse, ShimOf, Status};
 use meridian_engine::plain_path;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -258,6 +259,32 @@ fn only_the_tui_itself_says_where_it_is() {
         assert!(ask(&request, false).contains("doesn't come from the chat's own TUI"));
         assert!(ask(&request, true).contains("through the meridian MCP tool"));
     }
+
+    // Nor would a shim's key do for one that is followed from inside.
+    let own = transport::Home::open(home.root.path()).unwrap();
+    let key = DaemonKey::load(&own, &[]).unwrap();
+    let chat_of = ShimOf {
+        thread_handle: "c1".to_owned(),
+        proc_num: 1,
+        shim_key: key.shim_key("c1", 1),
+    };
+    let shows = ClientRequest::ReportConversation {
+        native_id: "session-x".to_owned(),
+        shown: true,
+        tool_use_id: None,
+        instructions: None,
+        chat: Some(chat_of.clone()),
+    };
+    assert!(ask(&shows, false).contains("not the shim of a chat"));
+    let follows = in_runtime(async {
+        let mut daemon = own.connect().await.unwrap();
+        daemon.send(&json!({ "chat": chat_of })).await.unwrap();
+        daemon.receive::<ClientResponse>().await.unwrap()
+    });
+    assert!(
+        format!("{follows:?}").contains("not the shim of a chat"),
+        "{follows:?}"
+    );
 
     // A nested TUI inherits the token, and has the same hooks.
     let settings = {
