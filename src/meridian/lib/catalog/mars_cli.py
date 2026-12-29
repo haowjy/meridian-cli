@@ -50,7 +50,8 @@ from meridian.lib.platform import get_home_path
 # 0.55.12 is the first that applies ``[agents.<name>] subagents``, in ``agents list`` and
 # ``agents show`` as well as the bundle; an older one ignores a list the user emptied.
 # 0.56.0 is the first whose ``link`` takes several names and whose ``init`` checks them first.
-MARS_MIN_VERSION = "0.56.0"
+# 0.56.2 is the first whose ``list --json`` reports ``primary``, the packages' default agent.
+MARS_MIN_VERSION = "0.56.2"
 MARS_UPGRADE_HINT = (
     f"Meridian requires mars >= {MARS_MIN_VERSION}. Upgrade Meridian (for uv tools: "
     "uv tool upgrade meridian-cli); Meridian prefers its bundled Mars over PATH."

@@ -2,15 +2,16 @@ from __future__ import annotations
 
 import json
 import sys
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
 from pydantic import BaseModel, ConfigDict
 
+from meridian.lib.config.loader import load_config_with_sources
 from meridian.lib.core.types import HarnessId
 from meridian.lib.core.util import FormatContext
-from meridian.lib.machines.caller import command_for_reader
+from meridian.lib.ops.default_agent import DefaultAgent, default_agent, package_label
+from meridian.lib.ops.mars import PackageAgent, mars_package_agent
 
 _KNOWN_LINK_NAMES = frozenset({*(harness.value for harness in HarnessId), "grok", "agents"})
 
@@ -47,12 +48,19 @@ def split_init_link_and_path(
     return path, link
 
 
-@dataclass(frozen=True)
-class PrimaryAgentAction:
-    action: str  # "none", "set", "already_set", "differs"
-    agent: str | None = None
-    current: str | None = None
-    message: str | None = None
+class InitPrimaryAgent(DefaultAgent):
+    """What plain ``meridian`` starts here, and the packages' choice when a setting beats it."""
+
+    overridden: PackageAgent | None = None
+
+    def describe(self) -> str:
+        line = super().describe()
+        if self.overridden is None:
+            return line
+        package = package_label(self.overridden.source)
+        if self.overridden.agent == self.agent:
+            return f"{line}; also the default of {package}"
+        return f"{line}; it beats {self.overridden.agent}, the default of {package}"
 
 
 class InitResult(BaseModel):
@@ -67,7 +75,7 @@ class InitResult(BaseModel):
     packages_requested: list[str]
     targets_linked: list[str]
     content: dict[str, list[str]]
-    primary_agent: PrimaryAgentAction | None = None
+    primary_agent: InitPrimaryAgent
     note: str | None = None
     diagnostics: list[str] = []
     next_step: str = "Run `meridian` to start."
@@ -85,10 +93,7 @@ class InitResult(BaseModel):
         if self.content:
             parts = [f"{len(items)} {kind}" for kind, items in self.content.items()]
             lines.append(f"  Content:    {', '.join(parts)}")
-        if self.primary_agent and self.primary_agent.action == "set":
-            lines.append(f"  Primary:    {self.primary_agent.agent} (set in meridian.toml)")
-        elif self.primary_agent and self.primary_agent.action == "differs":
-            lines.append(f"  Primary:    {self.primary_agent.message}")
+        lines.append(f"  Primary:    {self.primary_agent.describe()}")
         lines.append("")
         lines.append(f"{self.next_step}")
         return "\n".join(lines)
@@ -157,56 +162,13 @@ def _installed_content(project_root: Path, *, executable: str) -> dict[str, list
     return content
 
 
-def maybe_set_primary_agent(
-    project_root: Path,
-    declared_primary_agent: str | None,
-) -> PrimaryAgentAction:
-
-    if not declared_primary_agent:
-        return PrimaryAgentAction(action="none")
-
-    config_path = project_root / "meridian.toml"
-    if not config_path.is_file():
-        return PrimaryAgentAction(action="none")
-
-    content = config_path.read_text(encoding="utf-8")
-
-    import tomlkit
-
-    doc_map = cast("dict[str, Any]", tomlkit.parse(content))
-    primary_table_raw: Any = doc_map.get("primary")
-    primary_table: dict[str, Any] | None = (
-        cast("dict[str, Any]", primary_table_raw) if isinstance(primary_table_raw, dict) else None
-    )
-    if primary_table is not None:
-        current_agent_raw: Any = primary_table.get("agent")
-        if isinstance(current_agent_raw, str) and current_agent_raw.strip():
-            if current_agent_raw == declared_primary_agent:
-                return PrimaryAgentAction(action="already_set", agent=declared_primary_agent)
-            set_default = command_for_reader(
-                f"meridian config set primary.agent {declared_primary_agent}", project=project_root
-            )
-            return PrimaryAgentAction(
-                action="differs",
-                agent=declared_primary_agent,
-                current=current_agent_raw,
-                message=(
-                    f"Package recommends '{declared_primary_agent}' as primary agent. "
-                    f"Current primary is '{current_agent_raw}'. "
-                    f"Run `meridian -a {declared_primary_agent}` to try it, "
-                    f"or `{set_default}` "
-                    f"to change your default."
-                ),
-            )
-
-    from meridian.lib.config.loader import OPTION_CATALOG
-    from meridian.lib.config.preserving_edit import set_scalar_option
-    from meridian.lib.platform.atomic import atomic_write_text
-
-    option = OPTION_CATALOG.resolve_key("primary.agent")
-    edit_result = set_scalar_option(content, option=option, value=declared_primary_agent)
-    atomic_write_text(config_path, edit_result.text)
-    return PrimaryAgentAction(action="set", agent=declared_primary_agent)
+def _primary_agent(project_root: Path) -> InitPrimaryAgent:
+    default = default_agent(load_config_with_sources(project_root), project_root)
+    overridden = None
+    if default.source not in ("package", "builtin"):
+        answer = mars_package_agent(project_root)
+        overridden = answer if isinstance(answer, PackageAgent) else None
+    return InitPrimaryAgent(**default.model_dump(), overridden=overridden)
 
 
 def _scaffold_claude_native_agents(project_root: Path) -> None:
@@ -303,14 +265,12 @@ def run_init_flow(
 
     # The sync that writes those native agents, and Meridian's own bundle, which `mars init`
     # can't take.
-    sync_payload, sync_diagnostics = _run_mars_json(
+    _, sync_diagnostics = _run_mars_json(
         project_root, "add" if add_sources else "sync", add_sources, executable=executable
     )
     diagnostics.extend(sync_diagnostics)
     content = _installed_content(project_root, executable=executable) if add_sources else {}
 
-    declared_primary_agent: str | None = sync_payload.get("declared_primary_agent")
-    primary_action = maybe_set_primary_agent(project_root, declared_primary_agent)
     # Both syncs report the project's standing warnings.
     diagnostics = list(dict.fromkeys(diagnostics))
 
@@ -321,13 +281,13 @@ def run_init_flow(
         packages_requested=add_sources,
         targets_linked=targets_linked,
         content=content,
-        primary_agent=primary_action,
+        primary_agent=_primary_agent(project_root),
         note=config_result.note,
         diagnostics=diagnostics,
     )
 
     if output_format == "json":
-        return result.model_dump()
+        return result.model_dump(mode="json")
     for line in diagnostics:
         print(line, file=sys.stderr)
     return result

@@ -421,7 +421,8 @@ meridian pi -a reviewer        # the profile replaces Pi's prompt
 meridian pi                    # no agent: Pi's prompt, then Meridian's instructions
 ```
 
-The second line has no agent only when your config sets no default one (`primary.agent`).
+The second line has no agent only when neither `primary.agent` nor a package of the project
+[names a default one](agents.md#make-an-agent-the-default-for-meridian).
 Spawns, resumed sessions and forks follow the same rule.
 
 - **Pi still adds** your `APPEND_SYSTEM.md`, the project's `AGENTS.md`, its skill list, MCP

@@ -444,18 +444,66 @@ check` fails with `skill-ref.provider`. The load rules and the lead-only skills 
 
 ## Make an agent the default for `meridian`
 
-Without a default, `meridian` starts the harness with no profile. Name one in `meridian.toml`:
+You may not need to: when a package you installed names the agent to start in, plain `meridian`
+starts it. To see what you get and where it comes from:
+
+```text
+$ meridian config get primary.agent
+primary.agent: muse [source: package (writing)]
+```
+
+To start in another agent every time, name it in `meridian.toml`. Your choice beats the package's:
 
 ```toml
 [primary]
 agent = "product-manager"
 ```
 
-`meridian config set primary.agent product-manager` writes the same line. `meridian init --add`
-writes it for you when the package names an agent and the project has no default
-([getting started](getting-started.md#for-one-project)). `meridian --dry-run`
-then shows `--agent product-manager` in the command. `-a ""` clears it for one launch, and
-`meridian -a NAME` picks another. Meridian no longer reads `primary.model` or `primary.harness` (it warns
+`meridian config set primary.agent product-manager` writes the same line, and `meridian config reset
+primary.agent` removes it, so the package chooses again. For one launch, use `meridian -a NAME`.
+
+To start with no agent, even though a package names one, set it to an empty string:
+
+```bash
+meridian config set primary.agent ""   # every launch in this project
+meridian -a ""                         # this launch only
+```
+
+Meridian uses the first of these that is set, and an empty value counts as set:
+
+1. `-a`
+2. `MERIDIAN_AGENT`
+3. `meridian.local.toml`, then `meridian.toml`, then `~/.meridian/config.toml`
+4. The first package in the project's `mars.toml` that names an agent. Before the project's first
+   `meridian mars sync` there is no answer yet; a launch syncs first, then asks.
+
+If none of them names one, `meridian` starts the harness with no profile. `meridian --dry-run`
+prints the result as `Agent: muse (default of package writing)`.
+
+- A session you continue or `--fork` keeps the agent it had, or none. `--from` and `--fork-fresh`
+  start in this default unless the source session was started with `-a`, `-a ""` or `MERIDIAN_AGENT`.
+- Spawns don't use this default: a spawn without `-a` has no agent, unless `MERIDIAN_AGENT` names one.
+- Up to 0.44, `meridian init --add` wrote the package's agent into `meridian.toml`. That line still
+  counts as your choice. Run `meridian config reset primary.agent` to follow the package instead.
+
+If you write a package, name its lead in the package's `mars.toml`, so nobody has to find out which
+of your agents to open first:
+
+```toml
+[package]
+name = "writing"
+version = "0.2.0"
+schema = 1
+requires-mars = ">=0.56.2"
+
+[package.primary]
+agent = "muse"                         # agents/muse.md in this package
+```
+
+It must be an agent the package ships itself; `meridian mars check` fails on any other name. When a
+later release names another agent, your users move to it when they upgrade.
+
+Meridian no longer reads `primary.model` or `primary.harness` (it warns
 `Ignoring 'primary.model' ... delete it`). The primary's model comes from the agent's `models`
 list or an `[agents.NAME]` overlay ([above](#change-an-agents-models)), and `-m` sets it for one
 launch. `primary.effort` and the other keys are in [configuration.md](reference/configuration.md).

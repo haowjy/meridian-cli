@@ -39,6 +39,13 @@ and `--from` through `inherit.py` (`resolve_fork_launch`, `resolve_from_launch`)
 default is resolved after final sandbox precedence, retaining denies; old durable snapshots may
 use scalar policy.
 
+`ops/default_agent.py` holds the order for a primary's default agent (a setting, else what
+`mars list` reports as `primary`) for the launch, `config` and `init`. The launch passes it to the
+policy as a callable: it is asked only when no typed flag and no source names an agent, and
+after `try_mars_agent_inventory`, because that may run the sync that records Mars's answer. An
+empty `MERIDIAN_AGENT` is an empty default, not a typed "no agent", so a `--fork` or an explicit
+`--from` agent beats it, and spawns that inherit the variable keep their source's agent.
+
 Identity is assigned before exec and validated after teardown, before attribution.
 An initial owned observation conflicting with the assignment or fork source fails the
 attempt; later IDs are diagnostic. Only a verified exit chat replaces the entry chat
@@ -196,7 +203,7 @@ Inherited skills come only from `--fork` / `--fork-fresh` when the agent that ru
 source's (carrying the source's full resolved skill list from its launch snapshot, never onto a
 different or fallback agent); `--from` and `--fork-fresh` with a different `-a` do not carry
 skills. `--fork` pins the source's agent identity whatever chose it, including no agent (so a
-fork of an agentless session stays agentless even when `[primary] agent` is configured). A
+fork of an agentless session stays agentless even when there is a default agent). A
 source's explicit `-a ""` (`agent_opt_out` with explicit `agent_source`) also carries on
 `--fork-fresh` and same-project `--from` unless a typed `-a` overrides it, and is persisted on
 the new session's `LaunchPolicySnapshot`. Typed `--skills` add on top of any inherited skills. An
