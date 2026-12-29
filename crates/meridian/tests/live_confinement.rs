@@ -7,6 +7,7 @@
 #[allow(dead_code)]
 #[path = "../../meridian-engine/tests/support/driven_cli.rs"]
 mod driven_cli;
+#[allow(dead_code)]
 #[path = "../../meridian-engine/tests/support/scripted_model.rs"]
 mod scripted_model;
 

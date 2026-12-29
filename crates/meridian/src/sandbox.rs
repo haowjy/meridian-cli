@@ -235,6 +235,7 @@ impl Confinement {
             )));
         }
         let mut warnings = self.notes.clone();
+        warnings.extend(report.notes.clone());
         warnings.extend(weak(report, &Axis::ALL, Enforcement::Native));
         Ok(Planned { launch, warnings })
     }

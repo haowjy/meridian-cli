@@ -136,16 +136,43 @@ to be offered compaction sooner, lower both.
 
 ### Claude keeps its own copy of the system prompt
 
-`--system-prompt-snapshot` defaults to `on`. Claude renders the system prompt on a
-conversation's first request and reuses that record on every later request and resume, even when
-a later launch passes different text, until the conversation is compacted. Meridian still writes
-and passes its recomposed prompt, but Claude keeps its own copy.
+Claude records the system prompt on a conversation's first request and reuses the record on every
+later request and resume, even when a later launch passes different text, until the conversation
+is compacted. That keeps a continued conversation's prompt cache warm.
 
-So an edit to an agent profile, a skill or the launch config does not reach a continued Claude
-conversation until compaction. To apply the edit now, start fresh, or branch with
-`meridian --fork-fresh REF`, which accepts a changed agent, model or skills.
-If you pass one of those overrides to `meridian --fork REF`, Meridian uses a fresh fork
-and tells you.
+It also means a continued conversation keeps the agent it started with: after you edit a profile
+or a skill, `--continue` still runs the old text. To apply the edit to the same conversation, or
+to hand it to another agent, fork it:
+
+```bash
+meridian spawn --fork-fresh p12 -p "Carry on with the updated profile."
+meridian spawn --fork-fresh p12 -a reviewer -p "Review what you just built."
+```
+
+A fork runs on its own system prompt: its agent's body and skills, and, for an interactive
+session, its own chat ID and work and task directories. Meridian passes
+`--system-prompt-snapshot off` on the fork and on each later `--continue` of it, because Claude
+copies the source's record into the fork and would go back to it. A fork to no agent (`-a ""`)
+still runs the old agent's body when the project has a `.claude/agents` file for it, because Claude
+restores the agent it saved with the conversation.
+
+`--continue -m MODEL` does the same when the new model has its own
+[instructions](reference/agent-profile.md#your-own-instructions-append_instructions), or the old
+one had. What each costs in prompt cache:
+
+| Launch | Prompt cache |
+|---|---|
+| `--continue` | Kept |
+| `meridian spawn --fork`, same agent, nothing edited | Kept: the system prompt is the same |
+| `meridian --fork` of an interactive session | Conversation re-read once: the prompt names the new chat |
+| `--fork-fresh` that changes the agent, its skills or its text | Conversation re-read once |
+| `--continue -m` another model | Conversation re-read once, as with any model change |
+| A later `--continue` of either | Kept, unless a Meridian or Claude Code upgrade changed the prompt since |
+
+Resumed with plain `claude --resume`, such a session goes back to its old prompt; continue it with
+`meridian --continue`. A fork made before Meridian did this still has its source's agent: fork it
+again. Claude Code before 2.1.257 has no such option, and doesn't need it: it uses the prompt it
+is given.
 
 ### Messages from other sessions
 
@@ -415,7 +442,8 @@ Meridian package, so a launch builds nothing.
 - **meridian-spawn-watch**, when `harness.pi.spawn_watch.enabled` is true (default): the
   `/spawn` commands to see children and wait, and delivery of finished children's results at a
   tool boundary or when the lead is idle. It never starts a turn on a resumed or reloaded lead
-  before you act.
+  before you act. After you stop a turn with Esc, or a turn ends in an error, results wait too:
+  they arrive once a turn you prompt for ends normally. To read one sooner, use `/spawn`.
 - **session-boundary**, always, no toggle: records Pi's own lifecycle so Meridian can verify
   which session exited. Only a clean `quit` counts; a session switch or reload does not.
 - **user-append-prompt**, launches without an agent, no toggle: adds your own
@@ -426,7 +454,8 @@ Meridian package, so a launch builds nothing.
   ([notifications.md](notifications.md)).
 - **meridian-message**, interactive primaries only: serves the primary's control socket from
   inside Pi, so `meridian message` reaches it. A message becomes a steering user turn; an idle
-  Pi starts a turn. Pi returns nothing for it, so the sender sees `posted`, not `acknowledged`.
+  Pi starts a turn. One that arrives just after you press Enter waits for your turn to start and
+  joins it, for up to 30 seconds. Pi returns nothing for it, so the sender sees `posted`, not `acknowledged`.
   During a manual `/compact` the extension refuses the message (kind `refused`: nothing was
   sent, so send it again once compaction ends). If the socket cannot be set
   up, Pi shows a "Meridian messaging is off" notice.

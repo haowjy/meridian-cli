@@ -115,6 +115,7 @@ from .composition import (
     join_content_blocks,
     render_append_instructions_block,
     replace_capabilities_block,
+    snapshot_append_instructions,
 )
 from .cwd import LaunchDirectoryContext
 from .env import build_env_plan, merge_env_overrides, path_within, undo_direnv
@@ -1487,6 +1488,27 @@ def prepare_launch_surface(
                         },
                     }
                 ),
+            }
+        )
+    launch_snapshot = resolved_request.launch_policy_snapshot
+    assert launch_snapshot is not None
+    session_snapshot = request.launch_policy_snapshot
+    if request.session.continue_fork or (
+        session_snapshot is not None
+        and (
+            session_snapshot.ignore_recorded_prompt
+            or (
+                policies.model_changed
+                and snapshot_append_instructions(session_snapshot)
+                != snapshot_append_instructions(launch_snapshot)
+            )
+        )
+    ):
+        resolved_request = resolved_request.model_copy(
+            update={
+                "launch_policy_snapshot": launch_snapshot.model_copy(
+                    update={"ignore_recorded_prompt": True}
+                )
             }
         )
     _enforce_headless_harness_policy(

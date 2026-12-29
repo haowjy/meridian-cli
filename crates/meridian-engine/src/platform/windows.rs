@@ -7,6 +7,7 @@ use crate::{
 use std::fs::File;
 use std::io;
 use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, OwnedHandle};
+use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::time::Duration;
 use windows_sys::Wdk::System::Threading::{
@@ -157,6 +158,11 @@ pub fn launch(spec: &AttemptSpec) -> Result<Launched, EngineError> {
 }
 
 // --- Ending a CLI ---
+
+/// To read. No CLI is confined here, so it doesn't matter what a link does meanwhile.
+pub fn open_file(path: &Path) -> io::Result<File> {
+    File::open(path)
+}
 
 pub fn own_birth() -> io::Result<String> {
     // SAFETY: a constant that names this process and is never closed.

@@ -6,6 +6,19 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.44.21] - 2026-12-29
+
+### Fixed
+- Forking a Claude session onto another agent (`--fork-fresh REF -a AGENT`) now runs that agent's profile and skills instead of the source's, and a forked interactive session is told its own chat ID and work and task directories. Forks made before this release keep the old agent; fork again. See [Claude keeps its own copy of the system prompt](https://github.com/haowjy/meridian-cli/blob/main/docs/harnesses.md#claude-keeps-its-own-copy-of-the-system-prompt).
+- `--continue -m MODEL` on a Claude session now delivers the new model's `append_instructions`, and later continues keep them.
+
+## [0.44.20] - 2026-12-29
+
+### Fixed
+- Pi: a finished spawn's report no longer starts a turn after you press Esc or a turn fails. It arrives once a turn you prompt for, or type into, ends normally.
+- Pi: a report is no longer lost when Pi dies just before saving it, or when Esc drops it from Pi's queue.
+- Pi: a prompt you just sent is no longer refused because a report or a `meridian message` arrived right after it. The message joins your turn.
+
 ## [0.44.19] - 2026-12-29
 
 ### Fixed

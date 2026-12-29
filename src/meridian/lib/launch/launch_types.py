@@ -107,6 +107,9 @@ class ClaudeRuntimeResolution:
     # Whether the starting prompt reaches Claude through the first-turn mod instead of
     # argv. Decided once in ``bind_spec`` so argv and env cannot disagree.
     first_turn_by_mod: bool = False
+    # Whether Claude must render this launch's system prompt instead of reusing the one its
+    # session recorded. Set by the ``bind_runtime`` port.
+    ignore_recorded_prompt: bool = False
 
 
 @dataclass(frozen=True)

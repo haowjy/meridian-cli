@@ -33,12 +33,20 @@ pub struct UserFiles<'a> {
     pub home: &'a Path,
     /// Of the environment that the CLI will have.
     pub variable: &'a dyn Fn(&str) -> Option<PathBuf>,
+    /// Of a file that anybody may have laid there, by where it really is: a link that takes its place meanwhile isn't followed.
     /// Empty where there is no such file.
     pub text: &'a dyn Fn(&Path) -> Result<String, String>,
     /// What a directory has, in the order of the names. Nothing where there is none.
     pub names: &'a dyn Fn(&Path) -> Result<Vec<PathBuf>, String>,
     /// Where a path leads, through every link.
     pub real: &'a dyn Fn(&Path) -> PathBuf,
+}
+
+impl UserFiles<'_> {
+    /// What it says, wherever links lead.
+    pub fn read(&self, path: &Path) -> Result<String, String> {
+        (self.text)(&(self.real)(path))
+    }
 }
 
 /// Its name, and the text of one that sets nothing. Without a text it is a directory.

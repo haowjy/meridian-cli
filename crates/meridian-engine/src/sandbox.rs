@@ -3,6 +3,7 @@
 //! changes one sees the other.
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -10,8 +11,8 @@ use std::path::{Path, PathBuf};
 /// root is closed. A root inside something denied is meant to be open, and not every CLI can do that: the report says so of
 /// [`Axis::ExtraRoots`]. A path is what it is after every link in it was followed, or a CLI ignores it without a word.
 ///
-/// It is above what the user lets the CLI approve by itself, but for lists in their settings that a CLI joins with ours: the
-/// report says of those what they open ([`Enforcement::Reopened`]).
+/// It is above what the user lets the CLI approve by itself. A CLI that would join their settings with ours loads none of theirs, or
+/// the report says what they open ([`Enforcement::Reopened`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SandboxPolicy {
     pub approvals: Approvals,
@@ -226,8 +227,8 @@ impl Axis {
 pub enum Enforcement {
     /// All of it. Only where a live test in this crate shows it, on this system and from that version on.
     Native,
-    /// All of it, less what lists in the user's own settings open again. Their owner knows of those and may keep them, so
-    /// it is to be told and no reason to refuse. What anybody else opens, or what switches a protection off, is never this.
+    /// All of it, less what the user's own settings open again, or a command that signs them in. They know of those and may
+    /// keep them, so it is to be told and no reason to refuse. What anybody else opens, or what switches a protection off, is never this.
     Reopened,
     Partial,
     Unsupported,
@@ -248,6 +249,9 @@ pub struct EnforcementReport {
     /// What the adapter still has to ask the running CLI. It does before it opens a conversation, and ends the
     /// attempt if the answer is no.
     pub checked_later: Vec<String>,
+    /// What else a person has to know before the launch. It takes nothing from an axis.
+    #[serde(default)]
+    pub notes: Vec<String>,
 }
 
 impl EnforcementReport {
@@ -260,6 +264,7 @@ impl EnforcementReport {
         Self {
             axes: axes.into_iter().collect(),
             checked_later: Vec::new(),
+            notes: Vec::new(),
         }
     }
 
@@ -338,13 +343,31 @@ impl System {
 }
 
 /// What the files of the user and of this machine say of a launch, as [`crate::setup::read_user_setup`] finds it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// It holds what signs the user in, so nothing may write it down: whoever plans a launch reads it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UserSetup {
     /// The user told the CLI that they trust the directory it starts in. Of a CLI that asks no such thing, no.
     pub is_project_trusted: bool,
     /// Where the CLI keeps the user's settings, for one that has to be kept out of there.
     pub account_dir: Option<PathBuf>,
     pub opened: Vec<Opening>,
+    /// None where the launch has no policy, or the CLI loads the user's settings all the same.
+    pub carried: Option<Carried>,
+}
+
+/// What a CLI that loads none of the user's settings under a policy gets of them from us, in the form that its module gives it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Carried {
+    /// To join with ours. It only forbids, or signs the user in.
+    pub settings: Value,
+    /// Their instructions and the project's, and where its skills and agents are.
+    pub prompt: String,
+    pub subagents_prompt: String,
+    /// Variables that sign the user in.
+    pub sign_in: Vec<(String, String)>,
+    /// For [`EnforcementReport::notes`].
+    pub notes: Vec<String>,
 }
 
 /// A setting that isn't the engine's and opens again what a policy closes.

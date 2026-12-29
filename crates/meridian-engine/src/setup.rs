@@ -1,11 +1,13 @@
-//! What the user's own files say of a launch: whether they trust the directory, and what their settings open.
+//! What the user's own files say of a launch: whether they trust the directory, what their settings open, and what a CLI that
+//! loads none of them has to get from us.
 
 use crate::adapter::{for_cli, harness};
 use crate::contract::{HarnessKind, LaunchRequest, UserFiles, UsersPlace};
+use crate::platform::open_file;
 use crate::resolve::plain_path;
 use crate::sandbox::UserSetup;
 use std::ffi::OsString;
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 /// What the user's own shell and git run or obey.
@@ -29,7 +31,11 @@ fn variable(
     name: &str,
 ) -> Option<PathBuf> {
     let mut all = environment.iter().chain(&request.extra_env).rev();
-    let (_, value) = all.find(|(it, _)| it == name)?;
+    // Windows has `Path` and finds it as `PATH`.
+    let (_, value) = all.find(|(it, _)| match cfg!(windows) {
+        true => it.eq_ignore_ascii_case(name),
+        false => it == name,
+    })?;
     (!value.is_empty()).then(|| PathBuf::from(value))
 }
 
@@ -82,9 +88,9 @@ fn real(path: &Path, links: u8) -> PathBuf {
     }
 }
 
-/// For [`LaunchRequest::user`], and to tell the user before a launch. The request needs its kind, its account
-/// directory and the directory that the CLI starts in, which is the root of the project: Claude and Codex keep the trust
-/// by that.
+/// For [`LaunchRequest::user`], and to tell the user before a launch. The request needs its kind, its account directory, its
+/// policy with the ledger, and the directory that the CLI starts in, which is the root of the project: Claude and Codex keep
+/// the trust by that.
 ///
 /// `environment` is all that the host will give the CLI, the home directory's variable too, less what the request adds. This
 /// process may have another, and then other files would be read than the CLI reads. So it is never looked at.
@@ -94,16 +100,31 @@ pub fn read_user_setup(
     request: &LaunchRequest,
     environment: &[(OsString, OsString)],
 ) -> io::Result<UserSetup> {
+    /// Claude's own state has megabytes. A link may lead to a device that never ends.
+    const LONGEST: u64 = 64 << 20;
+    if request.sandbox.is_some() && request.ledger.as_os_str().is_empty() {
+        // Nothing may be shown of what is in the ledger, and everything is in a directory without a name.
+        return Err(io::Error::other("the request has a policy and no ledger"));
+    }
     let request = for_cli(request);
     let variable = |name: &str| variable(&request, environment, name);
     let home = home(&request, environment)?;
-    let text = |path: &Path| match std::fs::read_to_string(path) {
-        Ok(text) => Ok(text),
-        // A directory there may be the stand-in of another launch.
-        Err(error) if [ErrorKind::NotFound, ErrorKind::IsADirectory].contains(&error.kind()) => {
-            Ok(String::new())
+    let text = |path: &Path| {
+        let mut bytes = Vec::new();
+        let read = open_file(path).and_then(|file| file.take(LONGEST).read_to_end(&mut bytes));
+        match read {
+            Ok(_) if bytes.len() as u64 == LONGEST => {
+                Err(format!("can't read {}: it is too long", path.display()))
+            }
+            Ok(_) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+            // A directory there may be the stand-in of another launch.
+            Err(error) if is_nothing(&error) || error.kind() == ErrorKind::IsADirectory => {
+                Ok(String::new())
+            }
+            // A path to nothing has no real one, so a link may still be in it.
+            Err(_) if matches!(path.try_exists(), Ok(false)) => Ok(String::new()),
+            Err(error) => Err(format!("can't read {}: {error}", path.display())),
         }
-        Err(error) => Err(format!("can't read {}: {error}", path.display())),
     };
     let names = |path: &Path| {
         let read = std::fs::read_dir(path).and_then(|entries| {
@@ -114,11 +135,7 @@ pub fn read_user_setup(
             Ok(names)
         });
         match read {
-            Err(error)
-                if [ErrorKind::NotFound, ErrorKind::NotADirectory].contains(&error.kind()) =>
-            {
-                Ok(Vec::new())
-            }
+            Err(error) if is_nothing(&error) => Ok(Vec::new()),
             read => read.map_err(|error| format!("can't read {}: {error}", path.display())),
         }
     };
@@ -132,4 +149,8 @@ pub fn read_user_setup(
     };
     let setup = harness(request.kind).read_setup(&request, &files);
     setup.map_err(|why| io::Error::new(ErrorKind::InvalidData, why))
+}
+
+fn is_nothing(error: &io::Error) -> bool {
+    [ErrorKind::NotFound, ErrorKind::NotADirectory].contains(&error.kind())
 }

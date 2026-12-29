@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import extension, { SpawnWatchRuntime } from './index';
 import { writeJsonAtomic } from '../../shared/json_file';
@@ -118,8 +118,12 @@ function chunkedReport(root: string, id: string, first: string, second: string) 
 function host(idle = true) {
   const h = {
     idle, notices: [] as Notice[], deliveries: [] as DeliveryOptions[], handlers: new Map<string, Function>(),
-    commands: new Map<string, {handler: Function}>(), pi: {} as ExtensionAPI
+    commands: new Map<string, {handler: Function}>(), pi: {} as ExtensionAPI,
+    entries: [] as unknown[], ctx: {} as ExtensionContext
   };
+  h.ctx = {
+    isIdle: () => h.idle, sessionManager: { getEntries: () => h.entries, getBranch: () => h.entries }
+  } as unknown as ExtensionContext;
   h.pi = {
     on: (name: string, callback: Function) => h.handlers.set(name, callback),
     registerCommand: (name: string, command: {handler: Function}) => h.commands.set(name, command),
@@ -131,10 +135,30 @@ function host(idle = true) {
   } as unknown as ExtensionAPI;
   return h;
 }
-function owner(h: ReturnType<typeof host>) {
-  const runtime = new SpawnWatchRuntime(h.pi, () => h.idle);
+type Host = ReturnType<typeof host>;
+const replied = [{ role: 'assistant', stopReason: 'stop' }];
+/** A run ends normally, as Pi reports it. */
+function settle(runtime: SpawnWatchRuntime, h: Host) {
+  runtime.runStarted();
+  runtime.attemptEnded(replied);
+  return runtime.runSettled(false, h.ctx);
+}
+/** The same, through the extension's own handlers. */
+function endRun(h: Host) {
+  h.handlers.get('agent_start')!({}, h.ctx);
+  h.handlers.get('agent_end')!({ messages: replied }, h.ctx);
+  return h.handlers.get('agent_settled')!({ aborted: false }, h.ctx);
+}
+/** Pi saves a queued message to the session, then asks for the next model request's context. */
+function save(h: Host, notice: Notice) {
+  h.entries.push({ type: 'custom_message', ...notice });
+}
+/** An idle host starts just after a run that ended normally. */
+function owner(h: Host) {
+  const runtime = new SpawnWatchRuntime(h.pi);
   owners.push(runtime);
   runtime.start();
+  if (h.idle) void settle(runtime, h);
   return runtime;
 }
 afterEach(async () => {
@@ -169,7 +193,7 @@ describe('durable result delivery', () => {
     await bash(root, record('b-00000001', { status: 'killed', exit_code: -1, execution_error: 'EIO: result publication failed' }));
     const h = host(false);
     const runtime = owner(h);
-    await runtime.deliverAtBoundary();
+    await runtime.deliverAtBoundary(h.ctx);
     expect(h.notices).toHaveLength(1);
     expect(h.notices[0]!.content).toContain('EIO: result publication failed');
     expect(h.notices[0]!.details.work_ids).toEqual(['b-00000001']);
@@ -202,7 +226,7 @@ describe('durable result delivery', () => {
     const runtime = owner(h);
     await until(() => exists(held[0]!.enteredPath));
     h.idle = false;
-    runtime.observeActive(() => h.idle);
+    runtime.runStarted();
     writeFileSync(held[0]!.releasePath, 'release');
     await pause(300);
 
@@ -221,7 +245,7 @@ describe('durable result delivery', () => {
     const h = host(false);
     const runtime = owner(h);
 
-    await runtime.deliverAtBoundary(new AbortController().signal);
+    await runtime.deliverAtBoundary(h.ctx, new AbortController().signal);
 
     expect(formatter).not.toHaveBeenCalled();
     expect(h.notices).toHaveLength(1);
@@ -239,7 +263,7 @@ describe('durable result delivery', () => {
     const h = host(false);
     const runtime = owner(h);
 
-    await runtime.deliverAtBoundary(new AbortController().signal);
+    await runtime.deliverAtBoundary(h.ctx, new AbortController().signal);
 
     expect(h.notices[0]!.details.work_ids).toEqual(['p1:1', 'p2:1']);
     expect(h.notices[0]!.content).toContain('p1 failed');
@@ -257,7 +281,7 @@ describe('durable result delivery', () => {
     const h = host(false);
     const runtime = owner(h);
 
-    await runtime.deliverAtBoundary(new AbortController().signal);
+    await runtime.deliverAtBoundary(h.ctx, new AbortController().signal);
 
     expect(h.notices[0]!.content).toContain(`[Report truncated after 65536 bytes; full report: meridian spawn report show p1]`);
     expect(h.notices[0]!.content).not.toContain('TAIL');
@@ -270,7 +294,7 @@ describe('durable result delivery', () => {
     const h = host(false);
     const runtime = owner(h);
 
-    const boundary = runtime.deliverAtBoundary(new AbortController().signal);
+    const boundary = runtime.deliverAtBoundary(h.ctx, new AbortController().signal);
     await until(() => exists(chunks.firstWrittenPath));
     writeFileSync(chunks.releasePath, 'release');
     await boundary;
@@ -286,13 +310,13 @@ describe('durable result delivery', () => {
     const h = host(false);
     const runtime = owner(h);
 
-    await runtime.deliverAtBoundary(new AbortController().signal);
+    await runtime.deliverAtBoundary(h.ctx, new AbortController().signal);
     expect(h.notices).toHaveLength(0);
     expect(JSON.parse(await readFile(path.join(root, 'pi-bash', 'p-parent', 'delivery-fault.json'), 'utf8')).operation).toBe('scan');
 
     await rm(reportPath, { recursive: true });
     writeFileSync(reportPath, 'repaired report');
-    await runtime.deliverAtBoundary(new AbortController().signal);
+    await runtime.deliverAtBoundary(h.ctx, new AbortController().signal);
     expect(h.notices[0]!.content).toContain('repaired report');
   });
 
@@ -301,12 +325,9 @@ describe('durable result delivery', () => {
     await bash(root, record('b1', { notification_consumed_at_ms: Date.now() }), record('b2'));
     const h = host(false);
     extension(h.pi);
-    h.handlers.get('session_start')!({}, { isIdle: () => false });
+    h.handlers.get('session_start')!({}, h.ctx);
 
-    await h.handlers.get('turn_end')!({ outcome: 'completed', toolResults: [{}] }, {
-      isIdle: () => false,
-      signal: new AbortController().signal,
-    });
+    await h.handlers.get('turn_end')!({ outcome: 'completed', toolResults: [{}] }, { ...h.ctx, signal: new AbortController().signal });
 
     expect(h.notices).toHaveLength(1);
     expect(h.notices[0]!.details.work_ids).toEqual(['b2']);
@@ -320,7 +341,7 @@ describe('durable result delivery', () => {
     await child(root, 'p1');
     writeFileSync(path.join(root, 'spawns', 'p1', 'report.md'), 'new child report');
 
-    await runtime.deliverAtBoundary(new AbortController().signal);
+    await runtime.deliverAtBoundary(h.ctx, new AbortController().signal);
 
     expect(h.notices[0]!.details.work_ids).toEqual(['p1:1']);
     expect(h.notices[0]!.content).toContain('new child report');
@@ -335,10 +356,10 @@ describe('durable result delivery', () => {
     await until(() => exists(held.enteredPath));
 
     h.idle = false;
-    runtime.observeActive(() => h.idle);
+    runtime.runStarted();
     await child(root, 'p2');
     writeFileSync(path.join(root, 'spawns', 'p2', 'report.md'), 'second report');
-    const boundary = runtime.deliverAtBoundary(new AbortController().signal);
+    const boundary = runtime.deliverAtBoundary(h.ctx, new AbortController().signal);
     await rm(held.reportPath);
     writeFileSync(held.reportPath, 'fresh first report');
     writeFileSync(held.releasePath, 'release');
@@ -356,9 +377,9 @@ describe('durable result delivery', () => {
     await bash(root, record('b1'));
     const h = host(false);
     extension(h.pi);
-    h.handlers.get('session_start')!({}, { isIdle: () => false });
+    h.handlers.get('session_start')!({}, h.ctx);
     const controller = new AbortController();
-    const ctx = { isIdle: () => false, signal: controller.signal };
+    const ctx = { ...h.ctx, signal: controller.signal };
 
     await h.handlers.get('turn_end')!({ outcome: 'completed', toolResults: [] }, ctx);
     await h.handlers.get('turn_end')!({ outcome: 'error', toolResults: [{}] }, ctx);
@@ -376,7 +397,7 @@ describe('durable result delivery', () => {
     const h = host(false);
     const runtime = owner(h);
     const controller = new AbortController();
-    const boundary = runtime.deliverAtBoundary(controller.signal);
+    const boundary = runtime.deliverAtBoundary(h.ctx, controller.signal);
     await until(() => exists(held.enteredPath));
     controller.abort();
     await rm(held.reportPath);
@@ -386,7 +407,7 @@ describe('durable result delivery', () => {
     expect(h.notices).toHaveLength(0);
 
     h.idle = true;
-    runtime.observeIdle(() => h.idle);
+    void settle(runtime, h);
     await until(() => h.notices.length === 1);
     expect(h.notices[0]!.details.work_ids).toEqual(['p1:1']);
     expect(h.deliveries[0]).toEqual({ triggerTurn: true, deliverAs: 'followUp' });
@@ -398,27 +419,21 @@ describe('durable result delivery', () => {
     const held = holdReport(root, 'p1');
     const first = host(false);
     extension(first.pi);
-    first.handlers.get('session_start')!({}, { isIdle: () => false });
-    const oldBoundary = first.handlers.get('turn_end')!({ outcome: 'completed', toolResults: [{}] }, {
-      isIdle: () => false,
-      signal: new AbortController().signal,
-    });
+    first.handlers.get('session_start')!({}, first.ctx);
+    const oldBoundary = first.handlers.get('turn_end')!({ outcome: 'completed', toolResults: [{}] }, { ...first.ctx, signal: new AbortController().signal });
     await until(() => exists(held.enteredPath));
 
     first.handlers.get('session_shutdown')!({ reason: 'reload' });
     const next = host(false);
     extension(next.pi);
-    next.handlers.get('session_start')!({}, { isIdle: () => false });
+    next.handlers.get('session_start')!({}, next.ctx);
     await rm(held.reportPath);
     writeFileSync(held.reportPath, 'report after reload');
     writeFileSync(held.releasePath, 'release');
     await oldBoundary;
     expect(first.notices).toHaveLength(0);
 
-    await next.handlers.get('turn_end')!({ outcome: 'completed', toolResults: [{}] }, {
-      isIdle: () => false,
-      signal: new AbortController().signal,
-    });
+    await next.handlers.get('turn_end')!({ outcome: 'completed', toolResults: [{}] }, { ...next.ctx, signal: new AbortController().signal });
     expect(next.notices).toHaveLength(1);
     expect(next.notices[0]!.details.work_ids).toEqual(['p1:1']);
     expect(next.deliveries[0]).toEqual({ triggerTurn: true, deliverAs: 'steer' });
@@ -430,7 +445,7 @@ describe('durable result delivery', () => {
     await mkdir(path.join(root, 'spawns', 'p-parent'), { recursive: true });
     const h = host(false);
     let idleChecks = 0;
-    const runtime = new SpawnWatchRuntime(h.pi, () => {
+    h.ctx.isIdle = () => {
       idleChecks++;
       if (idleChecks === 1) {
         // Model a consuming tool persisting its marker immediately before the
@@ -442,9 +457,8 @@ describe('durable result delivery', () => {
         h.idle = true;
       }
       return h.idle;
-    });
-    owners.push(runtime);
-    runtime.start();
+    };
+    void settle(owner(h), h);
 
     await until(() => idleChecks > 0);
     await pause(500);
@@ -460,9 +474,9 @@ describe('durable result delivery', () => {
     await until(() => exists(held.enteredPath));
 
     h.idle = false;
-    runtime.observeActive(() => h.idle);
+    runtime.runStarted();
     h.idle = true;
-    runtime.observeIdle(() => h.idle);
+    void settle(runtime, h);
     await rm(held.reportPath);
     writeFileSync(held.reportPath, 'current idle report');
     writeFileSync(held.releasePath, 'release');
@@ -502,7 +516,7 @@ describe('durable result delivery', () => {
       expect(await runtime.rows()).toHaveLength(0);
       await child(root, 'p1');
       h.idle = true;
-      runtime.observeIdle(() => h.idle);
+      void settle(runtime, h);
       await pause(100);
       await vi.advanceTimersByTimeAsync(1_000);
       await pause(100);
@@ -534,7 +548,7 @@ describe('durable result delivery', () => {
     writeFileSync(path.join(root, 'spawns', 'p1', 'report.md'), 'stable selected child');
     const h = host(false);
     const runtime = owner(h);
-    const boundary = runtime.deliverAtBoundary();
+    const boundary = runtime.deliverAtBoundary(h.ctx);
     await until(() => exists(held.enteredPath));
     await mkdir(path.join(root, 'spawns', 'p-unrelated'));
     await pause();
@@ -560,7 +574,7 @@ describe('durable result delivery', () => {
     await link(held.reportPath, statePath);
     await bash(root, record('b1'));
     h.idle = true;
-    runtime.observeIdle(() => h.idle);
+    void settle(runtime, h);
     await until(() => exists(held.enteredPath));
 
     // The canonical child arrives after the correlation scan's directory listing.
@@ -574,8 +588,9 @@ describe('durable result delivery', () => {
     expect(h.notices.map(notice => notice.details.work_ids)).toEqual(withStableSpawn ? [['p2:1']] : []);
 
     await child(root, 'p1', 'b1');
+    for (const notice of h.notices) save(h, notice);
     h.idle = true;
-    runtime.observeIdle(() => h.idle);
+    void settle(runtime, h);
     await until(() => h.notices.length === (withStableSpawn ? 2 : 1));
     expect(h.notices.at(-1)!.details.work_ids).toEqual(['p1:1']);
   });
@@ -592,7 +607,7 @@ describe('durable result delivery', () => {
     await child(root, 'p1', 'b1', { status: 'running', terminal: null });
     await bash(root, record('b1'));
     h.idle = true;
-    runtime.observeIdle(() => h.idle);
+    void settle(runtime, h);
     await pause(800);
     expect(h.notices).toHaveLength(0);
 
@@ -617,12 +632,12 @@ describe('durable result delivery', () => {
     await writeJsonAtomic(path.join(root, 'spawns', 'p2', 'state.json'), {
       id: 'p2', parent_id: 'p-parent', status: 'succeeded', terminal: 'malformed',
     });
-    await runtime.deliverAtBoundary(new AbortController().signal);
+    await runtime.deliverAtBoundary(h.ctx, new AbortController().signal);
     let fault = JSON.parse(await readFile(path.join(root, 'pi-bash', 'p-parent', 'delivery-fault.json'), 'utf8'));
     expect(fault.error).toContain('invalid spawn state: p2');
 
     h.idle = true;
-    runtime.observeIdle(() => h.idle);
+    void settle(runtime, h);
     await pause(800);
     fault = JSON.parse(await readFile(path.join(root, 'pi-bash', 'p-parent', 'delivery-fault.json'), 'utf8'));
     expect(fault.error).toContain('invalid spawn state: p2');
@@ -643,7 +658,7 @@ describe('durable result delivery', () => {
     await writeJsonAtomic(path.join(root, 'spawns', 'p2', 'state.json'), {
       id: 'p2', parent_id: 'p-other', status: 'succeeded', terminal: 'malformed',
     });
-    const runtime = new SpawnWatchRuntime(host().pi, () => true);
+    const runtime = new SpawnWatchRuntime(host().pi);
     owners.push(runtime);
     expect((await runtime.rows()).map(row => row.id)).toEqual(['p1']);
     await writeJsonAtomic(path.join(root, 'spawns', 'p2', 'state.json'), {
@@ -689,17 +704,21 @@ describe('durable result delivery', () => {
     await until(() => h.notices.length === 1);
     const receiptsPath = path.join(root, 'pi-bash', 'p-parent', 'launch-receipts.json');
     await mkdir(receiptsPath);
-    await expect(runtime.admitMessage({role: 'custom', ...h.notices[0]})).resolves.toBeUndefined();
+    save(h, h.notices[0]!);
+    await expect(runtime.confirmArrival(h.ctx)).resolves.toBeUndefined();
     const fault = JSON.parse(await readFile(path.join(root, 'pi-bash', 'p-parent', 'delivery-fault.json'), 'utf8'));
     expect(fault.operation).toBe('admission');
     expect(fault.error).toBeTruthy();
     runtime.stop();
     await rm(receiptsPath, {recursive: true});
+    // The reopened session holds the message, so its receipt is written and it is not sent again.
     const restarted = host();
-    const nextOwner = owner(restarted);
-    await until(() => restarted.notices.length === 1);
-    await nextOwner.admitMessage({role: 'custom', ...restarted.notices[0]});
-    expect(JSON.parse(await readFile(receiptsPath, 'utf8')).messages).toHaveProperty(restarted.notices[0]!.details.delivery_id);
+    restarted.entries = h.entries;
+    owner(restarted);
+    await until(() => exists(receiptsPath));
+    expect(JSON.parse(await readFile(receiptsPath, 'utf8')).messages).toHaveProperty(h.notices[0]!.details.delivery_id);
+    await pause(700);
+    expect(restarted.notices).toHaveLength(0);
   });
   it('keeps streaming results owed and excludes waited members of a batch', async () => {
     const root = await setup();
@@ -712,7 +731,7 @@ describe('durable result delivery', () => {
       notification_consumed_at_ms: Date.now()
     }), record('b2'));
     h.idle = true;
-    runtime.observeIdle(() => h.idle);
+    void settle(runtime, h);
     await until(() => h.notices.length === 1);
     expect(h.notices[0]!.details.work_ids).toEqual(['b2']);
     expect(h.notices[0]!.content).not.toContain('b1');
@@ -727,11 +746,11 @@ describe('durable result delivery', () => {
       notification_consumed_at_ms: Date.now()
     }));
     h.idle = true;
-    runtime.observeIdle(() => h.idle);
+    void settle(runtime, h);
     await pause(900);
     expect(h.notices).toHaveLength(0);
   });
-  it('queues once; exact admission becomes durable and survives cold restart', async () => {
+  it('queues once; arrival in the session becomes durable and survives cold restart', async () => {
     const root = await setup();
     await bash(root, record('b1'));
     const h = host();
@@ -739,15 +758,11 @@ describe('durable result delivery', () => {
     await until(() => h.notices.length === 1);
     await pause(700);
     expect(h.notices).toHaveLength(1);
-    await runtime.admitMessage({
-      role: 'custom', ...h.notices[0], details: {
-        delivery_id: 'unrelated', work_ids: ['b1']
-      }
-    });
+    // Pi has not saved the message yet: a kill here must leave the work owed.
+    await runtime.confirmArrival(h.ctx);
     await expect(readFile(path.join(root, 'pi-bash', 'p-parent', 'launch-receipts.json'))).rejects.toThrow();
-    await runtime.admitMessage({
-      role: 'custom', ...h.notices[0]
-    });
+    save(h, h.notices[0]!);
+    await runtime.confirmArrival(h.ctx);
     runtime.stop();
     const receipt = JSON.parse(await readFile(path.join(root, 'pi-bash', 'p-parent', 'launch-receipts.json'), 'utf8'));
     expect(Object.values(receipt.messages)).toEqual([['b1']]);
@@ -768,6 +783,29 @@ describe('durable result delivery', () => {
     await until(() => next.notices.length === 1);
     expect(next.notices[0]!.details.work_ids).toEqual(['b1']);
   });
+  it.each(['aborted', 'error'])('keeps delivery closed after %s through incoming messages until a prompted run succeeds', async (stopReason) => {
+    const root = await setup();
+    await child(root, 'p1');
+    const h = host();
+    extension(h.pi);
+    h.handlers.get('session_start')!({}, h.ctx);
+    h.handlers.get('agent_start')!({});
+    h.handlers.get('agent_end')!({ messages: [{ role: 'assistant', stopReason }] });
+    await h.handlers.get('agent_settled')!({ aborted: stopReason === 'aborted' }, h.ctx);
+    // An extension swallows the first input; only the incoming message starts a run.
+    h.handlers.get('input')!({ source: 'interactive' });
+    h.handlers.get('input')!({ source: 'extension' });
+    await endRun(h);
+    await h.handlers.get('turn_end')!({ outcome: 'completed', toolResults: [{}] }, h.ctx);
+    expect(h.notices).toHaveLength(0);
+    h.handlers.get('input')!({ source: 'interactive' });
+    h.handlers.get('agent_start')!({});
+    h.handlers.get('agent_end')!({ messages: [{ role: 'assistant', stopReason: 'error' }] });
+    await endRun(h); // successful retry
+    await until(() => h.notices.length === 1);
+    h.handlers.get('session_shutdown')!({});
+  });
+
   it('delivers nothing at session start, then the first turn end delivers what is owed', async () => {
     const root = await setup();
     await child(root, 'p1');
@@ -776,11 +814,11 @@ describe('durable result delivery', () => {
     // would re-bill the whole context for a status ping.
     const h = host();
     extension(h.pi);
-    h.handlers.get('session_start')!({ reason: 'resume' }, { isIdle: () => h.idle });
+    h.handlers.get('session_start')!({ reason: 'resume' }, h.ctx);
     await pause(800);
     expect(h.notices).toHaveLength(0);
 
-    h.handlers.get('agent_end')!({}, { isIdle: () => h.idle });
+    void endRun(h);
     await until(() => h.notices.length === 1);
     expect(h.notices[0]!.details.work_ids).toEqual(['p1:1']);
     expect(h.notices[0]!.content).toContain('owed before the resume');
@@ -795,17 +833,18 @@ describe('durable result delivery', () => {
     writeFileSync(path.join(root, 'spawns', 'p1', 'report.md'), 'result from the crashed generation');
     const h = host();
     extension(h.pi);
-    h.handlers.get('session_start')!({ reason: 'resume' }, { isIdle: () => h.idle });
+    h.handlers.get('session_start')!({ reason: 'resume' }, h.ctx);
     await pause(800);
     expect(h.notices).toHaveLength(0);
 
-    h.handlers.get('agent_end')!({}, { isIdle: () => h.idle });
+    void endRun(h);
     await until(() => h.notices.length === 1);
     expect(h.notices[0]!.details.work_ids).toEqual(['p1:1']);
     expect(h.notices[0]!.content).toContain('result from the crashed generation');
 
     // Admission stays on the current spawn; core unions its generations.
-    await h.handlers.get('message_start')!({ message: { role: 'custom', ...h.notices[0] } });
+    save(h, h.notices[0]!);
+    await h.handlers.get('context')!({}, h.ctx);
     const receipt = JSON.parse(await readFile(
       path.join(root, 'pi-bash', 'p-parent', 'launch-receipts.json'), 'utf8',
     ));
@@ -824,7 +863,7 @@ describe('durable result delivery', () => {
       writeFileSync(path.join(root, 'spawns', 'p1', 'launches', '2', 'report.md'), 'second launch report');
     }
     async function deliver(h: ReturnType<typeof host>) {
-      await owner(h).deliverAtBoundary(new AbortController().signal);
+      await owner(h).deliverAtBoundary(h.ctx, new AbortController().signal);
     }
 
     it('owes the launch it moved past and the current one, each from its own directory', async () => {
@@ -877,7 +916,7 @@ describe('durable result delivery', () => {
     const h = host();
     const runtime = owner(h);
 
-    await runtime.deliverAtBoundary(new AbortController().signal);
+    await runtime.deliverAtBoundary(h.ctx, new AbortController().signal);
 
     expect(h.notices[0]!.details.work_ids).toEqual(['p3:1']);
   });
@@ -888,16 +927,13 @@ describe('durable result delivery', () => {
     await child(root, 'p1', null, { parent_id: 'p-crashed' });
     const first = host(false);
     extension(first.pi);
-    first.handlers.get('session_start')!({ reason: 'startup' }, { isIdle: () => false });
+    first.handlers.get('session_start')!({ reason: 'startup' }, first.ctx);
     first.handlers.get('session_shutdown')!({ reason: 'reload' });
 
     const next = host(false);
     extension(next.pi);
-    next.handlers.get('session_start')!({ reason: 'reload' }, { isIdle: () => false });
-    await next.handlers.get('turn_end')!({ outcome: 'completed', toolResults: [{}] }, {
-      isIdle: () => false,
-      signal: new AbortController().signal,
-    });
+    next.handlers.get('session_start')!({ reason: 'reload' }, next.ctx);
+    await next.handlers.get('turn_end')!({ outcome: 'completed', toolResults: [{}] }, { ...next.ctx, signal: new AbortController().signal });
 
     expect(next.notices[0]!.details.work_ids).toEqual(['p1:1']);
   });
@@ -922,7 +958,7 @@ describe('durable result delivery', () => {
     await bash(root, record('b1'));
     const h = host();
 
-    await owner(h).deliverAtBoundary(new AbortController().signal);
+    await owner(h).deliverAtBoundary(h.ctx, new AbortController().signal);
 
     expect(h.notices[0]!.details.work_ids).toEqual(['b1']);
     expect(h.notices[0]!.content).toContain('Background bash b1');
@@ -933,8 +969,9 @@ describe('durable result delivery', () => {
     const h = host();
     extension(h.pi);
     const idle = vi.fn(() => true);
-    h.handlers.get('session_start')!({}, { isIdle: idle });
-    h.handlers.get('agent_end')!({}, { isIdle: idle });
+    h.ctx.isIdle = idle;
+    h.handlers.get('session_start')!({}, h.ctx);
+    void endRun(h);
     await pause(100);
     expect(idle).toHaveBeenCalled();
     h.handlers.get('session_shutdown')!({ reason: 'reload' });
@@ -947,39 +984,38 @@ describe('durable result delivery', () => {
     expect(idle).not.toHaveBeenCalled();
   });
 
-  it('reload retains queued ownership until the retained native message is admitted', async () => {
+  it('never copies malformed session work IDs into the receipt file', async () => {
+    const root = await setup();
+    await child(root, 'p1');
+    const h = host(false);
+    h.entries.push({ type: 'custom_message', customType: 'meridian-spawn-watch',
+      details: { delivery_id: 'mixed', work_ids: ['p1:1', null] } });
+    const runtime = owner(h);
+    await runtime.deliverAtBoundary(h.ctx);
+    expect(h.notices[0]!.details.work_ids).toEqual(['p1:1']);
+    save(h, h.notices[0]!);
+    await runtime.confirmArrival(h.ctx);
+    const receipts = JSON.parse(await readFile(path.join(root, 'pi-bash', 'p-parent', 'launch-receipts.json'), 'utf8'));
+    expect(Object.values(receipts.messages)).toEqual([['p1:1']]);
+  });
+  it('does not deliver again after a reload what the session already holds', async () => {
     const root = await setup();
     await bash(root, record('b1'));
     const first = host();
     extension(first.pi);
-    first.handlers.get('session_start')!({ reason: 'startup' }, {
-      isIdle: () => first.idle
-    });
-    first.handlers.get('agent_end')!({}, {
-      isIdle: () => first.idle
-    });
+    first.handlers.get('session_start')!({ reason: 'startup' }, first.ctx);
+    void endRun(first);
     await until(() => first.notices.length === 1);
-    first.handlers.get('session_shutdown')!({
-      reason: 'reload'
-    });
-    const next = host(false);
+    save(first, first.notices[0]!);
+    first.handlers.get('session_shutdown')!({ reason: 'reload' });
+    const next = host();
+    next.entries = first.entries;
     extension(next.pi);
-    next.handlers.get('session_start')!({ reason: 'reload' }, {
-      isIdle: () => next.idle
-    });
+    next.handlers.get('session_start')!({ reason: 'reload' }, next.ctx);
+    void endRun(next);
     await pause(800);
     expect(next.notices).toHaveLength(0);
-    await next.handlers.get('message_start')!({
-      message: {
-        role: 'custom', ...first.notices[0]
-      }
-    });
-    next.idle = true;
-    next.handlers.get('agent_end')!({}, {
-      isIdle: () => next.idle
-    });
-    await pause(800);
-    expect(next.notices).toHaveLength(0);
+    next.handlers.get('session_shutdown')!({ reason: 'quit' });
   });
   it('temporary wait reservations become eligible again when removed', async () => {
     const root = await setup();
@@ -1016,7 +1052,7 @@ describe('durable result delivery', () => {
     writeFileSync(path.join(root, 'spawns', 'p2', 'report.md'), 'still owed report');
     const h = host(idle);
     const runtime = owner(h);
-    const delivery = idle ? undefined : runtime.deliverAtBoundary(new AbortController().signal);
+    const delivery = idle ? undefined : runtime.deliverAtBoundary(h.ctx, new AbortController().signal);
     await until(() => exists(held.enteredPath));
     await observations(root, {
       v: 1, spawn_id: 'p-parent', updated_at_ms: Date.now(), observed_launches: ['p1:1'], wait_reservations: {}
