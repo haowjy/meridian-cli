@@ -165,6 +165,7 @@ impl Daemon {
         self.learn_conversation(&hello.origin).await?;
         let operation = lookup(hello.request.wire_op()).expect("every request has a row");
         let caller = self.identify(&via, &hello.origin, operation)?;
+        self.remember_session(&hello.origin.claim)?;
         let input_hash = input_hash(&hello.request, runs_on.as_deref())?;
         if let ClientRequest::Spawn(SpawnRequest {
             from: SpawnFrom::Fork(fork @ ForkOf::Caller),

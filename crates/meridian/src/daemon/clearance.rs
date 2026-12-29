@@ -200,10 +200,7 @@ impl Daemon {
                 Seen::Launch(launching, found) => (launching, found),
             };
             if !checked.is_needed(&launching) {
-                return Ok(Seen::Launch(
-                    self.let_through(launching, checked, &asked.caller)?,
-                    found,
-                ));
+                return Ok(Seen::Launch(self.let_through(launching, checked)?, found));
             }
             checked = self.check(launching).await?;
         }
@@ -279,19 +276,14 @@ impl Daemon {
     }
 
     /// `checked` is about this launch, or it needed no check.
-    fn let_through(
-        &self,
-        launching: Launching,
-        checked: Checked,
-        caller: &Caller,
-    ) -> io::Result<Cleared> {
+    fn let_through(&self, launching: Launching, checked: Checked) -> io::Result<Cleared> {
         let mut warnings = Vec::new();
         let mut confinement = None;
         if launching.is_limited() {
             let (policy, unheld) = checked.confined.expect("a limited launch is checked");
             warnings = unheld;
             warnings.extend(self.led_astray(launching.recipe.harness, &policy)?);
-            self.remember_projects(&launching.recipe.limits, caller)?;
+            self.remember_projects(&launching.recipe.limits)?;
             confinement = Some(policy);
         }
         let Launching {

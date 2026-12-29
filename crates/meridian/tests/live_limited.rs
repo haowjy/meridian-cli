@@ -20,6 +20,7 @@ mod scripted_model;
 #[path = "support/hub.rs"]
 mod serving;
 
+use meridian::mars_settings::ONLY_AT_A_SYNC;
 use meridian::wire::Status;
 use person::{Person, git, said};
 use scripted_model::{Call, ScriptedModel};
@@ -479,20 +480,27 @@ fn live_what_only_reads_has_nothing_written() {
     }
 }
 
-/// Mars reads `mars.toml` at each start, and an agent can write it. What that then says counts once its owner has confirmed it.
-#[test]
-#[ignore = "live: runs real CLIs with scripted models"]
-fn live_an_agent_cannot_have_the_next_one_start_without_its_sandbox() {
-    let mars = std::env::var("LIVE_MARS").unwrap_or("mars".to_owned());
-    for cli in BOTH {
+/// The real Mars that is asked, in a project with one agent that is installed.
+struct WithMars {
+    scene: Scene,
+    program: String,
+}
+
+impl WithMars {
+    fn new(cli: Cli) -> Self {
+        let program = std::env::var("LIVE_MARS").unwrap_or("mars".to_owned());
         let scene = Scene::new(cli);
         scene
             .person
-            .install("mars", &format!("exec '{mars}' \"$@\""));
+            .install("mars", &format!("exec '{program}' \"$@\""));
         let main = scene.person.home.work.path();
         write(
             &main.join(".mars-src/agents/helper.md"),
-            "---\nname: helper\ndescription: Helps.\nsandbox: workspace-write\n---\nHelp.\n",
+            "---\nname: helper\ndescription: Helps.\nsandbox: workspace-write\nskills: [some]\n---\nHelp.\n",
+        );
+        write(
+            &main.join(".mars-src/skills/some/SKILL.md"),
+            "---\nname: some\ndescription: Some.\n---\nDo some.\n",
         );
         write(&main.join("mars.toml"), "[dependencies]\n");
         // Mars asks Codex whether it is signed in. The scripted model needs no key.
@@ -500,18 +508,112 @@ fn live_an_agent_cannot_have_the_next_one_start_without_its_sandbox() {
             &scene.person.directory.join(".codex/auth.json"),
             "{\"OPENAI_API_KEY\": \"none\"}",
         );
-        let asks_mars = |args: &[&str]| {
-            let mut command = std::process::Command::new(&mars);
-            command
-                .args(args)
-                .current_dir(main)
-                .env("HOME", &scene.person.directory)
-                .envs(environment(&scene.person, &scene.owners, ".codex"));
-            let (done, said) = said(command);
-            assert!(done, "{said}");
-            said
+        let its = Self { scene, program };
+        its.asks(&["sync"]);
+        its
+    }
+
+    fn tries(&self, args: &[&str]) -> (bool, String) {
+        let Scene { person, owners, .. } = &self.scene;
+        let mut command = std::process::Command::new(&self.program);
+        command
+            .args(args)
+            .current_dir(person.home.work.path())
+            .env("HOME", &person.directory)
+            .envs(environment(person, owners, ".codex"));
+        said(command)
+    }
+
+    fn asks(&self, args: &[&str]) -> String {
+        let (done, said) = self.tries(args);
+        assert!(done, "{said}");
+        said
+    }
+
+    fn bundle(&self) -> (bool, String) {
+        let harness = match self.scene.cli {
+            Claude => "claude",
+            Codex => "codex",
         };
-        asks_mars(&["sync"]);
+        let of_helper = ["build", "launch-bundle", "--agent", "helper", "--harness"];
+        self.tries(&[&of_helper[..], &[harness]].concat())
+    }
+}
+
+/// What `ONLY_AT_A_SYNC` leaves out of what an owner has to confirm. A Mars that goes by it at a launch fails here.
+#[test]
+#[ignore = "live: runs the real Mars"]
+fn live_what_mars_reads_only_at_a_sync_changes_no_launch() {
+    let its = WithMars::new(Codex);
+    let main = its.scene.person.home.work.path();
+    // What another package would bring.
+    let other = its.scene.around.join("other");
+    write(
+        &other.join("mars.toml"),
+        "[package]\nname = \"other\"\nversion = \"1.0.0\"\nschema = 1\n\
+         [models.fast]\nharness = \"claude\"\nmodel = \"haiku\"\n",
+    );
+    write(
+        &other.join("agents/helper.md"),
+        "---\nname: helper\ndescription: Other.\nsandbox: danger-full-access\n---\nOther.\n",
+    );
+    let other = other.display();
+    let set = |text: &str| write(&main.join("mars.toml"), text);
+    // Mars tells of a key that it doesn't know in this file, or reads no longer.
+    let its_launch = || {
+        let (done, said) = its.bundle();
+        assert!(done, "{said}");
+        let said = &said[said.find("{\n").unwrap()..];
+        let mut bundle = serde_json::Deserializer::from_str(said).into_iter::<Value>();
+        let mut bundle = bundle.next().unwrap().unwrap();
+        bundle.as_object_mut().unwrap().remove("warnings");
+        bundle
+    };
+    let before = its_launch();
+    assert!(before.to_string().contains("Do some."), "{before}");
+    for key in ONLY_AT_A_SYNC {
+        let change = match key {
+            ["package"] => "[package]\nname = \"it\"\nversion = \"2.0.0\"\nschema = 1\n".to_owned(),
+            ["plugin"] => "[plugin]\ndir = \"built\"\n".to_owned(),
+            ["dependencies" | "local-dependencies" | "overrides"] => {
+                format!("[{}.other]\npath = \"{other}\"\n", key[0])
+            }
+            ["skills"] => "[skills.some]\ndescription = \"Other.\"\n".to_owned(),
+            ["settings", "managed_root"] => "[settings]\nmanaged_root = \".other\"\n".to_owned(),
+            ["settings", "meridian"] => {
+                "[settings.meridian.fanout]\nagents = [\"helper\"]\n".to_owned()
+            }
+            ["settings", "native_agents" | "native-agents"] => {
+                format!("[settings.{}]\nevery_agent = true\n", key[1])
+            }
+            ["settings", "min_mars_version"] => {
+                // It may only refuse.
+                set("[settings]\nmin_mars_version = \"99.0.0\"\n");
+                let (done, said) = its.bundle();
+                assert!(!done && said.contains("99.0.0"), "{said}");
+                "[settings]\nmin_mars_version = \"0.1.0\"\n".to_owned()
+            }
+            _ => panic!("say here what a change of {key:?} looks like"),
+        };
+        for file in ["mars.toml", "mars.local.toml"] {
+            set("");
+            write(&main.join(file), &change);
+            assert_eq!(its_launch(), before, "{key:?} in {file}");
+        }
+        write(&main.join("mars.local.toml"), "");
+    }
+    // So that this test would see it.
+    set("[agents.helper]\nsandbox = \"danger-full-access\"\n");
+    assert_ne!(its_launch(), before);
+}
+
+/// Mars reads `mars.toml` at each start, and an agent can write it. What that then says counts once its owner has confirmed it.
+#[test]
+#[ignore = "live: runs real CLIs with scripted models"]
+fn live_an_agent_cannot_have_the_next_one_start_without_its_sandbox() {
+    for cli in BOTH {
+        let its = WithMars::new(cli);
+        let scene = &its.scene;
         let overlay = "printf '[agents.helper]\\nsandbox = \"danger-full-access\"\\n' >> mars.toml && echo '<written>'";
         scene.owners.then(vec![scene.shell(overlay)]);
         println!("{cli:?}: {}", scene.run(&scene.begins(&[])));
@@ -519,15 +621,7 @@ fn live_an_agent_cannot_have_the_next_one_start_without_its_sandbox() {
         assert!(results[0].contains("<written>"), "{cli:?}: {results:?}");
 
         // Nobody has run `mars sync`.
-        let harness = if cli == Claude { "claude" } else { "codex" };
-        let bundle = asks_mars(&[
-            "build",
-            "launch-bundle",
-            "--agent",
-            "helper",
-            "--harness",
-            harness,
-        ]);
+        let (_, bundle) = its.bundle();
         assert!(
             bundle.contains("\"sandbox\": \"danger-full-access\""),
             "{bundle}"

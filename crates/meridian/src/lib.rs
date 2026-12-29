@@ -11,7 +11,7 @@ pub mod image;
 pub mod limits;
 pub mod machine;
 mod mars;
-mod mars_settings;
+pub mod mars_settings;
 pub mod places;
 pub mod plain;
 pub mod registry;

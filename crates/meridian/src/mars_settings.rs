@@ -22,8 +22,9 @@ const LOCK: &str = "mars.lock";
 /// Its own record of what is installed. Once that says it is complete, Mars takes nothing for a launch from [`LOCK`].
 const MACHINE_LOCK: &str = ".mars/machine.lock";
 
-/// By the source of Mars 0.56.14: `build/mod.rs` and what it calls. Else each version that is raised would ask the owner.
-const ONLY_AT_A_SYNC: [&[&str]; 11] = [
+/// By the source of Mars 0.56.14: `build/mod.rs` and what it calls. Else each version that is raised would ask the owner. A live test
+/// changes each with the real Mars, and says what a change looks like.
+pub const ONLY_AT_A_SYNC: [&[&str]; 11] = [
     &["package"],
     &["plugin"],
     &["dependencies"],
@@ -34,7 +35,7 @@ const ONLY_AT_A_SYNC: [&[&str]; 11] = [
     &["settings", "meridian"],
     &["settings", "native_agents"],
     &["settings", "native-agents"],
-    // An older Mars refuses to start.
+    // Read at a launch too, but it gives nobody anything: an older Mars refuses, whoever asks.
     &["settings", "min_mars_version"],
 ];
 
@@ -112,6 +113,11 @@ impl MarsSettings {
         }
         let settings = Self::read(directory)?;
         Ok(Reading { settings, stamps })
+    }
+
+    /// The file that says so.
+    pub fn manifest(&self) -> Option<PathBuf> {
+        self.root().map(|it| it.join(MANIFEST))
     }
 
     pub fn root(&self) -> Option<&Path> {

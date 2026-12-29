@@ -122,8 +122,8 @@ So Meridian remembers what a project's settings were when an agent with `sandbox
 first started there. After a change no agent starts there by its profile, whoever asks, until you say that the change is right:
 
 ```
-meridian-next: no agent starts by its profile in /code/app: since a sandboxed agent has worked there,
-this was changed or added, and it can say what they are held to: `[agents.triage] sandbox` in mars.toml. ...
+meridian-next: no agent starts by its profile in /code/app: a sandboxed agent has worked there, and this can
+say what agents are held to and may be its doing: `[agents.triage] sandbox` in mars.toml. ...
 ```
 
 Look at the change, undo it if it isn't yours, and confirm the rest from your own shell in that project:
@@ -141,6 +141,10 @@ It prints what you confirmed. An agent that runs the same command confirms nothi
   first `mars.toml` of the project, and a change that came with `git pull` or with switching branches.
 - **What only `mars sync` reads needs nothing**: versions, packages, `[skills]`. Neither does a sync.
 - What runs goes on, and so do `spawn --continue` and a start without `--agent`.
+- **After a sandboxed session of the released `meridian` has used `meridian-next`, all of `mars.toml` and the
+  `project.id` need it once**, if no sandboxed agent of `meridian-next` worked there before. The refusal then
+  names the file, though you may not have changed it: such a session can write both, and Meridian
+  first hears of it when it asks for something.
 - In a linked worktree the main checkout's `mars.toml` counts, so look and confirm there. A sandboxed agent
   in a worktree counts as one in the main checkout, since its commits end up there.
 - After a change of `project.id` alone, agents start here as before. Only sandboxed agents start nothing

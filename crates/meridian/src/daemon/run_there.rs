@@ -186,8 +186,6 @@ impl Daemon {
         };
         let mut warnings = Vec::new();
         if project_id.is_some() {
-            // One that was started by the released Meridian may not be known yet.
-            self.remember_projects(&limits, caller)?;
             warnings.extend(self.check_project(&project, caller)?);
         }
         let thread = self.next_thread(&project.id, 'p')?;

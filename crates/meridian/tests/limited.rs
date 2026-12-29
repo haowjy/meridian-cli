@@ -468,7 +468,7 @@ fn a_change_to_what_mars_goes_by_starts_nobody_until_its_owner_confirms_it() {
     let asks_nothing = || {
         starts();
         let reloaded = home.run(&["config", "reload"]);
-        assert!(!reloaded.contains("Changed since"), "{reloaded}");
+        assert!(!reloaded.contains("may have written"), "{reloaded}");
     };
     // None that starts here could write it and do no more. One that only reads can't write it either.
     for before in [None, Some("read-only")] {
@@ -547,6 +547,40 @@ fn a_change_to_what_mars_goes_by_starts_nobody_until_its_owner_confirms_it() {
     let planted = home.output_in(&below, &start);
     let planted = home::text(&planted.stderr);
     assert!(planted.contains("mars.toml (it is new)"), "{planted}");
+}
+
+/// It isn't known here before it asks for something, and may have written both files by then.
+#[test]
+fn what_a_session_of_the_released_meridian_may_have_written_is_its_owners_to_confirm() {
+    let home = Home::new();
+    let work = home.work.path();
+    home.define_agent(work, "Help.");
+    let start = [
+        "spawn",
+        "--agent",
+        "helper",
+        "--harness",
+        "fake",
+        "--prompt",
+        "one",
+    ];
+    std::fs::write(work.join("meridian.toml"), "[project]\nid = 'other'\n").unwrap();
+    std::fs::write(work.join("mars.toml"), "[agents.helper]\neffort = 'low'\n").unwrap();
+    home.run(&start);
+    // From its first request on.
+    for refusal in [home.as_limited(&start, &[]), home.refusal(&start)] {
+        assert!(
+            refusal.contains("mars.toml (a sandboxed session of the released Meridian may"),
+            "{refusal}"
+        );
+    }
+    let confirmed = home.run(&["config", "reload"]);
+    for name in ["mars.toml", "`[project] id` in meridian.toml"] {
+        assert!(confirmed.contains(name), "{confirmed}");
+    }
+    home.run(&start);
+    let limited = home.as_limited(&start, &[]);
+    assert!(!limited.contains("config reload"), "{limited}");
 }
 
 /// Mars reads for a while, and an agent may put its own file there for just that long.

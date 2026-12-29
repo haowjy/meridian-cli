@@ -21,7 +21,7 @@ There are three ways to hold one. Take the first that fits:
 | `meridian.toml`: the rest | see `JUDGED` | see `JUDGED` |
 | `meridian.local.toml` | environment, directories, everything | kept by the sandbox, and ignored whole where git tracks it |
 | `mars.toml`: `[agents]`, `[models]`, `[settings]`, any table that `mars_settings.rs` doesn't know | an agent's sandbox, tools, network and instructions, and which CLI runs it | its owner confirms it |
-| `mars.toml`: `ONLY_AT_A_SYNC` in `mars_settings.rs` | nothing before `mars sync`, which its owner runs, and which writes `.mars/` | nothing; `docs/sandboxing.md` tells the owner to look first |
+| `mars.toml`: `ONLY_AT_A_SYNC` in `mars_settings.rs` | nothing before `mars sync`, which its owner runs, and which writes `.mars/`. `[settings] min_mars_version` is read at a launch, but all it does is stop an older Mars | `live_what_mars_reads_only_at_a_sync_changes_no_launch` changes each with the real Mars, and fails when a launch goes by one. For the sync itself nothing; `docs/sandboxing.md` tells the owner to look first |
 | `mars.local.toml` | the same as `mars.toml` | kept by the sandbox. Compared as well, since a directory below a root may be another's |
 | `mars.lock` | the packages' model aliases and what they append to instructions, only while `.mars/machine.lock` isn't complete | then its owner confirms it, else Mars doesn't read it |
 | a `mars.toml` that is new, or gone | another directory is the project that Mars reads, down to the user level | its owner confirms it |
@@ -55,5 +55,6 @@ owner still has to confirm.
 - **The owner's own edits have to be confirmed too**, once a limited agent has worked there: nothing says who wrote a file.
 - **A limited agent in a linked worktree counts as one in the main checkout**, though it can only read that one: its commits end up
   there. One that only reads counts nowhere, since it writes nothing, and what it starts gets no more than it has.
-- **A session that the released Meridian holds to a sandbox is known from its first start of something here.** By then it may have
-  written the files. So its `project.id` isn't taken before the owner has confirmed it, but what Mars goes by is kept as it is.
+- **A session that the released Meridian holds to a sandbox is known from its first request here.** By then it may have
+  written the files. So neither its `project.id` nor anything that Mars goes by is taken before the owner has confirmed it
+  (`Daemon::remember_session`). What such a session writes without ever asking for something here isn't known to be its doing.

@@ -364,13 +364,13 @@ pub fn reloaded(done: &ConfigReloaded) -> String {
     }
     if !done.confirmed.is_empty() {
         lines.push(format!(
-            "Changed since a sandboxed agent first worked here, and confirmed by you now: {}",
+            "A sandboxed agent may have written this, and you have confirmed it now: {}",
             done.confirmed.join(", ")
         ));
     }
     if !done.unconfirmed.is_empty() {
         lines.push(format!(
-            "Changed since a sandboxed agent first worked here, and only their user can confirm it, by `meridian-next config reload`: {}",
+            "A sandboxed agent may have written this, and only its user can confirm it, by `meridian-next config reload`: {}",
             done.unconfirmed.join(", ")
         ));
     }

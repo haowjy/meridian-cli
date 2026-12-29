@@ -16,7 +16,7 @@
 use super::Daemon;
 use super::settings::Project;
 use crate::config::load::resolve_project_root;
-use crate::limits::{Caller, Limits, refused};
+use crate::limits::{Caller, Claim, Limits, refused};
 use crate::mars_settings::{MarsSettings, Reading, root_for};
 use crate::transport::replace_private;
 use crate::wire::refused_as;
@@ -32,9 +32,10 @@ const NAMED: usize = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Confirmed {
-    /// `None` where it had none.
+    /// `None` where it had none, or one that isn't its owner's word.
     id: Option<String>,
-    mars: MarsSettings,
+    /// `None` where whatever is there isn't its owner's word.
+    mars: Option<MarsSettings>,
 }
 
 /// By root, or by the directory where that is in no project.
@@ -56,6 +57,18 @@ fn known_id<'a>(all: &'a All, root: &Path) -> Option<Option<&'a str>> {
     let (at, confirmed) = known(all, root)?;
     // What is below it was made a project since.
     Some(confirmed.id.as_deref().filter(|_| at == root))
+}
+
+/// What of these is only the word of whoever wrote it.
+fn unconfirmed_of(now: &MarsSettings, confirmed: &Confirmed) -> Vec<String> {
+    match (&confirmed.mars, now.manifest()) {
+        (Some(known), _) => now.changes_since(known),
+        (None, None) => Vec::new(),
+        (None, Some(file)) => vec![format!(
+            "{} (a sandboxed session of the released Meridian may have written any of it)",
+            plain_path(&file).display()
+        )],
+    }
 }
 
 fn listed(changes: &[String]) -> String {
@@ -97,10 +110,26 @@ impl Daemon {
         Ok(known_id(&all, root).is_none_or(|it| it == Some(id)))
     }
 
-    /// Before an agent works with these limits, for this caller. What is known already stays.
+    /// Before a request does anything. A session that the released Meridian holds to a sandbox isn't known here until it asks for
+    /// something, and may have written all that is there by then. What was started here is known since its own start.
+    pub fn remember_session(&self, claim: &Claim) -> io::Result<()> {
+        match claim {
+            Claim::Python(session) | Claim::PythonWithin { session, .. } => {
+                self.remember(&session.limits, false)
+            }
+            Claim::Owner | Claim::Token(_) | Claim::Elsewhere(_) => Ok(()),
+        }
+    }
+
+    /// Before an agent works with these limits.
+    pub fn remember_projects(&self, limits: &Limits) -> io::Result<()> {
+        self.remember(limits, true)
+    }
+
+    /// What is known already stays. `is_owners` says whether all that is there is the owner's word.
     ///
     /// The projects further in where agents were started are kept one by one, or each would be a new one later on.
-    pub fn remember_projects(&self, limits: &Limits, caller: &Caller) -> io::Result<()> {
+    fn remember(&self, limits: &Limits, is_owners: bool) -> io::Result<()> {
         let grants = limits.held_to().into_iter().flat_map(|it| it.iter());
         let writable = grants.filter(|(_, mode)| *mode == RootMode::Rw);
         let writable: Vec<_> = writable.map(|(path, _)| path).collect();
@@ -122,18 +151,15 @@ impl Daemon {
                 && known(&known_before, it).is_none()
         });
         places.extend(further_in);
-        // What was started here is known since its own start. A session that the released Meridian holds to a sandbox isn't, and may have
-        // written the ID.
-        let may_have_written_it = caller.is_limited() && caller.machine.is_none();
         let mut all = known_before;
         for place in places {
             // With settings that can't be read, nothing says that it has one.
             let project = self.project_at(&place).ok();
             let id = project.as_ref().and_then(Project::shared_id);
             let confirmed = Confirmed {
-                id: id.filter(|_| !may_have_written_it).map(str::to_owned),
+                id: id.filter(|_| is_owners).map(str::to_owned),
                 // Where it can't be read, no agent starts by a profile before that is put right.
-                mars: MarsSettings::read(&place).unwrap_or_default(),
+                mars: is_owners.then(|| MarsSettings::read(&place).unwrap_or_default()),
             };
             all.insert(place, confirmed);
         }
@@ -149,13 +175,14 @@ impl Daemon {
         };
         let now = Confirmed {
             id: project.shared_id().map(str::to_owned),
-            mars: MarsSettings::read(place)?,
+            mars: Some(MarsSettings::read(place)?),
         };
         let mut changes = Vec::new();
         if known_id(&all, place) != Some(now.id.as_deref()) {
             changes.push("`[project] id` in meridian.toml".to_owned());
         }
-        changes.extend(now.mars.changes_since(&confirmed.mars));
+        let mars = now.mars.iter();
+        changes.extend(mars.flat_map(|it| unconfirmed_of(it, confirmed)));
         all.insert(place.to_owned(), now);
         Ok((changes, all))
     }
@@ -180,19 +207,19 @@ impl Daemon {
         let Some((root, confirmed)) = known(&all, place) else {
             return Ok(None);
         };
-        let from = match confirmed.mars.root() {
+        let from = match confirmed.mars.as_ref().and_then(MarsSettings::root) {
             Some(above) if root.starts_with(above) => above,
             _ => root,
         };
         let reading = MarsSettings::read_to_compare(place, from)?;
-        match &reading.settings.changes_since(&confirmed.mars)[..] {
+        match &unconfirmed_of(&reading.settings, confirmed)[..] {
             [] => Ok(Some(reading)),
             changes => Err(refused_as(
                 "not_confirmed",
                 format!(
-                    "no agent starts by its profile in {place}: since a sandboxed agent has worked there, this was changed or added, and it can say \
-                     what they are held to: {}. An agent may have written that. Its user looks at it, and if it is right, \
-                     `meridian-next config reload` in {place} confirms it",
+                    "no agent starts by its profile in {place}: a sandboxed agent has worked there, and this can say what agents are \
+                     held to and may be its doing: {}. Its user looks at it, and if it is right, `meridian-next config reload` in \
+                     {place} confirms it",
                     listed(changes),
                     place = plain_path(place).display(),
                 ),
