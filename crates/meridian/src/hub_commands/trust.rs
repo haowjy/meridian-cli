@@ -179,11 +179,12 @@ async fn compare(client: &Client, machines: &[String], replace: bool) -> io::Res
         && !has_person()
     {
         let option = if replace { " --replace" } else { "" };
-        let name = &first.name;
+        // By its ID: what a name that looks like an ID means depends on where it is given.
+        let (name, id) = (&first.name, &first.machine_id);
         let each = if open > 1 { ", for each of them" } else { "" };
         return Err(io::Error::other(format!(
             "without a terminal nobody can compare fingerprints here. Run `meridian-next hub status` on {name}, and \
-             give what it shows: `meridian-next hub trust{option} {name} --fingerprint <fingerprint>`{each}"
+             give what it shows: `meridian-next hub trust{option} {id} --fingerprint <fingerprint>`{each}"
         )));
     }
     let mut outcome = Outcome::default();
