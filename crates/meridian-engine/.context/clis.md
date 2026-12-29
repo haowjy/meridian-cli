@@ -240,13 +240,14 @@ To see a summary soon, set `AGY_CLI_AUTO_COMPACT_OVERRIDE=40K`. It goes by the t
 ### A person's `agy`
 
 A chat rests on much that `agy` documents nowhere. `crates/meridian/tests/live_agy_chat.rs` asks the real one, with a scripted model and
-without an account. Run it after each update of `agy`. As seen with 1.6.5 on Linux and macOS:
+without an account. Run it after each update of `agy`. As seen with 1.6.5 on Linux and macOS, and 1.6.4 on Windows:
 
 - **`--gemini_dir=<directory>` takes the place of `~/.gemini`**, and `agy` follows links in it. `--add-dir` won't do for a chat: the
   conversation remembers that directory, so a bare `agy --conversation` would go on with our text, and one that `/clear` begins has it too.
 - **A plugin in `config/plugins/` has its `rules/` and MCP server from the first turn on**, in every conversation of that window and in none
   of another. A bare `agy` has nothing of it later. The two rule files that ours takes at most are sent whole.
 - **`agy` replaces `config/config.json` and `config/mcp_config.json` by a rename**, which puts a file in the place of the link.
+  Uninstalling a plugin in `/plugin` deletes the link and not what it leads to.
   `antigravity-cli/settings.json` it writes through the link: `/model`, `/theme` and "always allow" are kept. So are the
   permissions for one project, in `config/projects/`.
 - **In the person's `~/.gemini` stay** `antigravity-cli/mcp/meridian-next_meridian/meridian.json`, the description of our tool, and sometimes the

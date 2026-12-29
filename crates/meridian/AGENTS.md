@@ -356,8 +356,8 @@ What it doesn't hold, and a person has to be told:
   open keeps the plugin of its build, and nothing of ours ever goes through a link into the person's files. `platform::link` makes only
   links that a recursive delete takes away without what they lead to: a symlink, and on Windows a junction or a hard link. Don't clear
   these directories away: a conversation names files by their paths in them.
-- **Limit: what `agy` saves by a rename in `config/` counts for that launch alone**: plugins turned on or off, MCP servers, permissions
-  "for all projects". The person is told when the chat ends (`Links::left_behind`), as `agy` has no place for a notice before that. Don't copy
+- **Limit: what `agy` changes in `config/` itself counts for that launch alone**: plugins installed, uninstalled, turned on or off, MCP servers,
+  permissions "for all projects". Uninstalling a plugin there deletes only the link. The person is told when the chat ends (`Links::left_behind`), as `agy` has no place for a notice before that. Don't copy
   it back: another `agy` may have saved something there meanwhile.
 - **Nothing in `agy` says which conversation is on its screen, so `meridian-next chat` looks** which lock it holds (`Links::follow`). It
   proves with its shim key that it speaks for the chat, since it is the TUI's parent and not its child. Limits: a call of the tool in

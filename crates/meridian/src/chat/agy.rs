@@ -13,6 +13,7 @@ use meridian::transport::Home;
 use meridian::wire::{ChatLaunch, ClientRequest, ClientResponse, ShimOf, ToFollow};
 use meridian::{link, open_in};
 use meridian_engine::adapter::{HookedInstructions, agy_tui};
+use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::ffi::OsStr;
 use std::fs;
@@ -31,6 +32,8 @@ pub struct Links {
     persons: PathBuf,
     /// The launch's, in its place.
     directory: PathBuf,
+    /// Those that the launch began with.
+    plugins: BTreeSet<PathBuf>,
     pub shim_key: String,
 }
 
@@ -48,6 +51,7 @@ pub fn prepare(launch: &mut ChatLaunch) -> io::Result<Option<Links>> {
     launch.args = args.map_err(io::Error::other)?;
     lay(&persons, &follow)?;
     Ok(Some(Links {
+        plugins: entries(&follow.directory.join(agy_tui::OWN[2]))?,
         persons,
         directory: follow.directory,
         shim_key: follow.shim_key,
@@ -103,9 +107,9 @@ fn lay(persons: &Path, follow: &ToFollow) -> io::Result<()> {
 }
 
 /// None where there is no such directory.
-fn entries(directory: &Path) -> io::Result<Vec<PathBuf>> {
+fn entries(directory: &Path) -> io::Result<BTreeSet<PathBuf>> {
     match fs::read_dir(directory) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(BTreeSet::new()),
         found => found?.map(|it| Ok(it?.file_name().into())).collect(),
     }
 }
@@ -166,12 +170,11 @@ impl Links {
         let changed = changed.filter(|it| says(&self.directory, it) != says(&self.persons, it));
         let changed = changed.map(|it| self.directory.join(config).join(it));
         let here = self.directory.join(plugins);
-        let added = entries(&here).unwrap_or_default().into_iter();
-        let added = added.map(|it| here.join(it)).filter(|it| {
-            let name = it.file_name().unwrap_or_default();
-            name != agy_tui::PLUGIN && !self.persons.join(plugins).join(name).exists()
-        });
-        let left: Vec<_> = changed.chain(added).collect();
+        let now = entries(&here).unwrap_or_default();
+        let moved = now.symmetric_difference(&self.plugins);
+        // Without ours, a person changed nothing of theirs.
+        let moved = moved.filter(|it| *it != Path::new(agy_tui::PLUGIN));
+        let left: Vec<_> = changed.chain(moved.map(|it| here.join(it))).collect();
         let left: Vec<_> = left.iter().map(|it| it.display().to_string()).collect();
         (!left.is_empty()).then(|| {
             format!(

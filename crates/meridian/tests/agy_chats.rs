@@ -196,6 +196,8 @@ fn an_agy_chat_leaves_a_persons_files_as_they_are() {
     assert_eq!(chat.line(), "saved");
     // What is saved through a link is theirs.
     fs::write(links.join("antigravity-cli/history"), "kept").unwrap();
+    // Uninstalling a plugin takes the link away, which the person has to be told too.
+    fs::remove_dir_all(links.join("config/plugins/theirs")).unwrap();
     chat.enter("exit 0");
     let mut chat = chat.next;
     let mut said = String::new();
@@ -203,6 +205,8 @@ fn an_agy_chat_leaves_a_persons_files_as_they_are() {
     std::io::Read::read_to_string(&mut stderr, &mut said).unwrap();
     assert!(chat.wait().unwrap().success());
     assert!(said.contains("counted for this chat alone"), "{said}");
+    assert!(said.contains("config.json and"), "{said}");
+    assert!(said.contains("theirs. To keep it"), "{said}");
     fs::remove_file(person.own.join(".gemini/antigravity-cli/history")).unwrap();
     assert_eq!(person.files(), before);
 
