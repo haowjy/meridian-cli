@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.45.3] - 2026-12-29
+
+### Changed
+- Meridian installs Mars 0.56.7. The first `meridian init --add` or `meridian mars sync` on a machine is faster when OpenCode, Pi and Antigravity are installed: Mars asks them for their models at the same time instead of one after another.
+
 ## [0.45.2] - 2026-12-29
 
 ### Changed
