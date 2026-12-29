@@ -15,12 +15,15 @@ use super::schema::{
     ApplyTier, ConfigProblem, ConfigWarning, FileSource, Layer, LayerInput, Merged, MeridianConfig,
     Places, ProjectIdentity, ReadBy, key_meta, merge, with_variables,
 };
-use crate::git::Linked;
+use crate::git::{Kind, Linked};
 use crate::platform::{Identity, identity};
 use crate::transport::hash;
 
 const PROJECT_FILE: &str = "meridian.toml";
 const LOCAL_FILE: &str = "meridian.local.toml";
+/// What decides about later launches here and that nobody commits, so no diff would show a change: Meridian's own file, Mars's,
+/// and the agents that Mars wrote.
+pub const UNTRACKED: [&str; 3] = [LOCAL_FILE, "mars.local.toml", ".mars"];
 /// An editor may still be writing a file that changed more recently.
 const SETTLED: Duration = Duration::from_millis(200);
 
@@ -33,7 +36,7 @@ pub fn resolve_project_root(cwd: &Path) -> Option<PathBuf> {
 /// That root, and where the directory is below it. One in a linked worktree is where it would be in the main checkout.
 pub fn place_in_project(cwd: &Path) -> Option<(PathBuf, PathBuf)> {
     let cwd = fs::canonicalize(cwd).ok()?;
-    let checkout = cwd.ancestors().find(|at| at.join(".git").exists());
+    let checkout = cwd.ancestors().find(|at| Kind::of(at).is_checkout());
     let configured = cwd.ancestors().find(|at| at.join(PROJECT_FILE).is_file());
     // The longer of two ancestors is the nearer one.
     let nearest = checkout.max(configured)?;

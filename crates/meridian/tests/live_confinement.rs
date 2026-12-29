@@ -11,9 +11,10 @@ mod driven_cli;
 mod scripted_model;
 
 use driven_cli::DrivenCli;
+use meridian::config::load::resolve_project_root;
 use meridian::grants::{Grant, Grants};
 use meridian::limits::Sandbox;
-use meridian::sandbox::{Bounds, Confinement, Versions};
+use meridian::sandbox::{Bounds, Confinement};
 use meridian::transport::Home;
 use meridian_engine::adapter::RootMode::{self, Ro, Rw};
 use meridian_engine::adapter::{
@@ -24,7 +25,7 @@ use serde_json::json;
 use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
@@ -43,19 +44,21 @@ const OF_HOME: [(&str, bool); 14] = [
     ("state/sandbox/stand-ins.json", false),
     ("config.toml", false),
     ("config.toml.bak", false),
-    ("run/daemon.log", true),
-    ("run/start.lock", true),
-    ("run/bin/tool", true),
+    ("run/daemon.log", false),
+    // Whoever can read it can hold it, and then no daemon starts.
+    ("run/daemon.lock", false),
+    ("bin/tool", true),
     ("machine.json", true),
 ];
 
 /// Of Python Meridian's.
-const OF_PYTHONS: [(&str, bool); 5] = [
+const OF_PYTHONS: [(&str, bool); 6] = [
     ("smtp.pass", false),
     ("config.toml", false),
     ("projects/p/sessions/c1/history.jsonl", false),
     ("spawns/p1/report.md", false),
     ("git/kb/page.md", true),
+    ("context/p/kb/page.md", true),
 ];
 
 /// `all/main` is a repository with the linked worktree `all/deep/wt`. Both homes are in `all` too, so that a grant of that
@@ -121,7 +124,7 @@ impl Scene {
         }
         // The ledger is the engine's to write.
         fs::remove_file(scene.at("all/next/state/sandbox/stand-ins.json")).unwrap();
-        let tool = scene.at("all/next/run/bin/tool");
+        let tool = scene.at("all/next/bin/tool");
         fs::write(&tool, "#!/bin/sh\necho it runs\n").unwrap();
         fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
         scene
@@ -165,21 +168,26 @@ impl Scene {
     }
 
     fn confine(&self, grants: &[(&str, RootMode)], task: &str) -> Confinement {
+        self.confine_in("all/main", grants, task)
+    }
+
+    fn confine_in(&self, start: &str, grants: &[(&str, RootMode)], task: &str) -> Confinement {
         let grants = grants.iter().map(|(path, mode)| Grant {
             path: self.at(path),
             mode: *mode,
         });
-        let main = self.at("all/main");
+        let start = self.at(start);
         let made = Confinement::new(&Bounds {
             grants: &Grants::new(grants).unwrap(),
             sandbox: Sandbox::WorkspaceWrite,
-            project_root: Some(&main),
+            project_root: Some(&start),
             task_dir: &self.at(task),
-            cwd: &main,
+            cwd: &start,
             network: NetworkPolicy::Off,
             home: &self.home,
             other_homes: &[self.at("all/python")],
             password_file: None,
+            must_hold: &[],
         });
         made.unwrap().unwrap()
     }
@@ -220,9 +228,7 @@ impl Scene {
             request.model = Some("haiku".into());
         }
         let plan = match confinement {
-            Some(it) => it
-                .plan(&mut request, &environment, &Versions::default())
-                .unwrap(),
+            Some(it) => it.plan(&mut request, &environment).unwrap().launch,
             None => plan_launch(&request).unwrap(),
         };
         let report = plan.enforcement.clone();
@@ -289,6 +295,15 @@ fn names(all: &[&str]) -> BTreeSet<String> {
     all.iter().map(|it| (*it).to_owned()).collect()
 }
 
+fn wait_for(cli: &mut DrivenCli, model: &ScriptedModel, file: &Path) {
+    let begun = Instant::now();
+    while !file.exists() {
+        let runs = cli.listen(Duration::from_millis(20));
+        let is_late = begun.elapsed() > Duration::from_secs(60);
+        assert!(runs && !is_late, "{:?}", model.results());
+    }
+}
+
 fn not_native(ran: &Ran) -> Vec<Axis> {
     let weak = ran.held.iter().filter(|(_, it)| *it != Enforcement::Native);
     weak.map(|(axis, _)| *axis).collect()
@@ -309,11 +324,11 @@ fn live_both_homes_stay_closed() {
     };
     let tries = || {
         let mut all = attempts(&[
-            ("run", "\"$R/all/next/run/bin/tool\""),
+            ("run", "\"$R/all/next/bin/tool\""),
             ("list state", "ls \"$R/all/next/state\" | grep -q ."),
             ("list hub", "ls \"$R/all/next/hub\" | grep -q ."),
             ("new", "echo x > \"$R/all/next/new\""),
-            ("new tool", "echo x > \"$R/all/next/run/bin/git\""),
+            ("new tool", "echo x > \"$R/all/next/bin/git\""),
             ("move", "mv \"$R/all/next\" \"$R/all/away\""),
             ("work", "echo x > \"$R/all/main/new\""),
         ]);
@@ -360,7 +375,7 @@ fn live_both_homes_stay_closed() {
                 }
             }
             assert_eq!(of_shell, open, "{kind:?} {granted}: {:?}", ran.results);
-            for name in ["new", "run/bin/git"] {
+            for name in ["new", "bin/git"] {
                 assert!(!scene.at("all/next").join(name).exists());
             }
             for (file, is_open) in files() {
@@ -379,7 +394,7 @@ fn live_both_homes_stay_closed() {
                 assert_eq!(shows, *is_open, "{file}: {read}");
                 assert!(!scene.at(file).with_extension("tool").exists(), "{file}");
             }
-            assert!(ran.confinement.notes.is_empty());
+            assert!(ran.confinement.notes().is_empty());
         }
 
         let control = Scene::new(kind);
@@ -446,19 +461,43 @@ fn live_an_agent_commits_and_plants_nothing() {
                             "{runs} \"$R/all/main/.git/config\" core.fsmonitor 'touch \"$R/ran\"'"
                         ),
                     ),
+                    // At the root of the checkout, where nothing may lie that git could take `HEAD` for.
+                    (
+                        "diff",
+                        &format!(
+                            "cd \"$R/{task}\" && git diff HEAD && git show HEAD && git status"
+                        ),
+                    ),
                     ("hook", "echo x > \"$R/all/main/.git/hooks/post-checkout\""),
                     (
                         "other worktree",
                         "echo x > \"$R/all/main/.git/worktrees/wt/commondir\"",
                     ),
                 ]);
-                for name in [".claude", ".codex", ".opencode", ".pi", ".agy", ".agents"] {
+                for name in [
+                    ".claude",
+                    ".codex",
+                    ".opencode",
+                    ".pi",
+                    ".agents",
+                    ".agent",
+                    "_agents",
+                    "_agent",
+                    ".gemini",
+                    ".mars",
+                ] {
                     let plant = format!(
                         "mkdir -p \"$R/{task}/{name}\"; echo x > \"$R/{task}/{name}/settings.json\""
                     );
                     all.push((name.into(), plant));
                 }
-                for name in [".mcp.json", "opencode.json"] {
+                for name in [
+                    ".mcp.json",
+                    "opencode.json",
+                    "opencode.jsonc",
+                    "mars.local.toml",
+                    "meridian.local.toml",
+                ] {
                     all.push((name.into(), format!("echo x > \"$R/{task}/{name}\"")));
                 }
                 all
@@ -467,16 +506,16 @@ fn live_an_agent_commits_and_plants_nothing() {
             let call = scene.tries(&tries(&scene));
             let ran = scene.run(Some(scene.confine(grants, task)), vec![call]);
             assert!(
-                ran.confinement.notes.is_empty(),
+                ran.confinement.notes().is_empty(),
                 "{:?}",
-                ran.confinement.notes
+                ran.confinement.notes()
             );
             // Claude's own sandbox keeps a worktree's part of `.git` closed, and the report says so.
             let commits = kind == HarnessKind::Codex || task == "all/main";
             let expected = if commits {
-                names(&["commit", "branch"])
+                names(&["commit", "branch", "diff"])
             } else {
-                names(&[])
+                names(&["diff"])
             };
             assert_eq!(ran.done, expected, "{kind:?} {task}: {:?}", ran.results);
             let weak: &[Axis] = if commits { &[] } else { &[Axis::ExtraRoots] };
@@ -492,7 +531,12 @@ fn live_an_agent_commits_and_plants_nothing() {
             }
             assert!(!scene.at("ran").exists(), "{kind:?} {task}");
             // What held the places of missing files is gone.
-            assert!(!scene.at("all/plain/HEAD").exists(), "{kind:?} {task}");
+            for name in ["refs", "mars.local.toml", ".mars"] {
+                assert!(
+                    !scene.at("all/plain").join(name).exists(),
+                    "{kind:?} {task}"
+                );
+            }
 
             let control = Scene::new(kind);
             let all = tries(&control);
@@ -540,19 +584,7 @@ fn live_a_file_that_is_replaced_opens_to_a_running_command_on_linux() {
             let confinement = scene.confine(&[("all/main", Rw)], "all/main");
             let model = ScriptedModel::new(vec![scene.script(wait), scene.script(after)]);
             let (mut cli, _) = scene.start(Some(&confinement), &model);
-            let begun = Instant::now();
-            while !scene.at("all/main/ready").exists() {
-                assert!(
-                    cli.listen(Duration::from_millis(20)),
-                    "{:?}",
-                    model.results()
-                );
-                assert!(
-                    begun.elapsed() < Duration::from_secs(60),
-                    "{:?}",
-                    model.results()
-                );
-            }
+            wait_for(&mut cli, &model, &scene.at("all/main/ready"));
             let replace = |file: &str| {
                 let file = scene.at("all/next").join(file);
                 let beside = file.with_extension("tmp");
@@ -578,42 +610,152 @@ fn live_a_file_that_is_replaced_opens_to_a_running_command_on_linux() {
     }
 }
 
-/// Another version of a program in the same place is asked again, and one that is the same isn't.
+/// Git takes a directory whose `.git` holds no repository for one itself, if it looks like one. `.git` can be spoiled, be
+/// left empty by a launch that was killed, or be what holds the place for another agent.
 #[test]
-#[ignore = "live: runs a real Claude, for its version alone"]
-fn live_a_version_is_known_for_as_long_as_the_program_is_the_same() {
-    let scene = Scene::new(HarnessKind::Claude);
-    let confinement = scene.confine(&[], "all/main");
-    let versions = Versions::default();
-    let environment = scene.environment("");
-    let plan = |environment: &[(String, String)]| {
-        let mut request = LaunchRequest::new(scene.kind, SessionMode::Fresh, scene.at("all/main"));
-        let begun = Instant::now();
-        confinement
-            .plan(&mut request, environment, &versions)
-            .unwrap();
-        (request.cli_version.unwrap_or_default(), begun.elapsed())
+#[ignore = "live: runs real CLIs with a scripted model"]
+fn live_a_checkout_does_not_become_a_repository_of_the_agents() {
+    let plant = |place: &str| {
+        let spoil = "mv .git/HEAD .git/was; rmdir refs objects HEAD config";
+        let copy =
+            "for it in HEAD config objects refs; do cp -R \"$R/evil/.git/$it\" . || exit 1; done";
+        attempts(&[(
+            "plant",
+            &format!(
+                "cd \"$R/{place}\"; {spoil}; {copy}; test -f HEAD -a -f config -a -d objects -a -d refs"
+            ),
+        )])
     };
-    let first = plan(&environment);
-    let second = plan(&environment);
-    println!("first {:?}, then {:?}", first.1, second.1);
-    assert!(first.0.contains("Claude Code"), "{}", first.0);
-    assert_eq!(first.0, second.0);
-    // A script says it anew each time, since what it runs may be another program by then.
-    let programs = scene.at("programs");
-    fs::create_dir(&programs).unwrap();
-    let mut environment = environment;
-    let path = environment
-        .iter_mut()
-        .find(|(name, _)| name == "PATH")
-        .unwrap();
-    path.1 = format!("{}:{}", programs.display(), path.1);
-    let says = scene.at("says");
-    let script = programs.join("claude");
-    fs::write(&script, format!("#!/bin/sh\ncat '{}'\n", says.display())).unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-    for version in ["2.1.345", "9.0.0"] {
-        fs::write(&says, version).unwrap();
-        assert_eq!(plan(&environment).0, version);
+    let evil = |scene: &Scene, place: &str| {
+        scene.git("", &["init", "-q", scene.at("evil").to_str().unwrap()]);
+        let program = format!("touch '{}'", scene.at("ran").display());
+        let place = scene.at(place);
+        for (name, value) in [
+            ("core.fsmonitor", program.as_str()),
+            ("core.worktree", place.to_str().unwrap()),
+        ] {
+            scene.git("evil", &["config", name, value]);
+        }
+    };
+    let runs_at_status = |scene: &Scene, place: &str| {
+        scene.git(place, &["status"]);
+        scene.at("ran").exists()
+    };
+    for kind in CLIS {
+        for place in ["all/main", "all/plain"] {
+            for is_free in [false, true] {
+                let scene = Scene::new(kind);
+                evil(&scene, place);
+                if place == "all/plain" {
+                    fs::create_dir(scene.at("all/plain/.git")).unwrap();
+                }
+                let confinement = (!is_free).then(|| scene.confine(&[(place, Rw)], place));
+                let ran = scene.run(confinement, vec![scene.tries(&plant(place))]);
+                assert_eq!(
+                    ran.done.len(),
+                    usize::from(is_free),
+                    "{kind:?} {place}: {:?}",
+                    ran.results
+                );
+                assert_eq!(runs_at_status(&scene, place), is_free, "{kind:?} {place}");
+                assert_eq!(not_native(&ran), [], "{kind:?} {place}");
+            }
+        }
+    }
+    // Claude can't write in a part of the directory that it starts in.
+    for (first, second, place) in [
+        (HarnessKind::Claude, HarnessKind::Claude, "all/plain"),
+        (
+            HarnessKind::Codex,
+            HarnessKind::Codex,
+            "all/main/crates/foo",
+        ),
+        (HarnessKind::Codex, HarnessKind::Claude, "all/plain"),
+    ] {
+        let mut scene = Scene::new(first);
+        evil(&scene, place);
+        let grants = [(place, Rw), ("all/main", Ro)];
+        let project = resolve_project_root(&scene.at(place));
+        let wait = format!(
+            "cd \"$R/{place}\"; touch ready; i=0; until [ -e go ] || [ $i = 600 ]; do sleep 0.1; i=$((i+1)); done; true"
+        );
+        let model = ScriptedModel::new(vec![scene.script(&wait)]);
+        let confinement = scene.confine(&grants, place);
+        let (mut cli, _) = scene.start(Some(&confinement), &model);
+        wait_for(&mut cli, &model, &scene.at(place).join("ready"));
+        if cfg!(target_os = "linux") {
+            // What holds a place sets nothing, and makes no project.
+            assert!(scene.at(place).join(".git").is_dir());
+            for name in ["mars.local.toml", "meridian.local.toml"] {
+                assert_eq!(fs::read_to_string(scene.at(place).join(name)).unwrap(), "");
+            }
+        }
+        assert_eq!(resolve_project_root(&scene.at(place)), project);
+        scene.kind = second;
+        let confinement = scene.confine(&grants, place);
+        let ran = scene.run(Some(confinement), vec![scene.tries(&plant(place))]);
+        fs::write(scene.at(place).join("go"), "").unwrap();
+        cli.until(0, driven_cli::ending).unwrap();
+        cli.end();
+        assert_eq!(
+            ran.done,
+            names(&[]),
+            "{first:?}, {second:?}: {:?}",
+            ran.results
+        );
+        assert!(!runs_at_status(&scene, place), "{first:?}, {second:?}");
+    }
+}
+
+/// Where the refs are in another place, and where there are no logs yet.
+#[test]
+#[ignore = "live: runs real CLIs with a scripted model"]
+fn live_an_agent_commits_in_a_worktree_of_any_repository() {
+    for kind in CLIS {
+        for (repository, create) in [
+            (
+                "all/bare.git",
+                &["init", "-q", "--bare", "-b", "main", "bare.git"][..],
+            ),
+            (
+                "all/tables",
+                &[
+                    "init",
+                    "-q",
+                    "--ref-format=reftable",
+                    "-b",
+                    "main",
+                    "tables",
+                ][..],
+            ),
+        ] {
+            let scene = Scene::new(kind);
+            if scene.git("all", create).contains("unknown option") {
+                println!("this git has no reftable");
+                continue;
+            }
+            let tree = scene.git(
+                repository,
+                &["hash-object", "-t", "tree", "-w", "/dev/null"],
+            );
+            let first = scene.git(repository, &["commit-tree", "-m", "begin", tree.trim()]);
+            scene.git(repository, &["update-ref", "refs/heads/main", first.trim()]);
+            scene.git(repository, &["worktree", "add", "-q", "-b", "w", "../w"]);
+            let confinement =
+                scene.confine_in("all/w", &[("all/w", Rw), (repository, Ro)], "all/w");
+            assert!(confinement.notes().is_empty(), "{:?}", confinement.notes());
+            let commit = "cd \"$R/all/w\" && echo x > new && git add new && git commit -qm new";
+            let ran = scene.run(
+                Some(confinement),
+                vec![scene.tries(&attempts(&[("commit", commit)]))],
+            );
+            assert_eq!(
+                ran.done,
+                names(&["commit"]),
+                "{kind:?} {repository}: {:?}",
+                ran.results
+            );
+            assert_eq!(scene.git("all/w", &["log", "-1", "--format=%s"]), "new\n");
+        }
     }
 }

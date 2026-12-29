@@ -7,6 +7,7 @@
 //! **All that is in Meridian's home is closed to reading but what [`OPEN`] names**, so whatever comes there later is closed
 //! at the next launch. **A new secret belongs in `secrets/`:** on Linux a sandbox lies over the file that was there when a
 //! command began, so one that is replaced or made meanwhile is open to that command. A closed directory stays closed.
+//! Python Meridian's home is closed in the same way, by what is there at the launch.
 //!
 //! **What a person's own tools run or obey is closed to writing** at the root of every directory that can be written.
 //! A link in such a place is refused: Claude's sandbox on Linux lets an agent put something else there, and in Codex's no
@@ -14,16 +15,16 @@
 
 mod version;
 
-pub use version::Versions;
-
-use crate::git::Linked;
+use crate::config::load::UNTRACKED;
+use crate::git::{Kind, Linked};
 use crate::grants::Grants;
 use crate::limits::{Sandbox, refused};
 use crate::platform::{private_directory, socket_directory};
 use crate::transport::{Home, error};
 use meridian_engine::adapter::{
-    Approvals, ExtraRoot, LaunchPlan, LaunchRequest, NetworkPolicy, RootMode, SandboxPolicy,
-    plan_launch,
+    Approvals, Axis, Enforcement, EnforcementReport, ExtraRoot, HarnessKind, LaunchPlan,
+    LaunchRequest, NetworkPolicy, RootMode, SandboxPolicy, System, follows_replaced_roots,
+    plan_launch, project_files,
 };
 use meridian_engine::plain_path;
 use meridian_engine::setup::read_user_setup;
@@ -36,32 +37,30 @@ use std::path::{Path, PathBuf};
 
 /// What of Meridian's home an agent can read.
 const OPEN: [&str; 2] = [
-    // This build's `meridian`, which is on every agent's `PATH`, is in it. The log and the locks beside it hold no secret.
-    "run",
+    // This build's `meridian`, which is on every agent's `PATH`.
+    "bin",
     // What this machine is called.
     "machine.json",
 ];
 
 /// Of its home what has to be there before an agent starts, and what is closed even where it isn't.
-const OWN_DIRECTORIES: [&str; 4] = ["hub", "hub-server", "secrets", "state"];
+const OWN_DIRECTORIES: [&str; 5] = [
+    "hub",
+    "hub-server",
+    // Whoever can read a lock can hold it, and then no daemon starts.
+    "run",
+    "secrets",
+    "state",
+];
 const CONFIGURATION: &str = "config.toml";
 
 /// Where the engine keeps its ledger. It is in a closed directory, and the same for every launch.
 const LEDGER: &str = "state/sandbox";
 
 /// What of Python Meridian's home an agent can read: clones of the contexts that agents are given, and of other projects.
-const OPEN_IN_PYTHONS: [&str; 2] = ["git", "ref"];
-
-/// What the CLIs run or read as settings, in the directory that they start in.
-const OF_CLIS: [&str; 8] = [
-    ".claude",
-    ".codex",
-    ".opencode",
-    ".pi",
-    ".agy",
-    ".agents",
-    ".mcp.json",
-    "opencode.json",
+const OPEN_IN_PYTHONS: [&str; 3] = [
+    // Where the contexts are that nobody moved to a repository.
+    "context", "git", "ref",
 ];
 
 /// Of a repository that an agent may commit in: what git runs, where it leads to, and what belongs to other checkouts.
@@ -75,7 +74,11 @@ const OF_A_REPOSITORY: [&str; 6] = [
 ];
 const OF_A_WORKTREE: [&str; 3] = ["gitdir", "commondir", "config.worktree"];
 /// What a commit writes that all worktrees share.
-const SHARED: [&str; 3] = ["objects", "refs", "logs"];
+const SHARED: [&str; 4] = [
+    "objects", "refs", "logs",
+    // In place of the refs, in a repository of that format.
+    "reftable",
+];
 
 /// What decides how far an agent's CLI is let. Every path is a real one.
 #[derive(Debug, Clone)]
@@ -93,6 +96,17 @@ pub struct Bounds<'a> {
     pub other_homes: &'a [PathBuf],
     /// `notify.smtp_password_file`.
     pub password_file: Option<&'a Path>,
+    /// Without these the agent isn't started. All of them for one that was given limits, and none where they are its
+    /// owner's wish.
+    pub must_hold: &'a [Axis],
+}
+
+/// A launch that may be started.
+#[derive(Debug, Clone)]
+pub struct Planned {
+    pub launch: LaunchPlan,
+    /// For a person: what the agent can't do although its grants look like it, and what its sandbox doesn't hold.
+    pub warnings: Vec<String>,
 }
 
 /// The policy of one launch, with all that it needs to be planned.
@@ -100,8 +114,10 @@ pub struct Bounds<'a> {
 pub struct Confinement {
     policy: SandboxPolicy,
     ledger: PathBuf,
-    /// For a person: what the agent can't do although its grants look like it.
-    pub notes: Vec<String>,
+    /// Where the CLI starts: what is protected goes by that.
+    cwd: PathBuf,
+    must_hold: Vec<Axis>,
+    notes: Vec<String>,
 }
 
 impl Confinement {
@@ -134,7 +150,7 @@ impl Confinement {
         for path in making.used.clone() {
             // A task in a subdirectory is a part of its checkout, unless it is one itself.
             let is_root = making.grants.names(&path) || is_start(&path);
-            let is_root = is_root || fs::symlink_metadata(path.join(".git")).is_ok();
+            let is_root = is_root || Kind::of(&path).is_checkout();
             if is_root && making.is_writable(&path) {
                 making.protect(&path)?;
             }
@@ -142,28 +158,38 @@ impl Confinement {
         making.hold_in_place();
         let ledger = bounds.home.root.join(LEDGER);
         private_directory(&ledger, &bounds.home.root)?;
-        Ok(Some(making.finish(bounds.network.clone(), ledger)))
+        Ok(Some(making.finish(bounds, ledger)))
     }
 
     pub fn policy(&self) -> &SandboxPolicy {
         &self.policy
     }
 
-    /// Give the request this policy and what the engine needs to know for its report, which is the plan's `enforcement`.
-    /// `environment` is all that the CLI will get but for what the request and the plan add. It waits for the CLI to say
-    /// its version.
+    /// Of the grants alone. A plan's warnings have them too.
+    pub fn notes(&self) -> &[String] {
+        &self.notes
+    }
+
+    /// Give the request this policy, its directory and what the engine needs to know for its report, and refuse where that
+    /// doesn't hold what it must. `environment` is all that the CLI will get but for what the request and the plan add. It
+    /// waits for the CLI to say its version.
     pub fn plan(
         &self,
         request: &mut LaunchRequest,
         environment: &[(String, String)],
-        versions: &Versions,
-    ) -> io::Result<LaunchPlan> {
+    ) -> io::Result<Planned> {
+        // Another agent may have led one elsewhere since the policy was made.
+        let roots = self.policy.extra_roots.iter().map(|it| &it.real_path);
+        roots
+            .chain([&self.cwd])
+            .try_for_each(|it| must_be_real(it))?;
         let planned = |request: &LaunchRequest| {
             let refused = |why| error(io::ErrorKind::InvalidInput, format!("{why}"));
             plan_launch(request).map_err(refused)
         };
         request.sandbox = Some(self.policy.clone());
         request.ledger.clone_from(&self.ledger);
+        request.cwd.clone_from(&self.cwd);
         let environment = environment.iter();
         let environment: Vec<(OsString, OsString)> = environment
             .map(|(name, value)| (name.into(), value.into()))
@@ -171,9 +197,48 @@ impl Confinement {
         request.user = Some(read_user_setup(request, &environment)?);
         // The plan says which program it is.
         let program = planned(request)?.program;
-        request.cli_version = versions.of(&program, &environment)?;
-        planned(request)
+        request.cli_version = version::ask(&program, &self.cwd, environment, &self.ledger)?;
+        let launch = planned(request)?;
+        let report = launch.enforcement.as_ref();
+        let weak = |axes: &[Axis], most| report.map_or_else(Vec::new, |it| weak(it, axes, most));
+        let missing = weak(&self.must_hold, Enforcement::Reopened);
+        if !missing.is_empty() {
+            return Err(refused(format!(
+                "{} can't be held to this agent's limits. {}",
+                request.kind.name(),
+                missing.join(". ")
+            )));
+        }
+        let mut warnings = self.notes.clone();
+        warnings.extend(weak(&Axis::ALL, Enforcement::Native));
+        Ok(Planned { launch, warnings })
     }
+
+    /// A place that this agent could put a link in, and through which another one would then write wherever that leads,
+    /// with all that its own report says still true. The two may not run at the same time.
+    pub fn can_lead_astray(&self, other: &Self, its_cli: HarnessKind) -> Option<PathBuf> {
+        if !follows_replaced_roots(its_cli, System::CURRENT) {
+            return None;
+        }
+        let roots = other.policy.extra_roots.iter();
+        let written = roots.filter(|it| it.mode == RootMode::Rw);
+        let mut on_the_way = written.flat_map(|it| it.real_path.ancestors());
+        let place = on_the_way.find(|it| self.policy.can_replace(it));
+        place.map(Path::to_owned)
+    }
+}
+
+/// What of these axes holds less than that, and why.
+fn weak(report: &EnforcementReport, axes: &[Axis], most: Enforcement) -> Vec<String> {
+    let held = axes.iter().map(|axis| (axis, report.get(*axis)));
+    let weak = held.filter(|(_, held)| held.enforcement > most);
+    weak.map(|(axis, held)| format!("{axis:?}: {}", held.causes.join("; ")))
+        .collect()
+}
+
+/// What is kept at the root of everything that can be written.
+fn kept_everywhere() -> impl Iterator<Item = &'static str> {
+    project_files().into_iter().chain(UNTRACKED)
 }
 
 #[derive(Default)]
@@ -270,13 +335,7 @@ impl Making {
     }
 
     fn keep(&mut self, path: PathBuf) -> io::Result<()> {
-        if fs::symlink_metadata(&path).is_ok_and(|it| it.is_symlink()) {
-            return Err(refused(format!(
-                "{} is a link, and a sandbox can't keep an agent from putting something else there. Put what it leads to \
-                 in its place",
-                plain_path(&path).display()
-            )));
-        }
+        must_be_no_link(&path)?;
         self.kept.insert(path);
         Ok(())
     }
@@ -288,45 +347,63 @@ impl Making {
 
     /// The root of something that can be written, and the git directory that a commit in it needs.
     fn protect(&mut self, directory: &Path) -> io::Result<()> {
-        self.keep_in(directory, &OF_CLIS)?;
+        for name in kept_everywhere() {
+            self.keep(directory.join(name))?;
+        }
         let git = directory.join(".git");
-        match fs::symlink_metadata(&git) {
-            Ok(found) if found.is_dir() => {
-                if self.is_writable(&git) {
-                    self.reopen(&git);
-                    self.open_shared(&git);
-                    self.keep_in(&git, &OF_A_REPOSITORY)?;
-                }
-                Ok(())
+        let kind = Kind::of(directory);
+        let is_bare = kind == Kind::Bare;
+        match kind {
+            Kind::Main if self.is_writable(&git) => {
+                must_be_no_link(&git)?;
+                self.reopen(&git);
+                self.open_shared(&git);
+                self.keep_in(&git, &OF_A_REPOSITORY)?;
             }
-            Ok(_) => {
+            Kind::Bare => self.keep_in(directory, &OF_A_REPOSITORY)?,
+            kind => {
                 self.keep(git)?;
-                self.open_worktree(directory)
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                self.keep(git)?;
-                // Git takes a directory with these for a repository, and obeys the `config` in it.
-                if directory.join("HEAD").is_file() {
-                    self.keep_in(directory, &OF_A_REPOSITORY)
-                } else {
-                    self.keep(directory.join("HEAD"))
+                match kind {
+                    Kind::Linked(linked) => self.open_worktree(directory, &linked)?,
+                    Kind::Elsewhere => {
+                        return Err(refused(format!(
+                            "{} is a submodule, or keeps its git directory elsewhere. A sandboxed agent can't commit there: \
+                             give it the checkout around it, or a worktree",
+                            plain_path(directory).display()
+                        )));
+                    }
+                    _ => self.note_a_part(directory),
                 }
             }
-            Err(error) => Err(error),
+        }
+        // Whatever `.git` is, the agent can spoil it, and git then takes the directory itself for a repository if it has
+        // these three, and runs what its `config` names. One is enough to keep. Not `HEAD`, unless it has to be: on Linux
+        // something lies there, and `git diff HEAD` then fails for everybody, as it could mean that.
+        let parts = ["refs", "objects", "HEAD"];
+        let missing = parts.iter().find(|it| !directory.join(it).is_dir());
+        if !is_bare {
+            self.keep(directory.join(missing.unwrap_or(&"HEAD")))?;
+        }
+        Ok(())
+    }
+
+    fn note_a_part(&mut self, directory: &Path) {
+        let mut around = directory.ancestors().skip(1);
+        let around = around.find(|it| Kind::of(it).is_checkout());
+        if let Some(checkout) = around.filter(|it| !self.is_writable(it)) {
+            self.notes.push(format!(
+                "nothing can be committed in {}, since the agent may not write in the whole checkout, {}",
+                plain_path(directory).display(),
+                plain_path(checkout).display()
+            ));
         }
     }
 
     /// The agent can write the `.git` file wherever it isn't kept, so the repository has to have this worktree too, and to
     /// be one that the agent was given, if only to read.
-    fn open_worktree(&mut self, directory: &Path) -> io::Result<()> {
+    fn open_worktree(&mut self, directory: &Path, linked: &Linked) -> io::Result<()> {
         let shown = plain_path(directory);
         let shown = shown.display();
-        let Some(linked) = Linked::read(directory) else {
-            return Err(refused(format!(
-                "{shown} is a submodule, or keeps its git directory elsewhere. A sandboxed agent can't commit there: give it \
-                 the checkout around it, or a worktree"
-            )));
-        };
         let common = plain_path(&linked.common);
         let common = common.display();
         if !linked.is_registered_at(directory) {
@@ -349,6 +426,9 @@ impl Making {
     /// Each by itself also where the whole repository can be written: on Linux an agent could otherwise put a link in the
     /// place of one, and lead another agent's sandbox elsewhere.
     fn open_shared(&mut self, common: &Path) {
+        // A bare repository has none before the first commit in a worktree, which makes it. Where it can't be made, that
+        // commit would fail anyway.
+        let _ = fs::create_dir(common.join("logs"));
         for name in SHARED {
             self.reopen(&common.join(name));
         }
@@ -379,7 +459,7 @@ impl Making {
         self.roots.extend(between);
     }
 
-    fn finish(self, network: NetworkPolicy, ledger: PathBuf) -> Confinement {
+    fn finish(self, bounds: &Bounds, ledger: PathBuf) -> Confinement {
         let roots = self.roots.into_iter();
         let roots = roots.map(|(real_path, mode)| ExtraRoot { real_path, mode });
         let policy = SandboxPolicy {
@@ -388,28 +468,38 @@ impl Making {
             allowed_symlink_patterns: Vec::new(),
             deny_read: self.closed.iter().cloned().collect(),
             deny_write: self.kept.union(&self.closed).cloned().collect(),
-            network,
+            network: bounds.network.clone(),
         };
         Confinement {
             policy,
             ledger,
+            cwd: bounds.cwd.to_owned(),
+            must_hold: bounds.must_hold.to_vec(),
             notes: self.notes,
         }
     }
 }
 
+fn must_be_no_link(path: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(path).is_ok_and(|it| it.is_symlink()) {
+        return Err(refused(format!(
+            "{} is a link, and a sandbox can't keep an agent from putting something else there. Put what it leads to in \
+             its place",
+            plain_path(path).display()
+        )));
+    }
+    Ok(())
+}
+
 /// What is kept in one agent's policy would be open to another that is granted that very place, so a parent could do by a
 /// child what it can't do itself. Claude makes its worktrees in `.claude`, and those are checkouts of their own.
 fn must_be_open(path: &Path) -> io::Result<()> {
-    let is_named = |names: &[&str]| {
+    let is_in = |name: &str| {
         let mut parts = path.components();
-        parts.any(|it| {
-            let part = it.as_os_str();
-            names.iter().any(|name| part.eq_ignore_ascii_case(name))
-        })
+        parts.any(|it| it.as_os_str().eq_ignore_ascii_case(name))
     };
     let is_worktree = || Linked::read(path).is_some_and(|it| it.is_registered_at(path));
-    if is_named(&[".git"]) || is_named(&OF_CLIS) && !is_worktree() {
+    if is_in(".git") || kept_everywhere().any(is_in) && !is_worktree() {
         return Err(refused(format!(
             "a sandboxed agent can't write in {}: what is there runs, or is obeyed, outside of its sandbox",
             plain_path(path).display()

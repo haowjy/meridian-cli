@@ -719,6 +719,9 @@ fn must_be_own(pipe: &NamedPipeClient) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::PermissionDenied, problem))
 }
 
+/// Nothing to do: it is in the job that ends with the program.
+pub fn end_left_by(_pid: u32) {}
+
 /// None: the daemon has a pipe, which is in no directory.
 pub fn socket_directory(_home: &Path, _id: &str) -> io::Result<Option<PathBuf>> {
     Ok(None)

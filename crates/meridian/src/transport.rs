@@ -140,7 +140,7 @@ impl Home {
 
     /// Goes first on every CLI's `PATH`: there `meridian` is this build.
     pub fn launchers(&self) -> PathBuf {
-        self.run("bin")
+        self.root.join("bin")
     }
 
     /// All that the daemon and its shims get of the environment they are started from.

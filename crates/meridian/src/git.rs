@@ -5,6 +5,45 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+/// What git takes a directory for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Kind {
+    /// The main checkout, with the repository in its `.git`.
+    Main,
+    Linked(Linked),
+    /// Its `.git` file leads elsewhere, as a submodule's does.
+    Elsewhere,
+    /// A repository itself.
+    Bare,
+    /// A part of the checkout around it, if there is one. Its `.git` may be there and hold no repository: git then looks
+    /// further, and so does everybody else.
+    Nothing,
+}
+
+impl Kind {
+    pub fn of(directory: &Path) -> Self {
+        let git = directory.join(".git");
+        if git.is_file() {
+            return Linked::read(directory).map_or(Self::Elsewhere, Self::Linked);
+        }
+        match (is_repository(&git), is_repository(directory)) {
+            (true, _) => Self::Main,
+            (_, true) => Self::Bare,
+            _ => Self::Nothing,
+        }
+    }
+
+    pub fn is_checkout(&self) -> bool {
+        !matches!(self, Self::Bare | Self::Nothing)
+    }
+}
+
+/// As git asks it.
+fn is_repository(directory: &Path) -> bool {
+    let is_there = |name: &str| directory.join(name).is_dir();
+    directory.join("HEAD").is_file() && is_there("objects") && is_there("refs")
+}
+
 /// A checkout whose `.git` file leads to a repository that has such a worktree. Anybody can write that file, so the
 /// repository has to know this very checkout, too: [`Linked::registered`].
 #[derive(Debug, Clone, PartialEq, Eq)]

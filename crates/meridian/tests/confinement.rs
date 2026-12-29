@@ -5,7 +5,7 @@ use meridian::limits::Sandbox;
 use meridian::sandbox::{Bounds, Confinement};
 use meridian::transport::Home;
 use meridian_engine::adapter::RootMode::{self, Ro, Rw};
-use meridian_engine::adapter::{NetworkPolicy, SandboxPolicy};
+use meridian_engine::adapter::{Axis, HarnessKind, NetworkPolicy, SandboxPolicy};
 use proptest::prelude::*;
 use std::collections::BTreeSet;
 use std::fs;
@@ -44,6 +44,7 @@ impl Disk {
         for file in [
             "smtp.pass",
             "projects/p/history.jsonl",
+            "context/p/kb/page.md",
             "git/kb/page.md",
             "config.toml.bak",
         ] {
@@ -65,6 +66,8 @@ impl Disk {
         ] {
             disk.git("all/main", &["worktree", "add", "-q", "-b", branch, at]);
         }
+        // What a launch that was killed leaves holds no repository, and isn't taken for one.
+        fs::create_dir(disk.at("all/plain/.git")).unwrap();
         // It makes the directories as they have to be.
         disk.confine(&Grants::default(), "all/main", "all/main")
             .unwrap();
@@ -75,7 +78,7 @@ impl Disk {
             "config.toml",
             "config.toml.bak",
             "run/daemon.log",
-            "run/bin/meridian",
+            "bin/meridian",
             "machine.json",
         ] {
             put(&disk.home.root.join(file));
@@ -107,6 +110,16 @@ impl Disk {
     }
 
     fn confine(&self, grants: &Grants, root: &str, task: &str) -> io::Result<Confinement> {
+        self.confine_to(grants, root, task, &[])
+    }
+
+    fn confine_to(
+        &self,
+        grants: &Grants,
+        root: &str,
+        task: &str,
+        must_hold: &[Axis],
+    ) -> io::Result<Confinement> {
         let (root, task) = (self.at(root), self.at(task));
         let made = Confinement::new(&Bounds {
             grants,
@@ -118,6 +131,7 @@ impl Disk {
             home: &self.home,
             other_homes: &[self.python.clone(), self.at("nowhere")],
             password_file: None,
+            must_hold,
         });
         Ok(made?.expect("it is sandboxed"))
     }
@@ -176,7 +190,7 @@ fn of_commits_in(disk: &Disk, grants: &Grants, path: &Path) -> bool {
     grants.mode_at(&git).is_some()
         && worktrees.iter().any(|(name, at)| {
             let own = git.join("worktrees").join(name);
-            let shared = ["objects", "refs", "logs"].map(|it| git.join(it));
+            let shared = ["objects", "refs", "logs", "reftable"].map(|it| git.join(it));
             grants.mode_at(&disk.at(at)) == Some(Rw)
                 && (path.starts_with(own) || shared.iter().any(|it| path.starts_with(it)))
         })
@@ -189,19 +203,23 @@ fn check(disk: &Disk, all: &[(&str, RootMode)], task: &str) -> Grants {
     let mut paths = disk.files();
     // What isn't there yet.
     paths.insert(disk.python.join("git/new"));
+    paths.insert(disk.python.join("context/new"));
     for place in PLACES {
         paths.insert(disk.at(place).join("new"));
         for name in [
             ".claude",
             ".mcp.json",
             ".git",
-            "HEAD",
+            "refs",
             ".git/hooks/pre-commit",
         ] {
             paths.insert(disk.at(place).join(name));
         }
     }
     assert!(!is_writable(policy, &disk.python.join("new")));
+    // An empty one is no repository to commit in.
+    let is_root = grants.names(&disk.at("all/plain"));
+    assert!(!is_root || !is_writable(policy, &disk.at("all/plain/.git/new")));
     for path in &paths {
         if is_writable(policy, path) {
             let is_granted = grants.mode_at(path) == Some(Rw);
@@ -215,11 +233,11 @@ fn check(disk: &Disk, all: &[(&str, RootMode)], task: &str) -> Grants {
             path == home || open.iter().any(|it| path.starts_with(home.join(it)))
         };
         for (home, open) in [
-            (&disk.home.root, &["run", "machine.json"][..]),
-            (&disk.python, &["git"][..]),
+            (&disk.home.root, &["bin", "machine.json"][..]),
+            (&disk.python, &["context", "git"][..]),
         ] {
             if path.starts_with(home) {
-                let may_write = path.starts_with(disk.python.join("git"));
+                let may_write = home == &disk.python && is_open(home, open) && path != home;
                 assert!(
                     may_write || !is_writable(policy, path),
                     "{}",
@@ -243,6 +261,13 @@ fn check(disk: &Disk, all: &[(&str, RootMode)], task: &str) -> Grants {
             ".git/config",
             ".git/hooks/x",
             "opencode.json",
+            "opencode.jsonc",
+            "_agents/hooks.json",
+            ".mars/agents/coder.md",
+            "mars.local.toml",
+            "meridian.local.toml",
+            // Without it git doesn't take the directory for a repository.
+            "refs/x",
         ] {
             let path = directory.join(name);
             assert!(
@@ -310,7 +335,7 @@ proptest! {
         }
         // It made nothing in Python Meridian's home.
         let there: BTreeSet<_> = fs::read_dir(&disk.python).unwrap().map(|it| it.unwrap().file_name()).collect();
-        assert_eq!(there.len(), 4, "{there:?}");
+        assert_eq!(there.len(), 5, "{there:?}");
     }
 }
 
@@ -323,7 +348,7 @@ fn a_git_file_alone_opens_nothing() {
         let made = disk.confine(&disk.grants(all), "all/main", task).unwrap();
         (
             is_writable(made.policy(), &git.join("objects/x")),
-            made.notes,
+            made.notes().to_vec(),
         )
     };
     let given = [("alone", Rw), ("all/main", Ro)];
@@ -348,6 +373,58 @@ fn a_git_file_alone_opens_nothing() {
 }
 
 #[test]
+fn a_part_of_a_checkout_says_that_nothing_is_committed_there() {
+    let disk = Disk::new();
+    let foo = "all/main/crates/foo";
+    let notes = |all: &[(&str, RootMode)]| {
+        let made = disk.confine(&disk.grants(all), "all/main", foo).unwrap();
+        made.notes().to_vec()
+    };
+    let alone = notes(&[(foo, Rw), ("all/main", Ro)]);
+    assert!(alone[0].contains("the whole checkout"), "{alone:?}");
+    assert!(notes(&[("all/main", Rw)]).is_empty());
+}
+
+/// Whoever can put a link in the place of a Codex's root on Linux decides where that one writes.
+#[test]
+fn an_agent_that_can_replace_anothers_root_is_known() {
+    let disk = Disk::new();
+    let trees = disk.at("all/main/trees");
+    disk.git(
+        "all/main",
+        &["worktree", "add", "-q", "-b", "in", "trees/in"],
+    );
+    let made = |all: &[(&str, RootMode)], task: &str| {
+        disk.confine(&disk.grants(all), "all/main", task).unwrap()
+    };
+    let main = made(&[("all/main", Rw)], "all/main");
+    let of = |worktree: &str| made(&[(worktree, Rw), ("all/main", Ro)], worktree);
+    let (inside, beside, claudes) = (of("all/main/trees/in"), of("alone"), of(PLACES[7]));
+    let leads =
+        |one: &Confinement, other: &Confinement| one.can_lead_astray(other, HarnessKind::Codex);
+    let is_led = cfg!(target_os = "linux");
+    assert_eq!(leads(&main, &inside), is_led.then(|| trees.join("in")));
+    assert_eq!(main.can_lead_astray(&inside, HarnessKind::Claude), None);
+    // The other way round, in the same checkout, in a worktree elsewhere, and in one that Claude made.
+    for (one, other) in [
+        (&inside, &main),
+        (&main, &main),
+        (&main, &beside),
+        (&beside, &main),
+        (&main, &claudes),
+        (&inside, &beside),
+    ] {
+        assert_eq!(leads(one, other), None);
+    }
+    // The directory above one can be moved just as well.
+    let around = made(&[("all", Rw)], "all/main");
+    assert_eq!(leads(&around, &beside), None);
+    let deep = made(&[("all/deep/wt", Rw)], "all/deep/wt");
+    let above = made(&[("all", Rw)], "all/plain");
+    assert_eq!(leads(&above, &deep), is_led.then(|| disk.at("all/deep/wt")));
+}
+
+#[test]
 fn what_cannot_be_held_is_refused() {
     let disk = Disk::new();
     for (place, why) in [
@@ -360,12 +437,20 @@ fn what_cannot_be_held_is_refused() {
         assert!(refused.contains(why), "{place}: {refused}");
     }
     // Python Meridian's contexts are for agents.
-    let kb = disk.grants(&[("all/python/git/kb", Rw), ("all", Rw)]);
-    let made = disk.confine(&kb, "all/main", "all/main").unwrap();
-    assert!(is_writable(
-        made.policy(),
-        &disk.at("all/python/git/kb/page.md")
-    ));
+    let kb = [
+        ("all/python/git/kb", Rw),
+        ("all/python/context/p/kb", Rw),
+        ("all", Rw),
+    ];
+    let made = disk
+        .confine(&disk.grants(&kb), "all/main", "all/main")
+        .unwrap();
+    for page in [
+        "all/python/git/kb/page.md",
+        "all/python/context/p/kb/page.md",
+    ] {
+        assert!(is_writable(made.policy(), &disk.at(page)), "{page}");
+    }
     assert!(!is_writable(
         made.policy(),
         &disk.at("all/python/smtp.pass")
@@ -376,14 +461,13 @@ fn what_cannot_be_held_is_refused() {
 #[test]
 #[cfg(windows)]
 fn on_windows_nothing_of_a_policy_holds() {
-    use meridian_engine::adapter::{
-        Axis, Enforcement, HarnessKind, LaunchRequest, SessionMode, plan_launch,
-    };
+    use meridian_engine::adapter::{Enforcement, LaunchRequest, SessionMode, plan_launch};
     use meridian_engine::setup::read_user_setup;
     let disk = Disk::new();
     let grants = disk.grants(&[("all/main", Rw)]);
     let made = disk.confine(&grants, "all/main", "all/main").unwrap();
     assert!(!made.policy().deny_read.is_empty());
+    let environment = [("USERPROFILE".into(), disk.root.clone().into())];
     // Versions that hold it elsewhere.
     for (kind, version) in [
         (HarnessKind::Claude, "2.1.358 (Claude Code)"),
@@ -394,13 +478,86 @@ fn on_windows_nothing_of_a_policy_holds() {
         request.ledger = disk.at("ledger");
         request.cli_version = Some(version.into());
         request.account_dir = Some(disk.at("account"));
-        request.user = Some(read_user_setup(&request, &[]).unwrap());
+        request.user = Some(read_user_setup(&request, &environment).unwrap());
         let report = plan_launch(&request).unwrap().enforcement.unwrap();
         for axis in Axis::ALL {
             let held = report.get(axis).enforcement;
             assert_eq!(held, Enforcement::Unsupported, "{kind:?} {axis:?}");
         }
     }
+}
+
+/// What a launcher starts can change while the file stays the same, or go by the directory.
+#[test]
+#[cfg(unix)]
+fn a_plan_asks_the_program_that_will_run_and_refuses_one_that_does_not_hold() {
+    use meridian_engine::adapter::{LaunchRequest, SessionMode};
+    use std::os::unix::fs::PermissionsExt;
+    let disk = Disk::new();
+    let grants = disk.grants(&[("all/main", Rw)]);
+    let program = disk.at("claude");
+    // With something that outlives it and holds its output.
+    let script = format!(
+        "#!/bin/sh\nsleep 300 &\necho $! > '{}'\ncat .version\n",
+        disk.at("left").display()
+    );
+    fs::write(&program, script).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let environment = [
+        ("PATH", "/usr/bin:/bin"),
+        ("HOME", disk.root.to_str().unwrap()),
+    ];
+    let environment = environment.map(|(name, value)| (name.to_owned(), value.to_owned()));
+    let plan = |must_hold: &[Axis]| {
+        let made = disk
+            .confine_to(&grants, "all/main", "all/main", must_hold)
+            .unwrap();
+        // For a directory that nothing is protected in.
+        let mut request =
+            LaunchRequest::new(HarnessKind::Claude, SessionMode::Fresh, disk.at("other"));
+        request.cli_path = Some(program.clone());
+        let planned = made.plan(&mut request, &environment);
+        assert_eq!(request.cwd, disk.at("all/main"));
+        planned.map(|it| it.warnings)
+    };
+    let says = |version: &str| fs::write(disk.at("all/main/.version"), version).unwrap();
+    says("2.1.358 (Claude Code)");
+    assert_eq!(plan(&Axis::ALL).unwrap(), Vec::<String>::new());
+    let left = fs::read_to_string(disk.at("left")).unwrap();
+    // SAFETY: a system call that takes no pointer, and sends nothing.
+    let is_there = || unsafe { libc::kill(left.trim().parse().unwrap(), 0) } == 0;
+    // Until whoever has it now collects it.
+    let begun = std::time::Instant::now();
+    while is_there() {
+        assert!(begun.elapsed().as_secs() < 10);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    says("2.1.350 (Claude Code)");
+    let refused = plan(&Axis::ALL).unwrap_err().to_string();
+    assert!(
+        refused.contains("can't be held to this agent's limits"),
+        "{refused}"
+    );
+    assert_eq!(plan(&[]).unwrap().len(), Axis::ALL.len());
+}
+
+/// Between the policy and the start another agent may have put a link in the place of a root.
+#[test]
+#[cfg(unix)]
+fn a_root_that_was_replaced_meanwhile_is_refused() {
+    use meridian_engine::adapter::{LaunchRequest, SessionMode};
+    let disk = Disk::new();
+    let grants = disk.grants(&[("other", Rw)]);
+    let made = disk.confine(&grants, "all/main", "all/main").unwrap();
+    fs::rename(disk.at("other"), disk.at("away")).unwrap();
+    std::os::unix::fs::symlink(disk.at("alone"), disk.at("other")).unwrap();
+    let mut request =
+        LaunchRequest::new(HarnessKind::Codex, SessionMode::Fresh, disk.at("all/main"));
+    let refused = made.plan(&mut request, &[]).unwrap_err().to_string();
+    assert!(
+        refused.contains("isn't what the agent was given"),
+        "{refused}"
+    );
 }
 
 #[test]

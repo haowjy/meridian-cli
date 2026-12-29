@@ -103,7 +103,7 @@ fn zero(home: &Home) {
 /// An agent may name no program, so this one has to be where the machine looks for a harness's own.
 fn install_agent(home: &Home) {
     let name = std::path::Path::new(AGENT).file_name().unwrap();
-    std::fs::copy(AGENT, home.file("run/bin").join(name)).unwrap();
+    std::fs::copy(AGENT, home.file("bin").join(name)).unwrap();
 }
 
 #[test]

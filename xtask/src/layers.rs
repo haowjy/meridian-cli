@@ -134,10 +134,11 @@ pub const RULES: Rules = Rules {
                 ("the hub and the service", &["hub", "service"]),
                 ("operation registry", &["registry"]),
                 ("what is said", &["wire"]),
+                ("what a sandboxed agent may touch", &["sandbox"]),
                 ("config and mars", &["config", "mars"]),
                 (
                     "callers, this machine and the running file",
-                    &["image", "limits", "machine", "sandbox"],
+                    &["image", "limits", "machine"],
                 ),
                 ("grants and git's files", &["git", "grants"]),
                 ("connections and the home", &["transport"]),

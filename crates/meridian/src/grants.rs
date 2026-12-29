@@ -57,6 +57,8 @@ impl Grants {
             if !path.has_root() || leads_up(&path) {
                 return Err(format!("{} isn't a whole and plain path", path.display()));
             }
+            // Two spellings are one path, and are to be the same bytes.
+            let path: PathBuf = path.components().collect();
             let entry = grants.entry(path).or_insert(mode);
             *entry = mode.min(*entry);
         }
