@@ -347,6 +347,7 @@ impl State {
         let key = |it: &AsksPerson| format!("{} {}", it.answer, it.until_ms);
         self.were_shown
             .retain(|shown| open.iter().any(|it| key(it) == *shown));
+        let now = now_ms();
         for it in open {
             let AsksPerson {
                 spawn,
@@ -355,18 +356,18 @@ impl State {
                 answer,
                 until_ms,
             } = it;
-            let left = duration(until_ms.saturating_sub(now_ms()) / 1000);
-            let more = match others {
-                0 => String::new(),
-                _ => format!(" ({others} more wait for you after these.)"),
-            };
-            let text = format!(
-                "[Meridian] {spawn} asks you to let it use {tool} {detail}\nWithin {left}, in another terminal: {answer}{more}"
-            );
+            let left = duration(until_ms.saturating_sub(now) / 1000);
+            let mut lines = vec![
+                format!("[Meridian] {spawn} asks you to let it use {tool} {detail}"),
+                format!("Within {left}, in another terminal: {answer}"),
+            ];
+            if *others > 0 {
+                lines.push(format!("More that wait for you after these: {others}"));
+            }
             let is_new = !self.were_shown.contains(&key(it));
             if is_new
                 && let Some(link) = &self.link
-                && let Some(notice) = self.talk.notice(&text)
+                && let Some(notice) = self.talk.notice(&lines, now, &utc(now))
                 && link.tui.send(notice).is_ok()
             {
                 self.were_shown.insert(key(it));

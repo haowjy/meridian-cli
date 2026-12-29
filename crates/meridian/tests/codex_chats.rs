@@ -142,8 +142,8 @@ fn a_report_begins_a_turn_in_which_nobody_is_asked() {
     let (said, done) = lead.codex.meridian("tool", &lead.thread, &args);
     assert!(done, "{said}");
     let asked = lead.codex.asked();
-    let text = asked["params"]["message"].as_str().unwrap();
-    assert!(text.contains("asks you to let it use") && text.contains("spawn answer"));
+    let text = asked["params"]["item"]["output"].as_str().unwrap();
+    assert!(text.contains("asks you to let it use") && text.contains("spawn answer p2 "));
     assert_eq!(asked["params"]["threadId"], lead.thread);
     assert_eq!(lead.given().len(), 1);
     lead.codex.chat.exit();

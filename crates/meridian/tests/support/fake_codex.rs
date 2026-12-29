@@ -63,7 +63,8 @@ pub fn tui(url: &str, secret_variable: &str, resume: Option<&str>) {
     std::thread::spawn(move || {
         talk(socket, &sends, |message| {
             let message: Value = serde_json::from_str(message).unwrap();
-            let is_event = message["id"].is_null() && message["method"] != "warning";
+            // One without a turn is the shim's, for the person.
+            let is_event = message["id"].is_null() && message["params"]["turnId"] != "meridian";
             if !is_event {
                 let _ = writeln!(stdout(), "{message}");
             }

@@ -58,14 +58,30 @@ pub(super) fn entries(offer: &str, text: &str, longest: usize) -> Map<String, Va
     (1..).zip(parts).map(entry).collect()
 }
 
-/// What the TUI shows of a turn without a prompt. Codex knows the key and the form of its value, and shows nothing else.
+/// Codex knows it by this, and shows the person nothing else of what has no prompt.
+pub(super) const SHOWN: &str = "automation_run";
+
+/// What the TUI shows of a turn without a prompt, in Markdown.
 pub(super) fn line_for_person(offer: &str, shown: &str, now: &str) -> (String, Value) {
-    let automation = automation(offer);
-    let value = format!(
+    let entry = json!({ "kind": "untrusted", "value": envelope(offer, shown, now) });
+    (SHOWN.to_owned(), entry)
+}
+
+/// The form that Codex knows of such a value.
+pub(super) fn envelope(id: &str, shown: &str, now: &str) -> String {
+    let automation = automation(id);
+    format!(
         "<heartbeat>\n{automation}\n<current_time_iso>{now}</current_time_iso>\n<instructions>\n{shown}\n</instructions>\n</heartbeat>"
-    );
-    let entry = json!({ "kind": "untrusted", "value": value });
-    ("automation_run".to_owned(), entry)
+    )
+}
+
+/// As Markdown that shows just this. It can't end the envelope either. After a backslash Codex takes some for a formula.
+pub(super) fn escaped(text: &str) -> String {
+    let escape = |it: char| match it.is_ascii_punctuation() {
+        true => format!("&#{};", u32::from(it)),
+        false => it.to_string(),
+    };
+    text.chars().map(escape).collect()
 }
 
 /// In the item that Codex makes of it.

@@ -305,11 +305,24 @@ impl Talk {
         self.sent.insert(given.offer.to_owned(), sent);
     }
 
-    /// A message to the TUI that has it show this above the prompt, in the conversation that is there. It is in no thread's
-    /// file, the model never reads it, and it takes no key.
-    pub fn notice(&self, text: &str) -> Option<String> {
-        let params = json!({ "threadId": self.shown.as_ref()?, "message": text });
-        Some(json!({ "method": "warning", "params": params }).to_string())
+    /// A message to the TUI that has it show these lines in the conversation on the screen, as it does with [`Gift::shown`].
+    /// They are in no thread's file, so a resume doesn't show them again, and the model never reads them. A warning would only
+    /// be counted, below the prompt.
+    pub fn notice(&self, lines: &[String], now_ms: u64, now_iso: &str) -> Option<String> {
+        let lines: Vec<_> = lines.iter().map(|it| offer::escaped(it)).collect();
+        let item = json!({
+            "type": "functionCallOutput",
+            "id": format!("{OURS}{now_iso}"),
+            "namespace": "agent",
+            "name": offer::SHOWN,
+            "kind": "automation",
+            "output": offer::envelope("note", &lines.join("\n\n"), now_iso),
+        });
+        let thread = self.shown.as_ref()?;
+        let params = json!({
+            "threadId": thread, "turnId": "meridian", "item": item, "completedAtMs": now_ms,
+        });
+        Some(json!({ "method": "item/completed", "params": params }).to_string())
     }
 
     /// Whether the TUI has opened it here.

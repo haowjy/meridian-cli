@@ -104,6 +104,7 @@ impl Played {
                 };
                 return self.chat.settle(offer, fate);
             }
+            Act::Show { .. } => {}
             Act::End => return,
             Act::Say(word) => self.said(&word),
         };
