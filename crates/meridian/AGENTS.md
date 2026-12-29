@@ -127,7 +127,7 @@ is said at its head: read that before you change it.
   `Daemon::placed` adds what the request names. The project never follows from `--task-dir`. The one exception is a start
   from another machine that names a directory, as nothing else says there which project is meant.
 - **Whoever told an agent where it works says where its children go, and `Daemon::told_by` alone says who that is.** For
-  Claude and Pi it is the process, which is told once for all of its conversations. For a chat with a server (Codex, OpenCode) it is the conversation's
+  Claude, Pi and `agy` it is the process, which is told once for all of its conversations. For a chat with a server (Codex, OpenCode) it is the conversation's
   own thread, whichever TUI shows it, as its history keeps what it was told first. Limits are always the process's, so a child
   may be refused where the agent works.
 - **Who tells such a conversation is decided once, before it opens** (`Daemon::chat_instructions`), from the ID that the
@@ -312,8 +312,9 @@ What it doesn't hold, and a person has to be told:
 
 - **A chat's client may never cost the person anything**: their prompt waits less than 500 ms for it, their draft is left alone,
   no turn begins after an interrupt, an error or a "no", and when it breaks the CLI goes on without it. In Claude and Pi the client is
-  Meridian's plugin; for a CLI with a server behind it, which is Codex or OpenCode, it is the server's shim (`shim/client.rs`).
-- **OpenCode's chats are given nothing yet**, and say so by `Chat::takes_nothing` for each conversation that comes on the screen: the
+  Meridian's plugin; for a CLI with a server behind it, which is Codex or OpenCode, it is the server's shim (`shim/client.rs`). For `agy`,
+  which has neither, it is `meridian-next chat` itself (`chat/agy.rs`), with the same client.
+- **OpenCode's and `agy`'s chats are given nothing yet**, and say so by `Chat::takes_nothing` for each conversation that comes on the screen: the
   daemon then offers nothing, and whoever asks reads why (`HeldUp::NotWithThisCli`).
 - **The client's rules are written twice, and one list of cases holds both to them**: `chat.ts` in the engine's `clients/`, as a plugin
   runs in the CLI, and `shim/chat.rs`. Change both, and add the case to `clients/cases.json`. `cargo xtask check-clients` also plays
@@ -349,6 +350,19 @@ What it doesn't hold, and a person has to be told:
 - **A plugin is an argument of each launch, and nothing is installed** (`daemon/plugins.rs` writes out what the engine's
   `tui_plugin` has for the CLI), so a conversation that is resumed without Meridian runs nothing of ours. A written-out
   directory never changes.
+- **`agy` takes no plugin as an argument, so each launch has a directory in the place of the person's `~/.gemini`** (`procs/<n>.links`,
+  by `chat/agy.rs`): Meridian's plugin, and a link to everything else that is theirs. What a new version of `agy` keeps in there needs
+  nothing from us. **It is made once and never written to, linked anew or deleted**: another launch gets another one, so a window that is
+  open keeps the plugin of its build, and nothing of ours ever goes through a link into the person's files. `platform::link` makes only
+  links that a recursive delete takes away without what they lead to: a symlink, and on Windows a junction or a hard link. Don't clear
+  these directories away: a conversation names files by their paths in them.
+- **Limit: what `agy` saves by a rename in `config/` counts for that launch alone**: plugins turned on or off, MCP servers, permissions
+  "for all projects". The person is told when the chat ends (`Links::left_behind`), as `agy` has no place for a notice before that. Don't copy
+  it back: another `agy` may have saved something there meanwhile.
+- **Nothing in `agy` says which conversation is on its screen, so `meridian-next chat` looks** which lock it holds (`Links::follow`). It
+  proves with its shim key that it speaks for the chat, since it is the TUI's parent and not its child. Limits: a call of the tool in
+  the first quarter of a second of a chat is refused and has to be made again, and once `meridian-next` is killed nobody tells of a
+  change of the conversation.
 - **A plugin reaches the daemon through `meridian-next chat-bridge`** (`bridge.rs`), its own child and so the TUI's, by
   which the daemon knows it (`Daemon::own_tui`). The token is in its environment alone.
 - **A chat has no assignment, and its TUI no shim** (`State::is_chat`): `meridian-next` starts it and relays nothing
