@@ -13,7 +13,7 @@ use meridian::wire::{
     HeldBack, HeldBecause, HeldUp, LastMessage, NewSpawn, Printed, RunsOn, SpawnFrom, SpawnRequest,
     SpawnView, Status, Task, ThreadState, WaitEnd, duration, refusal,
 };
-use meridian_engine::adapter::HarnessKind;
+use meridian_engine::adapter::{HarnessKind, agy_tui};
 use serde_json::{Value, json};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -908,6 +908,10 @@ fn say_warnings(client: &Client, warnings: &[String], json: bool) -> String {
 pub fn environment() -> Vec<(String, String)> {
     let env = std::env::vars_os().filter_map(|(name, value)| {
         let name = name.into_string().ok()?;
+        // Only what that `agy` itself runs may reach it.
+        if agy_tui::is_of_a_running_one(&name) {
+            return None;
+        }
         let Ok(value) = value.into_string() else {
             aside(&format!(
                 "{}: {name} isn't UTF-8, so the agent runs without it",

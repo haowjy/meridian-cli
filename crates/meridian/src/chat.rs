@@ -17,6 +17,7 @@ use crate::client::{Client, unexpected};
 use crate::command::how_to_continue;
 use meridian::config::schema::{KEY_CATALOG, ReadBy};
 use meridian::ignore_interrupts;
+use meridian::image::Image;
 use meridian::limits::{PROXY_SECRET_VARIABLE, child_environment, is_variable, with_configured};
 use meridian::plain::{aside, plain};
 use meridian::transport::Home;
@@ -76,14 +77,25 @@ pub async fn chat(
     };
     let (attempt_id, record_path) = (launch.attempt_id.clone(), launch.record_path.clone());
     let started = ignore_interrupts(true).and_then(|()| {
-        let links = agy::prepare(&mut launch)?;
+        let hook = agy::hook_name(&home, &handle, proc_num);
+        let links = agy::prepare(&mut launch, &hook)?;
+        let program = launch.program.clone();
         let mut spec = spec(launch, env, &home)?;
-        spec.env
-            .extend(links.as_ref().map(|_| agy_tui::runner_marker()));
+        let agy = match links {
+            None => None,
+            Some(links) => {
+                let way = agy::Way::new()?;
+                let token = way.variable();
+                let token = token.map(|(name, value)| (name.into(), value.into()));
+                spec.env.push(agy_tui::runner_marker());
+                spec.env.extend(token);
+                Some((links, program, way, Image::own(&home)?.path))
+            }
+        };
         let (cli, _) = start_cli(spec).map_err(io::Error::other)?;
-        Ok((cli, links))
+        Ok((cli, agy))
     });
-    let (mut cli, links) = match started {
+    let (mut cli, agy) = match started {
         Ok(started) => started,
         Err(error) => {
             ignore_interrupts(false)?;
@@ -100,27 +112,29 @@ pub async fn chat(
         proc_num,
     };
     let _ = client.ask(started).await;
-    let exit = match &links {
+    let mut differs = None;
+    let exit = match agy {
         None => cli.wait().map_err(io::Error::other)?,
-        Some(links) => {
+        Some((links, program, way, daemon)) => {
             let chat = ShimOf {
                 thread_handle: handle.clone(),
                 proc_num,
                 shim_key: links.shim_key.clone(),
             };
             let pid = cli.record().pid;
-            let exited = spawn_blocking(move || cli.wait().map_err(io::Error::other));
             let beside = async {
-                tokio::select! {
-                    exit = exited => exit?,
-                    never = links.follow(client, home, chat, pid) => match never {},
-                }
+                let follower = agy::Client::start(home, daemon, chat, &links, program, way, pid);
+                let exit = spawn_blocking(move || cli.wait().map_err(io::Error::other)).await?;
+                follower.leave().await;
+                exit
             };
-            LocalSet::new().run_until(beside).await?
+            let exit = LocalSet::new().run_until(beside).await?;
+            differs = links.differs();
+            exit
         }
     };
     ignore_interrupts(false)?;
-    for warning in links.iter().flat_map(agy::Links::differs) {
+    if let Some(warning) = differs {
         aside(&format!("Warning: {}", plain(&warning)));
     }
     let shown = match client.ask(exited(exit.code, exit.signal)).await {

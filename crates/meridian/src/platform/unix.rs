@@ -16,7 +16,7 @@ pub mod service;
 pub mod service;
 
 #[cfg(target_os = "linux")]
-pub use linux::open_in;
+pub use linux::{listens_on, open_in};
 pub use login::LoginShell;
 #[cfg(target_os = "macos")]
 pub use macos::open_in;

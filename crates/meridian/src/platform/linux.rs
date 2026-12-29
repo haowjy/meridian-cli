@@ -32,6 +32,23 @@ pub fn open_in(pid: u32, directory: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(paths.filter(|it| it.parent() == Some(&directory)).collect())
 }
 
+/// The ports on which a process of this user listens for programs of this machine.
+pub fn listens_on(pid: u32) -> io::Result<Vec<u64>> {
+    let open = std::fs::read_dir(format!("/proc/{pid}/fd"))?;
+    let open = open.filter_map(|it| std::fs::read_link(it.ok()?.path()).ok());
+    let open: Vec<_> = open.map(|it| it.to_string_lossy().into_owned()).collect();
+    // Of its whole network namespace.
+    let sockets = std::fs::read_to_string(format!("/proc/{pid}/net/tcp"))?;
+    let ports = sockets.lines().filter_map(|line| {
+        let mut fields = line.split_whitespace().skip(1);
+        let port = fields.next()?.strip_prefix("0100007F:")?;
+        let is_listening = fields.nth(1)? == "0A";
+        let socket = format!("socket:[{}]", fields.nth(5)?);
+        (is_listening && open.contains(&socket)).then(|| u64::from_str_radix(port, 16).ok())?
+    });
+    Ok(ports.collect())
+}
+
 /// The PID namespace that a CLI was started in. Its sandbox may run commands in another.
 pub const PID_NAMESPACE_VARIABLE: &str = "MERIDIAN_NEXT_PID_NAMESPACE";
 

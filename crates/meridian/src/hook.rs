@@ -9,13 +9,18 @@
 
 use crate::client::{Client, unexpected};
 use meridian::limits::{Audience, Claim};
+use meridian::transport::Home;
 use meridian::wire::{ClientRequest, ClientResponse, LeftBehind};
 use meridian_engine::adapter::{HarnessKind, TuiHook, read_tui_hook};
 use serde_json::{Value, json};
 use std::io;
 use std::process::ExitCode;
+use std::time::Duration;
+use tokio::time::timeout;
 
 const MOST_NAMED: usize = 5;
+/// The person's prompt waits for it.
+const CHAT_LIMIT: Duration = Duration::from_millis(500);
 
 /// A failure leaves nobody knowing whose the call of the tool is, and the daemon then refuses it. Nothing
 /// is ever answered about the call itself: an answer that changes its input makes Claude's auto mode refuse it,
@@ -71,6 +76,27 @@ pub async fn run(cli: &str, event: &str) -> io::Result<ExitCode> {
     // It is shown to the person, and not to the agent.
     if !texts.is_empty() {
         println!("{}", json!({ "systemMessage": texts.join("\n") }));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Before each call of the model `agy` waits for this. The program that started the chat answers, as only it has what the agent is
+/// given, and what it answers is printed as it is. Nobody is told of a failure: the turn goes on without.
+pub async fn ask_chat(chat: &str) -> io::Result<ExitCode> {
+    let asks = async {
+        let payload: Value = serde_json::from_reader(io::stdin())?;
+        let home = Home {
+            id: chat.to_owned(),
+            ..Home::from_environment()?
+        };
+        let mut connection = home.connect().await?;
+        connection.send(&payload).await?;
+        connection.receive::<Value>().await
+    };
+    if let Ok(Ok(Some(answer))) = timeout(CHAT_LIMIT, asks).await
+        && !answer.is_null()
+    {
+        println!("{answer}");
     }
     Ok(ExitCode::SUCCESS)
 }

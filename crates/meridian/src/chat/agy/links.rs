@@ -35,7 +35,7 @@ pub struct Links {
 }
 
 /// Make the directory of this launch, if it has one, and add what follows from the person's files.
-pub fn prepare(launch: &mut ChatLaunch) -> io::Result<Option<Links>> {
+pub fn prepare(launch: &mut ChatLaunch, hook: &str) -> io::Result<Option<Links>> {
     let Some(follow) = launch.follow.take() else {
         return Ok(None);
     };
@@ -50,7 +50,7 @@ pub fn prepare(launch: &mut ChatLaunch) -> io::Result<Option<Links>> {
         set_up(&persons, launch)?;
     }
     let name = format!("{}-{}-{}", agy_tui::PLUGIN, launch.handle, launch.proc_num);
-    let made = lay(&persons, &follow, &name)?;
+    let made = lay(&persons, &follow, &name, hook)?;
     Ok(Some(Links {
         persons,
         directory: follow.directory,
@@ -100,11 +100,12 @@ fn set_up(persons: &Path, launch: &ChatLaunch) -> io::Result<()> {
     }
 }
 
-/// What it made: [`Links::made`]. The plugin in it has this name.
+/// What it made: [`Links::made`]. The plugin in it has this name, and its hook asks who answers to `hook`.
 fn lay(
     persons: &Path,
     follow: &ToFollow,
     name: &str,
+    hook: &str,
 ) -> io::Result<BTreeMap<PathBuf, Option<PathBuf>>> {
     let ToFollow {
         directory,
@@ -161,6 +162,7 @@ fn lay(
         meridian,
         prompt.as_deref(),
         registered.as_deref(),
+        &["hook", "agy", hook],
     );
     for (path, text) in files {
         fs::create_dir_all(path.parent().expect("it is in one"))?;
