@@ -58,7 +58,7 @@ pub fn prepare(launch: &mut ChatLaunch) -> io::Result<Option<Links>> {
     let named = |path: &str| fs::read_to_string(launch.cwd.join(path));
     let args = agy_tui::with_settings(std::mem::take(&mut launch.args), &saved, named);
     launch.args = args.map_err(io::Error::other)?;
-    if !persons.join(agy_tui::MIGRATED).exists() {
+    if !is_set_up(&persons) {
         set_up(&persons, launch)?;
     }
     let made = lay(&persons, &follow)?;
@@ -68,6 +68,12 @@ pub fn prepare(launch: &mut ChatLaunch) -> io::Result<Option<Links>> {
         made,
         shim_key: follow.shim_key,
     }))
+}
+
+fn is_set_up(persons: &Path) -> bool {
+    agy_tui::IS_SET_UP
+        .iter()
+        .all(|it| persons.join(it).exists())
 }
 
 /// Have `agy` itself set up the person's home, as it does when they start it.
@@ -80,7 +86,7 @@ fn set_up(persons: &Path, launch: &ChatLaunch) -> io::Result<()> {
         ))
     };
     let mut agy = Command::new(&launch.program)
-        .args(agy_tui::MIGRATE)
+        .args(agy_tui::SET_UP)
         .current_dir(&launch.cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -96,11 +102,11 @@ fn set_up(persons: &Path, launch: &ChatLaunch) -> io::Result<()> {
         }
         sleep(Duration::from_millis(20));
     }
-    match persons.join(agy_tui::MIGRATED).exists() {
+    match is_set_up(persons) {
         true => Ok(()),
         false => Err(refused(format!(
             "`agy {}` didn't do it",
-            agy_tui::MIGRATE.join(" ")
+            agy_tui::SET_UP.join(" ")
         ))),
     }
 }

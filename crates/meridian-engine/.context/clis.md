@@ -256,8 +256,9 @@ without an account. Run it after each update of `agy`. As seen with 1.6.5 on Lin
 - **`agy` moves a person's files when a server of it starts**, so in the TUI, `-p`, `agents` and `models`, but not in `--version`, `plugin list` or
   `mcp list`. Without `config/.migrated` it renames `rules/`, `skills/`, `plugins/`, `hooks.json` and `mcp_config.json` from
   `antigravity-cli/` into `config/`, leaves links with whole paths in the old places, and then writes that empty file. It does so in a home with nothing
-  to move too. `agy agents` does it without a turn, a sign-in, a window or the network, in about a second; with `config/.migrated` there it
-  would start the person's MCP servers. What else it has migrated stands in `antigravity-cli/jetski_state.pbtxt` (3, 4, 5 and 11), without
+  to move too. `agy agents` does it without a turn, a sign-in, a window or the network, in about a second. Each start
+  makes an empty `config/mcp_config.json` where there is none. In a home that is set up,
+  `agy agents` also starts the person's MCP servers. What else it has migrated stands in `antigravity-cli/jetski_state.pbtxt` (3, 4, 5 and 11), without
   a word about which version did it. With one missing there it writes a `config/config.json` anew.
 - **It deletes `antigravity-cli/plugin_data/<name>` at each start for a plugin that isn't installed.** Those of the person's plugins stay in a chat, as
   it finds them through the link. With `inherits` it doesn't clean there at all.

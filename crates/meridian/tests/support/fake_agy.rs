@@ -27,6 +27,10 @@ fn migrate(home: &Path) {
     let (old, config) = (home.join("antigravity-cli"), home.join("config"));
     std::fs::create_dir_all(&old).expect("a directory");
     std::fs::create_dir_all(config.join("projects")).expect("a directory");
+    let servers = config.join("mcp_config.json");
+    if !servers.exists() {
+        File::create(servers).expect("a file");
+    }
     let done = config.join(".migrated");
     if done.exists() {
         return;

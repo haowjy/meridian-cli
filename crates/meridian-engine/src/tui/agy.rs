@@ -14,10 +14,11 @@ pub use crate::agy::runner_marker;
 
 /// Where it keeps all that is the person's, below their home.
 pub const PERSONS: &str = ".gemini";
-/// It made this file once it had moved what older versions kept elsewhere into `config`, which it does at a start with
-/// [`MIGRATE`] too, without a turn, a window or a sign-in. In a launch's directory it would move the person's files into that.
-pub const MIGRATED: &str = "config/.migrated";
-pub const MIGRATE: [&str; 1] = ["agents"];
+/// What it makes at a start where it is missing: the first once it had moved what older versions kept elsewhere into `config`. It
+/// does so with [`SET_UP`] too, without a turn, a window or a sign-in. In a launch's directory it would move the person's files into
+/// that.
+pub const IS_SET_UP: [&str; 2] = ["config/.migrated", "config/mcp_config.json"];
+pub const SET_UP: [&str; 1] = ["agents"];
 /// Made before the links, as it would make them in the launch's directory: what the person installs there, or gives a project, has to
 /// last.
 pub const LASTING: [&str; 2] = ["config/plugins", "config/projects"];

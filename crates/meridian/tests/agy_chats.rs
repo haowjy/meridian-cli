@@ -191,6 +191,7 @@ fn an_agy_chat_leaves_a_persons_files_as_they_are() {
     person.save("config/plugins.json", r#"{"entries":[]}"#);
     let allow = json!({ "permissions": { "allow": ["command(echo)"], "deny": ["command(rm)"] } });
     person.save("antigravity-cli/settings.json", &allow.to_string());
+    person.save("config/mcp_config.json", "");
     person.save("config/.migrated", "");
     let before = person.files();
 

@@ -359,7 +359,7 @@ What it doesn't hold, and a person has to be told:
   links that a recursive delete takes away without what they lead to: a symlink, and on Windows a junction or a hard link. Don't clear
   these directories away: a conversation names files by their paths in them.
 - **`agy` may move a person's files only in their own home, so a chat has `agy agents` set that up before it lays a link**
-  (`set_up`, only while `config/.migrated` is missing). In a chat it would move their rules, skills and hooks into the launch's directory. Where that command
+  (`set_up`, only while something of `agy_tui::IS_SET_UP` is missing). In a chat it would move their rules, skills and hooks into the launch's directory. Where that command
   doesn't do it, the chat isn't opened. Limit: what a later `agy` moves when it first runs after an update isn't known beforehand, as `agy` notes nowhere
   which version ran last. In a chat such files would end up in the launch's directory, with links to them from the person's home, and the person is told at the end. Nobody deletes that
   directory. `live_agy_chat` fails with an `agy` that has another migration: then have it done in `set_up` too.
