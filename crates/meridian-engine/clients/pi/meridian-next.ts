@@ -22,6 +22,11 @@ export default function (pi: ExtensionAPI): void {
 	let source: string | undefined;
 	/** The run is one of ours that had nothing in it any more. */
 	let isEmpty = false;
+	/**
+	 * Pi has a line of ours that no run has begun with. While another extension handles `agent_settled` Pi puts it off,
+	 * and calls itself idle all the same.
+	 */
+	let isPutOff = false;
 
 	pi.on("session_start", (_event, ctx) => {
 		// Without a file nothing is ever saved, so nothing could prove that it arrived.
@@ -40,9 +45,10 @@ export default function (pi: ExtensionAPI): void {
 			after(ms, run) {
 				setTimeout(run, ms).unref();
 			},
-			isFree: () => ctx.isIdle() && !ctx.hasPendingMessages() && ctx.ui.getEditorText() === "",
+			isFree: () => !isPutOff && ctx.isIdle() && !ctx.hasPendingMessages() && ctx.ui.getEditorText() === "",
 			submit(line, offer) {
 				const message = { customType: TYPE, content: line, display: false, details: { offer } };
+				isPutOff = true;
 				pi.sendMessage(message, { triggerTurn: true });
 				return true;
 			},
@@ -91,6 +97,7 @@ export default function (pi: ExtensionAPI): void {
 		let offer: string | undefined;
 		if (event.messageType === "custom") {
 			offer = event.message.customType === TYPE ? detail(event.message.details, "offer") : undefined;
+			if (offer !== undefined) isPutOff = false;
 		} else if (source === "interactive") {
 			chat.wrote();
 			offer = await chat.prompt(id);
@@ -114,13 +121,34 @@ export default function (pi: ExtensionAPI): void {
 
 	pi.on("agent_settled", (event, ctx) => {
 		learn(ctx);
+		// If it came into this run after all, it did so without its text.
+		isPutOff = false;
 		if (!isEmpty) {
-			const isByItself = !event.aborted && !["aborted", "error", undefined].includes(lastStop(ctx));
-			const tokens = ctx.getContextUsage()?.tokens ?? undefined;
-			chat?.turnEnded(ctx.sessionManager.getSessionId(), isByItself, tokens);
+			ended(ctx, !event.aborted && !["aborted", "error", undefined].includes(lastStop(ctx)));
 		}
 		isEmpty = false;
 	});
+
+	// An Esc while Pi summarizes is in neither `aborted` nor the last reply. The signal comes with the key itself, so
+	// before what the person had typed meanwhile, and before a run of ours that Pi summarizes for.
+	pi.on("session_before_compact", (event, ctx) => endsWith(event.signal, ctx));
+	pi.on("session_before_tree", (event, ctx) => endsWith(event.signal, ctx));
+
+	pi.on("session_compact_failed", (event, ctx) => {
+		// The person's own `/compact` also fails when there is nothing to do.
+		if (!event.aborted && event.reason !== "manual") ended(ctx, false);
+	});
+
+	function endsWith(signal: AbortSignal, ctx: ExtensionContext): void {
+		signal.addEventListener("abort", () => ended(ctx, false), { once: true });
+	}
+
+	function ended(ctx: ExtensionContext, isByItself: boolean): void {
+		// Pi also stops a summary when it leaves the conversation, and its `ctx` can't be used after that.
+		if (chat === undefined) return;
+		const tokens = ctx.getContextUsage()?.tokens ?? undefined;
+		chat.turnEnded(ctx.sessionManager.getSessionId(), isByItself, tokens);
+	}
 
 	/** What a run was given and Pi hasn't saved by its end is in nothing that is left. */
 	function learn(ctx: ExtensionContext): void {

@@ -144,7 +144,17 @@ What `clients/pi/meridian-next.ts` rests on, 1.12.0:
   away.
 - **`isIdle()` is false from the call of `sendMessage` on**, before its first `await`. So nothing fits between a look at the
   empty box and a submit in the same block. While handlers of `agent_settled` run Pi puts a submit off, and then runs it even in a
-  session that was left.
+  session that was left. `isIdle()` is true all that time, so the client itself has to know that it has a submit put off. If another
+  extension's run begins first, the line goes into that run's queue: it comes without `before_agent_start`, so without its text, and
+  Esc drops it without an event. The next `agent_settled` says that it is gone in either case.
+- **`isIdle()` is false in every summary**: an automatic compaction, `/compact` and the one of `/tree`.
+- **An Esc that ends a summary isn't in `agent_settled`**: after an automatic one `aborted` is false and the last reply is good,
+  and after the other two no run ends. The one sign that all three share is the `signal` of `session_before_compact` and
+  `session_before_tree`, which aborts with the key. A stopped `/tree` has no event at all, and `session_compact_failed` comes
+  only after Pi has sent what the person typed meanwhile. It is what says that an automatic compaction failed by itself, and it
+  also comes when `/compact` finds nothing to do.
+- **Pi may summarize before a run, also before one of ours**, and Esc there stops only the summary: the run goes on.
+- **An Esc while Pi waits to try again after an error** leaves `aborted` false too, but the last reply in the branch is the error.
 - **`before_agent_start` is the last moment before a run's messages are made.** What it returns becomes an entry of its own behind
   the first, and `abort()` there ends the run before a request. No event says that the preparation failed.
 - **At `context` all of a run's messages are entries, and each entry is on disk**, written in the same call.
