@@ -1,8 +1,8 @@
 //! OpenCode's side of the chat's client: it runs [`Talk`] beside the proxy, and gives its server what the daemon has for the chat.
 //!
-//! **Each conversation has a [`Gate`]**, through which all the person's requests to it go, one after the other. Something of ours
-//! that only goes along holds a prompt up for [`LIMIT`] at most. One that begins a turn may keep them waiting for as long as
-//! [`POST_LIMIT`], but once that is over no turn of ours starts any more, so this happens once in the life of a server.
+//! **Each conversation has a [`Gate`]**, through which all the person's requests to it go. Each waits there for [`LIMIT`] at most,
+//! whatever it waits for. Only a post of ours that begins a turn may keep them for longer, up to [`POST_LIMIT`], but once that is
+//! over no turn of ours starts any more, so this happens once in the life of a server.
 //!
 //! **A prompt is somebody's until OpenCode has taken it** ([`Theirs`]). However else it ends, the chat hears in one place that no
 //! turn comes of it.
@@ -32,8 +32,8 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::spawn_local;
 use tokio::time::{Instant, timeout, timeout_at};
 
-/// From when a prompt came until it goes on, whatever became of what was to go along. And how long the person's next request
-/// waits for the answer to the one before it.
+/// How long a request of the person's waits here in all, for what came before it and for what is to go along. And after how long
+/// without an answer the chat says that one is open.
 const LIMIT: Duration = Duration::from_millis(500);
 /// How long OpenCode has to answer a post.
 const POST_LIMIT: Duration = Duration::from_secs(5);
@@ -62,7 +62,7 @@ struct State {
     asks: Option<(Vec<AsksPerson>, usize)>,
 }
 
-/// A request of the person's that has no answer yet.
+/// A request of the person's that the gate has let through, and that has no answer yet.
 pub struct Theirs {
     client: Rc<Client>,
     native_id: String,
@@ -79,18 +79,13 @@ impl Theirs {
         self.client.gate(&self.native_id, |gate| step(gate, number))
     }
 
-    /// Returns once what came before it is answered, and nothing of ours is on its way that may begin a turn.
-    pub async fn turn(&self) {
-        self.once(Gate::may_pass).await;
-    }
-
     async fn once(&self, is_so: impl Fn(&Gate, u64) -> bool) {
         while !self.gate(|gate, number| is_so(gate, number)) {
             self.client.moved.notified().await;
         }
     }
 
-    /// Something for the agent, whose [`Self::turn`] it is. Returns when it may go on.
+    /// Something for the agent. Returns when it may go on.
     pub async fn hold(&self, asks: Asks, body: &Value) {
         let native_id = &self.native_id;
         self.is_owed.set(asks.is_for_a_turn());
@@ -114,6 +109,7 @@ impl Theirs {
         answer: impl Future<Output = io::Result<Response<T>>>,
     ) -> io::Result<Response<T>> {
         self.gate(Gate::sent);
+        self.client.moved.notify_waiters();
         let mut answer = pin!(answer);
         let answer = match timeout(LIMIT, &mut answer).await {
             Ok(answer) => answer?,
@@ -196,18 +192,29 @@ impl Client {
         self.with(|talk| talk.is_asked(native_id, is_asked));
     }
 
-    /// From here on nothing of ours gets between it and what it finds.
-    pub fn came(self: &Rc<Self>, native_id: &str) -> Theirs {
-        let number = self.gate(native_id, Gate::came);
+    /// A request that is here whole: until then it is before nothing. From here on nothing of ours gets between it and what it
+    /// finds. Returns when it is its turn.
+    pub async fn let_in(self: &Rc<Self>, native_id: &str, begins_a_turn: bool) -> Theirs {
+        let number = self.gate(native_id, |gate| gate.came(begins_a_turn));
         // The one before may have been held.
         self.moved.notify_waiters();
-        Theirs {
+        let mut theirs = Theirs {
             client: self.clone(),
             native_id: native_id.to_owned(),
             number,
-            until: Instant::now() + LIMIT,
+            until: Instant::now(),
             is_owed: Cell::new(false),
+        };
+        // The gate shuts only while nothing of theirs is here, so not again before this one is through.
+        theirs.once(|gate, _| !gate.is_shut()).await;
+        theirs.until = Instant::now() + LIMIT;
+        let is_answered = theirs.once(|gate, number| gate.may_pass(number, false));
+        if timeout_at(theirs.until, is_answered).await.is_err() {
+            theirs
+                .once(|gate, number| gate.may_pass(number, true))
+                .await;
         }
+        theirs
     }
 
     /// Returns whether they were elsewhere before.

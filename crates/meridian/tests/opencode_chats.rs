@@ -674,10 +674,66 @@ fn nobody_opens_a_conversation_while_meridian_does_not_know_what_runs() {
     lead.chat.exit();
 }
 
+/// Half a second is what they may wait for each other, and the rest is for a busy machine.
+const LIMIT: Duration = Duration::from_millis(900);
+
+/// Each of them is answered only at its end, and the first prompt is given up.
+#[test]
+fn an_esc_waits_no_longer_behind_many() {
+    let home = Home::new();
+    let mut lead = Lead::new(&home);
+    let (shell, prompt, esc) = (
+        lead.path("shell"),
+        lead.path("prompt"),
+        lead.path("interrupt"),
+    );
+    for _ in 0..4 {
+        lead.chat.send(&shell, json!({ "command": "sleep 100" }));
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    let body = json!({ "id": "msg_lost" });
+    let ask = json!({ "method": "POST", "path": prompt, "body": body, "breaks": 1 });
+    lead.chat.chat.enter(&ask.to_string());
+    lead.chat.send(&prompt, json!({ "id": "msg_next" }));
+    std::thread::sleep(Duration::from_millis(15));
+    let began = Instant::now();
+    lead.chat.send(&esc, json!({}));
+    let answers = [(); 2].map(|()| lead.chat.answer()["status"].take());
+    let took = began.elapsed();
+    assert_eq!(answers, ["200", "204"]);
+    assert!(took < LIMIT, "{took:?}");
+    assert!(!lead.works(), "the prompt came after the Esc");
+    lead.chat.send("/test/exit_shell", json!({}));
+    for _ in 0..5 {
+        lead.chat.answer();
+    }
+    lead.chat.exit();
+}
+
+/// As without Meridian, it isn't before anything until all of it is there.
+#[test]
+fn an_esc_waits_for_no_prompt_that_is_still_on_its_way() {
+    let home = Home::new();
+    let mut lead = Lead::new(&home);
+    lead.prompt();
+    let body = json!({ "id": "msg_late" });
+    let ask = json!({ "method": "POST", "path": lead.path("prompt"), "body": body, "late": 2000 });
+    lead.chat.chat.enter(&ask.to_string());
+    std::thread::sleep(Duration::from_millis(100));
+    let began = Instant::now();
+    let answer = lead.post("interrupt");
+    let took = began.elapsed();
+    assert!(took < LIMIT, "{took:?}");
+    assert_eq!(answer, "204");
+    assert!(!lead.works());
+    assert_eq!(lead.chat.answer()["status"], "200");
+    assert!(lead.works(), "it came after the Esc");
+    lead.chat.exit();
+}
+
 /// OpenCode saves the report and never says so.
 #[test]
 fn a_report_holds_no_prompt_up_for_long_and_none_after_it() {
-    const LIMIT: Duration = Duration::from_millis(900);
     let home = Home::new();
     let mut lead = Lead::new(&home);
     for count in 1..3 {

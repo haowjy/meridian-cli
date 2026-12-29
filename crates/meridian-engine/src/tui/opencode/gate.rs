@@ -13,17 +13,27 @@ pub(super) const OURS: &str = "msg_chat_";
 
 /// Of one conversation.
 ///
-/// **What the person sends passes in the order in which it came.** Each request waits until the one before it was answered, or
-/// is [`Stage::Open`]. **Any later one ends the hold of a prompt**, so an Esc finds the turn that it is to stop.
+/// **What the person sends passes in the order in which it came**, and only what was kept here keeps others here. A request goes on
+/// at once, whatever has no answer yet, unless something was still here as it came. That goes first, and if it begins a turn it is
+/// answered first, or this one has waited for long enough. **Any later one ends the hold of a prompt**, so an Esc finds the turn that it is to stop.
 #[derive(Debug, Clone, Default)]
 pub struct Gate {
-    /// The person's requests without an answer, whatever they do, as they came.
-    theirs: Vec<(u64, Stage)>,
+    /// Those without an answer, whatever they do, as they came.
+    theirs: Vec<Theirs>,
     last: u64,
     ours: Ours,
 }
 
-/// Of a request of the person's.
+/// A request of the person's.
+#[derive(Debug, Clone)]
+struct Theirs {
+    number: u64,
+    stage: Stage,
+    begins_a_turn: bool,
+    /// Those that were still here as it came.
+    after: Vec<u64>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
     /// Not with OpenCode yet.
@@ -31,7 +41,7 @@ enum Stage {
     /// A prompt that waits here for something to go along with it.
     Held,
     Sent,
-    /// Sent so long ago that what came later no longer waits for its answer: a shell command has it only at its end.
+    /// Sent long ago, as a shell command is answered only at its end. The chat says so.
     Open,
 }
 
@@ -47,21 +57,37 @@ enum Ours {
 }
 
 impl Gate {
-    /// A request of the person's has come. What was only being asked for isn't sent any more. Returns its number.
-    pub fn came(&mut self) -> u64 {
+    /// A request of the person's has come, and is here whole. What was only being asked for isn't sent any more. Returns its
+    /// number.
+    pub fn came(&mut self, begins_a_turn: bool) -> u64 {
         self.let_go(self.last);
         if let Ours::Asking { .. } = self.ours {
             self.ours = Ours::None;
         }
+        let here = self.theirs.iter().filter(|it| it.stage == Stage::Here);
+        let after = here.map(|it| it.number).collect();
         self.last += 1;
-        self.theirs.push((self.last, Stage::Here));
+        self.theirs.push(Theirs {
+            number: self.last,
+            stage: Stage::Here,
+            begins_a_turn,
+            after,
+        });
         self.last
     }
 
-    /// Whether it is this one's turn.
-    pub fn may_pass(&self, number: u64) -> bool {
-        let mut earlier = self.theirs.iter().take_while(|it| it.0 != number);
-        !self.is_shut() && earlier.all(|it| it.1 == Stage::Open)
+    /// Whether it is this one's turn. `is_late`: it waits for no answer any more, only for what goes first to be on its way.
+    pub fn may_pass(&self, number: u64, is_late: bool) -> bool {
+        let mut after = self.find(number).into_iter().flat_map(|it| &it.after);
+        let is_past = |it: &Theirs| match it.stage {
+            Stage::Sent | Stage::Open => is_late || !it.begins_a_turn,
+            Stage::Here | Stage::Held => false,
+        };
+        !self.is_shut() && after.all(|it| self.find(*it).is_none_or(is_past))
+    }
+
+    fn find(&self, number: u64) -> Option<&Theirs> {
+        self.theirs.iter().find(|it| it.number == number)
     }
 
     /// Whether the person's requests have to wait for one of ours, as that may begin a turn.
@@ -77,7 +103,7 @@ impl Gate {
     }
 
     pub fn is_held(&self, number: u64) -> bool {
-        self.theirs.contains(&(number, Stage::Held))
+        self.find(number).is_some_and(|it| it.stage == Stage::Held)
     }
 
     /// It goes on, with what was sent to go along or without.
@@ -97,19 +123,19 @@ impl Gate {
     }
 
     fn set(&mut self, number: u64, stage: Stage) {
-        if let Some(it) = self.theirs.iter_mut().find(|it| it.0 == number) {
-            it.1 = stage;
+        if let Some(it) = self.theirs.iter_mut().find(|it| it.number == number) {
+            it.stage = stage;
         }
     }
 
     /// Or the TUI doesn't wait for it any more.
     pub fn answered(&mut self, number: u64) {
-        self.theirs.retain(|it| it.0 != number);
+        self.theirs.retain(|it| it.number != number);
         self.withdraw(number);
     }
 
     pub fn has_open(&self) -> bool {
-        self.theirs.iter().any(|it| it.1 == Stage::Open)
+        self.theirs.iter().any(|it| it.stage == Stage::Open)
     }
 
     /// Whether OpenCode may be asked. `along`: the prompt that it is to go along with.

@@ -141,6 +141,7 @@
     {
       "file": "crates/meridian/src/shim/opencode/client.rs",
       "symbols": [
+        "Client::let_in",
         "Theirs::hold",
         "Theirs::send",
         "Client::start_to_give",
@@ -200,13 +201,13 @@
       "crates/meridian-engine/src/tui/codex/offer.rs#Last": "c9593db9d5e1e64b911c02b2a8fcc218f7d0744ceded17d8447a08c42b19d412",
       "crates/meridian-engine/src/tui/codex/offer.rs#Look": "ce591103b2af6a408efda3cc6e509806d5abe9e448f96f802b4a600358b3e7a8",
       "crates/meridian-engine/src/tui/codex/offer.rs#Seen": "1ca154daba57fdf07a3816bff0e1a8a567534c45321964f9fa42da40cbcaff15",
-      "crates/meridian-engine/src/tui/opencode/gate.rs#Gate::came": "e5299a161e9128dbe0729651623864aa4fd835d71f56b5f430029806a59c3026",
-      "crates/meridian-engine/src/tui/opencode/gate.rs#Gate::may_pass": "88ea3998b3f2efbfc211c9d06c36267d921c697c9de6d4a601b3d71c83caee71",
+      "crates/meridian-engine/src/tui/opencode/gate.rs#Gate::came": "7591d205f4cce55cda9722c0ab16e9d2b38ac49becd067735768d688e2df94df",
+      "crates/meridian-engine/src/tui/opencode/gate.rs#Gate::may_pass": "a5318568569a16fb29762b6344f3dc92dd2912042a93200b9a96bac70eab807d",
       "crates/meridian-engine/src/tui/opencode/gate.rs#Gate::is_shut": "52222da99b1141cee13d7efae0a6a4fc117d44664f69d814085f6f4e8eb3d526",
       "crates/meridian-engine/src/tui/opencode/gate.rs#Gate::hold": "3fd448d668d0a53db54e0c7244fae5d98a6e0aeff596b2607d64469cf7ed9592",
       "crates/meridian-engine/src/tui/opencode/gate.rs#Gate::let_go": "6d161475417dd1a2f5d7e63aa1145b984c8df222676c35cbe265ca588de0a8b7",
       "crates/meridian-engine/src/tui/opencode/gate.rs#Gate::leave_open": "906f80e533b288bf49d1a67d8cd54fb5a1a6e14e3d1986bf9bcb114c99bf810d",
-      "crates/meridian-engine/src/tui/opencode/gate.rs#Gate::answered": "929481f328cec64c9749b4c4020772cda8c9942aabab4309ad465b6487a4d33a",
+      "crates/meridian-engine/src/tui/opencode/gate.rs#Gate::answered": "33cfe9308510c5ad1fe7acf90a20420aa0964a6642f8566af50dc322fbf427c3",
       "crates/meridian-engine/src/tui/opencode/gate.rs#Gate::ask": "f1a98bf4f8db498f3fef3fdc22a04ba83d1109285805ea5849fd60ab43528832",
       "crates/meridian-engine/src/tui/opencode/gate.rs#Gate::post": "b89b61cdc0d2dfdee3f696cd6a1534b0963c0e3fc7bf26d50ef1af17fac31e5b",
       "crates/meridian-engine/src/tui/opencode/gate.rs#Gate::is_over": "f677a0e06a03db31d51318c4760dbac119fd0591c1845aa9d92db1fd4fb0bf39",
@@ -219,13 +220,14 @@
       "crates/meridian-engine/src/tui/opencode/talk.rs#Talk::lost_one": "46be19f5d379e6af2d7a1554f91f7870fe8f1113ea7b91d16cea3b346d88a80f",
       "crates/meridian-engine/src/tui/opencode/talk.rs#Talk::missed": "7aff944f769ae721016540ade61e90dbb56abf14053eb0f10263e9a7e162818c",
       "crates/meridian-engine/src/tui/opencode/talk.rs#Talk::tell": "d15c50a458837add38d169744f65eb8914ccb35ade43c4646d0527a0dbfcf027",
+      "crates/meridian/src/shim/opencode/client.rs#Client::let_in": "d5b998cfc2507752f6f4809c5e9f6f03305dd784c660023b255f4f530e56fb5c",
       "crates/meridian/src/shim/opencode/client.rs#Theirs::hold": "233668a1e8a1e0dcb64c0d8a9e97336e1da372b13db353e7fbe8113bbb33716e",
-      "crates/meridian/src/shim/opencode/client.rs#Theirs::send": "dfa8f12b638fd145bf56ecacfcab4464af09f1032c7d6b2f0fa515e187a6dad1",
+      "crates/meridian/src/shim/opencode/client.rs#Theirs::send": "4d77faebdf1e44b97afd385f5ddff12aad5432d91fd83d9de40d402aac78c6d5",
       "crates/meridian/src/shim/opencode/client.rs#Client::start_to_give": "1e3bb04c95cc6791bdf7d6356d17c5fc357a66f99677d6e67a5d2746005d3357",
       "crates/meridian/src/shim/opencode/client.rs#Client::give": "89b2ecda617723136f3937ba5350d13a9ca6d01b3016473288409c0697716fd6",
       "crates/meridian/src/shim/opencode/client.rs#Client::look_for": "6288668d5dd4b54edff42e45af3ad1227fb91a69e77746258e7a6116fbc2983a"
     },
-    "fingerprint": "a4a94a54fef5dcb504a593547c2468d82321c653b6ab5acb7baf0cd30a31d76e",
+    "fingerprint": "9d7e564802ef6927a07d88c65c155db82fd149f4aae34c831c8a43ae09247b21",
     "specFingerprint": "9ca411c109f86f86013c29de6175467aa872b13fd654089c469bc047f7540bcb"
   }
 }

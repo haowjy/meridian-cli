@@ -316,9 +316,11 @@ What it doesn't hold, and a person has to be told:
 - **OpenCode takes a turn of ours in beside the person's**, where Codex refuses it. So all of the person's requests to a conversation pass
   its `Gate` (engine, `tui/opencode/gate.rs`): no turn of ours begins while one of them is unanswered, and they wait while OpenCode owes the
   answer to a post that may begin one. It goes by requests and answers. Events come too late for that.
-- **What the person sends to an OpenCode conversation passes in the order in which it came.** Each request waits for the answer to the one
-  before it, for half a second at most, as a `!command` has its answer only at its end. A prompt is held up while something is to go along with it, and
-  whatever comes behind it ends that: an Esc once overtook the prompt, which then began a turn after it.
+- **What the person sends to an OpenCode conversation passes in the order in which it came, and waits for half a second in all** (`Client::let_in`).
+  It comes to the gate once its whole body is here: an Esc once waited for good behind a prompt that was still being sent. From then on one deadline counts
+  for all that it waits for, so never give a step in there a limit of its own. A prompt is held up while something is to go along with it, and whatever comes
+  behind it ends that: an Esc once overtook the prompt, which then began a turn after it. Only the answer to a prompt or a `/command` that was still here is
+  waited for, as an Esc needs its turn. Never wait for any other: a `!command` is answered only at its end.
 - **A prompt on its way to OpenCode has an owner** (`Theirs` in `shim/opencode/client.rs`), which tells the chat if OpenCode doesn't take it, however that
   comes. Without that the chat counted as running for good.
 - **After a post without an answer that may begin a turn, an OpenCode chat starts nothing by itself until it has a new server** (`Talk::lost_one`):

@@ -3,7 +3,7 @@
 //! The TUI sends each line typed at it, `{"method", "path", "body", "headers"}`, as a request with its password, or with
 //! `"headers"` for all that says who asks, and prints each answer with its status as it comes. It prints the events of its own
 //! stream too, but for very long ones, and opens that again whenever it ends. With `"breaks"` it leaves its connection after so
-//! many milliseconds and prints nothing. Three words are for a second TUI that shares the server, and no requests: `join` has it
+//! many milliseconds and prints nothing. With `"late"` the last byte comes only after so many. Three words are for a second TUI that shares the server, and no requests: `join` has it
 //! come, and the first one reads no more events, until `leave` has that go.
 //!
 //! The server keeps its sessions in Meridian's home, as OpenCode keeps them: what is in the inbox, and what the model has got.
@@ -75,19 +75,33 @@ static HAS_LEFT: AtomicBool = AtomicBool::new(false);
 
 /// Sends a request, and returns its connection.
 fn request(address: &str, method: &str, path: &str, headers: &Value, body: &Value) -> TcpStream {
+    let (mut stream, last) = begin_request(address, method, path, headers, body);
+    stream.write_all(&last).unwrap();
+    stream
+}
+
+/// Returns its last byte too, which isn't sent.
+fn begin_request(
+    address: &str,
+    method: &str,
+    path: &str,
+    headers: &Value,
+    body: &Value,
+) -> (TcpStream, Vec<u8>) {
     let headers = headers.as_object().unwrap().iter();
     let headers: String = headers
         .map(|(name, value)| format!("{name}: {}\r\n", value.as_str().unwrap()))
         .collect();
     let body = body.to_string();
-    let mut stream = TcpStream::connect(address).unwrap();
-    write!(
-        stream,
+    let request = format!(
         "{method} {path} HTTP/1.1\r\nHost: {address}\r\n{headers}Content-Length: {}\r\n\r\n{body}",
         body.len()
-    )
-    .unwrap();
-    stream
+    );
+    let mut request = request.into_bytes();
+    let last = request.split_off(request.len() - 1);
+    let mut stream = TcpStream::connect(address).unwrap();
+    stream.write_all(&request).unwrap();
+    (stream, last)
 }
 
 pub fn tui(url: &str, session: Option<&str>) {
@@ -139,12 +153,20 @@ pub fn tui(url: &str, session: Option<&str>) {
         let text = |name: &str| ask[name].as_str().unwrap();
         let headers = ask.get("headers").unwrap_or(&own);
         let (method, path) = (text("method"), text("path"));
-        let stream = request(&address, method, path, headers, &ask["body"]);
+        let (mut stream, last) = begin_request(&address, method, path, headers, &ask["body"]);
+        let late = ask["late"].as_u64();
+        if late.is_none() {
+            stream.write_all(&last).unwrap();
+        }
         if let Some(after) = ask["breaks"].as_u64() {
             std::thread::sleep(Duration::from_millis(after));
             continue;
         }
         std::thread::spawn(move || {
+            if let Some(late) = late {
+                std::thread::sleep(Duration::from_millis(late));
+                stream.write_all(&last).unwrap();
+            }
             let (first, _, body) = read(&stream);
             let status = first.split(' ').nth(1).unwrap();
             let _ = writeln!(stdout(), "{}", json!({ "status": status, "body": body }));

@@ -19,6 +19,8 @@ fn the_persons_requests_pass_in_order_and_no_turn_of_ours_begins_beside_them() {
         sent: Vec<u64>,
         answered: Vec<u64>,
         open: Vec<u64>,
+        /// Of each, those that were still here as it came.
+        after: Vec<Vec<u64>>,
         given: usize,
         /// The offer that is on its way, whether it was sent, and the prompt that it goes along with.
         ours: Option<(String, bool, Option<u64>)>,
@@ -39,18 +41,32 @@ fn the_persons_requests_pass_in_order_and_no_turn_of_ours_begins_beside_them() {
             open.push(next);
         };
         if world.came < 3 {
-            then("came".into(), &|it| it.came = it.gate.came());
+            then("came".into(), &|it| {
+                let is_here = |of: &u64| !it.sent.contains(of) && !it.answered.contains(of);
+                it.after.push((1..=it.came).filter(is_here).collect());
+                let begins_a_turn = it.came != 1;
+                it.came = it.gate.came(begins_a_turn);
+            });
         }
         for number in 1..=world.came {
             let is_sent = world.sent.contains(&number);
             let is_answered = world.answered.contains(&number);
             let is_held = world.gate.is_held(number);
             assert!(!is_held || number == world.came, "{world:?}");
-            if !is_sent && !is_answered && world.gate.may_pass(number) {
-                for earlier in 1..number {
-                    let is_done = [&world.answered, &world.open];
-                    assert!(is_done.iter().any(|it| it.contains(&earlier)), "{world:?}");
-                }
+            // At its deadline it goes on in any case, but for what goes before it and a turn of ours.
+            let after = &world.after[usize::try_from(number).unwrap() - 1];
+            let is_first = after
+                .iter()
+                .all(|it| world.sent.contains(it) || world.answered.contains(it));
+            let is_free = after
+                .iter()
+                .all(|it| world.answered.contains(it) || (*it == 2 && world.sent.contains(it)));
+            let may = [false, true].map(|is_late| world.gate.may_pass(number, is_late));
+            if !is_answered {
+                let is_open = !world.gate.is_shut();
+                assert_eq!(may, [is_open && is_free, is_open && is_first], "{world:?}");
+            }
+            if !is_sent && !is_answered && may[1] {
                 match is_held {
                     true => then(format!("let go {number}"), &|it| it.gate.let_go(number)),
                     false => then(format!("send {number}"), &|it| {
@@ -119,29 +135,43 @@ fn the_persons_requests_pass_in_order_and_no_turn_of_ours_begins_beside_them() {
 #[test]
 fn whatever_comes_after_a_held_prompt_sends_it_on_with_nothing() {
     let mut gate = Gate::default();
-    let prompt = gate.came();
+    let prompt = gate.came(true);
     gate.hold(prompt);
     assert!(gate.ask("a", Some(prompt)));
-    let esc = gate.came();
+    let esc = gate.came(true);
     assert!(!gate.is_held(prompt) && !gate.post("a"));
-    assert!(gate.may_pass(prompt) && !gate.may_pass(esc));
+    assert!(gate.may_pass(prompt, false) && !gate.may_pass(esc, true));
     gate.hold(prompt);
     assert!(!gate.is_held(prompt), "another is behind it");
     gate.sent(prompt);
-    assert!(!gate.may_pass(esc));
+    assert!(!gate.may_pass(esc, false) && gate.may_pass(esc, true));
     gate.answered(prompt);
-    assert!(gate.may_pass(esc));
+    assert!(gate.may_pass(esc, false));
+}
+
+#[test]
+fn one_that_is_given_up_lets_nobody_past_those_before_it() {
+    let mut gate = Gate::default();
+    let prompt = gate.came(true);
+    let (given_up, last) = (gate.came(true), gate.came(true));
+    gate.answered(given_up);
+    assert!(!gate.may_pass(last, true));
+    gate.sent(prompt);
+    assert!(gate.may_pass(last, true) && !gate.may_pass(last, false));
 }
 
 #[test]
 fn a_shell_command_keeps_only_turns_of_ours_away() {
     let mut gate = Gate::default();
-    let shell = gate.came();
+    let shell = gate.came(false);
     gate.sent(shell);
+    let next = gate.came(true);
+    assert!(gate.may_pass(next, false), "it was there first anyway");
+    gate.answered(next);
     gate.leave_open(shell);
     assert!(gate.has_open() && !gate.ask("a", None));
-    let prompt = gate.came();
-    assert!(gate.may_pass(prompt));
+    let prompt = gate.came(true);
+    assert!(gate.may_pass(prompt, false));
     gate.hold(prompt);
     assert!(gate.ask("a", Some(prompt)) && gate.post("a") && !gate.is_shut());
     gate.answered(shell);
@@ -152,13 +182,13 @@ fn a_shell_command_keeps_only_turns_of_ours_away() {
 fn an_offer_that_was_withdrawn_says_nothing_of_the_next() {
     let mut gate = Gate::default();
     assert!(gate.ask("a", None));
-    let first = gate.came();
+    let first = gate.came(true);
     gate.answered(first);
     assert!(gate.ask("b", None));
     assert!(!gate.post("a"));
     gate.is_over("a");
     assert!(gate.post("b"));
-    gate.came();
+    gate.came(true);
     gate.is_over("a");
     assert!(gate.is_shut(), "it was sent");
 }

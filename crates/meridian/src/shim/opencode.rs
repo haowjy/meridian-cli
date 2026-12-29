@@ -10,8 +10,8 @@
 //! hears that it was made, one that was there before the first request that may have its agent do something. If that fails, the
 //! TUI gets the reason for an answer, and the request goes no further. Requests for other conversations don't wait for that.
 //!
-//! Bodies pass through piece by piece, whatever their size, but for what [`Client`] has to read: a prompt, and what the person says
-//! to a request for permission.
+//! Bodies pass through piece by piece, whatever their size, but for those of requests to a conversation: such a request comes to its
+//! gate in [`Client`] once it is here whole and all is ready for it, as nothing that takes long may be before another there.
 
 mod client;
 mod events;
@@ -24,7 +24,6 @@ use super::proxy::Asker;
 use super::server::Record;
 use crate::transport::{error, hash};
 use crate::wire::LogEvent;
-use client::Theirs;
 use events::Events;
 use http_body_util::{BodyExt, Either, Full};
 use hyper::body::{Body, Bytes, Incoming};
@@ -155,12 +154,10 @@ impl Link {
         if let Some(directory) = request.uri().query().and_then(directory) {
             self.client.is_in(directory);
         }
-        let named = conversation(method.as_str(), &path);
-        // Until it is answered, or the TUI doesn't wait for that any more.
-        let theirs = named.map(|native_id| self.client.came(native_id));
+        let to = conversation(method.as_str(), &path);
         let telling = match from_tui(method.as_str(), &path) {
             FromTui::Pass => {
-                let response = self.pass(theirs.as_ref(), request).await?;
+                let response = self.pass(to, request).await?;
                 let is_followed =
                     is_event_stream(method.as_str(), &path) && response.status() == StatusCode::OK;
                 return Ok(response.map(|body| match body {
@@ -171,20 +168,14 @@ impl Link {
                 }));
             }
             FromTui::Use { native_id, asks } => {
-                let theirs = theirs.expect("it names a conversation");
-                return self.pass_to(native_id, asks, theirs, request).await;
+                return self.pass_to(native_id, asks, request).await;
             }
             FromTui::Begin => self.telling.clone(),
             // Asked before it is made, or one would be left behind that nobody was told of.
-            FromTui::Copy(of) => {
-                if let Some(theirs) = &theirs {
-                    theirs.turn().await;
-                }
-                self.daemon.telling(of).await?
-            }
+            FromTui::Copy(of) => self.daemon.telling(of).await?,
         };
         let is_new = !path.ends_with("/fork");
-        let response = self.pass(theirs.as_ref(), request).await?;
+        let response = self.pass(to, request).await?;
         if response.status() != StatusCode::OK {
             return Ok(response);
         }
@@ -206,16 +197,13 @@ impl Link {
         Ok(Response::from_parts(head, whole(body)))
     }
 
-    /// `theirs`: if it names a conversation.
-    async fn pass(
-        &self,
-        theirs: Option<&Theirs>,
-        request: Request<Incoming>,
-    ) -> io::Result<Answer> {
-        match theirs {
-            Some(theirs) => {
-                theirs.turn().await;
-                theirs.send(self.forward(request)).await
+    /// `to`: the conversation, if it names one.
+    async fn pass(&self, to: Option<&str>, request: Request<Incoming>) -> io::Result<Answer> {
+        match to {
+            Some(native_id) => {
+                let request = gathered(request).await?;
+                let theirs = self.client.let_in(native_id, false).await;
+                theirs.send(self.forward(request.map(Full::new))).await
             }
             None => self.forward(request).await,
         }
@@ -226,26 +214,21 @@ impl Link {
         &self,
         native_id: &str,
         asks: Asks,
-        theirs: Theirs,
         request: Request<Incoming>,
     ) -> io::Result<Answer> {
+        let request = gathered(request).await?;
+        let says = match asks {
+            Asks::Prompt | Asks::Answer => serde_json::from_slice(request.body()),
+            _ => Ok(Value::Null),
+        };
         // Of one that isn't there OpenCode says so itself.
         let is_there = self.enter(native_id).await?;
-        theirs.turn().await;
+        let theirs = self.client.let_in(native_id, asks.is_for_a_turn()).await;
         if is_there && asks.is_for_a_turn() {
             self.show(native_id, None);
         }
-        if let Asks::Prompt | Asks::Answer = asks {
-            let (head, body) = request.into_parts();
-            let body = body.collect().await.map_err(other)?.to_bytes();
-            let says = serde_json::from_slice(&body).unwrap_or_default();
-            theirs.hold(asks, &says).await;
-            let request = Request::from_parts(head, Full::new(body));
-            theirs.send(self.forward(request)).await
-        } else {
-            theirs.hold(asks, &Value::Null).await;
-            theirs.send(self.forward(request)).await
-        }
+        theirs.hold(asks, &says.unwrap_or_default()).await;
+        theirs.send(self.forward(request.map(Full::new))).await
     }
 
     fn session(&self, native_id: &str) -> Rc<OnceCell<bool>> {
@@ -422,6 +405,13 @@ fn keep_upgrade(headers: &mut HeaderMap, to: Option<&HeaderValue>) {
         headers.insert(CONNECTION, HeaderValue::from_static("upgrade"));
         headers.insert(UPGRADE, to.clone());
     }
+}
+
+/// Once all of its body is here.
+async fn gathered(request: Request<Incoming>) -> io::Result<Request<Bytes>> {
+    let (head, body) = request.into_parts();
+    let body = body.collect().await.map_err(other)?.to_bytes();
+    Ok(Request::from_parts(head, body))
 }
 
 fn whole<A, C>(body: Bytes) -> Either<A, Either<Full<Bytes>, C>> {
