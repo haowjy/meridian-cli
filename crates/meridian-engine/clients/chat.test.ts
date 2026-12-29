@@ -252,6 +252,16 @@ withClock("an offer is only looked for in the conversation that it was made to",
 	stand.conversation = "A";
 	await pass(2_500);
 	assert.deepEqual(stand.said.at(-1), { say: "arrived", offer: "c1.a" });
+	// And their prompt is the first to name the conversation. That is no other switch, and nobody would ask again.
+	stand.conversation = "B";
+	stand.chat.switched();
+	stand.rows.push({ conversation: "A", text: `the report ${proofOf("c1.b")}` });
+	stand.tell({ answer: "ask", native_id: "A", offers: ["c1.b"], yours: false });
+	await pass(500);
+	stand.conversation = "A";
+	void stand.chat.prompt("A");
+	await pass(2_500);
+	assert.deepEqual(stand.last("arrived"), { say: "arrived", offer: "c1.b" });
 });
 
 withClock("a line of ours is replaced only for who knows the offer in it", async () => {

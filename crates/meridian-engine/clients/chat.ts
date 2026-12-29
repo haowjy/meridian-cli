@@ -253,6 +253,8 @@ export class Chat {
 	 * and in time in any case. The prompt may wait for this and for nothing else of ours.
 	 */
 	prompt(native_id: string): Promise<string | undefined> {
+		// That the switch was to this one is no other switch: what is looked for here still is.
+		this.here ??= native_id;
 		if (this.here !== native_id) this.switched(native_id);
 		this.takeAllBack();
 		this.turnBegan(native_id);
