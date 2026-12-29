@@ -8,15 +8,18 @@ launch's stdout may be parsed.
 
 from __future__ import annotations
 
+import json
 import select
 import subprocess
 import sys
+import time
 from collections.abc import Generator
 from contextlib import closing, contextmanager, suppress
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from meridian.cli.invocation import get_global_options, placed_by_session
 from meridian.cli.machine_prompt import is_terminal
@@ -27,14 +30,35 @@ from meridian.cli.mars_passthrough import (
 )
 from meridian.lib.config.loader import load_config
 from meridian.lib.config.project_root import resolve_project_root_resolution
-from meridian.lib.mars_launch import MARS_NOT_FOUND, resolve_mars_executable
+from meridian.lib.core.domain import ACTIVE_SPAWN_STATUSES, is_active_spawn_status
+from meridian.lib.mars_launch import MARS_NOT_FOUND, mars_env, resolve_mars_executable
 from meridian.lib.ops.mars import mars_root_report
+from meridian.lib.ops.runtime import (
+    plan_runtime_authority_for_write,
+    resolve_runtime_authority_for_read,
+)
 from meridian.lib.platform import termios
+from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 from meridian.lib.platform.launch_gate import LaunchGate
+from meridian.lib.platform.locking import try_lock_file
+from meridian.lib.platform.python_module import module_argv
+from meridian.lib.state.history_index import HistoryIndex, HistoryIndexIncomplete
+from meridian.lib.state.spawn_status import overlay_derived
+from meridian.lib.state.spawn_store import SpawnScan
+
+# Ask before syncing pinned changes only when another session is open in this project.
+# Flip to False to ask before every sync even with no other sessions open.
+_ASK_BEFORE_SYNC_ONLY_WITH_OPEN_SESSIONS = True
 
 # Every launch by hand waits for the check. It takes about half a second online and
 # fails at once with no network; only a network that swallows packets reaches the limit.
 _CHECK_TIMEOUT_SECONDS = 10
+
+# Background `mars outdated` refresh runs off the launch path and may talk to git remotes.
+_BACKGROUND_OUTDATED_TIMEOUT_SECONDS = 30
+
+# How long a cached `mars outdated` result is reused before a background refresh starts.
+_OUTDATED_CACHE_TTL_SECONDS = 900.0
 
 # A launch nobody is watching must still start.
 _ANSWER_TIMEOUT_SECONDS = 15
@@ -42,20 +66,67 @@ _ANSWER_TIMEOUT_SECONDS = 15
 # Mars's exit code for a source, I/O, HTTP or git failure; 2 is a config or resolution error.
 _MARS_SOURCE_FAILURE = 3
 
+# Maximum open sessions listed individually before summarizing the rest.
+_MAX_NAMED_SESSIONS = 6
+
+_CACHE_LOSING_HARNESSES = frozenset({"agy", "opencode"})
+_CACHE_KEEPING_HARNESSES = frozenset({"claude", "pi"})
+_HARNESS_DISPLAY_NAMES: dict[str, str] = {
+    "agy": "Antigravity",
+    "opencode": "OpenCode",
+    "claude": "Claude Code",
+    "pi": "Pi",
+    "codex": "Codex",
+}
+
+_Answer = Literal["yes", "sync", "no"]
+
 
 class _Move(BaseModel):
     name: str
     from_: str = Field(alias="from")
     to: str
-    # A sync would keep the locked version, so "no" can refuse this move.
+    # A sync would keep the locked version, so declining an upgrade can refuse this move.
     optional: bool
+
+
+class _TargetOutcome(BaseModel):
+    name: str
+    synced: int = 0
+    removed: int = 0
 
 
 class _Preview(BaseModel):
     """What a Mars ``--diff --json`` says an upgrade or a sync would change."""
 
     has_changes: bool
+    installed: int = 0
+    updated: int = 0
+    removed: int = 0
+    native_emitted: int = 0
+    native_removed: int = 0
+    hook_files_rewritten: int = 0
+    mcp_files_changed: int = 0
+    dropped_targets: tuple[str, ...] = ()
     dependencies_moved: tuple[_Move, ...] = ()
+    targets: tuple[_TargetOutcome, ...] = ()
+
+
+class _OutdatedMove(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    locked: str
+    updateable: str
+
+
+class _OutdatedCache(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    checked_at: float
+    lock_mtime_ns: int | None = None
+    lock_size: int | None = None
+    updates: tuple[_OutdatedMove, ...] = ()
 
 
 class _MarsError(BaseModel):
@@ -66,8 +137,22 @@ class _Failure(BaseModel):
     error: _MarsError
 
 
+@dataclass(frozen=True)
+class _OpenSession:
+    label: str
+    harness: str
+
+    @property
+    def app_name(self) -> str:
+        return _HARNESS_DISPLAY_NAMES.get(self.harness, self.harness or "session")
+
+    @property
+    def display(self) -> str:
+        return f"{self.app_name} {self.label}"
+
+
 def update_packages(project_root: Path) -> None:
-    """Upgrade or sync the project's Mars packages when a person at a terminal placed this
+    """Sync or upgrade the project's Mars packages when a person at a terminal placed this
     launch. Never raises for a Mars failure or Ctrl-C: the launch goes on with what is installed.
     """
 
@@ -86,25 +171,412 @@ def update_packages(project_root: Path) -> None:
     if mode == "off":
         return
     if mode == "sync":
-        _run(root.path, "sync")
+        _handle_sync_mode(root.path)
         return
+    _handle_upgrade_mode(root.path)
+
+
+def _handle_sync_mode(root: Path) -> None:
+    newer_versions = _cached_outdated_updates(root)
+    preview = _preview(root, "sync")
+    if preview is None:
+        return
+    if not preview.has_changes:
+        if newer_versions:
+            _say(_format_newer_versions(newer_versions))
+        return
+    sessions = _open_sessions(root)
+    should_ask = (not _ASK_BEFORE_SYNC_ONLY_WITH_OPEN_SESSIONS) or bool(sessions)
+    if not should_ask:
+        if newer_versions:
+            _say(_format_newer_versions(newer_versions))
+        _run(root, "sync")
+        return
+    _say(f"Package changes in {root}: {_describe_changes(preview)}.")
+    for move in preview.dependencies_moved:
+        _say(f"  {move.name} {move.from_} → {move.to}")
+    if newer_versions:
+        _say(_format_newer_versions(newer_versions))
+    if sessions:
+        _say(_format_open_sessions(sessions))
+    if _ask("Install before launching?", allow_sync_only=False) == "yes":
+        _run(root, "sync")
+
+
+def _handle_upgrade_mode(root: Path) -> None:
     preview = _preview(
-        root.path, "upgrade", progress="Checking for Mars package updates (Ctrl-C to skip)…"
+        root, "upgrade", progress="Checking for Mars package updates (Ctrl-C to skip)…"
     )
     if preview is None or not preview.has_changes:
         return
     moves = preview.dependencies_moved
     offers = tuple(move for move in moves if move.optional)
-    if offers:
-        if _confirm(root.path, offers):
-            _run(root.path, "upgrade")
+    sessions = _open_sessions(root)
+    if not offers:
+        should_ask = (not _ASK_BEFORE_SYNC_ONLY_WITH_OPEN_SESSIONS) or bool(sessions)
+        if not should_ask:
+            _run(root, "sync")
             return
-        if offers == moves:
-            # The upgrade's preview counts the moves just refused, so it can't say what is left.
-            rest = _preview(root.path, "sync")
-            if rest is None or not rest.has_changes:
-                return
-    _run(root.path, "sync")
+        _say(f"Package changes in {root}: {_describe_changes(preview)}.")
+        for move in moves:
+            _say(f"  {move.name} {move.from_} → {move.to}")
+        if sessions:
+            _say(_format_open_sessions(sessions))
+        if _ask("Install before launching?", allow_sync_only=False) == "yes":
+            _run(root, "sync")
+        return
+
+    sync_preview = _preview(root, "sync")
+    has_pinned_changes = (sync_preview is not None and sync_preview.has_changes) or (
+        offers != moves
+    )
+    if has_pinned_changes:
+        summary = (
+            _describe_changes(sync_preview)
+            if sync_preview is not None and sync_preview.has_changes
+            else "pinned dependency updates"
+        )
+        _say(f"Package changes in {root}: {summary}.")
+    _say(f"Mars package updates in {root}:")
+    for move in offers:
+        _say(f"  {move.name} {move.from_} → {move.to}")
+    if sessions:
+        _say(_format_open_sessions(sessions))
+    answer = _ask("Upgrade before launching?", allow_sync_only=has_pinned_changes)
+    if answer == "yes":
+        _run(root, "upgrade")
+    elif answer == "sync":
+        _run(root, "sync")
+
+
+def _describe_changes(preview: _Preview) -> str:
+    parts: list[str] = []
+    if preview.installed:
+        parts.append(_plural(preview.installed, "item to install", "items to install"))
+    if preview.updated:
+        parts.append(_plural(preview.updated, "item to update", "items to update"))
+    if preview.removed:
+        parts.append(_plural(preview.removed, "item to remove", "items to remove"))
+    if preview.hook_files_rewritten:
+        parts.append(
+            _plural(preview.hook_files_rewritten, "hook file to update", "hook files to update")
+        )
+    if preview.mcp_files_changed:
+        parts.append(
+            _plural(preview.mcp_files_changed, "MCP config to update", "MCP configs to update")
+        )
+    if preview.dropped_targets:
+        parts.append(f"remove {', '.join(preview.dropped_targets)}")
+    if not parts:
+        native_total = preview.native_emitted + preview.native_removed
+        if native_total:
+            parts.append(
+                _plural(native_total, "native agent file to update", "native agent files to update")
+            )
+        target_synced = sum(target.synced for target in preview.targets)
+        target_removed = sum(target.removed for target in preview.targets)
+        if target_synced:
+            parts.append(_plural(target_synced, "target file to write", "target files to write"))
+        if target_removed:
+            parts.append(_plural(target_removed, "target file to remove", "target files to remove"))
+    return ", ".join(parts) if parts else "pending package changes"
+
+
+def _plural(count: int, singular: str, plural: str) -> str:
+    return f"{count} {singular if count == 1 else plural}"
+
+
+def _format_newer_versions(updates: tuple[_OutdatedMove, ...]) -> str:
+    label = "Newer version available" if len(updates) == 1 else "Newer versions available"
+    items = ", ".join(f"{move.name} {move.locked} → {move.updateable}" for move in updates)
+    return f"{label}: {items}. To upgrade, run `meridian mars upgrade`."
+
+
+def _open_sessions(project_root: Path) -> tuple[_OpenSession, ...]:
+    """Live sessions currently open in *project_root*, without mutating project state."""
+
+    try:
+        runtime_root = resolve_runtime_authority_for_read(project_root).runtime_root
+    except (OSError, ValueError):
+        return ()
+    if runtime_root is None or not runtime_root.is_dir():
+        return ()
+    # Avoid creating an empty SQLite history index in a fresh project with no spawns yet.
+    if not (runtime_root / "spawns.jsonl").exists() and not (runtime_root / "spawns").exists():
+        return ()
+    try:
+        with HistoryIndex(runtime_root).snapshot() as snap:
+            scan = SpawnScan.ordered(snap.spawns(status=set(ACTIVE_SPAWN_STATUSES)), ())
+            rows = overlay_derived(runtime_root, scan.records)
+    except (HistoryIndexIncomplete, OSError):
+        return ()
+
+    seen: set[str] = set()
+    sessions: list[_OpenSession] = []
+    for row in rows:
+        if not is_active_spawn_status(row.status):
+            continue
+        label = (row.continue_chat_id or row.id).strip()
+        if not label or label in seen:
+            continue
+        seen.add(label)
+        sessions.append(_OpenSession(label=label, harness=(row.harness or "").strip().lower()))
+
+    def _sort_key(session: _OpenSession) -> tuple[int, str, str]:
+        if session.harness in _CACHE_LOSING_HARNESSES:
+            bucket = 0
+        elif session.harness in _CACHE_KEEPING_HARNESSES:
+            bucket = 2
+        else:
+            bucket = 1
+        return (bucket, session.app_name, session.label)
+
+    sessions.sort(key=_sort_key)
+    return tuple(sessions)
+
+
+def _format_open_sessions(sessions: tuple[_OpenSession, ...]) -> str:
+    count = len(sessions)
+    losing = tuple(s for s in sessions if s.harness in _CACHE_LOSING_HARNESSES)
+    keeping = tuple(s for s in sessions if s.harness in _CACHE_KEEPING_HARNESSES)
+    other = tuple(
+        s
+        for s in sessions
+        if s.harness not in _CACHE_LOSING_HARNESSES and s.harness not in _CACHE_KEEPING_HARNESSES
+    )
+    header = (
+        "1 other session is open here" if count == 1 else f"{count} other sessions are open here"
+    )
+
+    if losing and not keeping and not other:
+        names = _join_session_names(losing)
+        effect = (
+            "Installing now changes its skills or agents, so it re-sends its whole "
+            "conversation once."
+            if count == 1
+            else "Installing now changes their skills or agents, so each re-sends its whole "
+            "conversation once."
+        )
+        return f"{header} ({names}). {effect}"
+
+    if keeping and not losing and not other:
+        names = _join_session_names(keeping)
+        verb = "keeps its cache" if count == 1 else "keep their cache"
+        return (
+            f"{header} ({names} — {verb}). "
+            "Installing now updates installed files on disk while open."
+        )
+
+    if losing:
+        affected_list = tuple(dict.fromkeys(s.app_name for s in losing))
+        affected_apps = _join_words(affected_list)
+        parts = [_join_session_names(losing + other)]
+        if keeping:
+            verb = "keeps its cache" if len(keeping) == 1 else "keep their cache"
+            parts.append(f"{_join_session_names(keeping)} {verb}")
+        re_send = (
+            f"{affected_apps} re-sends its conversation once."
+            if len(affected_list) == 1
+            else f"{affected_apps} each re-send their conversation once."
+        )
+        return (
+            f"{header} ({'; '.join(parts)}). Installing now changes skills or agents, so {re_send}"
+        )
+
+    names = _join_session_names(other + keeping)
+    if keeping:
+        verb = "keeps its cache" if len(keeping) == 1 else "keep their cache"
+        details = f"{_join_session_names(other)}; {_join_session_names(keeping)} {verb}"
+    else:
+        details = names
+    return f"{header} ({details}). Installing now updates installed files on disk while open."
+
+
+def _join_session_names(sessions: tuple[_OpenSession, ...]) -> str:
+    shown = [session.display for session in sessions[:_MAX_NAMED_SESSIONS]]
+    remaining = len(sessions) - len(shown)
+    if remaining > 0:
+        shown.append(f"+{remaining} more")
+    return ", ".join(shown)
+
+
+def _join_words(words: tuple[str, ...]) -> str:
+    if len(words) <= 1:
+        return words[0] if words else ""
+    if len(words) == 2:
+        return f"{words[0]} and {words[1]}"
+    return f"{', '.join(words[:-1])}, and {words[-1]}"
+
+
+def _outdated_cache_path(mars_root: Path) -> Path | None:
+    try:
+        runtime_root = resolve_runtime_authority_for_read(mars_root).runtime_root
+        if runtime_root is None:
+            runtime_root = plan_runtime_authority_for_write(mars_root).runtime_root
+    except (OSError, ValueError):
+        return None
+    if runtime_root is None:
+        return None
+    return runtime_root / "mars-outdated-cache.json"
+
+
+def _lock_fingerprint(mars_root: Path) -> tuple[int | None, int | None]:
+    try:
+        stat = (mars_root / "mars.lock").stat()
+    except OSError:
+        return (None, None)
+    return (stat.st_mtime_ns, stat.st_size)
+
+
+def _cached_outdated_updates(mars_root: Path) -> tuple[_OutdatedMove, ...]:
+    """Read cached ``mars outdated`` results without blocking; refresh in background if stale."""
+
+    cache_path = _outdated_cache_path(mars_root)
+    if cache_path is None:
+        return ()
+    mtime_ns, size = _lock_fingerprint(mars_root)
+    cache: _OutdatedCache | None = None
+    try:
+        raw = cache_path.read_text(encoding="utf-8")
+        cache = _OutdatedCache.model_validate_json(raw)
+    except (OSError, ValidationError):
+        cache = None
+
+    now = time.time()
+    lock_matches = cache is not None and cache.lock_mtime_ns == mtime_ns and cache.lock_size == size
+    is_fresh = (
+        lock_matches
+        and cache is not None
+        and (now - cache.checked_at) < _OUTDATED_CACHE_TTL_SECONDS
+    )
+    if not is_fresh:
+        _spawn_outdated_refresh(mars_root, cache_path)
+    if lock_matches and cache is not None:
+        return cache.updates
+    return ()
+
+
+def _spawn_outdated_refresh(mars_root: Path, cache_path: Path) -> None:
+    """Start a detached worker that refreshes *cache_path* without delaying this launch."""
+
+    argv = module_argv(
+        "meridian.cli.package_update",
+        "--refresh-outdated",
+        mars_root.as_posix(),
+        cache_path.as_posix(),
+    )
+    with suppress(OSError):
+        subprocess.Popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+            env=_unattended_env(mars_env()),
+        )
+
+
+def _run_outdated_refresh(mars_root: Path, cache_path: Path) -> None:
+    """Background worker entrypoint: run ``mars outdated --json`` and cache updateable packages."""
+
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return
+    lock_path = cache_path.with_suffix(".lock")
+    with try_lock_file(lock_path, reentrant=False) as handle:
+        if handle is None:
+            return
+        executable = resolve_mars_executable()
+        if executable is None:
+            return
+        mtime_ns, size = _lock_fingerprint(mars_root)
+        try:
+            result = subprocess.run(
+                [executable, "--root", mars_root.as_posix(), "outdated", "--json"],
+                cwd=mars_root,
+                check=False,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=_BACKGROUND_OUTDATED_TIMEOUT_SECONDS,
+                env=_unattended_env(mars_env()),
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return
+        if result.returncode != 0:
+            return
+        updates = _parse_outdated_moves(result.stdout)
+        if updates is None:
+            return
+        # If mars.lock changed while `mars outdated` ran, drop the now-stale snapshot.
+        if _lock_fingerprint(mars_root) != (mtime_ns, size):
+            return
+        payload = _OutdatedCache(
+            checked_at=time.time(),
+            lock_mtime_ns=mtime_ns,
+            lock_size=size,
+            updates=updates,
+        )
+        with suppress(OSError):
+            atomic_write_text(
+                cache_path,
+                payload.model_dump_json() + "\n",
+                durable=False,
+                permissions=PRIVATE_FILE_MODE,
+            )
+
+
+def _parse_outdated_moves(stdout: str) -> tuple[_OutdatedMove, ...] | None:
+    try:
+        payload = json.loads(stdout)
+    except (json.JSONDecodeError, ValueError):
+        return None
+    if not isinstance(payload, list):
+        return None
+    moves: list[_OutdatedMove] = []
+    seen: set[str] = set()
+    for row_obj in cast("list[object]", payload):
+        if not isinstance(row_obj, dict):
+            continue
+        row = cast("dict[str, object]", row_obj)
+        constraint = row.get("constraint")
+        if isinstance(constraint, str) and constraint.strip().upper() == "HEAD":
+            continue
+        source = row.get("source")
+        locked = row.get("locked")
+        updateable = row.get("updateable")
+        latest = row.get("latest")
+        if (
+            not isinstance(source, str)
+            or not isinstance(locked, str)
+            or not isinstance(updateable, str)
+            or not isinstance(latest, str)
+        ):
+            continue
+        name = source.strip()
+        locked_s = locked.strip()
+        updateable_s = updateable.strip()
+        latest_s = latest.strip()
+        if not name or not locked_s or not updateable_s or not latest_s:
+            continue
+        if "?" in (updateable_s, latest_s) or locked_s == "-" or locked_s == updateable_s:
+            continue
+        if name in seen:
+            continue
+        seen.add(name)
+        moves.append(_OutdatedMove(name=name, locked=locked_s, updateable=updateable_s))
+    return tuple(moves)
+
+
+def _unattended_env(base_env: dict[str, str]) -> dict[str, str]:
+    return base_env | {
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_ASKPASS": "",
+        "SSH_ASKPASS_REQUIRE": "never",
+    }
 
 
 def _say(line: str) -> None:
@@ -180,6 +652,9 @@ def _progress_line(text: str) -> Generator[None]:
     """Show *text* on the terminal while the check runs. At the end the line is cleared, with
     any ``^C`` the terminal echoed on it."""
 
+    if not text:
+        yield
+        return
     print(text, end="", file=sys.stderr, flush=True)
     try:
         yield
@@ -211,11 +686,7 @@ def _run_unattended(
     """
 
     gate = LaunchGate()
-    unattended = env | {
-        "GIT_TERMINAL_PROMPT": "0",
-        "GIT_ASKPASS": "",
-        "SSH_ASKPASS_REQUIRE": "never",
-    }
+    unattended = _unattended_env(env)
     with (
         closing(gate),
         subprocess.Popen(
@@ -236,46 +707,49 @@ def _run_unattended(
     return subprocess.CompletedProcess(command, process.returncode, stdout, "")
 
 
-def _confirm(root: Path, moves: tuple[_Move, ...]) -> bool:
+def _ask(question: str, *, allow_sync_only: bool) -> _Answer:
     """Enter means yes, and so does ``--yes``. Ctrl-C, Ctrl-D and no answer in time mean no: they
-    skip the upgrade, not the launch."""
+    skip the update, not the launch."""
 
-    _say(f"Mars package updates in {root}:")
-    for move in moves:
-        _say(f"  {move.name} {move.from_} → {move.to}")
     if get_global_options().yes:
-        return True
+        return "yes"
+    if allow_sync_only:
+        prompt = f"{question} [Y/s/n] (s = sync pinned only; no in {_ANSWER_TIMEOUT_SECONDS}s) "
+    else:
+        prompt = f"{question} [Y/n] (no in {_ANSWER_TIMEOUT_SECONDS}s) "
     while True:
         # Keys pressed before the question are not an answer to it.
         _discard_typed_keys()
-        print(
-            f"Upgrade before launching? [Y/n] (no in {_ANSWER_TIMEOUT_SECONDS}s) ",
-            end="",
-            file=sys.stderr,
-            flush=True,
-        )
+        print(prompt, end="", file=sys.stderr, flush=True)
         try:
             if not select.select([sys.stdin], [], [], _ANSWER_TIMEOUT_SECONDS)[0]:
                 # An answer typed without Enter would otherwise reach the harness.
                 _discard_typed_keys()
-                _say("\nNo answer, so the launch goes on without the upgrade.")
-                return False
+                _say("\nNo answer, so nothing was changed; the launch goes on.")
+                return "no"
             line = sys.stdin.readline()
         except KeyboardInterrupt:
             line = ""
         if not line:
             _say("")
-            return False
+            return "no"
         answer = line.strip().lower()
         if answer in ("", "y", "yes"):
-            return True
+            return "yes"
+        if allow_sync_only and answer in ("s", "sync"):
+            return "sync"
         if answer in ("n", "no"):
-            return False
+            return "no"
 
 
 def _discard_typed_keys() -> None:
     with suppress(OSError, termios.error):
         termios.tcflush(sys.stdin, termios.TCIFLUSH)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "--refresh-outdated":
+        _run_outdated_refresh(Path(sys.argv[2]), Path(sys.argv[3]))
 
 
 __all__ = ["update_packages"]

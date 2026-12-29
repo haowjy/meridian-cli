@@ -50,11 +50,13 @@ flowchart LR
 ## person
 
 Whoever changes the project's packages, usually through `meridian mars sync`, `add` or
-`upgrade`. In a project, a launch a person makes at a terminal runs `meridian mars sync` first by
-default (`primary.auto_update = "sync"`), installing what `mars.toml` and `mars.lock` say without
-moving to newer versions. When set to `upgrade`, it first asks Mars what an upgrade would change,
-then runs `meridian mars upgrade` if they agree to the newer versions it lists, `meridian mars sync`
-if there is anything else to install, or neither; when set to `off`, it does neither. Every launch except `--dry-run` reads what the last sync left, and
+`upgrade`. In a project, a launch a person makes at a terminal checks `mars sync --diff --json` by
+default (`primary.auto_update = "sync"`), installing pinned changes without asking when no other
+session is live in the project, or asking `[Y/n]` (naming open sessions and cache impact, with
+cached newer versions from a background `mars outdated` refresh) when another session is open; `n`
+changes nothing. When set to `upgrade`, it checks `mars upgrade --diff --json` and always asks
+before moving to optional newer versions (`[Y/s/n]` when pinned changes are also waiting, `[Y/n]`
+otherwise; `n` changes nothing). When set to `off`, it does neither. Every launch except `--dry-run` reads what the last sync left, and
 runs `meridian mars sync` once before reading Mars only when `<project>/.mars/machine.lock` is
 missing or its `[dependencies._provided-meridian]` row disagrees with the current bundle path,
 Meridian version, or exclusions. A primary launch that no flag, setting or source session gives an agent then asks

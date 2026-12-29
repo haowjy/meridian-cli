@@ -248,9 +248,9 @@ strict permission mode may refuse to read them.
 
 | Value | Before the harness starts |
 | --- | --- |
-| `sync` (default) | Run `meridian mars sync` on each covered launch; install what `mars.toml` and `mars.lock` say, never look for newer versions |
-| `upgrade` | Check what `meridian mars upgrade` would change. If it would move a package to a newer version that a sync would not, ask first; after a no, run `meridian mars sync` only if the sync has something to install. If there are only other changes, run the sync without asking. If nothing would change, or the check can't finish, run nothing |
-| `off` | No upgrade check or package sync (except the first-sync / version-change sync below) |
+| `sync` (default) | Check what `meridian mars sync` would install. If nothing would change, run nothing. If changes are waiting and no other session is live in the project, run `meridian mars sync` without asking. If another session is live, list the changes, name the open sessions and their cache impact (Antigravity and OpenCode lose prompt cache; Pi and Claude Code keep it), and ask `[Y/n]`; `n` or no answer changes nothing. Also reports cached newer versions (refreshed in the background) without offering to install them |
+| `upgrade` | Check what `meridian mars upgrade` would change. If newer optional versions are available, always ask first: `[Y/s/n]` when pinned sync changes are also waiting (Enter upgrades and syncs, `s` runs `meridian mars sync` only, `n` or no answer changes nothing), or `[Y/n]` when only upgrades are waiting. If only pinned changes are waiting, ask `[Y/n]` only when another session is live in the project, else run `meridian mars sync`. If nothing would change, or the check can't finish, run nothing |
+| `off` | No check, no prompt, and no package sync (except the first-sync / version-change sync below) |
 
 ```toml
 # ~/.meridian/config.toml for every project, or meridian.toml for one
@@ -258,18 +258,18 @@ strict permission mode may refuse to read them.
 auto_update = "upgrade"
 ```
 
-[Keep packages up to date](../getting-started.md#keep-packages-up-to-date) shows the question and
+[Keep packages up to date](../getting-started.md#keep-packages-up-to-date) shows the prompts and
 says when to pick each value. The value comes from the project whose `mars.toml` is used, so it also
 holds in that project's subfolders; a project's `meridian.toml` wins over `~/.meridian/config.toml`.
 It does not apply to spawns, to a launch an agent makes, to `--dry-run`, or without a terminal
-(`--no-input` included); in `upgrade` mode, `--yes` answers yes and no answer in 15 seconds means
-no. Mars's
+(`--no-input` included); `--yes` answers yes to any prompt, and no answer in 15 seconds means no
+(changing nothing). Mars's
 output goes to stderr, so a launch's stdout stays parseable. The `upgrade` check shows one line
 while it runs and gives up after 10 seconds. It prints nothing when a package source can't be
 reached or refuses access (`meridian doctor` reports those), and prints one line when the versions
 in `mars.toml` conflict. In every mode, any launch except `--dry-run`, including spawns, still runs
-`meridian mars sync` once when `<project>/.mars/machine.lock` is missing or its host row no longer
-matches the current Meridian version or `spawn.builtin_agents` setting.
+`meridian mars sync` once without asking when `<project>/.mars/machine.lock` is missing or its host
+row no longer matches the current Meridian version or `spawn.builtin_agents` setting.
 
 ### Ignoring direnv during harness launches
 
