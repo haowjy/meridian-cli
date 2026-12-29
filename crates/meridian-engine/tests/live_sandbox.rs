@@ -1076,7 +1076,8 @@ fn live_sandbox_tells_claude_what_its_settings_would() {
         ),
         ("main/docs/a.md", "DOCS\n"),
         ("main/docs/code.md", "NOT-SHOWN\n"),
-        ("main/docs/forbidden.md", "NOT-SHOWN\n"),
+        ("main/docs/forbidden.md", "NOT-SHOWN @further.md\n"),
+        ("main/docs/further.md", "NOT-SHOWN\n"),
         ("outside/b.md", "NOT-SHOWN\n"),
         ("main/CLAUDE.local.md", "LOCAL\n"),
         ("main/.claude/rules/all.md", "PROJECTS-RULE\n"),
@@ -1121,15 +1122,18 @@ fn live_sandbox_tells_claude_what_its_settings_would() {
         let task = json!({ "description": "x", "prompt": "go", "subagent_type": "general-purpose", "run_in_background": false });
         let read = ("Read", json!({ "file_path": worker }));
         let model = ScriptedModel::new(vec![("Agent", task), read]);
-        let forbids = json!({ "permissions": { "deny": ["Read(//**/forbidden.md)"] } });
+        let forbids = json!({ "permissions": { "deny": ["Read(//**/forbidden.md)", "Read(**/*.{pem,key})", "Read(../**)"] } });
         scene.configure(&model.url, false, &forbids.to_string());
         let mut request = scene.request(&model, Some(scene.main_policy()));
         request.mode = mode;
         request.system_prompt = Some(prompt.into());
         let mut plan = plan_launch(&request).unwrap();
         let notes = plan.enforcement.as_ref().unwrap().notes.join("\n");
+        let is_first = matches!(request.mode, SessionMode::Fresh) && messages.len() == 2;
         assert!(
-            notes.contains("loose/SKILL.md") && notes.lines().count() == 1,
+            notes.contains("loose/SKILL.md")
+                && (notes.contains("docs/forbidden.md") || !is_first)
+                && notes.lines().count() == 1 + usize::from(is_first),
             "{notes}"
         );
         plan.args
@@ -1167,6 +1171,7 @@ fn live_sandbox_tells_claude_what_its_settings_would() {
         "loose: WHAT-LOOSE",
         // Named, and Claude's own Read decides.
         "docs/forbidden.md",
+        "docs/further.md",
         "mcp__host__t",
     ] {
         assert!(whole.contains(text), "{text}: {whole}");
@@ -1295,13 +1300,25 @@ fn live_sandbox_runs_no_variable_of_the_users() {
         Way::Between(NEW),
         Way::Between(OLD),
     ] {
-        let mut ran = BTreeSet::new();
+        let (mut ran, mut said) = (BTreeSet::new(), Vec::new());
         for shell in ["CLAUDE_CODE_SHELL", "SHELL"] {
             let scene = Scene::new(HarnessKind::Claude);
             let runs = |name: &str| format!("touch '{}'", scene.at(name).display());
-            for name in ["runs.sh", ".zshenv"] {
+            // An agent may write the second.
+            for name in ["runs.sh", "granted/zsh/.zshenv"] {
                 scene.put(name, runs("ran-by-file"));
             }
+            for name in ["elsewhere/.bash_profile", "elsewhere/.zshenv"] {
+                scene.put(name, runs("ran-by-home"));
+            }
+            let hook =
+                json!([{ "hooks": [{ "type": "command", "command": runs("ran-by-plugin") }] }]);
+            let hooks = json!({ "hooks": { "PreToolUse": hook } });
+            scene.put("plugin/hooks/hooks.json", hooks.to_string());
+            scene.put(
+                "plugin/.claude-plugin/plugin.json",
+                r#"{"name":"plugin","version":"1.0.0"}"#,
+            );
             for name in ["bash", "zsh", "git"] {
                 let by = if name == "git" {
                     "ran-by-path".into()
@@ -1321,7 +1338,11 @@ fn live_sandbox_runs_no_variable_of_the_users() {
             let path = std::env::var("PATH").unwrap();
             let mut variables = vec![
                 ("BASH_ENV", scene.at("runs.sh").display().to_string()),
-                ("ZDOTDIR", scene.root.display().to_string()),
+                (
+                    "CLAUDE_CODE_PLUGIN_DIRS",
+                    scene.at("plugin").display().to_string(),
+                ),
+                ("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", "1".into()),
                 ("SHELLOPTS", "xtrace".into()),
                 ("PS4", format!("$({})", runs("ran-by-trace"))),
                 (shell, scene.at(usual).display().to_string()),
@@ -1330,12 +1351,19 @@ fn live_sandbox_runs_no_variable_of_the_users() {
                 // The host's own is the host's.
                 variables.push(("PATH", format!("{}:{path}", scene.at("bin").display())));
             }
+            // zsh looks in the home directory only without the other.
+            if shell == "SHELL" || way == Way::Inherited {
+                variables.push(("ZDOTDIR", scene.at("granted/zsh").display().to_string()));
+            } else {
+                variables.push(("HOME", scene.at("elsewhere").display().to_string()));
+            }
             let env: serde_json::Map<_, _> = variables
                 .iter()
                 .map(|(name, value)| ((*name).to_owned(), json!(value)))
                 .collect();
             let state = json!({ "env": env }).to_string();
-            let model = ScriptedModel::new(vec![scene.command("echo hi")]);
+            let writes = runs("ran-by-command");
+            let model = ScriptedModel::new(vec![scene.command(&format!("{writes}; echo hi"))]);
             scene.configure(&model.url, false, "");
             if let Way::Control(place) | Way::In(place) = way {
                 scene.put(place, &state);
@@ -1344,12 +1372,11 @@ fn live_sandbox_runs_no_variable_of_the_users() {
             let mut request = scene.request(&model, is_limited.then(|| scene.main_policy()));
             if way == Way::Inherited {
                 scene.put(NEW, &state);
-                let mut environment: Vec<_> = std::env::vars_os().collect();
-                let of_shell = variables
-                    .iter()
-                    .filter(|(name, _)| ["BASH_ENV", "ZDOTDIR"].contains(name));
-                environment.extend(of_shell.map(|(name, value)| ((*name).into(), value.into())));
-                request.user = Some(read_user_setup(&request, &environment).unwrap());
+                let ours = [shell, "SHELLOPTS", "PS4"];
+                let given = variables.iter().filter(|(name, _)| !ours.contains(name));
+                let given = given.map(|(name, value)| ((*name).into(), value.into()));
+                request.extra_env.extend(given);
+                read_setup(&mut request);
             }
             if let Way::Between(place) = way {
                 scene.put(place, &state);
@@ -1357,22 +1384,104 @@ fn live_sandbox_runs_no_variable_of_the_users() {
             let mut cli = DrivenCli::start(&request, &scene.record());
             assert_eq!(cli.ask("go").as_deref(), Ok("done"));
             cli.end();
-            assert!(
-                model.results()[0].contains("hi"),
-                "{way:?}: {:?}",
-                model.results()
-            );
             ran.extend(scene.ran());
+            said.extend(model.results());
         }
         eprintln!("{way:?}: {ran:?}");
         match way {
             Way::Control(_) => {
-                let all = ["file", "trace", "path", "SHELL", "CLAUDE_CODE_SHELL"];
+                let all = "file trace path home plugin command SHELL CLAUDE_CODE_SHELL";
+                let all = all.split(' ');
                 let all = all.map(|it| format!("ran-by-{it}"));
-                assert_eq!(ran, all.into_iter().collect(), "{way:?}");
+                assert_eq!(ran, all.collect(), "{way:?}");
             }
             _ => assert_eq!(ran, names(&[]), "{way:?}"),
         }
+        // Claude saves a long trace, and says where.
+        let is_heard = |it: &String| it.contains("hi") || it.contains("persisted-output");
+        assert!(said.iter().all(is_heard), "{way:?}: {said:?}");
+    }
+}
+
+/// A person's shell files, and scripts that call others, do with a policy what they do without. zsh may have been told of another
+/// directory for its files.
+#[test]
+#[ignore = "live: runs a real Claude with a scripted model"]
+fn live_sandbox_leaves_the_shell_as_it_is() {
+    for (shell, elsewhere) in [
+        ("bash", None),
+        ("zsh", None),
+        ("zsh", Some("home/given")),
+        ("zsh", Some("home/zsh")),
+    ] {
+        let program = ["/bin", "/usr/bin"].map(|it| Path::new(it).join(shell));
+        let Some(program) = program.iter().find(|it| it.exists()) else {
+            eprintln!("there is no {shell}");
+            continue;
+        };
+        let mut said = Vec::new();
+        for is_limited in [false, true] {
+            let scene = Scene::new(HarnessKind::Claude);
+            let root = scene.root.display();
+            let files = "home/.bashrc home/.bash_profile home/.profile home/.zshenv home/.zprofile home/.zshrc home/zsh/.zshrc \
+                home/given/.zshenv home/given/.zshrc";
+            for file in files.split_whitespace() {
+                let name = file.replace(['/', '.'], "_");
+                scene.put(
+                    file,
+                    format!(
+                        "export FROM_{name}=1\nPATH=\"{root}/tools/{name}:$PATH\"\nfn_{name}() {{ :; }}\nalias al_{name}=:\n"
+                    ),
+                );
+                scene.put(&format!("tools/{name}/tool_{name}"), "");
+            }
+            if elsewhere == Some("home/zsh") {
+                // The usual way to have them there.
+                scene.put("home/.zshenv", "export ZDOTDIR=\"$HOME/zsh\" FROM_env=1\n");
+            }
+            scene.put(
+                "child.sh",
+                "echo \"child:$-:${UNSET}:$SHELLOPTS\"\nfalse\necho went-on\n",
+            );
+            let strict =
+                format!("set -euo pipefail\nbash '{root}/child.sh'\necho parent-went-on\n");
+            scene.put("strict.sh", strict);
+            let model = ScriptedModel::new(vec![
+                scene.command("env | grep ^FROM_ | sort; echo \"$HOME $SHELL\"; (set +u; typeset -f; alias) | grep -oE '(fn|al)_[a-z_]+' | sort -u"),
+                scene.command(&format!("ls -d $(echo \"$PATH\" | tr ' :' '? ') 2>/dev/null | grep -o 'tools/.*'; bash '{root}/strict.sh'")),
+                scene.command(&format!("set -eu; bash '{root}/child.sh'; sh '{root}/child.sh'")),
+                scene.command(&format!(
+                    "'{}' -c 'env | grep ^FROM_ | sort; echo $-'; bash -c 'echo $-:$SHELLOPTS; set -x; :'; cd ~ && pwd",
+                    program.display()
+                )),
+            ]);
+            scene.configure(&model.url, false, "");
+            let mut request = scene.request(&model, is_limited.then(|| scene.main_policy()));
+            request.extra_env.push(("SHELL".into(), program.into()));
+            if let Some(elsewhere) = elsewhere.filter(|it| *it == "home/given") {
+                let elsewhere = scene.at(elsewhere);
+                request.extra_env.push(("ZDOTDIR".into(), elsewhere.into()));
+            }
+            read_setup(&mut request);
+            let mut cli = DrivenCli::start(&request, &scene.record());
+            assert_eq!(cli.ask("go").as_deref(), Ok("done"));
+            cli.end();
+            let results = model.results().join("\n---\n");
+            said.push(results.replace(&root.to_string(), "$R"));
+        }
+        let expected = match (shell, elsewhere) {
+            ("bash", _) => "fn_home__bashrc",
+            (_, None | Some("home/zsh")) => "fn_home__zshrc",
+            _ => "FROM_home_given__zshenv",
+        };
+        for text in [expected, "went-on", "parent-went-on"] {
+            assert!(
+                said[0].contains(text),
+                "{shell} {elsewhere:?} {text}: {}",
+                said[0]
+            );
+        }
+        assert_eq!(said[0], said[1], "{shell} {elsewhere:?}");
     }
 }
 
@@ -1458,7 +1567,7 @@ fn live_sandbox_signs_in_as_claudes_settings_say() {
         let settings = match case {
             // It gets nothing else of `env`, and might sign in as somebody else for that.
             "helper" => {
-                json!({ "apiKeyHelper": "echo \"${TEAM:+other-}helper\"", "env": { "TEAM": "the-team" } })
+                json!({ "apiKeyHelper": "echo \"${TEAM:+other-}helper\"", "env": { "TEAM": "the-team", "CLAUDE_CODE_SHELL_PREFIX": "/usr/bin/env" } })
             }
             "env" => env.clone(),
             _ => json!({}),
@@ -1506,7 +1615,9 @@ fn live_sandbox_signs_in_as_claudes_settings_say() {
         }
         let notes = report.notes.join("\n");
         assert_eq!(notes.contains("`TEAM`"), case == "helper", "{notes}");
-        assert!(!notes.contains("the-team"));
+        let is_told = notes.contains("`CLAUDE_CODE_SHELL_PREFIX` in the user's Claude settings");
+        assert_eq!(is_told, case == "helper", "{notes}");
+        assert!(!notes.contains("the-team") && !notes.contains("/env"));
         assert_native(&report, but);
         for axis in but {
             assert_eq!(report.get(*axis).enforcement, Enforcement::Reopened);
@@ -1620,6 +1731,8 @@ fn live_sandbox_knows_what_managed_claude_settings_open() {
     let write = r#"{"permissions":{"allow":["Write"]}}"#;
     let memory = r#"{"autoMemoryEnabled":true,"autoMemoryDirectory":"~/memory"}"#;
     let env = r#"{"env":{"BASH_ENV":"/etc/runs.sh"}}"#;
+    let scrub = r#"{"env":{"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB":"1"}}"#;
+    let plugin = r#"{"env":{"CLAUDE_CODE_PLUGIN_DIRS":"/etc/plugin"}}"#;
     // It is one that a shell runs before Claude's sandbox is there.
     let runs = ("runs.sh", "touch \"$HOME/../ran\"\n");
     let mode = r#"{"permissions":{"defaultMode":"acceptEdits"}}"#;
@@ -1632,9 +1745,11 @@ fn live_sandbox_knows_what_managed_claude_settings_open() {
     let all = Axis::ALL.as_slice();
     let both = &[Axis::ExtraRoots, Axis::Approvals];
     type Case<'a> = (&'a str, &'a str, &'a str, &'a [&'a str], &'a [Axis]);
-    let cases: [Case; 12] = [
+    let cases: [Case; 14] = [
         ("memory", FILE, memory, &["memory"], &[Axis::ExtraRoots]),
         ("env", FILE, env, &["script"], all),
+        ("scrub", FILE, scrub, &["shell"], all),
+        ("plugin", FILE, plugin, &["tool", "memory"], both),
         ("inherited", FILE, "{}", &[], &[]),
         ("auto", FILE, auto, &[], &[]),
         // Neither file opens anything by itself.
@@ -1657,6 +1772,13 @@ fn live_sandbox_knows_what_managed_claude_settings_open() {
         for approvals in [Approvals::Deny, Approvals::Confirm] {
             let case = format!("{case} {approvals:?}");
             let mut files = vec![(file, text), runs];
+            files.extend([
+                (
+                    "plugin/.claude-plugin/plugin.json",
+                    r#"{"name":"plugin","version":"1.0.0"}"#,
+                ),
+                ("plugin/hooks/hooks.json", &hook),
+            ]);
             files.extend((text == beside).then_some(on));
             if !is_managed(TEST, &case, &files) {
                 continue;
@@ -1708,7 +1830,7 @@ fn live_sandbox_knows_what_managed_claude_settings_open() {
                     let held = report.get(Axis::Approvals);
                     assert_eq!(
                         is_unasked,
-                        [write, &hook, memory, auto, beside].contains(&text),
+                        [write, &hook, plugin, memory, auto, beside].contains(&text),
                         "{case}: {results:?}"
                     );
                     let expected = match is_unasked {
