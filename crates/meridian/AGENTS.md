@@ -153,6 +153,8 @@ is said at its head: read that before you change it.
 - **`places.rs` alone looks at such a directory.** A saved one that is gone, or that now leads somewhere else, is refused:
   never follow it, as the agent was told of the old one. So a path stays a `Place`, saved or named just now, until it is
   looked at for the last time. Don't take the bare path out before that, and don't look at one that the request doesn't use.
+- **A session's `MERIDIAN_PROJECT_DIR` is its `project_root`** (`child_environment`), for a command that works without the daemon and
+  runs outside of any project. An agent can change it, so the daemon never asks for it, but of a Python session.
 - **An agent whose two directories differ is told so** (`Places::instructions`). The text is kept in `inputs/`, so that a fork
   gets the same bytes. It names the instruction files of the task directory and doesn't quote them: in a worktree the CLI
   has mostly loaded the same file from the main checkout, and a quote would leave out imports and rules.
@@ -235,6 +237,8 @@ is said at its head: read that before you change it.
   alone. What the owner's own next launch would obey (`[env]`, `[workspace.*]`) is never
   read from `meridian.toml` (`UserAndLocal` in `config/schema.rs`): a sandboxed agent can write that, and no list of harmless
   variables is ever complete.
+- **A command that asks no daemon and isn't for the agent's `meridian` tool stays out of `command.rs`**, as `mars_command.rs` does: whatever
+  that parses, the tool runs outside of the agent's sandbox.
 - **Configuration comes from `Daemon::project_for`, or `Daemon::project_of` for a thread.** Take it once for each
   request, and never keep it across one: that is how a setting applies live. The caller's `MERIDIAN_*` variables go on
   top for that request alone (`Project::with_variables`).

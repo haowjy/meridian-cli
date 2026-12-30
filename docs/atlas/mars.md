@@ -169,7 +169,9 @@ project from the working directory, and passes `--root` only when there is none.
 lookup or sync adds. `lib/mars_launch.py` finds the binary (its own install environment, then
 `PATH`) and builds the environment every Mars command runs with (`mars_env()`:
 `MERIDIAN_MANAGED`, `MERIDIAN_VERSION`). `meridian mars ...` passes any command straight
-through; `meridian mars hook` execs Mars before the CLI loads.
+through; `meridian mars hook` execs Mars before the CLI loads. In the unreleased Rust command line,
+`crates/meridian/src/mars_command.rs` execs Mars for every command. It adds only `MERIDIAN_MANAGED` and, outside of any
+project, the session's as `--root`.
 
 - Kind: service
-- Paths: `src/meridian/lib/catalog`, `src/meridian/lib/mars_launch.py`, `src/meridian/lib/ops/mars.py`, `src/meridian/cli/mars_passthrough.py`
+- Paths: `src/meridian/lib/catalog`, `src/meridian/lib/mars_launch.py`, `src/meridian/lib/ops/mars.py`, `src/meridian/cli/mars_passthrough.py`, `crates/meridian/src/mars_command.rs`
