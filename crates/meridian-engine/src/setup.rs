@@ -6,7 +6,8 @@ use crate::contract::{HarnessKind, LaunchRequest, UserFiles, UsersPlace};
 use crate::platform::open_file;
 use crate::resolve::plain_path;
 use crate::sandbox::UserSetup;
-use std::ffi::{OsStr, OsString};
+use crate::{HOME_VARIABLE, same_variable};
+use std::ffi::OsString;
 use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
@@ -25,29 +26,19 @@ const OF_THE_SHELL: [UsersPlace; 11] = [
     (".config/fish", Some(("XDG_CONFIG_HOME", "fish"))),
 ];
 
-pub(crate) const HOME: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-
-/// Windows has `Path` and finds it as `PATH`.
-pub(crate) fn is_variable(name: impl AsRef<OsStr>, wanted: &str) -> bool {
-    match cfg!(windows) {
-        true => name.as_ref().eq_ignore_ascii_case(wanted),
-        false => name.as_ref() == wanted,
-    }
-}
-
 fn variable(
     request: &LaunchRequest,
     environment: &[(OsString, OsString)],
     name: &str,
 ) -> Option<PathBuf> {
     let mut all = environment.iter().chain(&request.extra_env).rev();
-    let (_, value) = all.find(|(it, _)| is_variable(it, name))?;
+    let (_, value) = all.find(|(it, _)| same_variable(it, name))?;
     (!value.is_empty()).then(|| PathBuf::from(value))
 }
 
 fn home(request: &LaunchRequest, environment: &[(OsString, OsString)]) -> io::Result<PathBuf> {
-    let no_home = || io::Error::other(format!("the CLI's environment has no {HOME}"));
-    variable(request, environment, HOME).ok_or_else(no_home)
+    let no_home = || io::Error::other(format!("the CLI's environment has no {HOME_VARIABLE}"));
+    variable(request, environment, HOME_VARIABLE).ok_or_else(no_home)
 }
 
 /// Where all the CLIs, the user's shell and git keep what decides about everything they do, by the environment of this

@@ -14,7 +14,7 @@ use crate::contract::{Harness, HarnessKind, NESTED_VARIABLE, text};
 use crate::fake::Fake;
 use crate::opencode::OpenCode;
 use crate::pi::Pi;
-use crate::setup::{HOME, is_variable};
+use crate::{HOME_VARIABLE, same_variable};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::ffi::OsStr;
@@ -135,12 +135,15 @@ struct Paths<'a>(&'a [(String, String)]);
 
 impl Paths<'_> {
     fn set(self, name: &str) -> Option<PathBuf> {
-        let (_, value) = self.0.iter().find(|(it, _)| is_variable(it, name))?;
+        let (_, value) = self
+            .0
+            .iter()
+            .find(|(it, _)| same_variable(OsStr::new(it), name))?;
         (!value.is_empty()).then(|| PathBuf::from(value))
     }
 
     fn home(self) -> PathBuf {
-        let home = self.set(HOME).or_else(std::env::home_dir);
+        let home = self.set(HOME_VARIABLE).or_else(std::env::home_dir);
         home.unwrap_or_default()
     }
 }
