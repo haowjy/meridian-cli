@@ -316,8 +316,8 @@ To try a skill, or for a task that needs one this once, name it when you start t
 meridian spawn -a coder --skills house-style,testing -p "Add the export button"
 ```
 
-The agent starts with the full text of these skills after its own, as if its profile had them under `load`.
-The next run doesn't have them. `--skills` can be given more than once, and `meridian --skills house-style` starts a session of
+The agent starts with the full text of these skills after its own instructions, as if its profile had them under `load`.
+The next new run doesn't have them. `--skills` can be given more than once, and `meridian --skills house-style` starts a session of
 your own with it.
 
 **In `meridian-next`**, the rewrite that isn't released yet, `--skills` works without an agent too:
@@ -329,7 +329,7 @@ meridian-next --skills house-style
 
 - The first starts an agent that has nothing but the skill, in whichever harness Mars picks. Name one with `--harness`. The
   second is a chat with Claude.
-- Each skill brings along the skills that its own `skills:` names, and the agents under its `subagents:`, which also give the
+- Each skill brings along what its `SKILL.md` names: the skills under `skills:`, and the agents under `subagents:`, which also give the
   right to [start other agents](#let-an-agent-start-other-agents).
 - A skill that isn't installed is left out, with a warning. That goes for [the bundled ones](#the-bundled-skills) too, which
   `meridian-next` doesn't have yet.
@@ -364,8 +364,7 @@ agents, as if its profile had the list. The same three files apply as for
 - `["...", { subagent = "coder", drop = true }]` keeps it without `coder`.
 - `["reviewer"]` replaces it.
 - `[]` empties it. A spawn of that agent can then start nothing, unless something else in the list
-  above lets it. One you open yourself with `meridian -a NAME` can still start agents, as one whose
-  profile has no list can.
+  above lets it. One you open yourself with `meridian -a NAME` can still start agents.
 
 The list decides what the agent is offered and whether it may start agents at all. It doesn't limit
 which: an agent that may start agents can start any installed one by name. A profile that sets
@@ -385,10 +384,10 @@ it started with, in `meridian spawn subagents` too. An `agy` conversation keeps 
 and the list it had when Meridian first tracked it, even when you reopen it with plain `agy` or from
 a session of another agent.
 
-**In `meridian-next`** a session keeps the rights that it started with too. To have a spawn go on by
-the profile as it is now, run `meridian-next config reload --force` while `spawn list` shows it as
-`warm`, then continue it. An agent that an earlier `meridian-next` started, before it had this rule,
-can start agents until then.
+**In `meridian-next`** a session keeps the rights that it started with too. To have a spawn that
+`spawn list` shows as `warm` use its profile as it is now, run `meridian-next config reload --force`,
+then `meridian-next spawn --continue p7 --prompt "..."`. An agent that an earlier build of
+`meridian-next` started can start agents until its profile is read again that way.
 
 If Meridian has no recorded profile for an `agy` conversation's agent, it uses the installed one. If
 Mars can't find or read that either, the conversation can't start agents until that is fixed and

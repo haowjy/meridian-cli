@@ -28,7 +28,7 @@ There are three ways to hold one. Take the first that fits:
 | `mars.local.toml` | the same as `mars.toml` | kept by the sandbox at the root of a checkout. Compared with what is confirmed as well, since an agent may have made a project in a directory below |
 | `mars.lock` | the packages' model aliases and what they append to instructions, only while `.mars/machine.lock` isn't complete | its owner confirms it. Once that file is complete, Mars doesn't read this one |
 | a `mars.toml` that is new, or gone | Mars reads the nearest one above, else the user's own, so another project's agents count | its owner confirms it |
-| `.mars/` | everything: these are the agents that Mars has installed, and the skills, with what those bring along. Meridian itself reads an agent's file there for its right to start spawns (`mars::gives_spawns`) | kept by the sandbox |
+| `.mars/` | everything: these are the agents that Mars has installed, and the skills, with what those bring along. Meridian itself reads `mode` and `capabilities.spawn` in an agent's file there, for its right to start spawns (`mars::gives_spawns`) | kept by the sandbox |
 | `.mars-src/` and packages by `path` | nothing before `mars sync` | nothing; `docs/sandboxing.md` tells the owner to look first |
 | `mars.curated.toml` | what a list shows | nothing |
 | `.claude`, `.codex`, `.mcp.json` and what else a CLI runs or obeys | hooks, servers and settings of the CLI | kept by the sandbox, in the checkout and in each project further in where any agent was started, limited or not. Elsewhere further down nothing: `docs/sandboxing.md` says so |
@@ -50,7 +50,7 @@ of one of these files is refused, since where that leads can change with no file
 Its request names no program, no arguments and no environment: what it starts gets the login shell's. What a chat's
 server keeps of its person's variables (`BEFORE_MERIDIAN_NEXT`, `limits.rs`) is in that environment as well, so an agent's word for it counts for
 nothing either. The names of the agent and the skills that it
-wants are plain names, never paths, and what comes of them only narrows what the caller has. Files that it names are read as the agent could read
+wants are plain names, never paths, and the profile and skills that they stand for only narrow what the caller has. Files that it names are read as the agent could read
 them (`read_for_agent`). `config.review` and `config.confirm` are the owner's alone (`OWNER_CONFIRMS` in `registry.rs`). `config reload` confirms nothing for
 anybody, and names what is still to be confirmed.
 

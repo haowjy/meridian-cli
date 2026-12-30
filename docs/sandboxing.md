@@ -167,7 +167,7 @@ read, Meridian says so and shows it again.
   first `mars.toml` of the project, and a change that came with `git pull` or with switching branches.
 - **What only `mars sync` reads needs no confirming**: versions, packages, `[skills]`. A sync doesn't ask
   either, so [look before you run one](#what-it-doesnt-stop).
-- Agents that run already go on, and `spawn --continue` and a start without `--agent` and `--skills` work as before.
+- Agents that run already go on, and `spawn --continue` and a start that names neither `--agent` nor `--skills` need no confirming.
 - **After a sandboxed session of the released `meridian` has used `meridian-next`, all of `mars.toml` and the
   `project.id` need confirming once**, if no sandboxed agent of `meridian-next` worked there before. The refusal then
   names the file, though you may not have changed it: such a session can write both, and Meridian
@@ -191,7 +191,7 @@ read, Meridian says so and shows it again.
 | `either it or p7, which runs now, could put a link in the place of ...` | Wait for `p7`, or keep the worktree beside the checkout and not inside it. |
 | `no agent starts by its profile or with --skills in ...` | [Look at the change it names](#confirm-what-changed-in-a-projects-settings), then run `meridian-next config confirm` there. |
 | `these variables in [env] of ... don't count until the user has looked at them` | Run `meridian-next config confirm` there, [look at them](#variables-that-a-project-sets) and say yes or no. |
-| `this session may not spawn` | Name the agents it needs under `subagents` in its profile, [or in `mars.toml`](agents.md#let-an-agent-start-other-agents). Where the profile has `capabilities.spawn: false`, take that out. Then start a new session. A spawn that `spawn list` shows as `warm` can also go on with it: run `meridian-next config reload --force`, then continue it. A chat, and a spawn that is `cold`, keeps what it had. None of this helps an agent whose own caller may not start agents. |
+| `this session may not spawn` | Name the agents it needs under `subagents` in its profile, [or in `mars.toml`](agents.md#let-an-agent-start-other-agents). Where the profile has `capabilities.spawn: false`, take that out. Then start a new session. A spawn that `spawn list` shows as `warm` can get the new rights too: run `meridian-next config reload --force`, then `meridian-next spawn --continue p7 --prompt "..."`. A chat and a `cold` spawn keep the rights that they started with. None of this helps an agent whose own caller may not start agents. |
 | `mars.toml is a link` | Put the file itself there. A sandboxed agent has worked in this project, and where a link leads can change while Meridian reads it. |
 | `another build of Meridian than the one that started it has answered` | Start it again. You updated Meridian just then. |
 

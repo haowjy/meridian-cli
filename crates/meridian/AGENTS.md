@@ -21,9 +21,9 @@ is said at its head: read that before you change it.
   CLI's shim takes the commands in `COMMANDS`, that of a server only `SERVER_COMMANDS`; check `ShimHello::commands`
   before sending any other.
 - **A build refuses a start that it can't read all of**, from a program on its own machine and from another one: `NewSpawn`,
-  `ChatStartRequest` and what else a start is made of have `deny_unknown_fields`, each type in them for itself. Leave out a new field there while it is empty
-  (`skip_serializing_if`), or an older build refuses every start. Such a start is in the journal too, so a build that would misread
-  one with the field must not open it (`STATE_VERSION`). Everywhere else on the wire an unknown field is skipped: what an older
+  `ChatStartRequest` and what else a start is made of have `deny_unknown_fields`, and so has every type inside them, as it doesn't reach into those. Leave out a new field there where it has no value
+  (`skip_serializing_if`), or an older build refuses every start. Starts are journaled too, so raise
+  `STATE_VERSION` where an older build would misread one that has the new field. Everywhere else on the wire an unknown field is skipped: what an older
   build must not overlook there needs a new operation.
 - **A code belongs in `Refusal`, not only in the text** (`wire::refused_as`). A refused request is journaled in the
   thread that asked (`Daemon::note_refusal`), and for that its error has to be `PermissionDenied`, as
@@ -270,7 +270,7 @@ does that.
 - **What the caller gave and what the profile allows are kept apart, and only `Recipe::limits` puts the two together.** `Recipe::given` and
   `State::granted` never have the cap in them. So a profile that is read anew (`config reload --force`, which is the owner's alone)
   can allow more than the one before, as a new session would get, and never more than the caller gave.
-- **An agent that a build before the cap started is held to what its last process was** (`Recipe::with_cap`), and so may start spawns
+- **An agent that a build before the cap started is held to the limits of its last process** (`Recipe::with_cap`), and so may start spawns
   until its profile is read anew.
 - **A limited agent says what is to be done and never how it is run.** It names no program and no argument
   (`Caller::may_say_how`), and nothing that it starts, wakes or has asked, Mars included, gets its environment: take that from
