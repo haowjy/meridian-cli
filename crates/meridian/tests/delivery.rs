@@ -1,4 +1,4 @@
-//! What a spawn is given besides its task: its spawns' reports and permission requests, and what it refuses while it is cold.
+//! What a spawn is given besides its task: its spawns' reports, and nothing of what they ask for, and what it refuses while it is cold.
 
 #[path = "support/chats.rs"]
 mod chats;
@@ -380,7 +380,64 @@ fn no_unrelated_agent_sees_what_has_not_reached_another() {
     assert_eq!(texts(&lost), is("", "for its eyes"));
 }
 
-/// Only the person answers permission requests; an agent is refused and told nothing of them.
+#[test]
+fn an_agent_is_not_told_that_its_spawn_asks_for_a_permission() {
+    let home = Home::new();
+    let (_, token) = home.lead(&[nested("asks", &["--permission"])]);
+    let child = home.wait_until("p2", |it| !it.permissions.is_empty());
+    let answer = |request| {
+        let answer = home.ask(Claim::Token(token.clone()), None, request);
+        serde_json::to_value(answer).unwrap()
+    };
+    let shown = answer(ClientRequest::Show {
+        handle: "p2".to_owned(),
+        assignment: None,
+    });
+    assert_eq!(shown["thread"]["permissions"], value!([]), "{shown}");
+    let waited = &answer(ClientRequest::Wait {
+        handle: child.handle,
+        assignment: child.assignment,
+        also: Vec::new(),
+        timeout_ms: Some(0),
+        through_permissions: false,
+        takes: false,
+    })["waited"];
+    assert_eq!(
+        (&waited["reason"], &waited["thread"]["permissions"]),
+        (&value!("timeout"), &value!([]))
+    );
+    let live = answer(ClientRequest::Live {
+        project_root: None,
+        global: true,
+        machine: None,
+        local: true,
+        refresh: false,
+    })
+    .to_string();
+    assert!(live.contains("p2") && !live.contains("\"waiting_permission\":true"));
+    assert_eq!(home.show("p2").permissions.len(), 1);
+}
+
+#[test]
+fn an_agent_waits_through_a_permission_request_and_a_daemon_that_ends() {
+    let home = Home::new();
+    let wait = json(&["spawn", "wait", "p2"]);
+    let starts = nested("asks", &["--permission"]);
+    let lead = home.start("one", &["--run-meridian", &starts, "--run-meridian", &wait]);
+    home.wait_until(&lead, |it| it.unfinished_text.contains("\np2"));
+    home.wait_until("p2", |it| !it.permissions.is_empty());
+    std::thread::sleep(Duration::from_millis(500));
+    home.kill_daemon();
+    let state = home.show(&lead);
+    assert!(!state.unfinished_text.contains("echo: asks"), "{state:?}");
+    home.allow("p2");
+    let ended = home.end(&lead);
+    assert!(ended.report.contains("echo: asks [allowed]"), "{ended:?}");
+    // It had the report from its wait, so it isn't given it again.
+    assert_eq!(home.story(&lead), ["request", "rest"]);
+}
+
+/// Only the person answers permission requests; an agent is refused.
 #[test]
 fn only_the_person_answers_permission_requests() {
     let home = Home::new();

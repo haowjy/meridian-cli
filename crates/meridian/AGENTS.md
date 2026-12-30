@@ -115,7 +115,8 @@ is said at its head: read that before you change it.
   it answers, and counts them as given once the client says `Printed`. A command that prints reports calls
   `Reply::confirm` when it is done, or they are sent again.
 - **Only the person answers permission requests** (`thread.answer` is `CallerPolicy::Owner` in `registry.rs`): in `attach`
-  or with `spawn answer`. No agent is told of them, and no chat shows a notice for them.
+  or with `spawn answer`. No agent is told of them: `permissions::keep_from_agents` takes them out of every answer to one,
+  after this machine has noted what another said. No chat shows a notice for them.
 - **A text that gives a command calls the program by `Audience::program`**: `meridian` for an agent of ours, whose `PATH`
   has it by that name, and `meridian-next` for the person, whose `meridian` is the Python one.
 - **Whether a thread is cold comes from `State::cold_at`**, never from `is_warm_or_live`: a process that runs and does

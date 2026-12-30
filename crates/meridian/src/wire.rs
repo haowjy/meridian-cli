@@ -342,7 +342,7 @@ pub enum ClientRequest {
         /// Absent for the latest.
         assignment: Option<String>,
     },
-    /// Answered once these assignments have their reports, or a permission request is open.
+    /// Answered once these assignments have their reports, or, to a person, a permission request is open.
     #[serde(alias = "spawn.wait")]
     Wait {
         handle: String,

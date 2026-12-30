@@ -810,6 +810,40 @@ fn a_spawn_there_says_that_it_waits_for_somebody_and_that_it_goes_on() {
     laptop.output(&["spawn", "cancel", "p1"]);
 }
 
+#[test]
+fn only_the_person_here_hears_of_what_a_spawn_there_asks_for_and_answers_it() {
+    let hub = Hub::start();
+    let [laptop, desk] = two(&hub);
+    install_agent(&desk);
+    let child = ["spawn", "--bg", "--harness", "fake", "--prompt", "two"];
+    let child = [&child[..], &DESK, &["--arg", "--permission"]].concat();
+    let gate = laptop.file("gate");
+    let look = |handle: &str| json!(["spawn", "show", handle, "--json"]).to_string();
+    let answer = json!(["spawn", "answer", "p2", "1.9", "--allow", "--json"]).to_string();
+    let (child, looks, there) = (json!(child).to_string(), look("p2"), look("desk/p2"));
+    let mut args = vec!["spawn", "--bg", "--harness", "fake", "--program", AGENT];
+    args.extend(["--prompt", "one", "--arg", "--hold-until", "--arg"]);
+    args.push(gate.to_str().unwrap());
+    let wait = json!(["spawn", "wait", "p2", "--timeout", "3", "--json"]).to_string();
+    for it in [&child, &wait, &looks, &there, &answer] {
+        args.extend(["--arg", "--run-meridian", "--arg", it]);
+    }
+    let lead = laptop.run(&args);
+    laptop.wait_until(&lead, |it| it.unfinished_text.contains("only a person may"));
+    let said = laptop.show(&lead).unfinished_text;
+    assert_eq!(count(&said, "\"permissions\":[]"), 3, "{said}");
+    assert!(!said.contains("/etc/hosts"), "{said}");
+
+    // What its agent isn't told, this machine knows all the same.
+    let open = laptop.show("p2").permissions;
+    assert_eq!(open.len(), 1);
+    laptop.run(&["spawn", "answer", "p2", &open[0].id, "--allow"]);
+    let ended = laptop.end("p2");
+    assert!(ended.report.contains("[allowed]"), "{ended:?}");
+    std::fs::write(gate, "").unwrap();
+    laptop.output(&["spawn", "cancel", &lead]);
+}
+
 /// Each is known to this machine in another way: by being refused, from the hub, and by itself.
 #[test]
 fn why_nothing_comes_from_a_machine_is_said_with_what_to_do() {
