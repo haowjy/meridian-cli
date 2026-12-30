@@ -956,7 +956,7 @@ impl World {
             Op::Event => self.deliver_event(false)?,
             Op::Garble => self.deliver_event(true)?,
             Op::Reply => self.deliver_reply()?,
-            Op::Cut(_) => {
+            Op::Cut => {
                 if !std::mem::replace(&mut self.is_lost, true) {
                     (self.subscribed, self.hears) = (false, false);
                     self.events.clear();

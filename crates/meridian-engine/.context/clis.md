@@ -100,35 +100,10 @@ What `clients/claude/register.ts` rests on, 2.1.358:
   is only counted below the prompt and read with F2. In Markdown a backslash before a bracket begins a formula, so `escaped` writes entities.
 - **`codex app-server` picks its own port and says so on stderr** (`tui_server_port`). One that Meridian
   picked could be taken before Codex binds it.
-
-### A thread that a TUI has open
-
-`codex/attached.rs`, over a second connection to the TUI's `codex app-server`.
-
-- **A thread can't be resumed before its first turn is saved**: `no rollout found`. The adapter asks again
-  when the thread's status changes or a `turn/start` of its own is answered. That `turn/start` works before.
-- **A setting in `thread/resume` or `turn/start` changes the person's session**, so neither carries one.
-- **Codex doesn't notice a message sent twice**, even with the same `clientId`. One whose connection was lost before
-  its item came is looked for in the thread and never sent again. Codex drops a request when the connection closes
-  right behind it, so such a message may be nowhere. In a thread that isn't saved it can't be looked for, and waits its
-  time.
-- **No event is repeated after a lost connection, but open approvals are.** The reply to `thread/resume` holds the
-  newest turns as they stand, and the approvals follow it. `thread/turns/list` gives the older ones, and the adapter
-  reads back to the last turn that it told. Where the person took that turn back, the adapter reports that turns are
-  missing and tells only the one that runs. A turn that it told as running and that is gone ends with an error, before
-  any later one begins. The adapter then sends a `thread/read`, whose reply comes after all repeated approvals: one
-  that wasn't repeated by then was answered.
-- **A turn that is about to begin reads as `interrupted`** in the thread, as does one that was cut off while it began. It
-  hasn't `completedAt`, and only the newest can still begin. The adapter waits for its events and doesn't take it for one
-  that is told.
-- **Nothing says who answered an approval or how.** `serverRequest/resolved` comes for ours and the person's alike.
+- **Codex doesn't notice a message sent twice**, even with the same `clientId`. So one that it may have is never sent
+  again: the turn that would take it says whether it did.
 - **Codex's request to allow a file change names only its item.** The paths and the diff came before in that item
-  (`item/started`, or the thread after a reconnect), and the adapter puts them into the request's detail as `changes`.
-- **Every client gets each approval, and may answer for the person.** So one is opened only in a turn that began with a
-  message of ours, and only while that turn runs. The TUI asks for the rest.
-- **An interrupt stops the turn whoever began it**, and drops what the person typed meanwhile. So the core never
-  interrupts one that began without a message of ours. It does interrupt ours after the person joined it, and what
-  Codex hadn't taken of theirs is then lost.
+  (`item/started`), and the adapter puts them into the request's detail as `changes`.
 
 ## Pi
 
