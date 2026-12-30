@@ -855,10 +855,14 @@ pub struct ChatStartRequest {
 
 /// Where a chat's CLI runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TerminalInfo {
-    Plain,
-    Herdr { id: String, name: Option<String> },
+    /// With braces, or serde takes unknown fields in it.
+    Plain {},
+    Herdr {
+        id: String,
+        name: Option<String>,
+    },
 }
 
 /// The one attempt a client may start. The environment is the client's own to make, with `env` below it.

@@ -21,7 +21,7 @@ is said at its head: read that before you change it.
   CLI's shim takes the commands in `COMMANDS`, that of a server only `SERVER_COMMANDS`; check `ShimHello::commands`
   before sending any other.
 - **A build refuses a start that it can't read all of**, from a program on its own machine and from another one: `NewSpawn`,
-  `ChatStartRequest` and what else a start is made of have `deny_unknown_fields`. Leave out a new field there while it is empty
+  `ChatStartRequest` and what else a start is made of have `deny_unknown_fields`, each type in them for itself. Leave out a new field there while it is empty
   (`skip_serializing_if`), or an older build refuses every start. Such a start is in the journal too, so a build that would misread
   one with the field must not open it (`STATE_VERSION`). Everywhere else on the wire an unknown field is skipped: what an older
   build must not overlook there needs a new operation.

@@ -493,12 +493,14 @@ mod tests {
         let task = json!({"prompt": "x"});
         let new = json!({"args": []});
         let limits = json!({"may_spawn": true, "remaining_depth": 1, "sandbox": "read-only",
-            "grants": [{"place": ".", "mode": "ro"}], "network": "off"});
+            "grants": [{"place": ".", "mode": "ro"}], "network": {"filtered": {"allow_hosts": [], "deny_hosts": []}}});
+        let herdr = json!({"kind": "herdr", "id": "x"});
         let continued = json!({"handle": "p1", "args": []});
         let starts = [
             json!({"op": "spawn.begin", "task": task, "env": [], "from": {"new": new}}),
             json!({"op": "spawn.begin", "task": task, "env": [], "from": {"continued": continued}}),
             json!({"op": "chat.begin", "args": [], "terminal": {"kind": "plain"}}),
+            json!({"op": "chat.begin", "args": [], "terminal": herdr}),
             json!({"op": "remote.begin", "handle": "p1", "task": task, "spawn": new, "limits": limits}),
         ];
         let read = |start: &Value| serde_json::from_value::<ClientRequest>(start.clone());
@@ -510,6 +512,8 @@ mod tests {
             "/spawn",
             "/limits",
             "/limits/grants/0",
+            "/limits/network/filtered",
+            "/terminal",
         ];
         let mut tried = 0;
         for start in starts {
@@ -527,7 +531,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(tried, 12);
+        assert_eq!(tried, 16);
     }
 
     /// Every variant of the request has its row and every row its variant, and each is read by both names
