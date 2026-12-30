@@ -584,21 +584,25 @@ fn a_change_to_what_mars_goes_by_starts_nobody_until_its_owner_confirms_it() {
 #[test]
 fn what_a_new_profile_takes_away_stays_away() {
     let home = Home::new();
-    home.define_agent(home.work.path(), "Help.");
+    let work = home.work.path();
+    home.define_agent(work, "---\nsubagents: [other]\n---\nHelp.");
     let agent = ["--agent", "helper"];
     let handle = home.run(&[&spawning::spawn("one", &[])[..], &agent].concat());
     home.end(&handle);
-    home.hold_agent(home.work.path(), Some("read-only"));
+    home.define_agent(work, "Help.");
+    home.hold_agent(work, Some("read-only"));
     home.run(&["config", "reload", "--force"]);
     for words in ["two", "three"] {
         home.message(&handle, words);
         home.end(&handle);
     }
     let starts = home.starts(&handle);
-    let sandboxes = starts.iter().map(|it| &it["recipe"]["limits"]["sandbox"]);
+    let limits = starts.iter().map(|it| &it["recipe"]["limits"]);
+    let limits = limits.map(|it| (it["sandbox"].as_str().unwrap(), it["may_spawn"] == true));
+    let narrow = ("read-only", false);
     assert_eq!(
-        sandboxes.collect::<Vec<_>>(),
-        ["default", "read-only", "read-only"]
+        limits.collect::<Vec<_>>(),
+        [("default", true), narrow, narrow]
     );
 }
 

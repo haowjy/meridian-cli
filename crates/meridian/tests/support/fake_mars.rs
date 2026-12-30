@@ -1,5 +1,5 @@
-//! As much of `mars build launch-bundle` as a launch reads. An agent's instructions are what the file `agent.md` in the
-//! project's root holds at that moment, and `policy.json` beside it, if it is there, says what it may do. The sandbox that
+//! As much of `mars build launch-bundle` as a launch reads. An agent's profile is the file `agent.md` in the project's root as it
+//! is at that moment, and `policy.json` beside it, if it is there, says what it may do. The sandbox that
 //! `mars.toml` names for the agent goes before that, as with the real one. An agent has the fake harness, and `tester` a
 //! model too. What is inherited goes before that only where the rank says so.
 
@@ -41,12 +41,15 @@ pub fn launch_bundle(value: impl Fn(&str) -> Option<String>) -> Value {
     let is_tester = value("--agent").is_some_and(|it| it == "tester");
     let own = if is_tester { "its-own" } else { "" };
     let (model, model_source) = choose("model", own);
-    let told = std::fs::read_to_string(Path::new(&root).join("agent.md")).unwrap();
+    let file = Path::new(&root).join("agent.md");
+    let profile = mars_schema::agent::read(&std::fs::read_to_string(&file).unwrap());
+    let subagents = profile.fields.map_or(Vec::new(), |it| it.subagents);
     let nothing: [Value; 0] = [];
     let mut bundle = json!({
         "version": 5,
         "root": { "kind": "project", "path": root },
         "agent": value("--agent"),
+        "agent_source_path": file,
         "routing": {
             "model": model, "model_token": model, "harness": harness, "harness_model": model,
             "provider_constraint": null, "selection_kind": "fixed", "match_evidence": "passthrough",
@@ -64,7 +67,7 @@ pub fn launch_bundle(value: impl Fn(&str) -> Option<String>) -> Value {
             "effort": null, "approval": null, "sandbox": null, "autocompact": null, "autocompact_pct": null,
             "timeout": null, "network": { "mode": null, "allow": nothing, "deny": nothing },
         },
-        "prompt_surface": { "system_instruction": told, "supplemental_documents": nothing },
+        "prompt_surface": { "system_instruction": profile.body, "supplemental_documents": nothing },
         "scaffold_slots": {
             "completion_contract": "", "context_prompt": "", "user_prompt_file": "", "context_files": "",
             "prior_session_context": "", "spawn_metadata": "",
@@ -73,7 +76,7 @@ pub fn launch_bundle(value: impl Fn(&str) -> Option<String>) -> Value {
             "rules": nothing, "capability_natives": {}, "allowed": nothing, "disallowed": nothing, "mcp": nothing,
         },
         "skills": { "loaded": nothing, "available": nothing, "missing": nothing },
-        "subagents": nothing,
+        "subagents": subagents,
         "provenance": { "harness_source": harness_source, "model_source": model_source },
         "warnings": nothing,
     });

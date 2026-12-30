@@ -211,7 +211,8 @@ fn a_spawn_that_has_no_screen_to_open_says_so() {
 #[test]
 fn a_codex_spawn_opens_with_its_history_and_its_own_name() {
     let home = Home::new();
-    home.define_agent(home.work.path(), "Say RUBY.");
+    let agent = "---\nsubagents: [other]\n---\nSay RUBY.";
+    home.define_agent(home.work.path(), agent);
     let begin = ["spawn", "--bg", "--harness", "codex", "--program", CODEX[3]];
     home.run(&[&begin[..], &["--agent", "probe", "--prompt", "go"]].concat());
     let id = home.end("p1").native_id.unwrap();

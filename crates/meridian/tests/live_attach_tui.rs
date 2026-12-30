@@ -143,7 +143,8 @@ impl<'a> Scene<'a> {
 fn a_spawn_opens_in_its_own_screen(cli: &Cli) {
     let scene = Scene::new(cli);
     let Scene { home, model, .. } = &scene;
-    home.define_agent(&scene.work, "You are Heron-58.");
+    let agent = "---\nsubagents: [other]\n---\nYou are Heron-58.";
+    home.define_agent(&scene.work, agent);
     let mut begin = vec!["spawn", "--bg", "--agent", "probe", "--harness", cli.name];
     begin.extend(cli.model.iter().flat_map(|it| ["--model", it]));
     begin.extend(["--prompt", "the first question 4711"]);

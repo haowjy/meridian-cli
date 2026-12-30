@@ -6,8 +6,11 @@ use std::io;
 use std::path::Path;
 use std::process::{Command, Output};
 
+use mars_schema::agent::{self, AgentMode};
 pub use mars_schema::launch_bundle::LaunchBundle;
 use mars_schema::launch_bundle::LaunchBundleError;
+use mars_schema::ordered::OrderedValue;
+use meridian_engine::LaunchMode;
 
 /// The harnesses that Mars routes to. It takes no other name.
 const HARNESSES: [&str; 5] = ["claude", "codex", "pi", "opencode", "agy"];
@@ -181,6 +184,32 @@ pub fn run_launch_bundle(
             stderr: stderr.into_owned(),
         }),
     }
+}
+
+/// Whether an agent by this bundle may start spawns, by the rule of Python Meridian's `resolve_spawn_access`. `subagents` in
+/// the bundle are the profile's and its skills', with what `mars.toml` says of them. The rest is in the profile's file alone, and
+/// one that can't be read gives no right.
+pub fn gives_spawns(bundle: &LaunchBundle, mode: LaunchMode) -> bool {
+    let mut is_primary = mode == LaunchMode::NativeTui;
+    if bundle.agent.is_some() {
+        let file = bundle.agent_source_path.as_ref();
+        let text = file.and_then(|it| std::fs::read_to_string(it).ok());
+        let Some(profile) = text.and_then(|it| agent::read(&it).into_fields().ok()) else {
+            return false;
+        };
+        let own = profile.harness_overrides.entries.get("meridian-cli");
+        let says = match own.and_then(|it| it.get("capabilities")) {
+            Some(OrderedValue::Object(all)) => all.get("spawn"),
+            _ => None,
+        };
+        if let Some(OrderedValue::Bool(says)) = says {
+            return *says;
+        }
+        is_primary = profile
+            .mode
+            .map_or(is_primary, |it| it == AgentMode::Primary);
+    }
+    is_primary || !bundle.subagents.is_empty()
 }
 
 fn run_mars_command(
@@ -397,6 +426,53 @@ mod tests {
             read(&non_numeric.to_string()).unwrap_err(),
             LaunchBundleError::InvalidVersion { .. }
         ));
+    }
+
+    #[test]
+    fn who_may_start_spawns() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("coder.md");
+        let gives = |profile: Option<&str>, subagents: &[&str], is_chat| {
+            let mut bundle = read(&valid_bundle_json()).unwrap();
+            bundle.subagents = subagents.iter().copied().map(str::to_owned).collect();
+            match profile {
+                Some(text) => std::fs::write(&file, format!("---\n{text}\n---\n")).unwrap(),
+                None => bundle.agent = None,
+            }
+            bundle.agent_source_path = profile.map(|_| file.clone());
+            gives_spawns(
+                &bundle,
+                if is_chat {
+                    LaunchMode::NativeTui
+                } else {
+                    LaunchMode::Contained
+                },
+            )
+        };
+        let says = |spawn: &str| {
+            format!("harness-overrides: {{meridian-cli: {{capabilities: {{spawn: {spawn}}}}}}}")
+        };
+        let (yes, no) = (&says("true"), &says("false"));
+        for (profile, subagents, [spawn, chat]) in [
+            (Some(""), &[][..], [false, true]),
+            (Some(""), &["helper"], [true, true]),
+            (Some("mode: primary"), &[], [true, true]),
+            (Some("mode: subagent"), &[], [false, false]),
+            (Some("mode: subagent"), &["helper"], [true, true]),
+            (Some(yes), &[], [true, true]),
+            (Some(no), &["helper"], [false, false]),
+            (Some(&format!("mode: primary\n{no}")), &[], [false, false]),
+            // It can't be read.
+            (Some("mode: ["), &["helper"], [false, false]),
+            (None, &[], [false, true]),
+            (None, &["helper"], [true, true]),
+        ] {
+            let found = [false, true].map(|it| gives(profile, subagents, it));
+            assert_eq!(found, [spawn, chat], "{profile:?} {subagents:?}");
+        }
+        let mut gone = read(&valid_bundle_json()).unwrap();
+        gone.agent_source_path = Some(directory.path().join("gone.md"));
+        assert!(!gives_spawns(&gone, LaunchMode::NativeTui));
     }
 
     #[test]

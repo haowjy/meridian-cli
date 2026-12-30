@@ -97,9 +97,16 @@ the list covers, name it in `network-deny`. That works only with `network: allow
 
 ## Let it have helpers
 
-A sandboxed agent can start other agents. It asks Meridian for that with its `meridian` tool, since the
-`meridian-next` command in its shell can't connect. These helpers get its limits or less, whatever their
-profile says:
+Name them in the agent's profile. Like any other spawn, it can start no agent if its profile and its skills name none
+([the rule](agents.md#let-an-agent-start-other-agents)):
+
+```yaml
+sandbox: workspace-write
+subagents: [reproducer]
+```
+
+It asks Meridian for them with its `meridian` tool, since the `meridian-next` command in its shell can't
+connect. These helpers get its limits or less, whatever their profile says:
 
 - They write only where it can, and have no network that it hasn't.
 - They run in your login shell's environment, not in the agent's. Put what they need, such as
@@ -184,6 +191,7 @@ read, Meridian says so and shows it again.
 | `either it or p7, which runs now, could put a link in the place of ...` | Wait for `p7`, or keep the worktree beside the checkout and not inside it. |
 | `no agent starts by its profile in ...` | [Look at the change it names](#confirm-what-changed-in-a-projects-settings), then run `meridian-next config confirm` there. |
 | `these variables in [env] of ... don't count until the user has looked at them` | Run `meridian-next config confirm` there, [look at them](#variables-that-a-project-sets) and say yes or no. |
+| `this session may not spawn` | Name the agents it needs under `subagents` in its profile, [or in `mars.toml`](agents.md#let-an-agent-start-other-agents). Where the profile has `capabilities.spawn: false`, take that out. An agent that runs already gets it when you run `meridian-next config reload --force` and continue it. |
 | `mars.toml is a link` | Put the file itself there. A sandboxed agent has worked in this project, and where a link leads can change while Meridian reads it. |
 | `another build of Meridian than the one that started it has answered` | Start it again. You updated Meridian just then. |
 

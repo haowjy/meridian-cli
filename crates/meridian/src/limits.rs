@@ -81,6 +81,7 @@ pub struct Limits {
 /// What an agent's profile holds it to, whoever starts it. It only narrows what that one gives.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cap {
+    pub may_spawn: bool,
     pub sandbox: Sandbox,
     pub network: NetworkPolicy,
 }
@@ -140,7 +141,11 @@ impl Limits {
 
     pub fn may_start(&self) -> io::Result<()> {
         if !self.may_spawn {
-            return Err(refused("this session may not spawn"));
+            return Err(refused(
+                "this session may not spawn. An agent may where its profile or one of its skills names `subagents`, or its profile \
+                 has `mode: primary` or `harness-overrides.meridian-cli.capabilities.spawn: true`, unless whoever started it may \
+                 not. `spawn: false` there rules it out",
+            ));
         }
         if self.remaining_depth == 0 {
             return Err(refused("this session is at the deepest level of spawns"));
@@ -183,7 +188,11 @@ impl Limits {
             true => self.network.clone(),
             false => sandbox.network(),
         };
-        self.held_by(&Cap { sandbox, network })
+        self.held_by(&Cap {
+            may_spawn: true,
+            sandbox,
+            network,
+        })
     }
 
     /// Its network counts where the sandbox is what limits it. An agent without limits isn't held to a network either.
@@ -196,7 +205,7 @@ impl Limits {
             (false, false) => sandbox.network(),
         };
         Self::new(
-            self.may_spawn,
+            self.may_spawn && cap.may_spawn,
             self.remaining_depth,
             sandbox,
             self.grants,

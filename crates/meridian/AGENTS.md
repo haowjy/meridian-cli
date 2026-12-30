@@ -244,6 +244,10 @@ does that.
   isn't its user speaking.
 - **Only a limited agent is held to its grants and its network** (`Caller::is_limited`: a sandbox of `workspace-write` or
   less). In a wider one its shell does all that the user can, so a check there would only be in its way.
+- **An agent starts spawns only where its profile or its skills say so** (`mars::gives_spawns`, the rule of the released Meridian). What they
+  say goes into `Recipe::cap` with the sandbox and the network of the profile, and only narrows what the caller gives. A process
+  that is started again is held to it by `Recipe::hold_to_profile`, since its limits are then made anew from what its thread was given at
+  its birth. A thread with no profile may spawn, unlike in the released Meridian.
 - **A limited agent says what is to be done and never how it is run.** It names no program and no argument
   (`Caller::may_say_how`), and nothing that it starts, wakes or has asked, Mars included, gets its environment: take that from
   `Environment::of`, never from the request. Each of the three would run what it likes outside of its sandbox. A new field

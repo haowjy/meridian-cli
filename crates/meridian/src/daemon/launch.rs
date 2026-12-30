@@ -18,8 +18,8 @@ use super::{Daemon, Shared};
 use crate::config::schema::MeridianConfig;
 use crate::limits::{Cap, Claim, Sandbox, as_it_was, is_meridians, refused};
 use crate::mars::{
-    Inherited, LaunchBundle, LaunchBundleArgs, MarsError, harnesses_that, models_equivalent,
-    run_launch_bundle,
+    Inherited, LaunchBundle, LaunchBundleArgs, MarsError, gives_spawns, harnesses_that,
+    models_equivalent, run_launch_bundle,
 };
 use crate::places::Places;
 use crate::transport::{error, hash};
@@ -45,6 +45,7 @@ pub struct Profile {
     /// What of the thread that this one starts `--from` it goes by.
     inherited: Vec<String>,
     sandbox: Sandbox,
+    may_spawn: bool,
     bundle: LaunchBundle,
 }
 
@@ -125,6 +126,7 @@ impl Profile {
     /// Into the recipe, whose limits it narrows.
     pub fn apply(&self, recipe: &mut Recipe, texts: &mut Texts) {
         recipe.cap = Some(Cap {
+            may_spawn: self.may_spawn,
             sandbox: self.sandbox,
             network: self.network(),
         });
@@ -304,7 +306,7 @@ impl Daemon {
         env.push(("MERIDIAN_MANAGED".to_owned(), "1".to_owned()));
         let root = project.root.clone();
         let root = root.unwrap_or_else(|| mars_directory(directory));
-        let bundle = self.ask_mars(root, args, env).await?;
+        let (bundle, may_spawn) = self.ask_mars(root, args, mode, env).await?;
         let routed = HarnessKind::named(&bundle.routing.harness);
         let routed = routed.ok_or_else(|| {
             invalid(format!(
@@ -343,20 +345,27 @@ impl Daemon {
             inherited: used.into_iter().flatten().collect(),
             model_override: model.or(from_model),
             sandbox,
+            may_spawn,
             bundle,
         })
     }
 
+    /// With whether that gives the right to start spawns.
     /// **What it goes by has to be what the owner has confirmed, also at the moment when it reads that** (`confirmed.rs`).
     async fn ask_mars(
         &self,
         root: PathBuf,
         args: LaunchBundleArgs,
+        mode: LaunchMode,
         env: Vec<(String, String)>,
-    ) -> io::Result<LaunchBundle> {
+    ) -> io::Result<(LaunchBundle, bool)> {
         let mut before = self.confirmed_for_mars(&root)?;
         let ask = Arc::new(move || {
             let answer = run_launch_bundle(Path::new("mars"), &root, &args, &env);
+            let answer = answer.map(|it| {
+                let may_spawn = gives_spawns(&it, mode);
+                (it, may_spawn)
+            });
             (answer, root.clone())
         });
         for _ in 0..TRIES {
