@@ -104,12 +104,14 @@ usable git remote (stripping `GIT_*` repo-override env vars): `origin`, or the
 sole remote when there is no `origin`. `_parse_remote_segments` accepts only
 `http`/`https`/`ssh`/`git` scheme URLs with a host or single-colon SCP URLs
 with at least two path segments (`owner/repo`, or nested groups), stripping
-`.git` and never letting userinfo, host, port, query, fragment, local paths, or
-remote helpers (`::`) reach the ID. At repo root the ID is the hyphen-joined
+`.git`, refusing a path with an `@` (a malformed URL's credentials), and never
+letting userinfo, host, port, query, fragment, local paths, or remote helpers
+(`::`) reach the ID. At repo root the ID is the hyphen-joined
 lowercase ASCII slug (`haowjy-meridian-cli`); in a subdirectory it appends the
 repo-relative path segments (`haowjy-monorepo-apps-web`), capping IDs over 64
-chars or with non-ASCII-only segments with a 7-hex SHA-256 of the normalized
-segments. This deterministic remote branch skips the local existence check so
+chars, or whose slug drops more than case, accents and separators (`c++`, non-Latin
+names), with a 7-hex SHA-256 of the normalized segments: nothing else tells `c` from
+`c++` here. This deterministic remote branch skips the local existence check so
 independent clones share the ID. Otherwise (outside git, no usable remote, or
 `git` fails) it builds `<folder-slug>-<7-random-hex>` (using `main_checkout` /
 `worktree_common_dir` for linked worktrees, fallback `project`) checked against

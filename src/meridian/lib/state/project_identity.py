@@ -46,6 +46,7 @@ from meridian.lib.state.user_paths import (
 ADHOC_PROJECT_ID_PREFIX = "adhoc."
 ADHOC_TOUCH_INTERVAL_SECONDS = 60 * 60
 _SLUG_PATTERN = re.compile(r"[^a-z0-9]+")
+_SEPARATOR_CHARS = frozenset("-_.~ ")
 _COMMITTED_ID_MAX_CHARS = 64
 _COMMITTED_SLUG_MAX_CHARS = 48
 _COMMITTED_SUFFIX_CHARS = 7
@@ -249,6 +250,18 @@ def _slug_part(text: str) -> str:
     return _SLUG_PATTERN.sub("-", ascii_text.lower()).strip("-")
 
 
+def _slug_drops_text(text: str) -> bool:
+    """Whether the slug loses more than case, accents and separators, so that two names
+    (``c`` and ``c++``) can share it."""
+
+    return any(
+        not (char.isascii() and char.isalnum())
+        and char not in _SEPARATOR_CHARS
+        and not unicodedata.combining(char)
+        for char in unicodedata.normalize("NFKD", text)
+    )
+
+
 def _slugify_project_name(name: str) -> str:
     slug = _slug_part(name)[:_COMMITTED_SLUG_MAX_CHARS].rstrip("-")
     return slug or _COMMITTED_FALLBACK_SLUG
@@ -332,6 +345,10 @@ def _parse_remote_segments(url: str) -> list[str] | None:
         if "@" not in host_part and host.lower() in _SCP_RESERVED_HOSTS:
             return None
 
+    # A malformed URL (`user:token@host/owner/repo`, an unescaped `/` in a password) leaves
+    # its credentials in the path.
+    if "@" in path:
+        return None
     cleaned = path.strip("/")
     if not cleaned:
         return None
@@ -350,7 +367,11 @@ def _format_remote_project_id(remote_parts: list[str], rel_parts: list[str]) -> 
     slug_parts = [_slug_part(part) for part in all_raw]
     non_empty = [part for part in slug_parts if part]
     joined = "-".join(non_empty)
-    if all(slug_parts) and len(joined) <= _COMMITTED_ID_MAX_CHARS:
+    if (
+        all(slug_parts)
+        and not any(map(_slug_drops_text, all_raw))
+        and len(joined) <= _COMMITTED_ID_MAX_CHARS
+    ):
         return joined
 
     normalized_parts = [
