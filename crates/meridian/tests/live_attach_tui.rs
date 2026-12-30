@@ -167,22 +167,17 @@ fn a_spawn_opens_in_its_own_screen(cli: &Cli) {
     // `agy` also reads those that the spawn had: a conversation remembers where its instructions are.
     let texts = if cli.name == "agy" { 2 } else { 1 };
     assert_eq!(asked.matches("You are Heron-58.").count(), texts);
-    // What its agent starts is the spawn's, and reports to it there. Nothing reaches a chat in `agy` yet.
+    // What its agent starts is the spawn's, and reports to it there.
     let start = Instant::now();
     while !home.journal("p2").exists() {
         assert!(start.elapsed() < home::LIMIT, "{}", window.screen());
         sleep(Duration::from_millis(50));
     }
     assert_eq!(home.end("p2").parent.as_deref(), Some("p1"));
-    let is_told = cli.name != "agy";
-    if is_told {
-        scene.asked("echo: hello", || window.screen());
-    }
+    scene.asked("echo: hello", || window.screen());
     sleep(Duration::from_secs(2));
     scene.run(&["message", "p1", "words from outside 4713"]);
-    if is_told {
-        scene.asked("4713", || window.screen());
-    }
+    scene.asked("4713", || window.screen());
     assert_eq!(home.show("p1").report.trim(), "done");
     sleep(Duration::from_secs(2));
     assert!(fs::read(home.journal("p1")).unwrap().starts_with(&before));
@@ -198,15 +193,9 @@ fn a_spawn_opens_in_its_own_screen(cli: &Cli) {
     let report = scene.run(&["spawn", "--continue", "p1", "--prompt", "the third 4714"]);
     assert!(report.contains("done"), "{report}");
     let asked = scene.asked("4714", String::new);
-    // What never reached it there is still held, for its sender to send again.
-    let told = if is_told {
-        &["4711", "4712", "4713"][..]
-    } else {
-        &["4711", "4712"]
-    };
-    for words in told {
+    for words in ["4711", "4712", "4713"] {
         assert!(
-            asked.contains(*words),
+            asked.contains(words),
             "{words} isn't in what the spawn sent"
         );
     }
