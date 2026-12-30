@@ -422,12 +422,16 @@ fn a_fork_keeps_nothing_from_an_open_chat_and_is_named_once_that_is_over() {
     let session = home.show(&first).native_id.unwrap();
     let fork = home.run(&["spawn", "--bg", "--fork", &first, "--prompt", "aside"]);
     works(&home, &fork);
-    let mut chat = Chat::start(&home, &["attach", "--tui", &first, "--arg", "--tui"]);
-    chat.turn_to(&session);
-    std::thread::sleep(Duration::from_millis(1100));
+    let mut lead = Lead {
+        chat: Chat::start(&home, &["attach", "--tui", &first, "--arg", "--tui"]),
+        handle: first.clone(),
+        session,
+    };
+    lead.rests();
     let (answer, is_held) = message(&home, &[&first, "hello"]);
-    assert!(is_held && answer.get("successors").is_none(), "{answer}");
-    chat.exit();
+    assert!(is_held && answer["because"] == "cold", "{answer}");
+    assert!(answer.get("successors").is_none(), "{answer}");
+    lead.chat.exit();
 
     let next = goes_on(&home, &first);
     let (answer, _) = message(&home, &[&first, "hello"]);
