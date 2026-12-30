@@ -19,7 +19,7 @@ use meridian::wire::ThreadState;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use serving::Hub;
-use spawning::{AGENT, spawn};
+use spawning::{AGENT, nested, spawn};
 use std::path::Path;
 
 const HOW: [&str; 2] = ["--program", AGENT];
@@ -195,6 +195,39 @@ fn from_another_project_come_only_references() {
     assert_eq!(it.from_threads, [source]);
 }
 
+/// Two directories outside of any project have nothing in common, though nothing tells their projects apart.
+#[test]
+fn no_project_is_not_one_that_two_directories_share() {
+    let home = Home::new();
+    std::fs::remove_dir_all(home.work.path().join(".git")).unwrap();
+    let [here, there] = ["here", "there"].map(|it| home.work.path().join(it));
+    for it in [&here, &there] {
+        std::fs::create_dir(it).unwrap();
+    }
+    let run = |directory: &Path, args: &[&str]| {
+        let output = home.output_in(directory, &[args, &HOW[..]].concat());
+        assert!(output.status.success(), "{output:?}");
+        text(&output.stderr)
+    };
+    let one = ["spawn", "--harness", "fake", "--prompt", "one"];
+    run(
+        &here,
+        &[&one[..], &["--model", "big", "--work", "engine"]].concat(),
+    );
+    let two = ["spawn", "--from", "p1", "--prompt", "two"];
+    let said = run(&there, &[&two[..], &["--harness", "fake"]].concat());
+    assert!(!said.contains("inherited"), "{said}");
+    assert_eq!((home.show("p2").model, home.show("p2").work), (None, None));
+    let mut chat = home.command(&["--from", "p1", "--harness", "fake", "--program", AGENT]);
+    chat.args(["--arg", "--tui"]).current_dir(&there);
+    Chat::start_with(chat).exit();
+    let directory = home.show("c1").task_dir;
+    assert_eq!(directory, Some(there.canonicalize().unwrap()));
+
+    let said = run(&here, &two);
+    assert!(said.contains("harness fake, model big"), "{said}");
+}
+
 #[test]
 fn an_agent_starts_from_itself_and_reads_nothing_that_is_kept_from_it() {
     let home = Home::new();
@@ -347,8 +380,16 @@ fn from_another_machine_come_only_references() {
             "[project]\nid = 'both'\n",
         );
     }
-    let started = desk.run(&[&spawn("over there", &[])[..], &["--model", "big"]].concat());
-    desk.end(&started);
+    // Once its own spawn has reported, it replies again.
+    let child = nested("three", &[]);
+    let replies_twice = spawn("over there", &["--run-meridian", &child]);
+    desk.end(&desk.run(&[&replies_twice[..], &["--model", "big"]].concat()));
+    // Nobody here can open a file there.
+    let of_desk = desk.root.path().canonicalize().unwrap().join("state");
+    let has_no_path = |text: &str| assert!(!text.contains(of_desk.to_str().unwrap()), "{text}");
+    has_no_path(&laptop.show("desk/p1").report);
+    let by_laptop = laptop.run(&[&replies_twice[..], &["--machine", "desk"]].concat());
+    has_no_path(&laptop.end(&by_laptop).report);
     let start = ["spawn", "--bg", "--from", "desk/p1", "--prompt", "two"];
     let refused = laptop.refusal(&start);
     assert!(
@@ -365,14 +406,15 @@ fn from_another_machine_come_only_references() {
         "<prior-spawn-context spawn=\"desk/p1\">",
         "**Machine:** desk",
         "a path on desk",
-        "echo: over there",
+        "(Another reply:)\necho: over there",
         "`meridian spawn show desk/p1`",
     ] {
         assert!(it.report.contains(words), "{words}: {}", it.report);
     }
+    has_no_path(&it.report);
     let journal = laptop
         .state()
-        .join("projects/both/threads/p1/journal.jsonl");
+        .join(format!("projects/both/threads/{}/journal.jsonl", it.handle));
     let journal = std::fs::read_to_string(journal).unwrap();
     let id = format!(r#""from_threads":["{}/p1"]"#, desk.id());
     assert!(journal.contains(&id), "{journal}");

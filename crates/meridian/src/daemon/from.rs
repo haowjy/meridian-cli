@@ -10,8 +10,7 @@
 use super::Daemon;
 use super::held::HeldMessage;
 use super::launch::{Profile, Wanted};
-use super::requests::{Asked, invalid, own_handle};
-use super::room::Rest;
+use super::requests::{Asked, Reader, invalid, only_showed, own_handle};
 use super::settings::Project;
 use super::state::{Runs, State};
 use crate::limits::Audience;
@@ -80,6 +79,15 @@ struct Source {
     work: Option<Work>,
 }
 
+/// What a new thread starts with, of all that was said.
+pub struct Settled {
+    pub harness: Option<HarnessKind>,
+    /// Absent beside a profile, which has it.
+    pub model: Option<String>,
+    pub profile: Option<Profile>,
+    pub warnings: Vec<String>,
+}
+
 /// All that a new session has from its sources. Empty for one that has none.
 #[derive(Default)]
 pub struct Handoff {
@@ -101,7 +109,7 @@ pub struct Choice {
 
 impl Choice {
     /// What to ask Mars for, where there is an agent.
-    pub fn wanted(&self, mode: LaunchMode) -> Option<Wanted> {
+    fn wanted(&self, mode: LaunchMode) -> Option<Wanted> {
         Some(Wanted {
             agent: self.agent.clone()?,
             harness: self.harness,
@@ -177,7 +185,7 @@ impl Handoff {
     }
 
     /// What was taken over, once Mars has said what of it can run.
-    pub fn notes(&self, choice: Choice, profile: Option<&Profile>) -> Vec<String> {
+    fn notes(&self, choice: Choice, profile: Option<&Profile>) -> Vec<String> {
         let mut taken = choice.taken;
         taken.extend(profile.map(Profile::inherited).unwrap_or_default());
         let first = self.sources.first().filter(|_| !taken.is_empty());
@@ -382,7 +390,7 @@ impl Daemon {
         &self,
         asked: &mut Asked,
         from: &[ThreadRef],
-        project: &Project,
+        works_in: (&Project, &Place),
     ) -> io::Result<Handoff> {
         if from.len() > MOST_SOURCES {
             return Err(invalid(format!(
@@ -395,7 +403,7 @@ impl Daemon {
                 ThreadRef::Thread(name) => name.clone(),
                 ThreadRef::Caller => own_handle(&asked.caller, "session to start from", "--from")?,
             };
-            let source = self.source(asked, &name, project).await?;
+            let source = self.source(asked, &name, works_in).await?;
             if !handoff.sources.iter().any(|it| it.id == source.id) {
                 handoff.sources.push(source);
             }
@@ -403,7 +411,36 @@ impl Daemon {
         Ok(handoff)
     }
 
-    async fn source(&self, asked: &mut Asked, name: &str, project: &Project) -> io::Result<Source> {
+    /// What a new thread starts with, once it is chosen whom that is from. With an agent, Mars has the last word.
+    pub async fn settle(
+        &self,
+        handoff: &Handoff,
+        choice: Choice,
+        (project, directory): (&Project, &Path),
+        mode: LaunchMode,
+        env: &[(String, String)],
+    ) -> io::Result<Settled> {
+        let profile = match choice.wanted(mode) {
+            Some(wanted) => Some(self.profile(project, directory, wanted, env).await?),
+            None => None,
+        };
+        let (harness, model) = (choice.harness, choice.model.clone());
+        let mut warnings = handoff.notes(choice, profile.as_ref());
+        warnings.extend(profile.iter().flat_map(Profile::warnings));
+        Ok(Settled {
+            harness,
+            model: model.filter(|_| profile.is_none()),
+            profile,
+            warnings,
+        })
+    }
+
+    async fn source(
+        &self,
+        asked: &mut Asked,
+        name: &str,
+        (project, place): (&Project, &Place),
+    ) -> io::Result<Source> {
         let (machine, name) = match name.split_once('/') {
             Some((machine, name)) => (self.machine_called(machine)?, name),
             None => (None, name),
@@ -434,12 +471,15 @@ impl Daemon {
         self.identify_again(asked)?;
         let thread = self.thread(&handle)?;
         let (state, chosen) = {
+            let state = self.describe(&thread, None, Reader::Successor)?;
             let thread = thread.borrow();
-            // Of what hasn't arrived, which this has too, an account says nothing.
-            let state = self.stands(&thread, None, Rest::Nowhere)?;
+            if let Some(shown) = thread.state.only_showed() {
+                let instead = format!("`--from {shown}` starts from that");
+                return Err(only_showed(&handle, shown, &instead));
+            }
             (state, thread.state.chosen())
         };
-        let is_same = state.project == project.id;
+        let is_same = project.is_of(place, &state);
         let work = match state.work.clone() {
             None => None,
             // A limited agent is told of its own project's only.

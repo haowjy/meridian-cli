@@ -37,7 +37,8 @@ usage:
                                    and its agent is told where to work
       --continue <handle>          go on with an ended chat, in its directory
       --from <handle>              start a new chat whose agent is told, with your first prompt, where the work of this
-                                   session stands: a chat's or a spawn's, or several with more than one --from. It gets
+                                   session stands: a chat's or a spawn's, or several with more than one --from. What it
+                                   is told is as of now, and expires if you don't write to it within 7 days. It gets
                                    nothing of the conversation. In the same project the agent, harness and model that
                                    were asked for by name for the first one count here too, unless you name others, and it
                                    works in the same directory: `meridian-next --from c12`

@@ -123,6 +123,8 @@ pub enum Reader<'a> {
     Caller(&'a Caller),
     /// The machine that has it run here, which looks itself at who asks.
     Asker,
+    /// A new session that is told of it. What that may read isn't known yet, so it is what everybody may.
+    Successor,
 }
 
 /// What a new spawn is started by, as it was when it was asked for.
@@ -159,6 +161,13 @@ fn input_hash(request: &ClientRequest, runs_on: Option<&str>) -> io::Result<Stri
 
 pub fn invalid(problem: impl Into<String>) -> io::Error {
     error(io::ErrorKind::InvalidInput, problem)
+}
+
+/// `instead` says what to do with the other.
+pub fn only_showed(handle: &str, shown: &str, instead: &str) -> io::Error {
+    invalid(format!(
+        "{handle} has no conversation of its own: it showed that of {shown}. {instead}"
+    ))
 }
 
 /// The thread that asks, where an option without a value means that one.
@@ -716,7 +725,7 @@ impl Daemon {
         let thread = thread.borrow();
         let rest = match reader {
             Reader::Caller(caller) => Rest::of(caller),
-            Reader::Asker => Rest::InFiles,
+            Reader::Asker | Reader::Successor => Rest::Nowhere,
         };
         let mut state = self.stands(&thread, assignment, rest)?;
         self.withhold(&thread, &mut state, reader)?;
@@ -735,8 +744,14 @@ impl Daemon {
     /// The only way out for text that hasn't arrived, held or sent: nobody reads any but the thread itself, those above
     /// it, the person, and whoever sent it.
     fn withhold(&self, thread: &Thread, state: &mut ThreadState, reader: Reader) -> io::Result<()> {
-        let Reader::Caller(caller) = reader else {
-            return Ok(());
+        let caller = match reader {
+            Reader::Caller(caller) => caller,
+            Reader::Asker => return Ok(()),
+            Reader::Successor => {
+                state.held.clear();
+                state.undelivered.clear();
+                return Ok(());
+            }
         };
         if state.held.is_empty() && state.undelivered.is_empty() {
             return Ok(());
@@ -886,7 +901,7 @@ impl Daemon {
         env: Environment,
     ) -> io::Result<ClientResponse> {
         let (project, place) = self.placed(asked, new.caller_dir.take(), new.task_dir.take())?;
-        let handoff = self.handoff(asked, &new.from, &project).await?;
+        let handoff = self.handoff(asked, &new.from, (&project, &place)).await?;
         let prepared = self.prepare(&asked.caller, (project, place), &task, new, handoff, env);
         let prepared = prepared.await?;
         let look = async |asked: &mut Asked| {
@@ -928,27 +943,30 @@ impl Daemon {
         let (task_dir, _) = self.may_begin(caller, &project, &place, task, new.harness)?;
         let env = env.read().await?;
         let project = project.with_variables(caller, &env)?;
-        let profile = match choice.wanted(LaunchMode::Contained) {
-            None => {
-                new.model.clone_from(&choice.model);
-                None
-            }
-            Some(wanted) if new.system_prompt.is_some() => {
-                return Err(invalid(format!(
-                    "an agent brings its own instructions, and this is to be {}. `--agent \"\"` starts it without one",
-                    wanted.agent
-                )));
-            }
-            Some(wanted) => Some(self.profile(&project, &task_dir, wanted, &env).await?),
-        };
-        let mut warnings = handoff.notes(choice, profile.as_ref());
-        warnings.extend(profile.iter().flat_map(Profile::warnings));
+        if let Some(agent) = choice
+            .agent
+            .as_ref()
+            .filter(|_| new.system_prompt.is_some())
+        {
+            return Err(invalid(format!(
+                "an agent brings its own instructions, and this is to be {agent}. `--agent \"\"` starts it without one"
+            )));
+        }
+        let settled = self.settle(
+            &handoff,
+            choice,
+            (&project, &task_dir),
+            LaunchMode::Contained,
+            &env,
+        );
+        let settled = settled.await?;
+        new.model = settled.model;
         Ok(Prepared {
             env,
-            warnings,
+            warnings: settled.warnings,
             project,
             place,
-            source: Source::New(Box::new(new), profile.map(Box::new)),
+            source: Source::New(Box::new(new), settled.profile.map(Box::new)),
             handoff,
         })
     }
@@ -1125,7 +1143,9 @@ impl Daemon {
                 let (caller_dir, named) = (request.caller_dir.take(), request.task_dir.take());
                 let is_named = named.is_some();
                 let (project, mut place) = self.placed(asked, caller_dir, named)?;
-                handoff = self.handoff(asked, &request.from, &project).await?;
+                handoff = self
+                    .handoff(asked, &request.from, (&project, &place))
+                    .await?;
                 match handoff.place().filter(|_| !is_named) {
                     Some(Ok(it)) => place = it,
                     Some(Err(gone)) => warnings.push(gone),
@@ -1139,7 +1159,9 @@ impl Daemon {
             Some(thread) => {
                 let model = request.model.as_deref();
                 let profile = self.profile_again(thread, &project, model, &request.env);
-                profile.await?
+                let profile = profile.await?;
+                warnings.extend(profile.iter().flat_map(Profile::warnings));
+                profile
             }
             None => {
                 let asked = Chosen {
@@ -1148,23 +1170,20 @@ impl Daemon {
                     model: request.model.take(),
                 };
                 let choice = handoff.choose(asked, Some(DEFAULT_HARNESS));
-                request.harness = choice.harness;
-                let profile = match choice.wanted(LaunchMode::NativeTui) {
-                    None => {
-                        request.model.clone_from(&choice.model);
-                        None
-                    }
-                    Some(wanted) => {
-                        let directory = place.as_ref().map_or(Path::new(""), Place::path);
-                        let profile = self.profile(&project, directory, wanted, &request.env);
-                        Some(profile.await?)
-                    }
-                };
-                warnings.extend(handoff.notes(choice, profile.as_ref()));
-                profile
+                let directory = place.as_ref().map_or(Path::new(""), Place::path);
+                let settled = self.settle(
+                    &handoff,
+                    choice,
+                    (&project, directory),
+                    LaunchMode::NativeTui,
+                    &request.env,
+                );
+                let settled = settled.await?;
+                (request.harness, request.model) = (settled.harness, settled.model);
+                warnings.extend(settled.warnings);
+                settled.profile
             }
         };
-        warnings.extend(profile.iter().flat_map(Profile::warnings));
         let project = &project;
         let look = async |asked: &mut Asked| {
             if let Some(thread) = &thread {
@@ -1571,14 +1590,10 @@ impl Daemon {
             true => state.native_id.clone(),
             false => Some(conversation(state)?.clone()),
         };
-        if native_id.is_none()
-            && let Some(shown) = &state.process.shown
-        {
-            return Err(invalid(format!(
-                "{handle} has no conversation of its own: it showed that of {0}. `{1} --continue {0}` opens it",
-                shown.thread,
-                Audience::Person.program()
-            )));
+        if let Some(shown) = state.only_showed() {
+            let program = Audience::Person.program();
+            let instead = format!("`{program} --continue {shown}` opens it");
+            return Err(only_showed(handle, shown, &instead));
         }
         let mut recipe = recipe.clone();
         recipe.mode = LaunchMode::NativeTui;

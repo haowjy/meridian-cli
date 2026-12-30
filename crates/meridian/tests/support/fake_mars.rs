@@ -1,7 +1,7 @@
 //! As much of `mars build launch-bundle` as a launch reads. An agent's instructions are what the file `agent.md` in the
 //! project's root holds at that moment, and `policy.json` beside it, if it is there, says what it may do. The sandbox that
-//! `mars.toml` names for the agent goes before that, as with the real one. An agent of its own has the fake harness and the
-//! model `its-own`. What is inherited goes before that only where the rank says so.
+//! `mars.toml` names for the agent goes before that, as with the real one. An agent has the fake harness, and `tester` a
+//! model too. What is inherited goes before that only where the rank says so.
 
 use serde_json::{Value, json};
 use std::path::Path;
@@ -18,7 +18,9 @@ pub fn launch_bundle(value: impl Fn(&str) -> Option<String>) -> Value {
         }
     };
     let (harness, harness_source) = choose("harness", "fake");
-    let (model, model_source) = choose("model", "its-own");
+    let is_tester = value("--agent").is_some_and(|it| it == "tester");
+    let own = if is_tester { "its-own" } else { "" };
+    let (model, model_source) = choose("model", own);
     let told = std::fs::read_to_string(Path::new(&root).join("agent.md")).unwrap();
     let nothing: [Value; 0] = [];
     let mut bundle = json!({

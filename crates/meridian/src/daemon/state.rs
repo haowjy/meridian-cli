@@ -1436,6 +1436,13 @@ impl State {
         self.idle.as_ref().map(|it| it.idle_since_ms) == Some(at_ms)
     }
 
+    /// Of a chat without a conversation of its own, whose it had on its screen.
+    pub fn only_showed(&self) -> Option<&str> {
+        let shown = self.process.shown.as_ref();
+        let shown = shown.filter(|_| self.is_chat() && self.native_id.is_none());
+        shown.map(|it| &*it.thread)
+    }
+
     pub fn context_tokens(&self) -> Option<u64> {
         self.context_tokens
     }

@@ -204,14 +204,18 @@ does that.
 
 - **What it is told of a source is what `spawn show` answers anyone who asks**, so it learns nothing that its caller couldn't ask
   for. Whatever you add to `Source::account` has to pass that. Never add a text of a turn, a message that hasn't arrived, or a
-  path below `state/`. All that is taken from a source goes through `harmless` or `one_line`, or it could end the block.
-- **Only what was chosen for the first source is taken over** (`State::chosen`), and only on this machine and in one project. A
-  recipe therefore says what was chosen: `harness_chosen`, `model_override`. An agent in it always was. `recipe.model` doesn't
-  say it: that follows what the CLI reports. A new option of a launch goes into the recipe, `Chosen` and `Inherited`.
+  path below `state/`. So the state is made for a `Reader::Successor`, and another machine makes it for a reader who isn't there
+  (`Rest::of`). All that is taken from a source goes through `harmless` or `one_line`, or it could end the block.
+- **Only what was chosen for the first source is taken over** (`State::chosen`), and only on this machine and in one project. What
+  a spawn or a chat then starts with is settled in one place (`Daemon::settle`). A recipe therefore says what was chosen:
+  `harness_chosen`, `model_override`. An agent in it always was. `recipe.model` doesn't say it: that may come from a profile. A new
+  option of a launch goes into the recipe, `Chosen` and `Inherited`.
 - **Limits, `--program` and `--arg` are never taken over.** Those are the caller's, as for any new thread.
 - **With an agent, Mars decides what of it is used**, and what it skipped isn't recorded as chosen (`Profile::inherited`).
-- **A chat gets its account as a held message** (`HeldMessage::handoff`), with its person's first prompt. A spawn gets it ahead of
-  its task.
+- **A chat gets its account as a held message** (`HeldMessage::handoff`), with its person's first prompt if that comes within
+  `HELD_DAYS`: a later one would be misled by it. A spawn gets it ahead of its task.
+- **Every directory outside of a project has the same project ID, so equal IDs don't mean one project.** Ask `Project::is_of`
+  whether a thread belongs to it, or `Project::shared_id` for one on another machine.
 - **Which sources it had is written on the new thread alone**: `from_threads`. The other way round is the index's table
   `successors`. A chat that shows a spawn's conversation isn't its successor.
 
@@ -270,9 +274,9 @@ does that.
   only in `token create`.
 - **No text from an agent goes on the wire uncut.** A line of the protocol that is longer than 4 MiB is
   dropped whole, so `daemon/room.rs` shortens the text in a reply and names the file that has all of it.
-- **A limited agent can't read `state/`, so no text for it names a file there** (`Rest`): what it is told by itself names the
-  command that shows it, and an answer to that command has the text in it. Where that has no more room either, neither names
-  anything.
+- **A limited agent can't read `state/`, and nobody on another machine can, so no text for them names a file there** (`Rest`): what a limited
+  agent is told by itself names the command that shows it, and an answer to that command has the text in it. Where that has no more
+  room either, neither names anything.
 - **A file that an agent may have named or put there is read by `files.rs` alone.** It opens the file once, never waits for a pipe, and
   asks what was opened where it is (`read_where`), if that matters. Never look at the path first: a link can lead elsewhere by
   the time you open it. A file that is replaced meanwhile is opened again, and never counts as missing: settings would fall back
