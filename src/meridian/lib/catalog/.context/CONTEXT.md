@@ -107,8 +107,8 @@ and run the inventory-time host sync). When a mandatory host sync is due, `prepa
 prints the reason plainly, names any warm cache-losing sessions (from `HarnessContract.display_name`
 and `HarnessContract.package_sync_cache_impact` in `lib/harness/adapter.py`) without asking, and
 runs `meridian mars sync` once directly; in `off` and `sync` modes it stops there, while in
-`upgrade` mode (if the host sync succeeded) it then runs the normal upgrade check so optional newer
-versions still ask `[Y/n]`.
+`upgrade` mode (if the host sync succeeded) it checks `_fresh_upgrade_offers` from the hourly
+cache so fresh optional newer versions still ask `[Y/n]` without re-syncing.
 For open sessions, `prepare_launch_packages` calls `open_sessions_in_project`
 (`lib/ops/spawn/live_locks.py`), which shares `NEW_CLAIM_WINDOW_SECONDS` and
 `project_lifetime_lock_held` with `lib/ops/spawn/read.py` for an O(1) empty fast path and scans
@@ -116,30 +116,34 @@ per-spawn `launch.lock` files directly (`lib/state/launch_lock.py`, reading `sta
 `row_idle` — the same `spawn_idle` + `cache_deadline` warm/cold estimate `meridian live` uses —
 only for exclusively held runners, and treating unreadable/quarantined rows or missing estimates
 as warm) without opening or building `HistoryIndex`.
+Because `mars outdated --json` queries remotes live, both `sync` and `upgrade` read a per-project
+cache at `~/.meridian/projects/<id>/mars-outdated-cache.json` (keyed by `mars.lock`'s SHA-256,
+1-hour TTL) and refresh it off the launch path via a detached
+`meridian.cli.package_update --refresh-outdated` worker behind a non-blocking flock, `LaunchGate`,
+and `atomic_write_text`. Launches never run `mars upgrade --diff` on the launch path.
 The default mode is `sync`: when no warm session is open, `prepare_launch_packages` runs
 `mars sync --json` once directly (behind `LaunchGate`, silent when `has_changes` is false, printing
 one summary line when changes were applied, or `mars sync did not finish (...). The launch goes
 on.` on failure/timeout). When any other open session is estimated warm (whatever its app), it
 previews with `mars sync --diff --json` and asks `[Y/n]` (naming cold sessions and each app's
-measured cache behavior; `n` or 15 s timeout changes nothing). Because `mars outdated --json`
-queries remotes live, `sync` mode reads a per-project cache at
-`~/.meridian/projects/<id>/mars-outdated-cache.json` (keyed by `mars.lock`'s SHA-256, 1-hour TTL)
-and refreshes it off the launch path via a detached `meridian.cli.package_update --refresh-outdated`
-worker behind a non-blocking flock, `LaunchGate`, and `atomic_write_text`.
-In `upgrade` mode, `_gather_plan` runs `mars upgrade --diff --json` (returning a typed
-`_MarsReport | _MarsFailure`; source failures and timeouts stay silent offline, while config/other
-errors print one line). When optional moves exist (`offers`), it checks
+measured cache behavior; `n` or 15 s timeout changes nothing). `sync` prints newer versions from the
+cache (allowing a stale same-lock record while refreshing in the background).
+In `upgrade` mode, `_fresh_upgrade_offers` reads `mars-outdated-cache.json` with
+`allow_stale=False`: when missing or stale, it starts the background refresh and does not prompt
+for upgrades this launch; when fresh, it checks
 `~/.meridian/projects/<id>/mars-declined-upgrade.json` (keyed by `mars.lock`'s SHA-256, 24-hour TTL,
 written atomically on `n`, `s`, or timeout; both JSON cache files read via `read_bytes()` into
-`model_validate_json()` so damaged bytes never raise `UnicodeDecodeError`): if every offered
-`(name, to)` matches the declined record, the upgrade prompt is suppressed and any pinned sync
-changes follow the warm-session rule; otherwise `_execute_plan` prompts `[Y/s/n]` when pinned
-changes are also waiting or `[Y/n]` when only optional upgrades exist. The step sits in the CLI
-before `begin_continue` so a question left open never holds the continue lock, and every unattended
-Mars call runs behind `LaunchGate` so child `git` stops on timeout or Meridian exit. Ctrl-C during
-any check skips the rest of `prepare_launch_packages` immediately without prompting; Ctrl-C while
-`mars upgrade` is applying changes runs nothing more and the next sync or upgrade recovers Mars's
-journal (`.mars/pending-canonical.json`).
+`model_validate_json()` so damaged bytes never raise `UnicodeDecodeError`). If fresh non-declined
+offers exist, `prepare_launch_packages` checks `mars sync --diff --json` locally to see whether
+pinned changes are also waiting and `_execute_plan` prompts `[Y/s/n]` or `[Y/n]` (running
+`meridian mars upgrade` on yes, and clearing the outdated cache if `mars upgrade` succeeds without
+changing `mars.lock`). When no fresh upgrade offer is waiting (or every offer was declined),
+pinned changes follow the same direct-vs-prompted warm-session sync path as `sync`. The step sits
+in the CLI before `begin_continue` so a question left open never holds the continue lock, and every
+unattended Mars call runs behind `LaunchGate` so child `git` stops on timeout or Meridian exit.
+Ctrl-C during any check skips the rest of `prepare_launch_packages` immediately without prompting;
+Ctrl-C while `mars upgrade` is applying changes runs nothing more and the next sync or upgrade
+recovers Mars's journal (`.mars/pending-canonical.json`).
 Syncing commands pass the wheel's bundle as a host layer,
 so the built-ins win in every native agent folder sync writes (`.agy/agents/`, and `.claude/agents/`
 and the like where `[settings.native_agents]` asks for copies). `meridian skills` reads from the

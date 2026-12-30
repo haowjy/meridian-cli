@@ -17,9 +17,13 @@ One section per Meridian release, newest first. Each topic under a release says 
     timeout) whenever any other live session in the same project is estimated warm, whatever its
     app, and says which apps lose their cache and which keep it. When no other session is open, or
     every open session is estimated cold, `sync` installs pinned changes without asking.
-  - In `sync` mode, a launch does not offer to upgrade to newer versions; once an hourly background
-    check has finished (so launch speed is unaffected), it reports newer versions and points to
-    `meridian mars upgrade`. Until the first check finishes, that line is omitted.
+  - Both `sync` and `upgrade` now learn about newer versions from the same hourly per-project
+    background check (so launches never wait on the network before asking; `meridian mars upgrade`
+    and `meridian mars outdated` run by hand still check remotes live). In `sync` mode, a launch
+    reports newer versions from that record and points to `meridian mars upgrade` (omitted until
+    the first check finishes). In `upgrade` mode, when the record is missing or stale, the launch
+    starts the background refresh and does not ask this time; when fresh and not declined within
+    24 hours, it asks and runs `meridian mars upgrade` only when you agree.
   - In `upgrade` mode, declining (`n` or 15-second timeout) no longer runs `meridian mars sync`.
     When both pinned changes and newer versions are waiting, the prompt offers `[Y/s/n]` (`Enter`
     upgrades and syncs, `s` installs only pinned changes, `n` or timeout changes nothing). A

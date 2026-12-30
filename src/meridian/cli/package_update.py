@@ -14,8 +14,7 @@ import select
 import subprocess
 import sys
 import time
-from collections.abc import Generator
-from contextlib import closing, contextmanager, suppress
+from contextlib import closing, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, TypeVar, cast
@@ -62,14 +61,10 @@ _DECLINED_UPGRADE_TTL_SECONDS = 86400.0
 # A launch nobody is watching must still start.
 _ANSWER_TIMEOUT_SECONDS = 15
 
-# Mars's exit code for a source, I/O, HTTP or git failure; 2 is a config or resolution error.
-_MARS_SOURCE_FAILURE = 3
-
 # Maximum open sessions listed individually before summarizing the rest.
 _MAX_NAMED_SESSIONS = 6
 
 _Answer = Literal["yes", "sync", "no"]
-_FailureKind = Literal["source", "timeout", "other"]
 _ModelT = TypeVar("_ModelT", bound=BaseModel)
 
 
@@ -84,8 +79,6 @@ class _Move(BaseModel):
     name: str
     from_: str = Field(alias="from")
     to: str
-    # A sync would keep the locked version, so declining an upgrade can refuse this move.
-    optional: bool
 
 
 class _TargetOutcome(BaseModel):
@@ -95,7 +88,7 @@ class _TargetOutcome(BaseModel):
 
 
 class _MarsReport(BaseModel):
-    """What ``mars sync|upgrade [--diff] --json`` reports."""
+    """What ``mars sync [--diff] --json`` reports."""
 
     has_changes: bool
     installed: int = 0
@@ -112,7 +105,6 @@ class _MarsReport(BaseModel):
 
 @dataclass(frozen=True)
 class _MarsFailure:
-    kind: _FailureKind
     message: str
 
 
@@ -156,9 +148,8 @@ class _FailurePayload(BaseModel):
 
 @dataclass(frozen=True)
 class _UpdatePlan:
-    offers: tuple[_Move, ...] = ()
+    offers: tuple[_OutdatedMove, ...] = ()
     pinned_preview: _MarsReport | None = None
-    has_pinned_changes: bool = False
     newer_versions: tuple[_OutdatedMove, ...] = ()
 
 
@@ -202,25 +193,53 @@ def prepare_launch_packages(
                 registry=registry,
             )
             if mode == "sync":
-                newer = _cached_outdated_updates(root.path)
+                newer = _cached_outdated_updates(root.path, allow_stale=True)
                 if newer:
                     _say(_format_newer_versions(newer))
-            if mode in ("off", "sync") or not synced_ok:
-                return LaunchPackagePrep(host_sync_handled=True)
+            elif mode == "upgrade" and synced_ok:
+                offers = _fresh_upgrade_offers(root.path)
+                if offers:
+                    _execute_plan(root.path, _UpdatePlan(offers=offers), sessions, registry)
+            return LaunchPackagePrep(host_sync_handled=True)
 
         if mode == "off":
             return LaunchPackagePrep(host_sync_handled=True)
 
-        if mode == "sync" and not has_warm:
-            _run_direct_sync(root.path)
+        if mode == "upgrade":
+            offers = _fresh_upgrade_offers(root.path)
+            if offers:
+                sync_out = _run_mars_json(root.path, diff=True)
+                pinned = (
+                    sync_out if isinstance(sync_out, _MarsReport) and sync_out.has_changes else None
+                )
+                _execute_plan(
+                    root.path,
+                    _UpdatePlan(offers=offers, pinned_preview=pinned),
+                    sessions,
+                    registry,
+                )
+                return LaunchPackagePrep(host_sync_handled=True)
+
+        show_newer = mode == "sync"
+        if not has_warm:
+            _run_direct_sync(root.path, show_newer=show_newer)
             return LaunchPackagePrep(host_sync_handled=True)
 
-        plan = _gather_plan(root.path, mode)
+        plan = _gather_sync_plan(root.path, show_newer=show_newer)
         if plan is not None:
             _execute_plan(root.path, plan, sessions, registry)
     except KeyboardInterrupt:
         _say("Skipped the check for Mars package updates.")
     return LaunchPackagePrep(host_sync_handled=True)
+
+
+def _fresh_upgrade_offers(root: Path) -> tuple[_OutdatedMove, ...]:
+    """Fresh, non-declined upgrade offers from the hourly cache; triggers refresh if stale."""
+
+    fresh = _cached_outdated_updates(root, allow_stale=False)
+    if not fresh or _offers_declined(root, fresh):
+        return ()
+    return fresh
 
 
 def _run_mandatory_host_sync(
@@ -243,59 +262,33 @@ def _run_mandatory_host_sync(
     return _run_interactive(root, "sync")
 
 
-def _run_direct_sync(root: Path) -> None:
-    """Single-call ``mars sync --json`` used when ``sync`` mode cannot prompt."""
+def _run_direct_sync(root: Path, *, show_newer: bool) -> None:
+    """Single-call ``mars sync --json`` used when pinned sync cannot prompt."""
 
-    outcome = _run_mars_json(root, "sync", diff=False)
+    outcome = _run_mars_json(root, diff=False)
     if isinstance(outcome, _MarsFailure):
         _say(f"mars sync did not finish ({outcome.message}). The launch goes on.")
     elif outcome.has_changes:
         _say(f"Synced Mars packages in {root}: {_describe_changes(outcome, applied=True)}.")
         for move in outcome.dependencies_moved:
             _say(f"  {move.name} {move.from_} → {move.to}")
-    newer_versions = _cached_outdated_updates(root)
-    if newer_versions:
-        _say(_format_newer_versions(newer_versions))
+    if show_newer:
+        newer_versions = _cached_outdated_updates(root, allow_stale=True)
+        if newer_versions:
+            _say(_format_newer_versions(newer_versions))
 
 
-def _gather_plan(root: Path, mode: Literal["sync", "upgrade"]) -> _UpdatePlan | None:
-    """Inspect pending pinned changes and/or optional upgrades without mutating disk."""
+def _gather_sync_plan(root: Path, *, show_newer: bool) -> _UpdatePlan | None:
+    """Preview pending pinned changes without mutating disk."""
 
-    if mode == "sync":
-        newer_versions = _cached_outdated_updates(root)
-        outcome = _run_mars_json(root, "sync", diff=True)
-        if isinstance(outcome, _MarsFailure):
-            _say(f"mars sync did not finish ({outcome.message}). The launch goes on.")
-            return None
-        return _UpdatePlan(
-            pinned_preview=outcome if outcome.has_changes else None,
-            has_pinned_changes=outcome.has_changes,
-            newer_versions=newer_versions,
-        )
-
-    outcome = _run_mars_json(
-        root, "upgrade", diff=True, progress="Checking for Mars package updates (Ctrl-C to skip)…"
-    )
+    newer_versions = _cached_outdated_updates(root, allow_stale=True) if show_newer else ()
+    outcome = _run_mars_json(root, diff=True)
     if isinstance(outcome, _MarsFailure):
-        if outcome.kind == "other":
-            _say(f"Could not check for Mars package updates: {outcome.message}")
+        _say(f"mars sync did not finish ({outcome.message}). The launch goes on.")
         return None
-    if not outcome.has_changes:
-        return _UpdatePlan()
-
-    moves = outcome.dependencies_moved
-    offers = tuple(move for move in moves if move.optional)
-    if not offers:
-        return _UpdatePlan(pinned_preview=outcome, has_pinned_changes=True)
-
-    sync_out = _run_mars_json(root, "sync", diff=True)
-    pinned = sync_out if isinstance(sync_out, _MarsReport) and sync_out.has_changes else None
-    if _offers_declined(root, offers):
-        return _UpdatePlan(pinned_preview=pinned, has_pinned_changes=pinned is not None)
     return _UpdatePlan(
-        offers=offers,
-        pinned_preview=pinned,
-        has_pinned_changes=(pinned is not None) or (offers != moves),
+        pinned_preview=outcome if outcome.has_changes else None,
+        newer_versions=newer_versions,
     )
 
 
@@ -308,21 +301,18 @@ def _execute_plan(
     """Decide once and apply the gathered plan."""
 
     if plan.offers:
-        if plan.has_pinned_changes:
-            summary = (
-                _describe_changes(plan.pinned_preview)
-                if plan.pinned_preview is not None
-                else "pinned dependency updates"
-            )
-            _say(f"Package changes in {root}: {summary}.")
+        if plan.pinned_preview is not None:
+            _say(f"Package changes in {root}: {_describe_changes(plan.pinned_preview)}.")
         _say(f"Mars package updates in {root}:")
         for move in plan.offers:
-            _say(f"  {move.name} {move.from_} → {move.to}")
+            _say(f"  {move.name} {move.locked} → {move.updateable}")
         if sessions:
             _say(_format_open_sessions(sessions, registry=registry))
-        answer = _ask("Upgrade before launching?", allow_sync_only=plan.has_pinned_changes)
+        answer = _ask("Upgrade before launching?", allow_sync_only=plan.pinned_preview is not None)
         if answer == "yes":
-            _run_interactive(root, "upgrade")
+            lock_before = _lock_sha256(root)
+            if _run_interactive(root, "upgrade") and _lock_sha256(root) == lock_before:
+                _clear_outdated_cache(root)
         elif answer == "sync":
             _run_interactive(root, "sync")
             _record_declined_offers(root, plan.offers)
@@ -330,13 +320,7 @@ def _execute_plan(
             _record_declined_offers(root, plan.offers)
         return
 
-    if plan.has_pinned_changes:
-        if not any(session.warm for session in sessions):
-            if plan.newer_versions:
-                _say(_format_newer_versions(plan.newer_versions))
-            _run_interactive(root, "sync")
-            return
-        assert plan.pinned_preview is not None
+    if plan.pinned_preview is not None:
         _say(f"Package changes in {root}: {_describe_changes(plan.pinned_preview)}.")
         for move in plan.pinned_preview.dependencies_moved:
             _say(f"  {move.name} {move.from_} → {move.to}")
@@ -570,7 +554,7 @@ def _write_project_json(path: Path | None, model: BaseModel) -> None:
         )
 
 
-def _offers_declined(mars_root: Path, offers: tuple[_Move, ...]) -> bool:
+def _offers_declined(mars_root: Path, offers: tuple[_OutdatedMove, ...]) -> bool:
     """Whether every offer in *offers* was declined within 24 hours for the current
     ``mars.lock``."""
 
@@ -583,10 +567,10 @@ def _offers_declined(mars_root: Path, offers: tuple[_Move, ...]) -> bool:
         return False
     if (time.time() - record.declined_at) >= _DECLINED_UPGRADE_TTL_SECONDS:
         return False
-    return all(record.versions.get(move.name) == move.to for move in offers)
+    return all(record.versions.get(move.name) == move.updateable for move in offers)
 
 
-def _record_declined_offers(mars_root: Path, offers: tuple[_Move, ...]) -> None:
+def _record_declined_offers(mars_root: Path, offers: tuple[_OutdatedMove, ...]) -> None:
     """Remember declined optional upgrade versions for 24 hours, keyed by ``mars.lock``."""
 
     if not offers:
@@ -596,13 +580,27 @@ def _record_declined_offers(mars_root: Path, offers: tuple[_Move, ...]) -> None:
         _DeclinedUpgrade(
             declined_at=time.time(),
             lock_sha256=_lock_sha256(mars_root),
-            versions={move.name: move.to for move in offers},
+            versions={move.name: move.updateable for move in offers},
         ),
     )
 
 
-def _cached_outdated_updates(mars_root: Path) -> tuple[_OutdatedMove, ...]:
-    """Read cached ``mars outdated`` results without blocking; refresh in background if stale."""
+def _clear_outdated_cache(mars_root: Path) -> None:
+    cache_path = _project_cache_path(mars_root, "mars-outdated-cache.json")
+    if cache_path is None:
+        return
+    with suppress(OSError):
+        cache_path.unlink(missing_ok=True)
+
+
+def _cached_outdated_updates(
+    mars_root: Path, *, allow_stale: bool = True
+) -> tuple[_OutdatedMove, ...]:
+    """Read cached ``mars outdated`` results without blocking; refresh in background if stale.
+
+    When *allow_stale* is False (``upgrade`` mode), missing or stale records return ``()`` so
+    the launch starts a background refresh and does not prompt from an expired check.
+    """
 
     cache_path = _project_cache_path(mars_root, "mars-outdated-cache.json")
     if cache_path is None:
@@ -617,7 +615,9 @@ def _cached_outdated_updates(mars_root: Path) -> tuple[_OutdatedMove, ...]:
     )
     if not is_fresh:
         _spawn_outdated_refresh(mars_root, cache_path)
-    return cache.updates if lock_matches and cache is not None else ()
+    if is_fresh and cache is not None:
+        return cache.updates
+    return cache.updates if allow_stale and lock_matches and cache is not None else ()
 
 
 def _spawn_outdated_refresh(mars_root: Path, cache_path: Path) -> None:
@@ -752,48 +752,26 @@ def _executable() -> str:
     return executable
 
 
-def _run_mars_json(
-    root: Path,
-    subcommand: Literal["sync", "upgrade"],
-    *,
-    diff: bool,
-    progress: str = "",
-) -> _MarsReport | _MarsFailure:
-    """Run ``mars sync|upgrade [--diff] --json`` unattended and return a typed outcome."""
+def _run_mars_json(root: Path, *, diff: bool) -> _MarsReport | _MarsFailure:
+    """Run ``mars sync [--diff] --json`` unattended and return a typed outcome."""
 
-    argv = ["--root", root.as_posix(), subcommand]
+    argv = ["--root", root.as_posix(), "sync"]
     if diff:
         argv.append("--diff")
     try:
         request = parse_mars_passthrough(argv, executable=_executable(), output_format="json")
-        with _progress_line(progress):
-            result = execute_mars_passthrough(request, run=_run_unattended)
+        result = execute_mars_passthrough(request, run=_run_unattended)
         if result.returncode == 0:
             return _MarsReport.model_validate_json(result.stdout_text)
-        kind: _FailureKind = "source" if result.returncode == _MARS_SOURCE_FAILURE else "other"
-        return _MarsFailure(kind=kind, message=_failure_line(result))
+        return _MarsFailure(message=_failure_line(result))
     except subprocess.TimeoutExpired:
-        return _MarsFailure(kind="timeout", message=f"timed out after {_CHECK_TIMEOUT_SECONDS}s")
+        return _MarsFailure(message=f"timed out after {_CHECK_TIMEOUT_SECONDS}s")
     except SystemExit:
-        return _MarsFailure(kind="other", message="Mars refused the command")
+        return _MarsFailure(message="Mars refused the command")
     except ValidationError:
-        return _MarsFailure(kind="other", message="Mars's answer was not readable.")
+        return _MarsFailure(message="Mars's answer was not readable.")
     except (ValueError, OSError) as exc:
-        return _MarsFailure(kind="other", message=str(exc))
-
-
-@contextmanager
-def _progress_line(text: str) -> Generator[None]:
-    """Show *text* on the terminal while the check runs; clear it (and any echoed ``^C``) after."""
-
-    if not text:
-        yield
-        return
-    print(text, end="", file=sys.stderr, flush=True)
-    try:
-        yield
-    finally:
-        print("\r\x1b[K", end="", file=sys.stderr, flush=True)
+        return _MarsFailure(message=str(exc))
 
 
 def _failure_line(result: MarsPassthroughResult) -> str:

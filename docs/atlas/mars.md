@@ -55,10 +55,12 @@ Whoever changes the project's packages, usually through `meridian mars sync`, `a
 session is open or every open session is estimated cold, and previewing with
 `mars sync --diff --json` before asking whenever any other live session in the project is estimated
 warm (using the same warm/cold estimate `meridian live` shows, whatever its app), while reporting
-newer versions from an hourly background `mars outdated --json` cache. When set to `upgrade`, it checks
-`mars upgrade --diff --json`, asks before moving packages to optional newer versions (remembering a
-declined version for 24 hours per `mars.lock`), and follows the warm-session rule when only pinned
-changes are waiting; when set to `off`, it does neither (see
+newer versions from an hourly background `mars outdated --json` cache. When set to `upgrade`, it
+reads the same hourly background cache without waiting on the network (starting a background
+refresh and skipping the upgrade prompt when missing or stale), asks before running
+`meridian mars upgrade` when a fresh record lists non-declined newer versions (remembering a
+declined version for 24 hours per `mars.lock`), and follows the warm-session rule for pinned
+changes; when set to `off`, it does neither (see
 `docs/reference/configuration.md#package-updates-at-launch` for prompt options).
 
 Every launch except `--dry-run` reads what the last sync left, and runs `meridian mars sync` once
