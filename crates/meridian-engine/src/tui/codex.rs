@@ -8,18 +8,20 @@ pub use offer::{Look, Seen};
 pub use talk::{Gift, News, Prompt, Talk};
 
 use super::{
-    Instructions, Telling, Tui, TuiConnection, TuiRequest, TuiServerPlan, TuiServerRequest,
+    Instructions, Surroundings, Telling, Tui, TuiConnection, TuiRequest, TuiServerPlan,
+    TuiServerRequest, any_in,
 };
 use crate::ATTEMPT_VARIABLE;
 use crate::codex::{
-    ADD_TO_HISTORY, Approval, Codex, INSTRUCTIONS, NO_LOGIN_SHELL, add_instructions, config_params,
-    new_instructions,
+    ADD_TO_HISTORY, Approval, Codex, HOME_VARIABLE, INSTRUCTIONS, NO_LOGIN_SHELL, add_instructions,
+    config_params, new_instructions,
 };
 use crate::contract::{Harness, NESTED_VARIABLE, text};
 use crate::events::HarnessEvent;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 /// Its server names a new session.
 impl Tui for Codex {
@@ -35,8 +37,45 @@ impl Tui for Codex {
         headless_args(passed)
     }
 
+    /// Its own command leads to the server, which ends with the TUI. It saves a session at the first prompt.
+    fn resumes_by(
+        &self,
+        native_id: &str,
+        cli: Surroundings,
+        shell: Surroundings,
+    ) -> Option<String> {
+        let home_of = |it: Surroundings| {
+            let set = it.set(HOME_VARIABLE);
+            set.unwrap_or_else(|| it.home().join(".codex"))
+        };
+        let home = home_of(cli);
+        let is_it = |file: &Path| Ok(file.to_string_lossy().contains(native_id));
+        // By year, month and day.
+        let is_saved = any_in(&home.join("sessions"), |year| {
+            any_in(year, |month| any_in(month, |day| any_in(day, is_it)))
+        });
+        is_saved.unwrap_or(false).then(|| {
+            let is_elsewhere = home != home_of(shell);
+            let elsewhere = is_elsewhere.then(|| in_shell(HOME_VARIABLE, &home));
+            format!(
+                "Codex's own command above can't reconnect, as its server ended with the chat. Without meridian:\n\
+                 {}codex resume {native_id}",
+                elsewhere.unwrap_or_default()
+            )
+        })
+    }
+
     fn server_port(&self, line: &str) -> Option<u16> {
         server_port(line)
+    }
+}
+
+/// What sets a variable for the command after it, as a person types that: in PowerShell on Windows.
+fn in_shell(name: &str, value: &Path) -> String {
+    let value = value.to_string_lossy();
+    match cfg!(windows) {
+        true => format!("$env:{name}='{}'; ", value.replace('\'', "''")),
+        false => format!("{name}='{}' ", value.replace('\'', r"'\''")),
     }
 }
 

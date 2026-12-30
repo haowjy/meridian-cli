@@ -6,10 +6,11 @@ use super::clearance::{Before, Cleared, Launching, Seen};
 use super::converse::{Delivery, Takeover, conversation, first_message};
 use super::environment::Environment;
 use super::fork::Copied;
+use super::from::{Chosen, Handoff};
 use super::instructions::price;
 use super::launch::{
-    Profile, Texts, Wanted as WantedProfile, check_description, check_headless, give_instructions,
-    is_model_of, where_a_chat_works,
+    Profile, Texts, check_description, check_headless, give_instructions, is_model_of,
+    where_a_chat_works,
 };
 use super::live::Look;
 use super::permissions::Decision;
@@ -34,12 +35,12 @@ use crate::registry::{OperationSpec, lookup};
 use crate::transport::{Connection, error, hash, is_random_id, random_uuid};
 use crate::wire::{
     Accepted, Awaited, BUILD, ChatLaunch, ChatStartRequest, ClientHello, ClientRequest,
-    ClientResponse, Cursor, ForkOf, HeldUp, NewSpawn, OperationSchemas, RemoteScope, SpawnFrom,
-    SpawnRequest, Status, Task, ThreadState, ToFollow, refused_as,
+    ClientResponse, Cursor, HeldUp, NewSpawn, OperationSchemas, RemoteScope, SpawnFrom,
+    SpawnRequest, Status, Task, ThreadRef, ThreadState, ToFollow, refused_as,
 };
 use meridian_engine::adapter::{
-    ChatClient, HarnessKind, TuiPlan, TuiRequest, TuiServer, capabilities, plan_tui,
-    refuses_message, takes_new_session_id, tui_secret_variable,
+    ChatClient, HarnessKind, Surroundings, TuiPlan, TuiRequest, TuiServer, capabilities,
+    is_session_saved, plan_tui, refuses_message, takes_new_session_id, tui_secret_variable,
 };
 use meridian_engine::events::HarnessEvent;
 use meridian_engine::{LaunchMode, plain_path};
@@ -51,13 +52,15 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::task::{spawn_local, yield_now};
+use tokio::task::{spawn_blocking, spawn_local, yield_now};
 use tokio::time::timeout;
 
 /// How often whoever waits for a spawn elsewhere has that machine asked how it stands.
 pub const LOOK_AGAIN: Duration = Duration::from_secs(30);
 /// As JSON. A shim has to be given it in one line, with what Meridian tells the agent before it.
 const LONGEST_MESSAGE: usize = 3 << 20;
+/// Of a chat for which nobody names one, nor an agent that has its own.
+const DEFAULT_HARNESS: HarnessKind = HarnessKind::Claude;
 
 /// Who asks, and the key that makes asking again safe.
 pub struct Asked {
@@ -120,6 +123,8 @@ pub enum Reader<'a> {
     Caller(&'a Caller),
     /// The machine that has it run here, which looks itself at who asks.
     Asker,
+    /// A new session that is told of it. What that may read isn't known yet, so it is what everybody may.
+    Successor,
 }
 
 /// What a new spawn is started by, as it was when it was asked for.
@@ -129,6 +134,7 @@ pub struct Prepared {
     pub source: Source,
     pub env: Vec<(String, String)>,
     pub warnings: Vec<String>,
+    pub handoff: Handoff,
 }
 
 /// Where its recipe comes from.
@@ -157,6 +163,23 @@ pub fn invalid(problem: impl Into<String>) -> io::Error {
     error(io::ErrorKind::InvalidInput, problem)
 }
 
+/// `instead` says what to do with the other.
+pub fn only_showed(handle: &str, shown: &str, instead: &str) -> io::Error {
+    invalid(format!(
+        "{handle} has no conversation of its own: it showed that of {shown}. {instead}"
+    ))
+}
+
+/// The thread that asks, where an option without a value means that one.
+pub fn own_handle(caller: &Caller, what: &str, example: &str) -> io::Result<String> {
+    let own = caller.handle().map(str::to_owned);
+    own.ok_or_else(|| {
+        invalid(format!(
+            "say which {what}, such as `{example} c12`: only one that Meridian started can leave that out, for its own"
+        ))
+    })
+}
+
 impl Daemon {
     /// Who asks for what. The request comes to name a thread by its handle, whatever Python Meridian called it.
     pub async fn asked(
@@ -171,17 +194,12 @@ impl Daemon {
         self.remember_session(&hello.origin.claim)?;
         let input_hash = input_hash(&hello.request, runs_on.as_deref())?;
         if let ClientRequest::Spawn(SpawnRequest {
-            from: SpawnFrom::Fork(fork @ ForkOf::Caller),
+            from: SpawnFrom::Fork(fork @ ThreadRef::Caller),
             ..
         }) = &mut hello.request
         {
-            let own = caller.handle().ok_or_else(|| {
-                invalid(
-                    "say which conversation to fork, such as `spawn --fork c12`: only one that Meridian started can \
-                     leave that out, for its own",
-                )
-            })?;
-            *fork = ForkOf::Thread(own.to_owned());
+            let own = own_handle(&caller, "conversation to fork", "spawn --fork")?;
+            *fork = ThreadRef::Thread(own);
         }
         let begun = self.find_start(&caller, &mut hello.request)?;
         let target = hello.request.target_mut().map(|target| {
@@ -493,10 +511,10 @@ impl Daemon {
                         let accepted = self.begin_there(asked, machine, task, new, env.given())?;
                         self.first_answer(accepted).await
                     }
-                    (SpawnFrom::Fork(ForkOf::Thread(parent)), _) => {
+                    (SpawnFrom::Fork(ThreadRef::Thread(parent)), _) => {
                         self.fork(asked, task, &parent, env).await
                     }
-                    (SpawnFrom::Fork(ForkOf::Caller), _) => {
+                    (SpawnFrom::Fork(ThreadRef::Caller), _) => {
                         unreachable!("`asked` names the caller's thread")
                     }
                     (SpawnFrom::Continued(continued), _) => {
@@ -707,7 +725,7 @@ impl Daemon {
         let thread = thread.borrow();
         let rest = match reader {
             Reader::Caller(caller) => Rest::of(caller),
-            Reader::Asker => Rest::InFiles,
+            Reader::Asker | Reader::Successor => Rest::Nowhere,
         };
         let mut state = self.stands(&thread, assignment, rest)?;
         self.withhold(&thread, &mut state, reader)?;
@@ -726,8 +744,14 @@ impl Daemon {
     /// The only way out for text that hasn't arrived, held or sent: nobody reads any but the thread itself, those above
     /// it, the person, and whoever sent it.
     fn withhold(&self, thread: &Thread, state: &mut ThreadState, reader: Reader) -> io::Result<()> {
-        let Reader::Caller(caller) = reader else {
-            return Ok(());
+        let caller = match reader {
+            Reader::Caller(caller) => caller,
+            Reader::Asker => return Ok(()),
+            Reader::Successor => {
+                state.held.clear();
+                state.undelivered.clear();
+                return Ok(());
+            }
         };
         if state.held.is_empty() && state.undelivered.is_empty() {
             return Ok(());
@@ -877,7 +901,8 @@ impl Daemon {
         env: Environment,
     ) -> io::Result<ClientResponse> {
         let (project, place) = self.placed(asked, new.caller_dir.take(), new.task_dir.take())?;
-        let prepared = self.prepare(&asked.caller, project, place, &task, new, env);
+        let handoff = self.handoff(asked, &new.from, (&project, &place)).await?;
+        let prepared = self.prepare(&asked.caller, (project, place), &task, new, handoff, env);
         let prepared = prepared.await?;
         let look = async |asked: &mut Asked| {
             if let Some(answer) = self.repeated(asked)? {
@@ -898,41 +923,51 @@ impl Daemon {
     pub async fn prepare(
         &self,
         caller: &Caller,
-        project: Project,
-        place: Place,
+        (project, place): (Project, Place),
         task: &Task,
         mut new: NewSpawn,
+        handoff: Handoff,
         env: Environment,
     ) -> io::Result<Prepared> {
+        let asked = Chosen {
+            agent: new.agent.take(),
+            harness: new.harness,
+            model: new.model.take(),
+        };
+        let choice = handoff.choose(asked, None);
+        if choice.agent.is_none() && choice.harness.is_none() {
+            return Err(handoff.nothing_to_run(caller.program()));
+        }
+        new.harness = choice.harness;
         // Before a login shell or Mars runs. A variable only ever narrows what these go by.
         let (task_dir, _) = self.may_begin(caller, &project, &place, task, new.harness)?;
         let env = env.read().await?;
         let project = project.with_variables(caller, &env)?;
-        let Some(agent) = new.agent.take() else {
-            return Ok(Prepared {
-                env,
-                project,
-                place,
-                source: Source::New(Box::new(new), None),
-                warnings: Vec::new(),
-            });
-        };
-        if new.system_prompt.is_some() {
-            return Err(invalid("an agent brings its own instructions"));
+        if let Some(agent) = choice
+            .agent
+            .as_ref()
+            .filter(|_| new.system_prompt.is_some())
+        {
+            return Err(invalid(format!(
+                "an agent brings its own instructions, and this is to be {agent}. `--agent \"\"` starts it without one"
+            )));
         }
-        let wanted = WantedProfile {
-            agent,
-            harness: new.harness,
-            model: new.model.take(),
-            mode: LaunchMode::Contained,
-        };
-        let profile = self.profile(&project, &task_dir, wanted, &env).await?;
+        let settled = self.settle(
+            &handoff,
+            choice,
+            (&project, &task_dir),
+            LaunchMode::Contained,
+            &env,
+        );
+        let settled = settled.await?;
+        new.model = settled.model;
         Ok(Prepared {
             env,
-            warnings: profile.warnings(),
+            warnings: settled.warnings,
             project,
             place,
-            source: Source::New(Box::new(new), Some(Box::new(profile))),
+            source: Source::New(Box::new(new), settled.profile.map(Box::new)),
+            handoff,
         })
     }
 
@@ -991,6 +1026,8 @@ impl Daemon {
                     program: new.program.clone(),
                     args: new.args.clone(),
                     model: new.model.clone(),
+                    model_override: new.model.clone(),
+                    harness_chosen: new.harness.is_some(),
                     ..Recipe::new(harness, LaunchMode::Contained, places, limits)
                 };
                 match profile {
@@ -1018,12 +1055,14 @@ impl Daemon {
             project,
             source,
             mut warnings,
+            handoff,
             ..
         }: Prepared,
         cleared: Cleared,
         report_to: Option<ReportTo>,
     ) -> io::Result<ClientResponse> {
         let work = self.work_of(asked, task.work.clone())?;
+        let work = work.or_else(|| handoff.work());
         warnings.extend(cleared.warnings);
         let launch = cleared.launch;
         let recipe = launch.recipe();
@@ -1052,11 +1091,15 @@ impl Daemon {
             work,
             description: task.description.clone().filter(|it| !it.is_empty()),
             forked_from: copied.as_ref().map(|it| it.parent.clone()),
+            from_threads: handoff.ids(),
             instructions_held: copied.as_ref().and_then(|it| it.instructions_held.clone()),
             asked_by: Some(self.caller_record(asked)),
             ..project.created(handle.clone(), recipe.limits.clone())
         };
-        let introduction = copied.map(|it| it.introduction(&handle, &asked.caller));
+        let introduction = match copied {
+            Some(copied) => Some(copied.introduction(&handle, &asked.caller)),
+            None => handoff.introduction(),
+        };
         let mut message = first_message(
             attempt.2.clone(),
             &asked.caller,
@@ -1087,35 +1130,65 @@ impl Daemon {
             self.stays_there(&thread.borrow(), |there| format!("attach --tui {there}"))?;
             self.out_of_the_way(asked, thread).await?;
         }
+        let mut handoff = Handoff::default();
+        let mut warnings = Vec::new();
         let (project, place) = match &thread {
+            Some(_) if !request.from.is_empty() => {
+                return Err(invalid(
+                    "a chat goes on (--continue) or starts from others (--from), not both",
+                ));
+            }
             Some(thread) => (self.project_of(thread)?, None),
             None => {
                 let (caller_dir, named) = (request.caller_dir.take(), request.task_dir.take());
-                let (project, place) = self.placed(asked, caller_dir, named)?;
+                let is_named = named.is_some();
+                let (project, mut place) = self.placed(asked, caller_dir, named)?;
+                handoff = self
+                    .handoff(asked, &request.from, (&project, &place))
+                    .await?;
+                match handoff.place().filter(|_| !is_named) {
+                    Some(Ok(it)) => place = it,
+                    Some(Err(gone)) => warnings.push(gone),
+                    None => {}
+                }
                 (project, Some(place))
             }
         };
         let project = project.with_variables(&asked.caller, &request.env)?;
-        let profile = match (&thread, request.agent.take()) {
-            (Some(thread), _) => {
+        let profile = match &thread {
+            Some(thread) => {
                 let model = request.model.as_deref();
                 let profile = self.profile_again(thread, &project, model, &request.env);
-                profile.await?
+                let profile = profile.await?;
+                warnings.extend(profile.iter().flat_map(Profile::warnings));
+                profile
             }
-            (None, None) => None,
-            (None, Some(agent)) => {
-                let wanted = WantedProfile {
-                    agent,
+            None => {
+                let asked = Chosen {
+                    agent: request.agent.take(),
                     harness: request.harness,
                     model: request.model.take(),
-                    mode: LaunchMode::NativeTui,
                 };
+                let choice = handoff.choose(asked, Some(DEFAULT_HARNESS));
                 let directory = place.as_ref().map_or(Path::new(""), Place::path);
-                let profile = self.profile(&project, directory, wanted, &request.env);
-                Some(profile.await?)
+                let settled = self.settle(
+                    &handoff,
+                    choice,
+                    (&project, directory),
+                    LaunchMode::NativeTui,
+                    &request.env,
+                );
+                let settled = settled.await?;
+                (request.harness, request.model) = (settled.harness, settled.model);
+                warnings.extend(settled.warnings);
+                settled.profile
             }
         };
         let project = &project;
+        let is_saved = match &thread {
+            Some(thread) => self.is_saved(thread, project, &request.env).await?,
+            None => false,
+        };
         let look = async |asked: &mut Asked| {
             if let Some(thread) = &thread {
                 self.out_of_the_way(asked, thread).await?;
@@ -1128,7 +1201,7 @@ impl Daemon {
             let (native_id, recipe, before) = match (&thread, &place) {
                 (Some(thread), _) => {
                     let (native_id, recipe) =
-                        self.continued_chat(asked, thread, &request, project, profile)?;
+                        self.continued_chat(asked, thread, &request, project, profile, is_saved)?;
                     (native_id, recipe, Some(thread.borrow()))
                 }
                 (None, place) => {
@@ -1151,7 +1224,8 @@ impl Daemon {
             Seen::Answer(ClientResponse::ChatLaunch(launch)) => launch,
             Seen::Answer(answer) => return Ok(answer),
             Seen::Launch(cleared, native_id) => {
-                self.start_chat(asked, thread, project, profile, native_id, cleared)?
+                let begun = thread.map_or(Begun::New(handoff), Begun::Continued);
+                self.start_chat(asked, begun, project, warnings, native_id, cleared)?
             }
         };
         self.complete(launch, project).await
@@ -1221,9 +1295,10 @@ impl Daemon {
         let max_depth = project.config.effective_config.spawn.max_depth;
         let (task_dir, limits) = asked.caller.chat_limits(place, max_depth)?;
         let harness = profile.map(|it| it.harness).or(request.harness);
-        let harness = harness.ok_or_else(|| invalid("name an --agent or a --harness"))?;
+        let harness = harness.unwrap_or(DEFAULT_HARNESS);
         let places = Places::new(project.root.as_deref(), task_dir)?;
         let mut recipe = Recipe::new(harness, LaunchMode::NativeTui, places, limits);
+        recipe.harness_chosen = request.harness.is_some();
         let mut texts = Texts::default();
         change_by(&mut recipe, request, profile, &mut texts);
         if recipe.agent.is_none() {
@@ -1240,15 +1315,19 @@ impl Daemon {
     fn start_chat(
         self: &Rc<Self>,
         asked: &Asked,
-        continued: Option<Shared>,
+        begun: Begun,
         project: &Project,
-        profile: Option<Profile>,
+        mut warnings: Vec<String>,
         native_id: Option<String>,
         Cleared {
             launch,
             warnings: more,
         }: Cleared,
     ) -> io::Result<ChatLaunch> {
+        let (continued, handoff) = match begun {
+            Begun::Continued(thread) => (Some(thread), Handoff::default()),
+            Begun::New(handoff) => (None, handoff),
+        };
         // A spawn stays what it is, and a new chat has its conversation on the screen.
         let spawn = continued.clone().filter(|it| !it.borrow().state.is_chat());
         let own = continued.clone().filter(|_| spawn.is_none());
@@ -1259,7 +1338,6 @@ impl Daemon {
         };
         let recipe = launch.recipe();
         let instructions_changed = launch.instructions_changed;
-        let mut warnings = profile.as_ref().map(Profile::warnings).unwrap_or_default();
         warnings.extend(where_a_chat_works(recipe));
         let before = continued.as_ref().unwrap_or(&thread);
         warnings.extend(price(
@@ -1328,6 +1406,8 @@ impl Daemon {
         let mut shown = None;
         if is_new {
             let mut created = Created {
+                from_threads: handoff.ids(),
+                work: handoff.work(),
                 task_dir: Some(recipe.places.task_dir.clone()),
                 cwd: Some(recipe.places.cwd.clone()),
                 agent: recipe.agent.clone(),
@@ -1366,6 +1446,8 @@ impl Daemon {
             let build = BUILD.to_owned();
             facts.push(Fact::CliAuthorized { build });
         }
+        let held = handoff.held(thread.borrow().state.held.next_ids());
+        facts.extend(held.into_iter().map(Fact::MessageHeld));
         thread.borrow_mut().record_request(facts, kept)?;
         self.threads.borrow_mut().insert(handle, thread.clone());
         if has_server {
@@ -1491,8 +1573,37 @@ impl Daemon {
         Ok(ClientResponse::ChatLaunch(launch))
     }
 
-    /// The native session of an ended chat or spawn, and how a TUI goes on with it. `begin_again` when the harness has no
-    /// such session yet, which counts for a chat's alone.
+    /// Whether the CLI can resume this thread's session, by the environment that it is to get.
+    async fn is_saved(
+        &self,
+        thread: &Shared,
+        project: &Project,
+        env: &[(String, String)],
+    ) -> io::Result<bool> {
+        let (harness, native_id, directory) = {
+            let thread = thread.borrow();
+            let state = &thread.state;
+            match (state.process.recipe(), &state.native_id) {
+                (Some(recipe), Some(native_id)) if state.is_chat() => {
+                    (recipe.harness, native_id.clone(), recipe.places.cwd.clone())
+                }
+                // A spawn's was saved before it had anything to say.
+                _ => return Ok(true),
+            }
+        };
+        let env = with_configured(env.to_vec(), &project.config.effective_config.env);
+        let look = move || {
+            let cli = Surroundings {
+                env: &env,
+                directory: &directory,
+            };
+            is_session_saved(harness, &native_id, cli)
+        };
+        spawn_blocking(look).await.map_err(io::Error::other)?
+    }
+
+    /// The native session of an ended chat or spawn, and how a TUI goes on with it. **A chat is begun again under the same
+    /// native ID when its harness has saved no session yet**, as Claude does until there is a message.
     fn continued_chat(
         &self,
         asked: &Asked,
@@ -1500,6 +1611,7 @@ impl Daemon {
         request: &ChatStartRequest,
         project: &Project,
         profile: Option<&Profile>,
+        is_saved: bool,
     ) -> io::Result<(Option<String>, (Recipe, Texts))> {
         let thread = thread.borrow();
         let (handle, state) = (&thread.handle, &thread.state);
@@ -1516,11 +1628,10 @@ impl Daemon {
         if native_id.is_none()
             && let Some(shown) = &state.process.shown
         {
-            return Err(invalid(format!(
-                "{handle} has no conversation of its own: it showed that of {0}. `{1} --continue {0}` opens it",
-                shown.thread,
-                Audience::Person.program()
-            )));
+            let shown = &shown.thread;
+            let program = Audience::Person.program();
+            let instead = format!("`{program} --continue {shown}` opens it");
+            return Err(only_showed(handle, shown, &instead));
         }
         let mut recipe = recipe.clone();
         recipe.mode = LaunchMode::NativeTui;
@@ -1528,10 +1639,7 @@ impl Daemon {
         recipe.limits = asked
             .caller
             .waking_limits(granted, &recipe.places, false, max_depth)?;
-        recipe.resume = native_id
-            .clone()
-            .filter(|_| !(is_chat && request.begin_again));
-        recipe.follow_model(state.model.clone());
+        recipe.resume = native_id.clone().filter(|_| is_saved);
         let mut texts = Texts::default();
         change_by(&mut recipe, request, profile, &mut texts);
         Ok((native_id, (recipe, texts)))
@@ -1759,6 +1867,12 @@ impl Daemon {
     }
 }
 
+/// How a chat's process comes about.
+enum Begun {
+    New(Handoff),
+    Continued(Shared),
+}
+
 /// What a TUI has beside the recipe, of which each kind has one.
 struct PlannedFor<'a> {
     own_dir: Option<&'a Path>,
@@ -1791,10 +1905,14 @@ pub fn change_model(
     if let Some(profile) = profile {
         return profile.apply(recipe, texts);
     }
-    if let Some(model) = model.filter(|it| !is_model_of(recipe, it)) {
+    let Some(model) = model else {
+        return;
+    };
+    if !is_model_of(recipe, model) {
         recipe.model = Some(model.to_owned());
         recipe.harness_model = None;
     }
+    recipe.model_override = Some(model.to_owned());
 }
 
 fn schemas(name: Option<&str>) -> io::Result<OperationSchemas> {

@@ -448,7 +448,6 @@ impl Daemon {
             recipe.limits =
                 caller.waking_limits(granted, &recipe.places, note, config.spawn.max_depth)?;
             recipe.resume = Some(native_id);
-            recipe.follow_model(state.model.clone());
             if let Some(changes) = takeover {
                 recipe.program = changes.program.clone().or(recipe.program);
                 if !changes.args.is_empty() {

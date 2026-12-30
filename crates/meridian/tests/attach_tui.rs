@@ -72,6 +72,8 @@ fn a_spawn_is_on_its_persons_screen_and_is_a_spawn_again_after() {
     assert!(shown.contains("--continue p1"), "{shown}");
     let refused = home.refusal(&["--continue", "c1"]);
     assert!(refused.contains("--continue p1` opens it"), "{refused}");
+    let refused = home.refusal(&["spawn", "--from", "c1", "--prompt", "x"]);
+    assert!(refused.contains("`--from p1` starts from"), "{refused}");
 }
 
 /// Also where it only waits, for an answer or for a spawn of its own.

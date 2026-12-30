@@ -5,7 +5,8 @@ use crate::limits::Caller;
 use serde_json::Value;
 use std::path::Path;
 
-/// How a reader comes to what a reply leaves out. All of it is in files below `state/`, which is closed to a limited agent.
+/// How a reader comes to what a reply leaves out. All of it is in files below `state/`, which is closed to a limited agent and to
+/// whoever reads on another machine.
 #[derive(Debug, Clone)]
 pub enum Rest {
     InFiles,
@@ -18,7 +19,7 @@ pub enum Rest {
 impl Rest {
     /// Who asks for it, perhaps by just that command.
     pub fn of(caller: &Caller) -> Self {
-        match caller.is_limited() {
+        match caller.is_limited() || caller.machine.is_some() {
             true => Self::Nowhere,
             false => Self::InFiles,
         }

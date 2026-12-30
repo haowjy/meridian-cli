@@ -283,6 +283,17 @@ impl Daemon {
         }
     }
 
+    /// A work item of this project's, if it has one by this name.
+    pub async fn work_item(
+        &self,
+        asked: &Asked,
+        project: Project,
+        name: &str,
+    ) -> io::Result<Option<WorkItem>> {
+        let (contexts, name) = (self.contexts(asked, project), name.to_owned());
+        Ok(spawn_blocking(move || find_work(&contexts, &name).ok()).await?)
+    }
+
     pub async fn list_work(
         &self,
         asked: &Asked,

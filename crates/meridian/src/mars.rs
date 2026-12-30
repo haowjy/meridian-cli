@@ -146,6 +146,16 @@ pub struct LaunchBundleArgs {
     pub model: Option<String>,
     pub harness: Option<String>,
     pub excluded_harnesses: Vec<String>,
+    pub inherited: Inherited,
+}
+
+/// What was chosen for the thread that this one starts `--from`. Mars leaves out what can't run, and says so.
+#[derive(Debug, Clone, Default)]
+pub struct Inherited {
+    pub harness: Option<String>,
+    pub model: Option<String>,
+    /// They go before what the agent's profile says.
+    pub outranks_profile: bool,
 }
 
 impl LaunchBundleArgs {
@@ -161,7 +171,23 @@ impl LaunchBundleArgs {
         let harness = self.harness.iter().map(|it| ("--harness", it));
         let excluded = self.excluded_harnesses.iter();
         let excluded = excluded.map(|it| ("--exclude-harness", it));
-        for (option, value) in agent.chain(model).chain(harness).chain(excluded) {
+        let Inherited {
+            harness: from_harness,
+            model: from_model,
+            outranks_profile,
+        } = &self.inherited;
+        let from_harness = from_harness.iter().map(|it| ("--inherited-harness", it));
+        let from_model = from_model.iter().map(|it| ("--inherited-model", it));
+        let mut from = from_harness.chain(from_model).peekable();
+        if from.peek().is_some() {
+            let rank = match outranks_profile {
+                true => "above-profile",
+                false => "below-profile",
+            };
+            args.extend(["--inherited-rank".into(), rank.into()]);
+        }
+        let own = agent.chain(model).chain(harness).chain(excluded);
+        for (option, value) in own.chain(from) {
             args.extend([option.into(), value.into()]);
         }
         args
@@ -487,6 +513,7 @@ mod tests {
             model: None,
             harness: None,
             excluded_harnesses: Vec::new(),
+            inherited: Inherited::default(),
         };
         let err = run_launch_bundle(missing, root, &args, &[]).unwrap_err();
         assert!(matches!(err, MarsError::NotInstalled));
@@ -499,6 +526,7 @@ mod tests {
             model: Some("sonnet".to_owned()),
             harness: Some("claude".to_owned()),
             excluded_harnesses: vec!["codex".to_owned()],
+            inherited: Inherited::default(),
         };
         let argv: Vec<String> = args
             .to_cli_args(Path::new("/tmp/project"))

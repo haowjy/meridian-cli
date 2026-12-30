@@ -7,9 +7,6 @@
 //! the daemon asks Mars and the CLI. Of any other chat's, only the `MERIDIAN_*`
 //! variables that a launch reads go. A shell with job control takes the terminal back once `meridian-next` is dead,
 //! and Claude then exits: only a relay could prevent that.
-//!
-//! **A chat is begun again under the same native ID when the harness has saved no session yet** (`is_session_saved`),
-//! as Claude does until there is a message. The client looks, as it has the person's environment.
 
 mod agy;
 
@@ -24,7 +21,7 @@ use meridian::transport::Home;
 use meridian::wire::{
     ChatLaunch, ChatStartRequest, ClientRequest, ClientResponse, ShimOf, TerminalInfo,
 };
-use meridian_engine::adapter::{ChatClient, agy_tui, capabilities, is_session_saved};
+use meridian_engine::adapter::{ChatClient, Surroundings, agy_tui, capabilities, tui_resumes_by};
 use meridian_engine::{AttemptSpec, LaunchMode, cleanup_attempt, start_cli};
 use serde_json::Value;
 use std::io::{self, IsTerminal};
@@ -44,13 +41,6 @@ pub async fn chat(
     let harness = match &request.resume {
         Some(handle) => {
             let state = client.show(handle, None).await?;
-            // A spawn's was saved before it had anything to say.
-            let is_chat = state.assignment.is_empty();
-            if let (true, Some(harness), Some(native_id)) =
-                (is_chat, state.harness, &state.native_id)
-            {
-                request.begin_again = !is_session_saved(harness, native_id)?;
-            }
             request.resume = Some(state.handle);
             state.harness
         }
@@ -59,7 +49,9 @@ pub async fn chat(
     let has_server =
         harness.is_some_and(|harness| capabilities(harness).chat_client == ChatClient::ServersShim);
     // Of one that goes on, an agent's profile may be worked out again and the CLI be asked for its version.
-    if has_server || request.agent.is_some() || request.resume.is_some() {
+    // So may one that starts from another session have all that this one had.
+    if has_server || request.agent.is_some() || request.resume.is_some() || !request.from.is_empty()
+    {
         // What the agent runs is the server's, which the daemon starts, as it does those.
         request.env = env.clone();
     } else {
@@ -80,11 +72,14 @@ pub async fn chat(
         signal,
     };
     let (attempt_id, record_path) = (launch.attempt_id.clone(), launch.record_path.clone());
+    let configured = launch.env.iter().map(|(name, value)| (name, value));
+    let of_cli = with_configured(env.clone(), configured);
+    let directory = launch.cwd.clone();
     let started = ignore_interrupts(true).and_then(|()| {
         let hook = agy::hook_name(&home, &handle, proc_num);
         let links = agy::prepare(&mut launch, &hook)?;
         let program = launch.program.clone();
-        let mut spec = spec(launch, env, &home)?;
+        let mut spec = spec(launch, of_cli.clone(), &home)?;
         let agy = match links {
             None => None,
             Some(links) => {
@@ -146,6 +141,20 @@ pub async fn chat(
         _ => handle.clone(),
     };
     if io::stdout().is_terminal() {
+        let cli = Surroundings {
+            env: &of_cli,
+            directory: &directory,
+        };
+        let shell = Surroundings {
+            env: &env,
+            directory: &std::env::current_dir().unwrap_or_default(),
+        };
+        if let Ok(state) = client.show(&shown, None).await
+            && let Some((harness, native_id)) = state.harness.zip(state.native_id)
+            && let Some(command) = tui_resumes_by(harness, &native_id, cli, shell)
+        {
+            aside(&format!("\n{command}"));
+        }
         aside(&format!("\n{}", how_to_continue(&shown)));
     }
     let code = exit.code.or(exit.signal.map(|signal| 128 + signal));
@@ -164,8 +173,6 @@ fn launch_variables(env: &[(String, String)]) -> Vec<(String, String)> {
 }
 
 fn spec(launch: ChatLaunch, env: Vec<(String, String)>, home: &Home) -> io::Result<AttemptSpec> {
-    let configured = launch.env.iter().map(|(name, value)| (name, value));
-    let env = with_configured(env, configured);
     let mut env = child_environment(
         env,
         &home.root,
