@@ -1114,6 +1114,16 @@ pub enum ClientResponse {
 }
 
 impl ClientResponse {
+    /// Who carries on the work of the session that a message was for.
+    pub fn successors_mut(&mut self) -> Option<&mut Vec<Successor>> {
+        match self {
+            Self::Accepted(accepted) => Some(&mut accepted.successors),
+            Self::Held(held) => Some(&mut held.successors),
+            Self::Error { successors, .. } => Some(successors),
+            _ => None,
+        }
+    }
+
     /// Every field that names a thread, or who asked for something.
     pub fn names_mut(&mut self) -> Vec<&mut String> {
         match self {
@@ -1260,6 +1270,9 @@ pub struct HeldBack {
     pub expires_at: Option<String>,
     /// How long its conversation is, if that is known.
     pub context_tokens: Option<u64>,
+    /// The prompt cache of its conversation has expired, or `idle.wake` says that nothing wakes it.
+    #[serde(default)]
+    pub is_cold: bool,
     /// Who carries its work on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub successors: Vec<Successor>,

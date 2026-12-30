@@ -11,7 +11,7 @@
 //! that began here from there ([`Daemon::add_successors`]).
 
 use super::thread::Thread;
-use super::{Daemon, Shared};
+use super::{Daemon, Shared, daemon_log};
 use crate::limits::Caller;
 use crate::wire::{
     ClientResponse, HeldUp, Relation, Successor, SuccessorKind, SuccessorStatus, Warmth, now_ms,
@@ -21,8 +21,6 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
-const MOST_HOPS: u32 = 16;
-const MOST_FOUND: usize = 64;
 const MOST_NAMED: usize = 20;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -31,6 +29,9 @@ pub enum Wanted {
     Live,
     /// These, or else the last ones that the work went on in.
     LastToo,
+    /// For a cold chat that is open: those that take messages, unless all of them are forks. A fork was told that the work stays
+    /// with the chat.
+    InsteadOfChat,
 }
 
 /// One on the way through the chain.
@@ -64,15 +65,25 @@ fn ranked(mut found: Vec<Successor>) -> Vec<Successor> {
 
 impl Daemon {
     /// Who carries this thread's work on, but for whoever asks.
-    pub fn successors(
-        &self,
-        caller: &Caller,
-        thread: &Thread,
-        wanted: Wanted,
-    ) -> io::Result<Vec<Successor>> {
+    ///
+    /// **It never fails**: what is only said beside a message must not decide whether that goes, nor lose an answer that is there.
+    pub fn successors(&self, caller: &Caller, thread: &Thread, wanted: Wanted) -> Vec<Successor> {
         let there = self.name_elsewhere(thread);
         let starts = std::iter::once(thread.handle.clone()).chain(there);
         self.successors_of(caller, starts.collect(), wanted)
+    }
+
+    fn successors_of(
+        &self,
+        caller: &Caller,
+        starts: BTreeSet<String>,
+        wanted: Wanted,
+    ) -> Vec<Successor> {
+        self.find_successors(caller, starts, wanted)
+            .unwrap_or_else(|error| {
+                daemon_log!("who carries the work on can't be told: {error}");
+                Vec::new()
+            })
     }
 
     /// What a session that began from a spawn elsewhere may have recorded it as.
@@ -82,7 +93,7 @@ impl Daemon {
         Some(format!("{}/{handle}", remote.asked.machine))
     }
 
-    fn successors_of(
+    fn find_successors(
         &self,
         caller: &Caller,
         starts: BTreeSet<String>,
@@ -107,15 +118,23 @@ impl Daemon {
                 && caller.handle() != Some(&it.handle)
                 && (it.live || wanted == Wanted::LastToo && is_last())
         });
-        Ok(ranked(named.cloned().collect()))
+        let mut named: Vec<_> = named.cloned().collect();
+        let are_forks = named.iter().all(|it| it.relation == Relation::Fork);
+        if wanted == Wanted::InsteadOfChat && are_forks {
+            named.clear();
+        }
+        Ok(ranked(named))
     }
 
-    /// All that came from these. One that isn't over says itself what became of its work, so nobody looks behind it.
+    /// All that came from these. One that isn't over says itself what became of its work, so nobody looks behind it. Each is looked
+    /// at once, and only in the index if it is over, so nothing cuts this short: that could leave out the one that still runs.
     fn came_after(&self, starts: &BTreeSet<String>) -> io::Result<BTreeMap<String, Reached>> {
         let mut found: BTreeMap<String, Reached> = BTreeMap::new();
         let mut next: Vec<(String, Relation)> = Vec::new();
         next.extend(starts.iter().map(|it| (it.clone(), Relation::Moved)));
-        for hops in 1..=MOST_HOPS {
+        let mut hops = 0;
+        while !next.is_empty() {
+            hops += 1;
             let mut reached: BTreeMap<String, (Relation, BTreeSet<String>)> = BTreeMap::new();
             for (source, until) in &next {
                 for (handle, relation) in self.index.came_from(source)? {
@@ -136,9 +155,6 @@ impl Daemon {
             }
             next.clear();
             for (handle, (relation, sources)) in reached {
-                if found.len() == MOST_FOUND {
-                    return Ok(found);
-                }
                 let Some((it, is_over)) = self.stands_as(&handle, relation, hops)? else {
                     continue;
                 };
@@ -146,9 +162,6 @@ impl Daemon {
                     next.push((handle.clone(), relation));
                 }
                 found.insert(handle, Reached { it, sources });
-            }
-            if next.is_empty() {
-                break;
             }
         }
         Ok(found)
@@ -190,7 +203,14 @@ impl Daemon {
         if !is_open || it.status == SuccessorStatus::Cancelled {
             return Ok(Some((it, true)));
         }
-        let thread = self.thread(handle)?;
+        let thread = match self.thread(handle) {
+            Ok(thread) => thread,
+            Err(error) => {
+                daemon_log!("{handle} can't be told of as a successor: {error}");
+                it.status = SuccessorStatus::Unknown;
+                return Ok(Some((it, true)));
+            }
+        };
         let since_ms = match &shown_in {
             Some(chat) => {
                 let held_up = self.held_up(&thread.borrow());
@@ -217,18 +237,19 @@ impl Daemon {
         it.status = SuccessorStatus::Running;
         if since_ms.is_some() {
             it.status = SuccessorStatus::Idle;
-            it.idle = self.warmth(&thread)?;
+            it.idle = self.warmth(&thread);
         }
         it.active_at = utc(since_ms.flatten().unwrap_or_else(now_ms));
         Ok(Some((it, false)))
     }
 
-    fn warmth(&self, thread: &Shared) -> io::Result<Option<Warmth>> {
-        let cache = self.cache_of(thread)?;
-        Ok(cache.map(|it| match it.is_gone && !it.is_small {
+    /// The configuration of its project may be unusable.
+    fn warmth(&self, thread: &Shared) -> Option<Warmth> {
+        let cache = self.cache_of(thread).ok().flatten()?;
+        Some(match cache.is_gone && !cache.is_small {
             true => Warmth::Cold,
             false => Warmth::Warm,
-        }))
+        })
     }
 
     /// To what another machine said of a message to a thread of its own, which is `elsewhere` in journals here. `thread` is this
@@ -239,21 +260,23 @@ impl Daemon {
         thread: Option<&Thread>,
         elsewhere: String,
         response: &mut ClientResponse,
-    ) -> io::Result<()> {
+    ) {
         let (named, wanted) = match response {
-            ClientResponse::Held(held) => (&mut held.successors, Wanted::Live),
+            ClientResponse::Held(held) if held.refused => (&mut held.successors, Wanted::Live),
+            ClientResponse::Held(held) if held.is_cold => {
+                (&mut held.successors, Wanted::InsteadOfChat)
+            }
             ClientResponse::Error {
                 code: Some(code),
                 successors,
                 ..
             } if code == NOT_RUNNING => (successors, Wanted::LastToo),
-            _ => return Ok(()),
+            _ => return,
         };
         let mut starts = BTreeSet::from([elsewhere]);
         starts.extend(thread.map(|it| it.handle.clone()));
-        named.extend(self.successors_of(caller, starts, wanted)?);
+        named.extend(self.successors_of(caller, starts, wanted));
         *named = ranked(std::mem::take(named));
-        Ok(())
     }
 }
 

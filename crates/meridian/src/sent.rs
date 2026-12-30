@@ -35,21 +35,32 @@ pub fn accepted(accepted: &Accepted, may_join: bool, json: bool) -> String {
         "To wait for the report: {} spawn wait {handle}",
         program()
     ));
-    if !accepted.successors.is_empty() {
-        lines.push(format!(
-            "Note: {handle} isn't the only one with this work. See that nobody does the same twice."
-        ));
-        lines.extend(listed(&accepted.successors, |_| None));
-    }
+    lines.extend(also_with(handle, &accepted.successors));
     lines.join("\n")
+}
+
+/// Beside a message that goes to the addressed one. **There is no command with it**: it would send the same a second time.
+fn also_with(handle: &str, successors: &[Successor]) -> Vec<String> {
+    if successors.is_empty() {
+        return Vec::new();
+    }
+    let note = format!(
+        "Note: {handle} isn't the only one with this work. See that nobody does the same twice."
+    );
+    let mut lines = vec![note];
+    lines.extend(listed(successors, |_| None));
+    lines
 }
 
 pub fn held(held: &HeldBack, json: bool) -> String {
     let handle = &held.handle;
+    let is_noted = !held.refused && !held.successors.is_empty();
     if json {
         let mut answer = json!(held);
-        add_commands(&mut answer, handle, &held.successors);
-        if matches!(held.because, HeldBecause::Cold | HeldBecause::NeverWoken) {
+        if held.refused {
+            add_commands(&mut answer, handle, &held.successors);
+        }
+        if matches!(held.because, HeldBecause::Cold | HeldBecause::NeverWoken) && !is_noted {
             answer["wake_command"] = json!(wake_command(held));
         }
         return answer.to_string();
@@ -61,6 +72,7 @@ pub fn held(held: &HeldBack, json: bool) -> String {
         because,
         expires_at,
         context_tokens,
+        is_cold: _,
         successors,
     } = held;
     let until = expires_at.as_ref().map(|it| {
@@ -68,10 +80,13 @@ pub fn held(held: &HeldBack, json: bool) -> String {
     });
     let until = until.unwrap_or_default();
     let in_chat = |when: &str| {
-        format!(
+        let held = format!(
             "Held for {handle} ({id}), which is a person's chat. {when}{until} \
              No report comes for it."
-        )
+        );
+        let mut lines = vec![held];
+        lines.extend(also_with(handle, successors));
+        lines.join("\n")
     };
     let why = match (because, context_tokens) {
         (HeldBecause::InChat, _) => {
@@ -119,6 +134,9 @@ pub fn held(held: &HeldBack, json: bool) -> String {
             "It goes along with the person's next prompt: {why}."
         )),
     };
+    if is_noted {
+        return what;
+    }
     let mut lines = vec![what];
     lines.extend(gone_on(handle, successors));
     let command = wake_command(held);
@@ -184,17 +202,27 @@ fn add_commands(answer: &mut Value, handle: &str, successors: &[Successor]) {
     }
 }
 
+/// A chat that is open in two programs takes no messages, and isn't over.
+fn is_over(it: &Successor) -> bool {
+    !matches!(it.status, SuccessorStatus::Running | SuccessorStatus::Idle)
+}
+
 /// Where the work of this one is now, and how to get there.
 fn gone_on(handle: &str, successors: &[Successor]) -> Vec<String> {
     let Some(first) = successors.first() else {
         return Vec::new();
     };
     let are_forks = successors.iter().all(|it| it.relation == Relation::Fork);
+    let are_over = successors.iter().all(is_over);
+    let went = match are_forks {
+        true => "It was forked",
+        false => "Its work went on elsewhere",
+    };
     let mut lines = vec![match (are_forks, first.live) {
         (true, true) => "It was forked, and this goes on:".to_owned(),
-        (true, false) => "It was forked, and that is over too:".to_owned(),
         (false, true) => "Its work goes on in:".to_owned(),
-        (false, false) => "Its work went on in, and that is over too:".to_owned(),
+        (_, false) if are_over => format!("{went}, and that is over too:"),
+        (_, false) => format!("{went}, and none of these takes messages now:"),
     }];
     match successors {
         [only] if only.live => {
@@ -205,18 +233,21 @@ fn gone_on(handle: &str, successors: &[Successor]) -> Vec<String> {
             it.live.then(|| message_command(it))
         })),
     }
-    lines.push(match first.live {
-        true => format!(
+    if first.live {
+        lines.push(format!(
             "For other work that has to know {handle}'s: {}",
             from_command(handle)
-        ),
-        false => format!(
-            "To read how it stands: {} spawn show {}\nTo go on with it: {}",
-            program(),
-            first.handle,
-            from_command(&first.handle)
-        ),
-    });
+        ));
+        return lines;
+    }
+    lines.push(format!(
+        "To read how it stands: {} spawn show {}",
+        program(),
+        first.handle
+    ));
+    if are_over {
+        lines.push(format!("To go on with it: {}", from_command(&first.handle)));
+    }
     lines
 }
 

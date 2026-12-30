@@ -16,8 +16,8 @@ use crate::platform::ServerStream;
 use crate::registry::lookup;
 use crate::transport::Connection;
 use crate::wire::{
-    ChatStartRequest, ClientHello, ClientRequest, ClientResponse, Continued, HeldBack, Opening,
-    RemoteScope, SpawnFrom, SpawnRequest, ThreadState, ThreadSummary, refused_as, unix,
+    ChatStartRequest, ClientHello, ClientRequest, ClientResponse, Continued, Opening, RemoteScope,
+    SpawnFrom, SpawnRequest, ThreadState, ThreadSummary, refused_as, unix,
 };
 use serde::de::IgnoredAny;
 use std::error::Error;
@@ -59,6 +59,9 @@ pub fn answered(name: &str, message: &str) -> String {
 /// A machine speaks for its own threads, which it names by the handle alone. Those of others are left out of a list, and an
 /// answer about one is none. What it says of its own may name others, such as their parents.
 fn keep_its_own(response: &mut ClientResponse) {
+    if let Some(successors) = response.successors_mut() {
+        successors.retain(|it| is_handle(&it.handle));
+    }
     let handle = match response {
         ClientResponse::Threads(list) => {
             let is_its_own = |it: &ThreadSummary| {
@@ -68,13 +71,7 @@ fn keep_its_own(response: &mut ClientResponse) {
             return list.threads.retain(is_its_own);
         }
         ClientResponse::Accepted(accepted) => &accepted.handle,
-        ClientResponse::Held(held) => {
-            held.successors.retain(|it| is_handle(&it.handle));
-            &held.handle
-        }
-        ClientResponse::Error { successors, .. } => {
-            return successors.retain(|it| is_handle(&it.handle));
-        }
+        ClientResponse::Held(held) => &held.handle,
         ClientResponse::Thread(thread) | ClientResponse::Waited { thread, .. } => &thread.handle,
         _ => return,
     };
@@ -335,7 +332,7 @@ impl Daemon {
                         let id = format!("{}/{handle}", machine.machine_id);
                         let spawn = spawn.as_ref().map(|it| it.borrow());
                         let caller = &asked.caller;
-                        self.add_successors(caller, spawn.as_deref(), id, &mut response)?;
+                        self.add_successors(caller, spawn.as_deref(), id, &mut response);
                     }
                     response
                 }
@@ -542,9 +539,7 @@ impl Daemon {
         response: &mut ClientResponse,
     ) -> io::Result<()> {
         // They are its own, and this one is named as it is here.
-        if let ClientResponse::Held(HeldBack { successors, .. })
-        | ClientResponse::Error { successors, .. } = response
-        {
+        if let Some(successors) = response.successors_mut() {
             let id = spawn
                 .borrow()
                 .state

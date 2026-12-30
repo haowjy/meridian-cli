@@ -17,7 +17,7 @@ use home::{Home, handle_in, text};
 use machines::trusting;
 use serde_json::{Value, json};
 use serving::Hub;
-use spawning::{AGENT, spawn, wait_for};
+use spawning::{AGENT, nested, spawn, wait_for};
 use std::time::Duration;
 
 /// Everything here is cold after a second.
@@ -80,9 +80,13 @@ impl Lead {
     fn rests(&mut self) {
         self.chat.turn_to(&self.session);
         self.chat.follow(&self.session);
+        self.is_ready("w1");
+    }
+
+    fn is_ready(&mut self, word: &str) {
         let since = std::time::UNIX_EPOCH.elapsed().unwrap() - Duration::from_secs(60);
         self.chat.say(
-            json!({"say": "ready", "id": "w1", "native_id": self.session,
+            json!({"say": "ready", "id": word, "native_id": self.session,
             "since_ms": since.as_millis() as u64, "context_tokens": 100}),
         );
         let of_none = format!("{}.none", self.handle);
@@ -215,7 +219,7 @@ fn an_ended_chat_names_where_its_work_went() {
         text(&output.stdout),
         format!(
             "Not sent: c1 is a person's chat, and isn't open now. They continue it with `meridian-next --continue c1`.\n\
-             Its work went on in, and that is over too:\n  \
+             Its work went on elsewhere, and that is over too:\n  \
                {last}  succeeded  (started from it)\n\
              To read how it stands: meridian-next spawn show {last}\n\
              To go on with it: meridian-next spawn --from {last} --agent <agent> --prompt <text>"
@@ -574,4 +578,92 @@ fn each_machine_names_what_it_has_and_nobody_waits() {
     drop(hub);
     let (answer, _) = message(&laptop, &[&ran, "hello"]);
     assert_eq!(named(&answer), [(after.as_str(), "from", 1, true)]);
+}
+
+/// Its machine doesn't know of the spawn here, so the answer is still that the message is held.
+#[test]
+fn a_message_that_another_machine_holds_is_not_to_be_sent_again() {
+    let hub = Hub::start();
+    let [laptop, desk] = trusting(&hub);
+    let mut lead = Lead::new(&desk, &[]);
+    let how = ["--harness", "fake", "--program", AGENT];
+    let start = ["spawn", "--bg", "--prompt", "go on", "--from", "desk/c1"];
+    let works_on = ["--arg", "--hold-ms", "--arg", "600000"];
+    let here = laptop.run(&[&start[..], &how, &works_on].concat());
+    works(&laptop, &here);
+    let (answer, is_held) = message(&laptop, &["desk/c1", "warm"]);
+    assert!(is_held && answer["because"] == "in_chat", "{answer}");
+    assert!(answer.get("successors").is_none(), "{answer}");
+
+    is_cold_soon(&desk);
+    desk.run(&["config", "reload"]);
+    let given = lead.chat.told()["offer"].take();
+    lead.chat.say(json!({"say": "arrived", "offer": given}));
+    assert_eq!(lead.chat.told()["answer"], "settled");
+    lead.is_ready("w2");
+    let (answer, is_held) = message(&laptop, &["desk/c1", "cold"]);
+    assert!(is_held && answer["refused"] == false, "{answer}");
+    assert_eq!(answer["because"], "cold", "{answer}");
+    assert_eq!(named(&answer), [(here.as_str(), "from", 1, true)]);
+    assert!(!answer.to_string().contains("command"), "{answer}");
+    let said = laptop.run(&["message", "desk/c1", "cold too"]);
+    assert!(
+        said.starts_with("Held for desk/c1 ")
+            && said.contains("\nNote: desk/c1 isn't the only one with this work.")
+            && said.contains(&format!("\n  {here}  running  (started from it)"))
+            && !said.contains("meridian-next "),
+        "{said}"
+    );
+    lead.chat.exit();
+}
+
+#[test]
+fn what_is_wrong_with_a_successor_keeps_no_message_back() {
+    let home = Home::new();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let config = elsewhere.path().join("meridian.toml");
+    std::fs::write(&config, "[project]\nid = 'other'\n").unwrap();
+    let first = over(&home, &spawn("one", &[]));
+    // It is idle until its own spawn has ended.
+    let child = nested("a part", &WORKS);
+    let next = home.run_in(elsewhere.path(), &from(&first, &["--run-meridian", &child]));
+    home.wait_until(&next, |it| !it.waiting_for.is_empty());
+    std::fs::write(&config, "[project\n").unwrap();
+    home.kill_daemon();
+    let (answer, is_taken) = message(&home, &[&first, "wake up"]);
+    assert!(is_taken, "{answer}");
+    assert_eq!(named(&answer), [(next.as_str(), "from", 1, true)]);
+    assert_eq!(answer["successors"][0]["idle"], Value::Null);
+    home.end(&first);
+
+    home.kill_daemon();
+    let journal = format!("projects/other/threads/{next}/journal.jsonl");
+    std::fs::write(home.state().join(journal), "{}\n{}\n").unwrap();
+    let (answer, is_taken) = message(&home, &[&first, "once more"]);
+    assert!(is_taken && answer.get("successors").is_none(), "{answer}");
+}
+
+#[test]
+fn what_is_suggested_works_where_the_sender_is() {
+    let hub = Hub::start();
+    let [laptop, desk] = trusting(&hub);
+    // This one has nothing to do with it.
+    over(&laptop, &spawn("other work", &[]));
+    let p1 = over(&desk, &spawn("one", &[]));
+    let next = goes_on(&desk, &p1);
+    for args in [
+        &[&p1[..], "hello", "--machine", "desk"][..],
+        &["desk/p1", "hello"],
+    ] {
+        let (answer, _) = message(&laptop, args);
+        assert_eq!(
+            [&answer["command"], &answer["alternative_command"]],
+            [
+                &json!(format!("meridian-next message desk/{next} <text>")),
+                &json!("meridian-next spawn --from desk/p1 --agent <agent> --prompt <text>")
+            ]
+        );
+        let said = text(&laptop.output(&[&["message"], args].concat()).stdout);
+        assert!(said.contains(" --from desk/p1 "), "{said}");
+    }
 }

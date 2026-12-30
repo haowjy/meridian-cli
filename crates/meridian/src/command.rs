@@ -588,7 +588,12 @@ impl Command {
                     }
                     Ok(other) => return Err(unexpected(&other)),
                     Err(error) => {
-                        let text = sent::refused(&error, &handle, json).ok_or(error)?;
+                        // What follows from here is asked of this machine again.
+                        let addressed = match &client.machine {
+                            Some(machine) if !handle.contains('/') => format!("{machine}/{handle}"),
+                            _ => handle,
+                        };
+                        let text = sent::refused(&error, &addressed, json).ok_or(error)?;
                         return Ok(Reply::new(text, json, 1));
                     }
                 };
