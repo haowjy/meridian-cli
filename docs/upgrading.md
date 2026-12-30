@@ -4,23 +4,28 @@ One section per Meridian release, newest first. Each topic under a release says 
 
 ## 0.46.0
 
-### Launching a session asks before changing packages when another session is open
+### Launching a session asks before changing packages when something is at stake
 
 - **What changed.** `primary.auto_update` now defaults to `"sync"` instead of `"upgrade"`, and a
-  launch by hand asks before installing changes whenever another session is live in the same
-  project.
-  - Both syncs and upgrades that change skill or agent text invalidate the prompt cache of
-    already-open Antigravity sessions (forcing each to re-send its whole conversation once, and
-    affecting OpenCode on some agent changes; Pi and Claude Code keep their cache). When another
-    session is open in the same project, the prompt names the open sessions, explains which apps
-    lose their cache, and waits up to 15 seconds (`[Y/n]`). With no other session open, `sync`
-    installs pinned changes without asking.
-  - In `sync` mode, a launch does not offer to upgrade to newer versions; once a background check
-    has finished (so launch speed is unaffected), it reports newer versions and points to
+  launch by hand asks before changing packages only when something is at stake (explicit commands
+  like `meridian mars sync`, `meridian mars upgrade`, `meridian init`, and upgrading Meridian still
+  run without asking).
+  - Rewriting skill or agent files invalidates the prompt cache of already-open Antigravity
+    sessions (forcing each to re-send its whole conversation once) and affects OpenCode on some
+    agent changes; Claude Code and Pi keep their cache. Using the same warm/cold estimate
+    `meridian live` shows (treating unreadable estimates as warm), `sync` asks `[Y/n]` (15-second
+    timeout) whenever any other live session in the same project is estimated warm, whatever its
+    app, and says which apps lose their cache and which keep it. When no other session is open, or
+    every open session is estimated cold, `sync` installs pinned changes without asking.
+  - In `sync` mode, a launch does not offer to upgrade to newer versions; once an hourly background
+    check has finished (so launch speed is unaffected), it reports newer versions and points to
     `meridian mars upgrade`. Until the first check finishes, that line is omitted.
   - In `upgrade` mode, declining (`n` or 15-second timeout) no longer runs `meridian mars sync`.
     When both pinned changes and newer versions are waiting, the prompt offers `[Y/s/n]` (`Enter`
-    upgrades and syncs, `s` installs only pinned changes, `n` or timeout changes nothing).
+    upgrades and syncs, `s` installs only pinned changes, `n` or timeout changes nothing). A
+    declined version (`n`, `s`, or timeout) is remembered for 24 hours so later launches don't ask
+    about that same version again; a newer release asks right away, and any upgrade that changes
+    `mars.lock` clears it.
 - **What to do.**
   - Run `meridian mars upgrade` when you want newer package releases.
   - To opt a project back into upgrade checks at launch, run
@@ -32,8 +37,9 @@ One section per Meridian release, newest first. Each topic under a release says 
     change to `spawn.builtin_agents` (when `.mars/machine.lock` is missing or its host row
     disagrees).
 - **If you already set `primary.auto_update` explicitly.** Your configured mode stays as set, with
-  the updated prompt rules above: `sync` now asks when another session is live in the same project,
-  and `upgrade` adds the `s` answer and leaves files untouched on `n` or timeout.
+  the updated prompt rules above: `sync` now asks when another warm session is open in the same
+  project, and `upgrade` adds the `s` answer, leaves files untouched on `n` or timeout, and
+  remembers declined versions for 24 hours.
 - **Going back.** Builds from 0.43.12 through 0.45.x accept `"sync"`, `"upgrade"`, and `"off"` and
   default to `"upgrade"` when unset, so downgrading restores the previous `0.45.x` behavior for
   that mode without a config change.

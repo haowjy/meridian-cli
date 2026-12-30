@@ -113,31 +113,38 @@ meridian mars add ../my-package
 
 ### Keep packages up to date
 
+Explicit commands — `meridian mars sync`, `meridian mars upgrade`, `meridian init`, or upgrading
+Meridian itself — do their job without asking. A launch by hand didn't ask for package changes, so
+it asks before changing anything, and only when something is at stake.
+
 By default, starting or continuing a primary session yourself checks whether `meridian mars sync`
 would install any pinned changes (`primary.auto_update = "sync"`): edits to `mars.toml`, the locked
 versions in `mars.lock`, your own agents and skills under `.mars-src/`, or deleted files in linked
 harness directories. It does not move packages to newer versions.
 
-Why Meridian asks before installing: rewriting skill or agent text on disk invalidates the prompt
-cache of already-open Antigravity sessions in the same project (so each re-sends its full
-conversation once, costing time and tokens), and affects OpenCode on some agent changes; Pi and
-Claude Code keep their cache. When another session is live in the same project and `sync` has
-changes to install, Meridian names the open sessions, explains the cache impact, and asks first:
+What is at stake during a sync: rewriting skill or agent files on disk invalidates the prompt cache
+of already-open Antigravity sessions in the same project (forcing each to re-send its whole
+conversation once), and affects OpenCode on some agent changes; Claude Code and Pi keep their cache,
+and a session whose cache has already gone cold has nothing to lose. Meridian uses the same
+warm/cold estimate `meridian live` shows (and treats an unreadable estimate as warm). When any other
+open session in the project is estimated warm (whatever its app) and `sync` has changes to install,
+Meridian names the open sessions, says which apps lose their cache and which keep it, and asks
+first:
 
 ```text
 $ meridian -a tech-lead
 Package changes in /home/me/my-project: 1 item to install.
 Newer version available: meridian-base v0.35.10 → v0.35.11. To upgrade, run `meridian mars upgrade`.
-2 other sessions are open here (Antigravity c25938, OpenCode c25940). Installing now changes their skills or agents, so each re-sends its whole conversation once.
+2 other sessions are open here (Antigravity c25938; Claude Code c25940 keeps its cache). Installing now changes skills or agents, so Antigravity re-sends its conversation once.
 Install before launching? [Y/n] (no in 15s)
 ```
 
 Pressing Enter runs `meridian mars sync`. Answering `n`, or giving no answer within 15 seconds,
-changes nothing and goes on with the launch. When no other session is open in the project, nothing
-can lose its cache, so `sync` installs pinned changes without asking. When nothing would change, a
-launch leaves the project's files alone. In `sync` mode, the `Newer version available:` line comes
-from a background check so it never slows down a launch; until the first check finishes, the line
-is omitted.
+changes nothing and goes on with the launch. When no other session is open, or every open session is
+estimated cold, `sync` installs pinned changes without asking. When nothing would change, a launch
+leaves the project's files alone. In `sync` mode, the `Newer version available:` line comes from a
+background check refreshed once an hour so it never slows down a launch; until the first check
+finishes, the line is omitted.
 
 To change what a launch by hand does, set `primary.auto_update` in a `meridian.toml` beside the
 project's `mars.toml` (or run `meridian config set primary.auto_update upgrade`):
@@ -148,11 +155,13 @@ auto_update = "upgrade"    # or "sync", "off"
 ```
 
 - `sync` (the default) keeps launches aligned with pinned edits to `mars.toml`, `mars.lock`, and
-  `.mars-src/`, asks before installing whenever another session is live in the project, and reports
-  newer versions from the background check without offering to install them.
+  `.mars-src/`, asks before installing whenever any other open session in the project is estimated
+  warm, and reports newer versions from an hourly background check without offering to install them.
 - `upgrade` checks for newer compatible releases as well as pinned edits, and always asks before
-  moving packages to a newer version. An upgrade updates `mars.lock` beside `mars.toml`; commit it
-  if the project tracks it.
+  moving packages to a newer version (since that changes `mars.lock`). Answering `n`, `s`, or
+  letting the prompt time out remembers that declined version for 24 hours so later launches don't
+  ask about it again; a newer release asks right away, and any upgrade that changes `mars.lock`
+  clears the suppression. Commit `mars.lock` after upgrading if the project tracks it.
 - `off` never checks, never asks, and never changes packages at launch. Pick `off` (or answer `n`
   to a prompt) when you want to avoid touching files under open Antigravity or OpenCode sessions,
   manage installed files yourself, or skip checks on a slow connection. Even with `off`, any launch
@@ -178,12 +187,15 @@ Upgrade before launching? [Y/s/n] (s = sync pinned only; no in 15s)
 - Pressing Enter installs any pinned changes and upgrades the listed packages (a session you
   continue with `--continue` keeps the agent prompt it started with).
 - Answering `s` (shown when pinned changes are also waiting) installs only the pinned changes with
-  `meridian mars sync` and keeps the locked package versions.
-- Answering `n`, or giving no answer within 15 seconds, changes nothing — not even the pinned sync.
+  `meridian mars sync`, keeps the locked package versions, and suppresses that upgrade offer for
+  24 hours.
+- Answering `n`, or giving no answer within 15 seconds, changes nothing — not even the pinned sync —
+  and suppresses that same upgrade offer for 24 hours.
 
 When only newer releases are waiting (no pinned edits), the prompt is `[Y/n]`. When only pinned
-changes are waiting (no newer releases), `upgrade` follows the same rule as `sync`: it installs
-without asking if no other session is open, and asks `[Y/n]` otherwise.
+changes are waiting (no newer releases, or the offered upgrade was already declined within 24 hours),
+`upgrade` follows the same rule as `sync`: it installs without asking when no other session is open
+or every open session is cold, and asks `[Y/n]` otherwise.
 
 The update list shows only newer releases you can refuse. When an edit to `mars.toml` rules out the
 locked version of a package, a sync moves it too, so it is part of the pinned changes rather than

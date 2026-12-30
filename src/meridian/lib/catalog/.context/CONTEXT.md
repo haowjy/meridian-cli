@@ -102,35 +102,43 @@ written), with Mars's output on stderr.
 The default is `sync`: a terminal launch by a person runs `mars sync --diff --json` to check for
 pinned changes to `mars.toml`, `mars.lock`, `.mars-src/`, or linked targets without moving packages
 to newer versions. Because rewriting skill or agent text on disk costs already-open Antigravity
-sessions one uncached turn (and OpenCode on some agent changes; Pi and Claude Code keep their
+sessions one uncached turn (and OpenCode on agent changes; Pi and Claude Code keep their
 cache), `update_packages` reads live sessions directly from the project lifetime lock
 (`project_lifetime_lock_path` plus `recent_claim_roots` covering the 120 s startup window before a
 runner takes the lifetime lock, for an O(1) empty fast path) and per-spawn `launch.lock` files
-(`lib/state/launch_lock.py`, reading `state.json` only for exclusively held runners and still
-counting quarantined newer-build rows by `current_chat_id` / `chat_id` / spawn ID) without opening
+(`lib/state/launch_lock.py`, reading `state.json` and `row_idle` — the same `spawn_idle` +
+`cache_deadline` warm/cold estimate `meridian live` uses — only for exclusively held runners, and
+treating unreadable/quarantined rows or missing estimates as warm) without opening
 or building `HistoryIndex` (so upgrading from an older index schema never stalls a launch
-rebuilding SQLite). It asks `[Y/n]` before syncing when at least one other session is live
-(permanent policy switch `_ASK_BEFORE_SYNC_ONLY_WITH_OPEN_SESSIONS` in `cli/package_update.py`);
-with no other session open, pinned changes install without asking. On `n` or timeout (15 s), nothing
-changes. Because `mars outdated --json` queries remotes live, `sync` mode reads a per-project cache
-at `~/.meridian/projects/<id>/mars-outdated-cache.json` (keyed by `mars.lock`'s SHA-256 so worktrees
-with identical lockfiles share hits, 15 min TTL) and refreshes it off the launch path via a detached
-`meridian.cli.package_update --refresh-outdated` worker; the worker takes a non-blocking flock (so
-concurrent launches deduplicate refreshes), runs Mars through `LaunchGate` (`lib/platform/launch_gate.py`)
-so child `git` stops on timeout, and writes via `atomic_write_text` (`lib/platform/atomic.py`).
-`off` skips `update_packages` altogether. The host-row check above still runs without asking in
-every mode (including `off`) so fresh clones, Meridian upgrades, and `spawn.builtin_agents` changes
-stay synced. To avoid asking a `[Y/n]` question that `try_mars_agent_inventory` would then overrule,
-`update_packages` checks `host_sync_reason` (`lib/catalog/mars_cli.py`) up front: when a mandatory
-host sync is due, `sync` mode and the pinned-only branch of `upgrade` mode print the reason plainly,
-name any open cache-losing sessions (`agy`, `opencode`) without asking, and run `mars sync` directly
-(leaving `.mars/machine.lock` current so the pipeline does not sync a second time). When optional
-upgrades are also available in `upgrade` mode while a mandatory host sync is due, the prompt offers
-`[Y/n]` (`n = sync without upgrading`) instead of promising nothing will change.
+rebuilding SQLite). It asks `[Y/n]` before syncing whenever any other open session in the project is estimated warm
+(whatever its app, including `claude` and `pi`; sessions estimated cold do not trigger the prompt,
+though the question still names cold sessions and says which apps lose their cache and which keep
+it; permanent policy switch `_ASK_BEFORE_SYNC_ONLY_WITH_OPEN_SESSIONS` in `cli/package_update.py`).
+With no other session open, or every open session estimated cold, pinned changes install without
+asking. On `n` or timeout (15 s), nothing changes. Because `mars outdated --json` queries remotes live,
+`sync` mode reads a per-project cache at `~/.meridian/projects/<id>/mars-outdated-cache.json`
+(keyed by `mars.lock`'s SHA-256 so worktrees with identical lockfiles share hits, 1-hour TTL) and
+refreshes it off the launch path via a detached `meridian.cli.package_update --refresh-outdated`
+worker; the worker takes a non-blocking flock (so concurrent launches deduplicate refreshes), runs
+Mars through `LaunchGate` (`lib/platform/launch_gate.py`) so child `git` stops on timeout, and
+writes via `atomic_write_text` (`lib/platform/atomic.py`). `off` skips `update_packages` altogether.
+The host-row check above still runs without asking in every mode (including `off`) so fresh clones,
+Meridian upgrades, and `spawn.builtin_agents` changes stay synced. To avoid asking a `[Y/n]`
+question that `try_mars_agent_inventory` would then overrule, `update_packages` checks
+`host_sync_reason` (`lib/catalog/mars_cli.py`) up front: when a mandatory host sync is due, `sync`
+mode and the pinned-only branch of `upgrade` mode print the reason plainly, name any open warm
+cache-losing sessions (`agy`, `opencode`) without asking, and run `mars sync` directly (leaving
+`.mars/machine.lock` current so the pipeline does not sync a second time). When optional upgrades
+are also available in `upgrade` mode while a mandatory host sync is due (and not already declined),
+the prompt offers `[Y/n]` (`n = sync without upgrading`) instead of promising nothing will change.
 In `upgrade` mode one `mars upgrade --diff --json` checks `_Preview.has_changes` and optional entries
 in `_Preview.dependencies_moved` (`offers`). If only pinned changes exist (`offers` empty), it
-follows the same open-session ask rule as `sync`. When optional version moves exist, it always asks
-(even with no other sessions open), checking `mars sync --diff --json` (with
+follows the same warm-session ask rule as `sync`. When optional version moves exist, it first checks
+`~/.meridian/projects/<id>/mars-declined-upgrade.json` (keyed by `mars.lock`'s SHA-256, 24-hour TTL,
+written atomically on `n`, `s`, or timeout): if every offered `(name, to)` matches the declined
+record, the upgrade prompt is suppressed (falling through to mandatory host sync or pinned-sync
+handling) until 24 hours pass, a newer version appears, or `mars.lock` changes. Otherwise it always
+asks (even with no warm session open), checking `mars sync --diff --json` (with
 `quiet_source_failure=True`) to see whether pinned changes are also waiting: `[Y/s/n]` when both
 exist (`Enter` runs `mars upgrade`, `s` runs `mars sync`, `n` or timeout changes nothing) and
 `[Y/n]` when only optional upgrades exist. The `--diff --json` preview goes through the sync's own

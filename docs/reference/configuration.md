@@ -243,13 +243,15 @@ strict permission mode may refuse to read them.
 
 ### Package updates at launch
 
-`primary.auto_update` applies when you start or continue a session yourself, in a project with a
-`mars.toml`:
+Explicit commands (`meridian mars sync`, `meridian mars upgrade`, `meridian init`, or upgrading
+Meridian itself) run without asking; a launch by hand didn't ask for package changes, so it asks
+only when something is at stake. `primary.auto_update` applies when you start or continue a session
+yourself, in a project with a `mars.toml`:
 
 | Value | Before the harness starts |
 | --- | --- |
-| `sync` (default) | Check what `meridian mars sync` would install. If nothing would change, run nothing. If changes are waiting and no other session is live in the project, run `meridian mars sync` without asking. If another session is live, list the changes, name the open sessions and their cache impact (Antigravity and OpenCode re-send their conversation once on changed skills or agents; Pi and Claude Code keep their cache), and ask `[Y/n]`; `n` or no answer changes nothing. Also reports newer versions from a background check (once a check has finished) without offering to install them |
-| `upgrade` | Check what `meridian mars upgrade` would change. If newer optional versions are available, always ask first: `[Y/s/n]` when pinned sync changes are also waiting (Enter upgrades and syncs, `s` runs `meridian mars sync` only, `n` or no answer changes nothing), or `[Y/n]` when only upgrades are waiting. If only pinned changes are waiting, ask `[Y/n]` only when another session is live in the project, else run `meridian mars sync`. If nothing would change, or the check can't finish, run nothing |
+| `sync` (default) | Check what `meridian mars sync` would install. If nothing would change, run nothing. If changes are waiting and no other open session is estimated warm (none open, or every open session estimated cold), run `meridian mars sync` without asking. Ask `[Y/n]` whenever any other live session in the project is estimated warm (using the same warm/cold estimate `meridian live` shows; unreadable estimates count as warm), whatever its app; the prompt still says which apps lose their cache (Antigravity and OpenCode re-send their conversation once on changed skills or agents) and which keep it (Claude Code and Pi). `n` or no answer changes nothing. Also reports newer versions from an hourly background check (once one has finished) without offering to install them |
+| `upgrade` | Check what `meridian mars upgrade` would change. If newer optional versions are available (and were not already declined within 24 hours for the current `mars.lock`), always ask first: `[Y/s/n]` when pinned sync changes are also waiting (Enter upgrades and syncs, `s` runs `meridian mars sync` only, `n` or no answer changes nothing), or `[Y/n]` when only upgrades are waiting. Declining (`n`, `s`, or timeout) suppresses that same version for 24 hours; a newer version asks right away, and any upgrade that changes `mars.lock` clears it. When only pinned changes are waiting (or the upgrade offer was already declined), follow `sync`'s warm-session rule. If nothing would change, or the check can't finish, run nothing |
 | `off` | No check, no prompt, and no package sync (except the automatic sync on a fresh clone, after a Meridian upgrade, or after a `spawn.builtin_agents` change, described below) |
 
 ```toml
