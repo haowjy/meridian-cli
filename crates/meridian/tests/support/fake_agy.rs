@@ -10,8 +10,8 @@
 //! that runs. Before each call of the model it runs the hooks, puts in what they say and prints `MODEL [...]`, all that is new to the model. `go on` is one
 //! more call, `late TEXT` a prompt beside a message that was left from before, and `end HOW` ends the turn: `normal`, `esc`, `fail` or `compact`. All of that is in its database, in the order in which the real one saves it.
 //! With `FAKE_UNREACHABLE` nobody finds the server for that message.
-//! `lose` has it ignore what the next hook says, `summarize` gives the model a summary in the place of the next that is put in, `unread` leaves the next message where it is and says so,
-//! and `later` takes it in only once a turn has ended. `rename TABLE FROM TO` is what a new version may do to a column.
+//! `lose` has it ignore what the next hook says, `miss` has that not run at all, `summarize` gives the model a summary in the place of the next that is put in, `unread` leaves the next message where it is and says so,
+//! and `later` takes it in only once a turn has ended. `close` closes the database, as the real one does some time after a turn, and says so. `rename TABLE FROM TO` is what a new version may do to a column.
 //!
 //! It begins, as `agents` too, by moving what an older `agy` kept elsewhere into `config` of its home, unless it did so before.
 //! `FAKE_NEVER_SET_UP` keeps `agents` from that.
@@ -120,9 +120,14 @@ pub fn tui(directory: &Path, args: &[String]) {
             "go" => chat.call(),
             "end" => chat.end(rest),
             "lose" => chat.loses = true,
+            "miss" => chat.misses = true,
             "summarize" => chat.summarizes = true,
             "unread" => chat.leaves_unread = true,
             "later" => chat.comes_later = true,
+            "close" => {
+                chat.saved = None;
+                say_line("closed");
+            }
             "rename" => {
                 let names: Vec<_> = rest.split(' ').collect();
                 let [table, from, to] = names[..] else {
@@ -233,6 +238,7 @@ struct Conversation {
     later: Vec<String>,
     comes_later: bool,
     loses: bool,
+    misses: bool,
     summarizes: bool,
     /// Up to this step the model knows all.
     asked: i64,
@@ -252,6 +258,7 @@ impl Conversation {
             later: Vec::new(),
             comes_later: false,
             loses: false,
+            misses: false,
             summarizes: false,
             asked: -1,
         };
@@ -353,6 +360,9 @@ impl Conversation {
     }
 
     fn ask_hooks(&mut self, payload: &Value) -> Vec<String> {
+        if std::mem::take(&mut self.misses) {
+            return Vec::new();
+        }
         let plugin = self.directory.join(".meridian-next/meridian-next-chat");
         let hooks = std::fs::read(plugin.join("hooks.json")).expect("Meridian's plugin");
         let hooks: Value = serde_json::from_slice(&hooks).expect("JSON");

@@ -383,6 +383,7 @@ impl<'a> Lead<'a> {
             chat: Chat::start_with(command),
             asked: VecDeque::new(),
         };
+        // Its client has seen it before anything is saved, so that turn counts whoever answers its hook.
         lead.show("a");
         lead.turn("hello");
         lead
@@ -395,6 +396,8 @@ impl<'a> Lead<'a> {
             asked: VecDeque::new(),
         };
         lead.show("a");
+        // Its client is there and has looked, so its hook gets an answer. That it is `a` was so before.
+        wait_for(|| lead.held_up() == Some(HeldUp::WaitsForPerson));
         lead
     }
 
@@ -453,6 +456,12 @@ impl<'a> Lead<'a> {
         self.prompt("work");
         self.spawn(report);
         self.enter(&format!("end {how}"));
+    }
+
+    /// All that it was told before that is done by then.
+    fn close(&mut self) {
+        self.enter("close");
+        assert_eq!(self.chat.line(), "closed");
     }
 
     fn held_up(&self) -> Option<HeldUp> {
@@ -686,6 +695,10 @@ fn a_chat_that_cant_read_the_turns_says_so_whatever_runs() {
             && !live.contains(" idle")
             && !live.contains("running")
     };
+    let takes_none_at_rest = |lead: &Lead| {
+        let live = lead.home.run(&["live"]);
+        live.contains(" idle") && live.contains("takes no reports or messages")
+    };
     for (table, column) in [("executor_metadata", "data"), ("steps", "step_type")] {
         let hide = format!("rename {table} {column} other");
         let show = format!("rename {table} other {column}");
@@ -717,14 +730,12 @@ fn a_chat_that_cant_read_the_turns_says_so_whatever_runs() {
         lead.enter("end normal");
         lead.wait_settled();
 
-        // At rest it is noticed by the next turn.
+        // At rest too, while `agy` has it open.
         wait_for(|| lead.home.run(&["live"]).contains(" idle"));
         lead.enter(&hide);
+        wait_for(|| lead.held_up() == Some(HeldUp::NotWithThisCli));
+        wait_for(|| takes_none_at_rest(&lead));
         lead.home.run(&["message", "c1", "a word"]);
-        let asked = lead.model();
-        assert!(asked[0].starts_with(WAKE) && asked.len() == 1, "{asked:?}");
-        wait_for(|| takes_nothing(&lead));
-        lead.enter("end normal");
         assert_eq!(lead.turn("go on"), ["go on"]);
         wait_for(|| lead.held_up() == Some(HeldUp::NotWithThisCli));
         lead.enter(&show);
@@ -830,6 +841,202 @@ fn a_prompt_that_agy_saves_after_its_hook_brings_the_person_back() {
     assert!(lead.model()[0].contains("echo: the work"));
     lead.enter("end normal");
     lead.wait_settled();
+    lead.chat.exit();
+}
+
+#[cfg(unix)]
+fn stop(process: u32, does: bool) {
+    let signal = if does { libc::SIGSTOP } else { libc::SIGCONT };
+    let done = unsafe { libc::kill(process.cast_signed(), signal) };
+    assert_eq!(done, 0);
+}
+
+/// It stands still while the hook asks, as on a machine that is too busy. `agy` goes on without it, and what was there comes after that turn.
+#[cfg(unix)]
+#[test]
+fn a_turn_that_an_agy_chats_client_missed_brings_the_person_back() {
+    let person = Person::new();
+    let start = |args: &[&str]| Lead {
+        home: &person.home,
+        chat: person.chat(args),
+        asked: VecDeque::new(),
+    };
+    let fails = |lead: &mut Lead| {
+        lead.enter("end fail");
+        lead.wait_settled();
+        wait_for(|| lead.held_up() == Some(HeldUp::WaitsForPerson));
+    };
+    // In a new chat nobody can say that this turn wasn't another's, so it waits for the next prompt and says so.
+    let mut lead = start(&AGY);
+    let client = lead.chat.next.id();
+    stop(client, true);
+    lead.enter("show a");
+    lead.turn("hello");
+    lead.close();
+    lead.home.run(&["message", "c1", "a word"]);
+    stop(client, false);
+    wait_for(|| lead.held_up() == Some(HeldUp::WaitsForPerson));
+    let asked = lead.prompt("go on");
+    assert!(
+        asked[0] == "go on" && asked[1].contains("a word"),
+        "{asked:?}"
+    );
+    fails(&mut lead);
+
+    for (number, (is_new, is_over)) in [(false, true), (false, false), (true, true)]
+        .into_iter()
+        .enumerate()
+    {
+        // From its start on, so that all of the turn is over when it looks for the first time.
+        if is_new {
+            lead.chat.exit();
+            lead = start(&["--continue", "c1"]);
+        }
+        let client = lead.chat.next.id();
+        stop(client, true);
+        if is_new {
+            lead.enter("show a");
+        }
+        assert_eq!(lead.prompt("go on"), ["go on"]);
+        if is_over {
+            lead.enter("end normal");
+            lead.close();
+        }
+        let word = format!("the word {number}");
+        lead.home.run(&["message", "c1", &word]);
+        stop(client, false);
+        if !is_over {
+            // It gets to the call, whose hook is gone, before the turn ends.
+            std::thread::sleep(Duration::from_secs(2));
+            lead.enter("end normal");
+        }
+        let asked = lead.model();
+        assert!(
+            asked[0].contains(&word) && !is_marked(&asked[0]),
+            "{asked:?}"
+        );
+        fails(&mut lead);
+    }
+    lead.chat.exit();
+}
+
+/// It finds so only as it is about to begin a turn, and nothing changes in the file when it can be read once more.
+#[cfg(unix)]
+#[test]
+fn an_agy_chat_takes_reports_again_once_it_can_read_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let person = Person::new();
+    let mut lead = Lead::new(&person);
+    let saved = person
+        .own
+        .join(".gemini/antigravity-cli/conversations/a.db");
+    let allow = |mode| fs::set_permissions(&saved, fs::Permissions::from_mode(mode)).unwrap();
+    wait_for(|| lead.home.run(&["live"]).contains(" idle"));
+    // Nobody looks into it from time to time by then.
+    std::thread::sleep(Duration::from_secs(13));
+    allow(0o000);
+    lead.home.run(&["message", "c1", "a word"]);
+    wait_for(|| lead.held_up() == Some(HeldUp::NotWithThisCli));
+    allow(0o600);
+    wait_for(|| lead.held_up() != Some(HeldUp::NotWithThisCli));
+    assert!(lead.model()[0].contains("a word"));
+    lead.enter("end normal");
+    lead.wait_settled();
+    lead.chat.exit();
+}
+
+/// It is asked for one while it stands still, so all that it knows then is from before that turn.
+#[cfg(unix)]
+#[test]
+fn nothing_of_ours_begins_after_an_error_that_an_agy_chats_client_missed() {
+    let person = Person::new();
+    let mut lead = Lead::new(&person);
+    let client = lead.chat.next.id();
+    for is_over in [true, false] {
+        wait_for(|| lead.held_up().is_none() && lead.home.run(&["live"]).contains(" idle"));
+        stop(client, true);
+        assert_eq!(lead.prompt("go on"), ["go on"]);
+        if is_over {
+            lead.enter("end fail");
+            lead.close();
+        }
+        lead.home.run(&["message", "c1", "a word"]);
+        stop(client, false);
+        if !is_over {
+            std::thread::sleep(Duration::from_secs(2));
+            lead.enter("end fail");
+        }
+        wait_for(|| lead.held_up() == Some(HeldUp::WaitsForPerson));
+        // Nothing begins for that: this is the next that the model is asked.
+        std::thread::sleep(Duration::from_secs(3));
+        let asked = lead.turn("again");
+        assert!(
+            asked[0] == "again" && asked[1].contains("a word"),
+            "{asked:?}"
+        );
+        lead.wait_settled();
+    }
+    lead.chat.exit();
+}
+
+/// A turn that is over in there counts, though its hook got to nobody. SQLite would make two files for whoever reads it.
+#[test]
+fn an_agy_chat_reads_a_closed_conversation_and_leaves_nothing_beside_it() {
+    let person = Person::new();
+    let saved = person.own.join(".gemini/antigravity-cli/conversations");
+    let files = || {
+        let files = fs::read_dir(&saved).unwrap();
+        let names = files.map(|it| it.unwrap().file_name().into_string().unwrap());
+        names.collect::<Vec<_>>()
+    };
+    let mut lead = Lead::new(&person);
+    lead.prompt("work");
+    lead.enter("end fail");
+    lead.close();
+    wait_for(|| lead.held_up() == Some(HeldUp::WaitsForPerson));
+    lead.enter("miss");
+    lead.turn("go on");
+    lead.close();
+    wait_for(|| lead.held_up().is_none());
+
+    // The real one closes it 20 seconds after a turn at the soonest, and nobody looks into it by then.
+    lead.turn("again");
+    std::thread::sleep(Duration::from_secs(15));
+    lead.close();
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(files(), ["a.db"]);
+    lead.chat.exit();
+    assert_eq!(files(), ["a.db"]);
+    // It is read before `agy` starts, which never opens it here.
+    person.chat(&["--continue", "c1"]).exit();
+    assert_eq!(files(), ["a.db"]);
+}
+
+/// What has taken its place can't be listened on. All else about the chat is well.
+#[cfg(unix)]
+#[test]
+fn an_agy_chat_whose_hook_finds_nobody_takes_nothing() {
+    let person = Person::new();
+    let lead = Lead::new(&person);
+    let hooks = person.links("c1", 1);
+    let hooks = fs::read_to_string(hooks.join(".meridian-next/meridian-next-chat/hooks.json"));
+    let name = hooks.unwrap().split('\'').rev().nth(1).unwrap().to_owned();
+    let socket = person.home.root.path().join("s");
+    let taken = socket.join(format!("{}.sock", name.replace("-c1-1", "-c1-2")));
+    assert!(socket.join(format!("{name}.sock")).exists());
+    lead.chat.exit();
+    fs::create_dir(&taken).unwrap();
+    let mut lead = Lead {
+        home: &person.home,
+        chat: person.chat(&["--continue", "c1"]),
+        asked: VecDeque::new(),
+    };
+    lead.show("a");
+    assert_eq!(lead.turn("go on"), ["go on"]);
+    wait_for(|| lead.home.run(&["live"]).contains(" idle"));
+    lead.home.run(&["message", "c1", "a word"]);
+    wait_for(|| lead.held_up() == Some(HeldUp::NotWithThisCli));
+    assert_eq!(lead.turn("again"), ["again"]);
     lead.chat.exit();
 }
 

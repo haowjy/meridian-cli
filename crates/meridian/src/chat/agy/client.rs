@@ -4,7 +4,9 @@
 //! **A turn of ours begins with a message that says nothing** ([`Client::wake`]), and the text goes in by the hook: only there is it known
 //! whether the person has written meanwhile.
 //!
-//! **The person's prompt waits for the hook, and for [`LIMIT`] in all**, whatever the hook waits for.
+//! **The person's prompt waits for the hook's program, which gives up by itself** (`hook.rs`) while whoever answers it may stand still. So a call
+//! counts, and a text is given, only if the hook still waits after all that was read for it ([`waits`]). What it was too late for, the looks
+//! find in what is saved.
 
 use super::links::Links;
 use super::saved;
@@ -13,10 +15,10 @@ use crate::client::{Client as Daemon, unexpected};
 use meridian::open_in;
 use meridian::shim::chat::{Act, Chat, Given};
 use meridian::shim::client;
-use meridian::transport::{Connection, Home, Listener, blocking};
+use meridian::transport::{Connection, Home, Listener, ServerStream, blocking};
 use meridian::wire::{ClientRequest, ClientResponse, Fate, HeldUp, ShimOf};
 use meridian_engine::adapter::agy_tui::{
-    Answer, Gift, Look, News, Saved, Seen, Talk, WAKE, message, put_in, read_call,
+    Answer, Call, Gift, Look, News, Saved, Seen, Talk, WAKE, message, put_in, read_call,
 };
 use meridian_engine::adapter::{HookedInstructions, agy_tui};
 use serde_json::Value;
@@ -32,16 +34,16 @@ use std::time::Duration;
 use tokio::process::Command;
 use tokio::sync::{Notify, oneshot};
 use tokio::task::spawn_local;
-use tokio::time::{Instant, sleep, timeout_at};
+use tokio::time::{sleep, timeout};
 
-/// Less than the hook's program waits for its answer.
-const LIMIT: Duration = Duration::from_millis(450);
 /// How often to look for the first conversation, whose agent may call Meridian a second after it began.
 const FIRST_LOOK: Duration = Duration::from_millis(250);
 /// The person takes longer than that to write the first prompt after they changed to another one.
 const NEXT_LOOK: Duration = Duration::from_secs(1);
 /// From an offer until the model is asked. An Esc in between leaves the message unread, and no turn comes.
 const WAKE_LIMIT: Duration = Duration::from_secs(10);
+
+type Hook = Connection<ServerStream>;
 
 pub struct Client {
     chat: Rc<client::Client>,
@@ -64,6 +66,8 @@ struct State {
     prompts: VecDeque<oneshot::Sender<Given>>,
     /// The conversation that the daemon was told of last.
     reported: Option<String>,
+    /// What need not be read again while [`Talk`] can read: what was asked, and of which files.
+    read: Vec<(Look, saved::Stamp)>,
 }
 
 /// Who answers the hook, which is told this name.
@@ -76,13 +80,14 @@ impl Client {
         home: Home,
         daemon: PathBuf,
         shim: ShimOf,
-        links: &Links,
+        links: &mut Links,
         program: PathBuf,
         way: Way,
         agy: u32,
     ) -> Rc<Self> {
         let name = hook_name(&home, &shim.thread_handle, shim.proc_num);
         let listener = Listener::bind(&home.root, &name).ok();
+        let talk = std::mem::take(&mut links.talk);
         let looks = look_for(agy, links.persons.join(agy_tui::PRESENCE));
         let client = Rc::new_cyclic(|this: &Weak<Self>| {
             let this = this.clone();
@@ -94,9 +99,10 @@ impl Client {
             Self {
                 chat: client::Client::start_alone(home, daemon, shim.clone(), hand_over),
                 state: RefCell::new(State {
-                    talk: Talk::default(),
+                    talk,
                     prompts: VecDeque::new(),
                     reported: None,
+                    read: Vec::new(),
                 }),
                 moved: Notify::new(),
                 looks,
@@ -140,9 +146,7 @@ impl Client {
             match it {
                 News::Shown { native_id } => {
                     chat.switched(native_id.clone());
-                    if !self.has_hook {
-                        chat.lacks(&native_id, Some(HeldUp::NotWithThisCli));
-                    }
+                    chat.lacks(&native_id, self.lack(false));
                 }
                 News::Began { native_id } => chat.turn_began(&native_id),
                 News::Wrote { native_id } => chat.wrote(&native_id),
@@ -152,16 +156,20 @@ impl Client {
                 } => chat.turn_ended(native_id, is_by_itself, None),
                 News::Waits { native_id } => chat.waits(&native_id),
                 News::IsUnreadable { native_id, is_so } => {
-                    let is_closed = || self.way.find(self.agy, &self.persons).is_none();
-                    let what = match is_so {
-                        true => Some(HeldUp::NotWithThisCli),
-                        false => is_closed().then_some(HeldUp::OnlyWithPrompts),
-                    };
-                    chat.lacks(&native_id, what);
+                    chat.lacks(&native_id, self.lack(is_so));
                 }
                 News::Settled { offer, fate } => chat.settle(offer, fate),
             }
         }
+    }
+
+    /// Why this chat doesn't take everything now.
+    fn lack(&self, is_unreadable: bool) -> Option<HeldUp> {
+        if !self.has_hook || is_unreadable {
+            return Some(HeldUp::NotWithThisCli);
+        }
+        let way = self.way.find(self.agy, &self.persons);
+        way.is_none().then_some(HeldUp::OnlyWithPrompts)
     }
 
     fn act(self: &Rc<Self>, chat: &mut Chat, act: Act) {
@@ -206,9 +214,11 @@ impl Client {
     /// Has a turn begin, whose first call of the model takes what is held.
     async fn wake(self: Rc<Self>, offer: String, native_id: String) {
         let turn = async {
-            // They may have gone elsewhere since the last look, and a turn there would run where nobody sees it.
+            // They may have gone elsewhere since the last look, and a turn there would run where nobody sees it. Or a turn there has failed.
             self.look().await;
-            if !self.holds(&offer) {
+            let look = self.state.borrow().talk.look(&native_id);
+            let seen = self.see(look.clone()).await;
+            if !self.holds(&offer) || !self.with(|talk| talk.may_begin(&look, &seen)) {
                 return;
             }
             let Some(way) = self.way.find(self.agy, &self.persons) else {
@@ -228,7 +238,7 @@ impl Client {
                 }
             }
         };
-        let _ = timeout_at(Instant::now() + WAKE_LIMIT, turn).await;
+        let _ = timeout(WAKE_LIMIT, turn).await;
         self.with(|talk| talk.give_up(&offer));
     }
 
@@ -242,14 +252,13 @@ impl Client {
                 Ok(stream) => {
                     let client = self.clone();
                     spawn_local(async move {
-                        let until = Instant::now() + LIMIT;
                         let mut hook = Connection::new(stream);
-                        // It goes on for itself when it is too late, as somebody has to settle what it is given.
-                        if let Ok(Ok(Some(payload))) = timeout_at(until, hook.receive()).await {
-                            let answer = spawn_local(client.answer(payload, until));
-                            let answer = timeout_at(until, answer).await;
-                            let answer = answer.ok().and_then(Result::ok).flatten();
-                            let _ = timeout_at(until + LIMIT, hook.send(&answer)).await;
+                        if let Ok(Some(payload)) = hook.receive().await {
+                            let answer = match read_call(&payload) {
+                                Some(call) => client.answer(call, &mut hook).await,
+                                None => None,
+                            };
+                            let _ = hook.send(&answer).await;
                         }
                     });
                 }
@@ -259,21 +268,24 @@ impl Client {
     }
 
     /// What the hook prints, before the model is asked. Whether that gets into the conversation, only what is saved can say.
-    async fn answer(self: Rc<Self>, payload: Value, until: Instant) -> Option<Value> {
-        let call = read_call(&payload)?;
+    async fn answer(&self, call: Call, hook: &mut Hook) -> Option<Value> {
         self.look().await;
         if !self.state.borrow().talk.is_shown(&call.native_id) {
             return None;
         }
         let look = self.state.borrow().talk.look(&call.native_id);
         let seen = self.see(look.clone()).await;
+        if !waits(hook).await {
+            self.with(|talk| talk.saw(&look, &seen, false));
+            return None;
+        }
         let answer = match self.with(|talk| talk.called(&call, &look, &seen)) {
             Answer::Ask(since) => {
                 let (sender, given) = oneshot::channel();
                 self.state.borrow_mut().prompts.push_back(sender);
                 self.chat.run(|chat| chat.prompt(call.native_id.clone()));
                 let given = given.await.ok()?;
-                if Instant::now() >= until {
+                if !waits(hook).await {
                     self.chat
                         .run(|chat| chat.settle(given.offer, Fate::NotArrived));
                     return None;
@@ -299,9 +311,23 @@ impl Client {
 
     async fn look_at_saved(&self, is_over: bool) {
         let looks = self.state.borrow().talk.looks();
+        let before = std::mem::take(&mut self.state.borrow_mut().read);
         for look in looks {
-            let seen = self.see(look.clone()).await;
-            self.with(|talk| talk.saw(&look, &seen, is_over));
+            // Before it is read, so that what comes meanwhile is read later.
+            let stamp = saved::stamp(&self.database(&look.native_id));
+            let now = (look, stamp);
+            let (look, stamp) = &now;
+            // Whoever read last may have failed where this one hadn't, and files don't change by it that they can be read again.
+            let is_unreadable = self.state.borrow().talk.is_unreadable();
+            let mut is_read = !stamp.is_there() || before.contains(&now) && !is_unreadable;
+            if is_over || !is_read {
+                let seen = self.see(look.clone()).await;
+                self.with(|talk| talk.saw(look, &seen, is_over));
+                is_read = seen.is_whole() && stamp.is_settled();
+            }
+            if is_read {
+                self.state.borrow_mut().read.push(now);
+            }
         }
     }
 
@@ -312,8 +338,7 @@ impl Client {
     }
 
     fn database(&self, native_id: &str) -> PathBuf {
-        let directory = self.persons.join(agy_tui::CONVERSATIONS);
-        directory.join(format!("{native_id}.db"))
+        saved::of(&self.persons, native_id)
     }
 
     /// Which conversation is on the screen now. Returns once the daemon knows too, as its agent may call Meridian next.
@@ -323,7 +348,8 @@ impl Client {
         let Ok(Some(native_id)) = shown.await else {
             return;
         };
-        self.with(|talk| talk.show(&native_id));
+        let is_saved = self.database(&native_id).exists();
+        self.with(|talk| talk.show(&native_id, is_saved));
         // One that the daemon didn't take is told it once more with the next look.
         let is_known = self.state.borrow().reported.as_ref() == Some(&native_id);
         if !is_known && self.report(&native_id).await.is_ok() {
@@ -348,6 +374,12 @@ impl Client {
             other => Err(unexpected(&other)),
         }
     }
+}
+
+/// Whether nobody has given it up until now, so that `agy` hasn't asked the model yet. Only a turn of the runtime brings the news that it is gone.
+async fn waits(hook: &mut Hook) -> bool {
+    let more = hook.receive::<Value>();
+    timeout(Duration::from_millis(1), more).await.is_err()
 }
 
 fn gift(given: Given) -> Gift {

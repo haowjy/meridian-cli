@@ -114,7 +114,7 @@ pub async fn chat(
     let mut differs = None;
     let exit = match agy {
         None => cli.wait().map_err(io::Error::other)?,
-        Some((links, program, way, daemon)) => {
+        Some((mut links, program, way, daemon)) => {
             let chat = ShimOf {
                 thread_handle: handle.clone(),
                 proc_num,
@@ -122,7 +122,8 @@ pub async fn chat(
             };
             let pid = cli.record().pid;
             let beside = async {
-                let follower = agy::Client::start(home, daemon, chat, &links, program, way, pid);
+                let follower =
+                    agy::Client::start(home, daemon, chat, &mut links, program, way, pid);
                 let exit = spawn_blocking(move || cli.wait().map_err(io::Error::other)).await?;
                 follower.leave().await;
                 exit

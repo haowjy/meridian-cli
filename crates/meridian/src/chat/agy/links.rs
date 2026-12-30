@@ -10,9 +10,10 @@
 //!
 //! It is made here and not by the daemon, since this program has the person's environment, and so their home.
 
+use super::saved;
 use meridian::wire::{ChatLaunch, ToFollow};
 use meridian::{is_link, link};
-use meridian_engine::adapter::agy_tui;
+use meridian_engine::adapter::agy_tui::{self, Talk};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
@@ -32,6 +33,8 @@ pub struct Links {
     /// All that stands directly in the launch's own directories, by its path there. Of a link, what it leads to.
     made: BTreeMap<PathBuf, Option<PathBuf>>,
     pub shim_key: String,
+    /// It knows what was saved of the conversation that `agy` is started with. Later a turn of this `agy` may be in that already.
+    pub talk: Talk,
 }
 
 /// Make the directory of this launch, if it has one, and add what follows from the person's files.
@@ -51,7 +54,13 @@ pub fn prepare(launch: &mut ChatLaunch, hook: &str) -> io::Result<Option<Links>>
     }
     let name = format!("{}-{}-{}", agy_tui::PLUGIN, launch.handle, launch.proc_num);
     let made = lay(&persons, &follow, &name, hook)?;
+    let talk = agy_tui::opened(&launch.args).map(|native_id| {
+        let look = Talk::default().look(native_id);
+        let seen = saved::look(&saved::of(&persons, native_id), &look);
+        Talk::goes_on(native_id.clone(), &seen)
+    });
     Ok(Some(Links {
+        talk: talk.unwrap_or_default(),
         persons,
         directory: follow.directory,
         made,

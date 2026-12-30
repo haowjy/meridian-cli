@@ -36,7 +36,7 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::time::{Instant, sleep};
 
-pub use platform::{ClientStream, Listener};
+pub use platform::{ClientStream, Listener, ServerStream};
 
 pub const HOME_VARIABLE: &str = "MERIDIAN_NEXT_HOME";
 
