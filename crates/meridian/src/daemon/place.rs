@@ -129,7 +129,7 @@ impl Daemon {
                 "project_unknown",
                 format!(
                     "{} there says that it is this project, but it said something else when a sandboxed agent was first started in it, \
-                     which may have written that. If it is right, its user runs `meridian-next config reload` in it",
+                     which may have written that. If it is right, its user runs `meridian-next config confirm` in it",
                     plain_path(&root).display()
                 ),
             )),

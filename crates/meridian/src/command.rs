@@ -2,6 +2,7 @@
 //! an agent also gives them through its `meridian` tool.
 
 use crate::client::{Client, Preferences, program, unexpected};
+use crate::confirm::confirm;
 use crate::listing;
 use meridian::limits::Audience;
 use meridian::plain::{aside, plain};
@@ -124,10 +125,14 @@ pub const USAGE: &str = "\
   meridian-next config show [--all]
       Every setting here: its value, where that comes from, and when a change of it applies.
   meridian-next config get <key>
+  meridian-next config confirm
+      Look at what this project's files say that counts only once its user has agreed: the variables in `[env]` of
+      its meridian.toml, and what changed in mars.toml and `project.id` since a sandboxed agent has worked there. It
+      shows them and asks, so it needs a terminal. For a person only. `docs/sandboxing.md` says why.
   meridian-next config reload [--dry-run] [--force]
       Read the files again, which otherwise happens within seconds. With a mistake in them the settings
-      stay as they were. --dry-run only checks. --force has spawns whose prompt cache is still warm start by
-      the new settings too, next time; nothing that runs is ended.
+      stay as they were. It confirms nothing. --dry-run only checks. --force has spawns whose prompt cache is
+      still warm start by the new settings too, next time; nothing that runs is ended.
   meridian-next schema [<operation>]
       What the daemon can be asked for, as JSON Schema.
 ";
@@ -350,12 +355,14 @@ pub enum Action {
         details: bool,
     },
     Schema(Option<String>),
+    /// What the files of the project around this directory say.
+    Confirm(PathBuf),
 }
 
 pub struct Command {
     action: Action,
     machine: Option<String>,
-    json: bool,
+    pub json: bool,
 }
 
 /// What a command has to say, and its exit code.
@@ -396,17 +403,22 @@ impl Command {
             ["config", "show"] => ("config show", 2),
             ["config", "get"] => ("config get", 2),
             ["config", "reload"] => ("config reload", 2),
+            ["config", "confirm"] => ("config confirm", 2),
             [
                 name @ ("spawn" | "message" | "live" | "standing" | "schema"),
                 ..,
             ] => (name, 1),
             ["work", ..] => return Err("it is `work list`".to_owned()),
-            ["config", ..] => return Err("it is `config show`, `get` or `reload`".to_owned()),
+            ["config", ..] => {
+                return Err("it is `config show`, `get`, `confirm` or `reload`".to_owned());
+            }
             _ => return Err("unknown command".to_owned()),
         };
         let name = name.to_owned();
         let mut args = Args::new(args.split_off(length));
-        let json = args.flag("--json") || preferences.json;
+        // It asks a person, so only who runs it says that a program reads it.
+        let prefers_json = preferences.json && name != "config confirm";
+        let json = args.flag("--json") || prefers_json;
         let mut machine = args.value("--machine")?;
         let action = match name.as_str() {
             "spawn" => parse_spawn(args, machine.is_some())?,
@@ -447,6 +459,16 @@ impl Command {
                     wake,
                     held,
                 }
+            }
+            "config confirm" if machine.is_some() => {
+                return Err(
+                    "each machine asks its own user: run `config confirm` on the other one"
+                        .to_owned(),
+                );
+            }
+            "config confirm" => {
+                let [] = args.positional("only options")?;
+                Action::Confirm(absolute(".")?)
             }
             "schema" if machine.is_some() => {
                 return Err(
@@ -510,12 +532,19 @@ impl Command {
 
     pub async fn perform(self, mut client: Client) -> io::Result<Reply> {
         client.machine = self.machine;
-        let client = &mut client;
         let json = self.json;
+        let client = &mut client;
         let mut code = DONE;
         let text = match self.action {
             Action::Look { request, details } => look(client, *request, details, json).await?,
             Action::Schema(name) => schema(name.as_deref(), json)?,
+            Action::Confirm(directory) => {
+                let said = confirm(client, directory).await?;
+                match json {
+                    true => json!({ "unconfirmed": [] }).to_string(),
+                    false => said,
+                }
+            }
             Action::Spawn {
                 mut request,
                 prompt_file,

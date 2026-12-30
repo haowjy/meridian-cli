@@ -154,21 +154,12 @@ pub struct ShimOf {
 impl Opening {
     /// A request to this machine.
     pub fn client(origin: Origin, key: Option<String>, request: ClientRequest) -> Self {
-        Self::client_of(None, origin, key, request)
-    }
-
-    pub fn client_of(
-        machine: Option<String>,
-        origin: Origin,
-        key: Option<String>,
-        request: ClientRequest,
-    ) -> Self {
-        let build = BUILD.to_owned();
         Self::Client(Box::new(ClientHello {
-            build,
-            machine,
+            build: BUILD.to_owned(),
+            machine: None,
             origin,
             key,
+            asks_person: false,
             request,
         }))
     }
@@ -282,6 +273,9 @@ pub struct ClientHello {
     pub origin: Origin,
     /// Repeating a request with its key gives the first attempt's answer and does nothing more.
     pub key: Option<String>,
+    /// A person sits before this program, and it can ask them what has to be confirmed before something starts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asks_person: bool,
     pub request: ClientRequest,
 }
 
@@ -468,6 +462,22 @@ pub enum ClientRequest {
         force: bool,
         #[serde(default)]
         dry_run: bool,
+    },
+    /// What of this project counts only once its owner has confirmed it, and what they have said of its `[env]`.
+    #[serde(rename = "config.review")]
+    ConfigReview {
+        #[serde(default)]
+        project_root: Option<PathBuf>,
+    },
+    /// The owner's answer to what they were shown. Refused when the files say something else by now.
+    #[serde(rename = "config.confirm")]
+    ConfigConfirm {
+        /// See [`PartReview`].
+        place: PathBuf,
+        part: Part,
+        seen: String,
+        /// It is to count. A no is kept only of its `[env]`: the rest is asked about again at the next start that needs it.
+        counts: bool,
     },
     #[serde(rename = "config.show")]
     ConfigShow {
@@ -670,6 +680,8 @@ impl ClientRequest {
             Self::WorkList { .. } => "work.list",
             Self::Standing { .. } => "standing.show",
             Self::ConfigReload { .. } => "config.reload",
+            Self::ConfigReview { .. } => "config.review",
+            Self::ConfigConfirm { .. } => "config.confirm",
             Self::ConfigShow { .. } => "config.show",
             Self::ConfigGet { .. } => "config.get",
             Self::Schema { .. } => "schema.show",
@@ -1084,6 +1096,9 @@ pub enum ClientResponse {
     Work(WorkList),
     Standing(StandingOrders),
     ConfigReloaded(ConfigReloaded),
+    ConfigReview(ProjectReview),
+    /// Nothing was started: whoever asked has a person to ask first ([`ClientHello::asks_person`]). Then it asks for the same again.
+    Unconfirmed(PartReview),
     ConfigShown(ConfigShown),
     ConfigSetting(ConfigSetting),
     Schemas(OperationSchemas),
@@ -1487,6 +1502,8 @@ impl Status {
 pub struct Refusal {
     pub code: String,
     pub message: String,
+    /// Within the daemon: the part of which place its owner could answer for, and it wouldn't be said.
+    pub unanswered: Option<(PathBuf, Part)>,
 }
 
 impl std::fmt::Display for Refusal {
@@ -1497,11 +1514,20 @@ impl std::fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
+impl Refusal {
+    pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+            unanswered: None,
+        }
+    }
+}
+
 /// Like [`crate::limits::refused`], with a word for a program instead of `refused`.
 pub fn refused_as(code: &str, message: impl Into<String>) -> std::io::Error {
-    let (code, message) = (code.to_owned(), message.into());
     let kind = std::io::ErrorKind::PermissionDenied;
-    std::io::Error::new(kind, Refusal { code, message })
+    std::io::Error::new(kind, Refusal::new(code, message))
 }
 
 /// Of what [`ClientResponse::Error`] holds. An older daemon gives no code.
@@ -1515,5 +1541,5 @@ pub fn refusal(message: String, code: Option<String>) -> std::io::Error {
         );
     }
     let code = code.unwrap_or_else(|| "failed".to_owned());
-    std::io::Error::other(Refusal { code, message })
+    std::io::Error::other(Refusal::new(code, message))
 }

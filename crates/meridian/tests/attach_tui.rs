@@ -89,7 +89,9 @@ fn a_spawn_that_works_is_left_alone() {
         let expected = ["p1 ", what, "`meridian-next attach p1`", "/interrupt"];
         assert!(expected.iter().all(|it| refused.contains(it)), "{refused}");
     };
-    home.wait_until("p1", |it| it.waiting_for == ["p2"]);
+    home.wait_until("p1", |it| {
+        it.status == Status::Waiting && it.waiting_for == ["p2"]
+    });
     refused_with("waits for p2,");
     std::fs::write(go, "").unwrap();
     home.wait_until("p1", |it| it.ended && it.status == Status::Ok);

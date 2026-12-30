@@ -186,7 +186,7 @@ impl Daemon {
         };
         let mut warnings = Vec::new();
         if project_id.is_some() {
-            warnings.extend(self.check_project(&project, caller)?);
+            warnings.extend(self.check_project(&project, asked)?);
         }
         let thread = self.next_thread(&project.id, 'p')?;
         let handle = thread.handle.clone();

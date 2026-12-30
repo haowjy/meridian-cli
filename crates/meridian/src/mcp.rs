@@ -160,6 +160,7 @@ async fn perform(mut args: Vec<String>, origin: io::Result<Origin>) -> Reply {
     let client = origin.map(|origin| Client {
         origin,
         machine: None,
+        asks_person: false,
     });
     let reply = match (client, command) {
         (Ok(client), Program::Command(command)) => command.perform(client).await,

@@ -256,9 +256,16 @@ does that.
 - **What an agent can write decides nothing about its rights.** Its project is the one its thread was started in
   (`Daemon::base`), never what the files around its directory say. What only narrows (`[spawn]`) counts from
   the project's files for everyone, and so do `[timeouts]`; the `[context]` of a limited one comes from the user's
-  alone. What the owner's own next launch would obey (`[env]`, `[workspace.*]`) is never
-  read from `meridian.toml` (`UserAndLocal` in `config/schema.rs`): a sandboxed agent can write that, and no list of harmless
-  variables is ever complete.
+  alone. `[workspace.*]`, which the owner's own next launch would obey, is never
+  read from `meridian.toml` (`UserAndLocal` in `config/schema.rs`): a sandboxed agent can write that.
+- **`[env]` of `meridian.toml` counts only as its owner has said yes to it** (`Agreed` in `config/schema.rs`), in every project, since a clone
+  brings one too, and no list of harmless variables is ever complete. The config layer reads it into `CompiledConfig::project_env` and nowhere
+  else, and `Daemon::configuration` alone merges it, by the record of `daemon/confirmed.rs`. So get a project's configuration from
+  `Daemon::configuration`, never from `ConfigStore`.
+- **A start asks its owner where it would refuse or go without, and nothing foresees that** (`unanswered` in `daemon/confirmed.rs`): `confirmed_for_mars`,
+  `check_project` and `Daemon::clear`. The error becomes a question about that one part of that one place (`ask_instead`), and the client
+  makes the same request again after the answer. **So nothing lasting may be done before the start is past these checks**: no line in a journal, no
+  handle, no request key. The place that an answer about `mars.toml` is kept under is worked out in `mars_place` alone, for the start and for `config confirm`. **A value of any of the three goes into `PartReview` and into no error, warning or log.**
 - **A command that asks no daemon and isn't for the agent's `meridian` tool stays out of `command.rs`**, as `mars_command.rs` does: whatever
   that parses, the tool runs outside of the agent's sandbox.
 - **Configuration comes from `Daemon::project_for`, or `Daemon::project_of` for a thread.** Take it once for each
@@ -552,7 +559,7 @@ to either belongs there too):
   place in whichever project has the ID. It is in the same record as what Mars goes by (`daemon/confirmed.rs`): what a project
   had when a limited agent that may write there was first started, also that it had none. Before that nothing is kept, compared or
   refused, since an agent without limits does all that its user can (`Daemon::remember_projects`). Later another ID counts for a
-  limited agent, and for a machine that asks, once the owner has run `config reload` there. What turns an ID into a root asks
+  limited agent, and for a machine that asks, once the owner has run `config confirm` there. What turns an ID into a root asks
   `Daemon::may_be`.
 - **Whom a request is from is settled by the connection** (`Via`). What such a caller may do is said by `Policy` in
   `daemon/remote.rs` and nowhere else. **What makes an agent run here for another machine asks it in the scope `Spawn`**,
