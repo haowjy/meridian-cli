@@ -6,6 +6,14 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.46.6] - 2026-12-30
+
+### Added
+- `meridian message <project>/<role> "..."` sends to the session running that agent in that project, such as `meridian-flow/product-lead`, on this machine or any saved one. It says whom the message went to and where. Part of a name works as a search: `meridian-flow/lead` lists every lead in the project, with the address of each, and sends nothing. When nobody has the role, it names the last session that did and how to start fresh from it. A machine that couldn't be searched is always named.
+
+### Fixed
+- `meridian live --global`, `spawn list --global`, `session search --global` and the dashboard include projects whose ID has a slash in it (`team/app`).
+
 ## [0.46.5] - 2026-12-30
 
 ### Changed
