@@ -387,6 +387,53 @@ fn only_its_own_tui_gets_into_an_opencode_server() {
     }
 }
 
+/// Where the TUI of this chat found its proxy, each time that it was opened.
+fn addresses(home: &Home, chat: &str) -> Vec<String> {
+    let journal = std::fs::read_to_string(home.journal(chat)).unwrap();
+    let urls = journal.split("\"server.ready\",\"url\":\"").skip(1);
+    urls.map(|it| it.split('"').next().unwrap().to_owned())
+        .collect()
+}
+
+/// OpenCode finds the tabs of a window by this address alone, and says nothing when it finds none.
+#[test]
+fn an_opencode_chat_has_an_address_of_its_own_that_stays() {
+    let home = Home::new();
+    let session = {
+        let mut chat = OpenCode::start(&home, &OPENCODE);
+        let session = chat.begin(json!({}));
+        chat.exit();
+        session
+    };
+    let open_again = || {
+        let chat = OpenCode::start(&home, &["--continue", "c1"]);
+        assert_eq!(chat.chat.given, session);
+        chat
+    };
+    let chat = open_again();
+    let another = OpenCode::start(&home, &OPENCODE);
+    another.exit();
+    chat.exit();
+    let [first, second] = &addresses(&home, "c1")[..] else {
+        panic!("it was open twice");
+    };
+    assert_eq!(first, second);
+    let (host, path) = first["http://".len()..].split_once('/').unwrap();
+    let other = &addresses(&home, "c2")[0];
+    assert!(!other.ends_with(path), "{other}");
+
+    // Another program has the port, on every address of this machine. It gets nothing, and the chat opens.
+    let port: u16 = host.split_once(':').unwrap().1.parse().unwrap();
+    let theirs = std::net::TcpListener::bind(("0.0.0.0", port)).unwrap();
+    theirs.set_nonblocking(true).unwrap();
+    open_again().exit();
+    assert_ne!(&addresses(&home, "c1")[2], first);
+    assert!(theirs.accept().is_err(), "it was asked something");
+    drop(theirs);
+    open_again().exit();
+    assert_eq!(&addresses(&home, "c1")[3], first);
+}
+
 /// A chat whose person had a turn, which has ended.
 struct Lead<'a> {
     home: &'a Home,
