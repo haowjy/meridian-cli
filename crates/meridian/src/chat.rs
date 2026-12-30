@@ -21,7 +21,7 @@ use meridian::transport::Home;
 use meridian::wire::{
     ChatLaunch, ChatStartRequest, ClientRequest, ClientResponse, ShimOf, TerminalInfo,
 };
-use meridian_engine::adapter::{ChatClient, agy_tui, capabilities, tui_resumes_by};
+use meridian_engine::adapter::{ChatClient, Surroundings, agy_tui, capabilities, tui_resumes_by};
 use meridian_engine::{AttemptSpec, LaunchMode, cleanup_attempt, start_cli};
 use serde_json::Value;
 use std::io::{self, IsTerminal};
@@ -74,6 +74,7 @@ pub async fn chat(
     let (attempt_id, record_path) = (launch.attempt_id.clone(), launch.record_path.clone());
     let configured = launch.env.iter().map(|(name, value)| (name, value));
     let of_cli = with_configured(env.clone(), configured);
+    let directory = launch.cwd.clone();
     let started = ignore_interrupts(true).and_then(|()| {
         let hook = agy::hook_name(&home, &handle, proc_num);
         let links = agy::prepare(&mut launch, &hook)?;
@@ -140,9 +141,17 @@ pub async fn chat(
         _ => handle.clone(),
     };
     if io::stdout().is_terminal() {
+        let cli = Surroundings {
+            env: &of_cli,
+            directory: &directory,
+        };
+        let shell = Surroundings {
+            env: &env,
+            directory: &std::env::current_dir().unwrap_or_default(),
+        };
         if let Ok(state) = client.show(&shown, None).await
             && let Some((harness, native_id)) = state.harness.zip(state.native_id)
-            && let Some(command) = tui_resumes_by(harness, &native_id, &of_cli, &env)
+            && let Some(command) = tui_resumes_by(harness, &native_id, cli, shell)
         {
             aside(&format!("\n{command}"));
         }

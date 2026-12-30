@@ -442,6 +442,14 @@ fn from_another_machine_come_only_references() {
         refused.contains("spawn --from laptop/<handle>"),
         "{refused}"
     );
+    // One that only showed another's conversation.
+    let open = ["attach", "--tui", "p1", "--arg", "--tui"];
+    Chat::start(&desk, &open).exit();
+    let refused = laptop.refusal(&["spawn", "--from", "desk/c1", "--prompt", "x"]);
+    assert!(
+        refused.contains("`--from desk/p1` starts from"),
+        "{refused}"
+    );
     // While one runs there for this machine, its name there means the one here.
     let args = ["--machine", "desk", "--arg", "--hold-ms", "--arg", "600000"];
     let own = laptop.run(&[&spawn("long", &[])[..], &args].concat());

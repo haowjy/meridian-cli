@@ -404,6 +404,10 @@ impl Daemon {
                 ThreadRef::Caller => own_handle(&asked.caller, "session to start from", "--from")?,
             };
             let source = self.source(asked, &name, works_in).await?;
+            if let Some(shown) = source.state.only_showed() {
+                let instead = format!("`--from {shown}` starts from that");
+                return Err(only_showed(&source.state.handle, shown, &instead));
+            }
             if !handoff.sources.iter().any(|it| it.id == source.id) {
                 handoff.sources.push(source);
             }
@@ -473,10 +477,6 @@ impl Daemon {
         let (state, chosen) = {
             let state = self.describe(&thread, None, Reader::Successor)?;
             let thread = thread.borrow();
-            if let Some(shown) = thread.state.only_showed() {
-                let instead = format!("`--from {shown}` starts from that");
-                return Err(only_showed(&handle, shown, &instead));
-            }
             (state, thread.state.chosen())
         };
         let is_same = project.is_of(place, &state);

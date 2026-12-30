@@ -1296,6 +1296,13 @@ pub struct ThreadState {
 }
 
 impl ThreadState {
+    /// Of a chat without a conversation of its own, whose it had on its screen.
+    pub fn only_showed(&self) -> Option<&str> {
+        let is_chat = self.assignment.is_empty();
+        let shown = self.moved_to.as_deref();
+        shown.filter(|_| is_chat && self.native_id.is_none())
+    }
+
     /// See [`ClientResponse::names_mut`].
     pub fn names_mut(&mut self) -> impl Iterator<Item = &mut String> {
         let one = [&mut self.parent, &mut self.moved_to, &mut self.forked_from];

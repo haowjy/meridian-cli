@@ -8,8 +8,8 @@ pub use offer::{Look, Seen};
 pub use talk::{Gift, News, Prompt, Talk};
 
 use super::{
-    Instructions, Paths, Telling, Tui, TuiConnection, TuiRequest, TuiServerPlan, TuiServerRequest,
-    any_in,
+    Instructions, Surroundings, Telling, Tui, TuiConnection, TuiRequest, TuiServerPlan,
+    TuiServerRequest, any_in,
 };
 use crate::ATTEMPT_VARIABLE;
 use crate::codex::{
@@ -38,17 +38,25 @@ impl Tui for Codex {
     }
 
     /// Its own command leads to the server, which ends with the TUI. It saves a session at the first prompt.
-    fn resumes_by(&self, native_id: &str, env: Paths, shell: Paths) -> Option<String> {
-        let set = env.set(HOME_VARIABLE);
-        let elsewhere = set.clone().filter(|_| set != shell.set(HOME_VARIABLE));
-        let sessions = set.unwrap_or_else(|| env.home().join(".codex"));
+    fn resumes_by(
+        &self,
+        native_id: &str,
+        cli: Surroundings,
+        shell: Surroundings,
+    ) -> Option<String> {
+        let home_of = |it: Surroundings| {
+            let set = it.set(HOME_VARIABLE);
+            set.unwrap_or_else(|| it.home().join(".codex"))
+        };
+        let home = home_of(cli);
         let is_it = |file: &Path| Ok(file.to_string_lossy().contains(native_id));
         // By year, month and day.
-        let is_saved = any_in(&sessions.join("sessions"), |year| {
+        let is_saved = any_in(&home.join("sessions"), |year| {
             any_in(year, |month| any_in(month, |day| any_in(day, is_it)))
         });
         is_saved.unwrap_or(false).then(|| {
-            let elsewhere = elsewhere.map(|it| in_shell(HOME_VARIABLE, &it));
+            let is_elsewhere = home != home_of(shell);
+            let elsewhere = is_elsewhere.then(|| in_shell(HOME_VARIABLE, &home));
             format!(
                 "Codex's own command above can't reconnect, as its server ended with the chat. Without meridian:\n\
                  {}codex resume {native_id}",

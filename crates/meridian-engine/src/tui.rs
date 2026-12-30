@@ -55,7 +55,7 @@ trait Tui: Harness {
     }
 
     /// Of a CLI that saves a session only once it has a message.
-    fn sessions(&self, _env: Paths) -> Option<Sessions> {
+    fn sessions(&self, _cli: Surroundings) -> Option<Sessions> {
         None
     }
 
@@ -76,7 +76,12 @@ trait Tui: Harness {
 
     /// For the person, once it has ended: how this conversation goes on without the host, where the TUI itself has just named
     /// a command that can't work. `shell` is where they type the next one, which may look for sessions elsewhere.
-    fn resumes_by(&self, _native_id: &str, _env: Paths, _shell: Paths) -> Option<String> {
+    fn resumes_by(
+        &self,
+        _native_id: &str,
+        _cli: Surroundings,
+        _shell: Surroundings,
+    ) -> Option<String> {
         None
     }
 
@@ -129,17 +134,18 @@ struct Plugin {
 
 const CHAT: &str = include_str!("../clients/chat.ts");
 
-/// The paths that an environment sets.
+/// What a program finds its files by: a path in its environment may be relative to where it runs.
 #[derive(Clone, Copy)]
-struct Paths<'a>(&'a [(String, String)]);
+pub struct Surroundings<'a> {
+    pub env: &'a [(String, String)],
+    pub directory: &'a Path,
+}
 
-impl Paths<'_> {
+impl Surroundings<'_> {
     fn set(self, name: &str) -> Option<PathBuf> {
-        let (_, value) = self
-            .0
-            .iter()
-            .find(|(it, _)| same_variable(OsStr::new(it), name))?;
-        (!value.is_empty()).then(|| PathBuf::from(value))
+        let mut env = self.env.iter();
+        let (_, value) = env.find(|(it, _)| same_variable(OsStr::new(it), name))?;
+        (!value.is_empty()).then(|| self.directory.join(value))
     }
 
     fn home(self) -> PathBuf {
@@ -169,13 +175,9 @@ pub fn tui_plugin(kind: HarnessKind, meridian: &str) -> Vec<(&'static str, Strin
     files.chain([(plugin.program, program)]).collect()
 }
 
-/// Whether a CLI with this environment can resume the session. Until it has saved one, its ID is free to begin one with.
-pub fn is_session_saved(
-    kind: HarnessKind,
-    native_id: &str,
-    env: &[(String, String)],
-) -> io::Result<bool> {
-    let Some(sessions) = tui_of(kind).and_then(|it| it.sessions(Paths(env))) else {
+/// Whether a CLI that is started like this can resume the session. Until it has saved one, its ID is free to begin one with.
+pub fn is_session_saved(kind: HarnessKind, native_id: &str, cli: Surroundings) -> io::Result<bool> {
+    let Some(sessions) = tui_of(kind).and_then(|it| it.sessions(cli)) else {
         return Ok(true);
     };
     let is_it = |file: &Path| {
@@ -188,14 +190,15 @@ pub fn is_session_saved(
     }
 }
 
-/// What a person is told as their TUI ends, where the command that it printed can't work. `env` is the TUI's own.
+/// What a person is told as their TUI ends, where the command that it printed can't work. `shell` is where they
+/// type the next one.
 pub fn tui_resumes_by(
     kind: HarnessKind,
     native_id: &str,
-    env: &[(String, String)],
-    shell: &[(String, String)],
+    cli: Surroundings,
+    shell: Surroundings,
 ) -> Option<String> {
-    tui_of(kind)?.resumes_by(native_id, Paths(env), Paths(shell))
+    tui_of(kind)?.resumes_by(native_id, cli, shell)
 }
 
 /// Nothing is in a directory that isn't there.

@@ -1,6 +1,6 @@
 //! Claude's TUI, and the hooks that tell Meridian where it is.
 
-use super::{CHAT, Instructions, Paths, Plugin, Sessions, Tui, TuiRequest, utf8};
+use super::{CHAT, Instructions, Plugin, Sessions, Surroundings, Tui, TuiRequest, utf8};
 use crate::claude::{CONFIG_VARIABLE, Claude, NOT_THE_FIRST};
 use serde_json::{Value, json};
 
@@ -44,10 +44,10 @@ impl Tui for Claude {
         true
     }
 
-    fn sessions(&self, env: Paths) -> Option<Sessions> {
-        let config = env
+    fn sessions(&self, cli: Surroundings) -> Option<Sessions> {
+        let config = cli
             .set(CONFIG_VARIABLE)
-            .unwrap_or_else(|| env.home().join(".claude"));
+            .unwrap_or_else(|| cli.home().join(".claude"));
         Some(Sessions {
             directory: config.join("projects"),
             by_project: true,

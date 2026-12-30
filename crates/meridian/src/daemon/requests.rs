@@ -39,8 +39,8 @@ use crate::wire::{
     SpawnRequest, Status, Task, ThreadRef, ThreadState, ToFollow, refused_as,
 };
 use meridian_engine::adapter::{
-    ChatClient, HarnessKind, TuiPlan, TuiRequest, TuiServer, capabilities, is_session_saved,
-    plan_tui, refuses_message, takes_new_session_id, tui_secret_variable,
+    ChatClient, HarnessKind, Surroundings, TuiPlan, TuiRequest, TuiServer, capabilities,
+    is_session_saved, plan_tui, refuses_message, takes_new_session_id, tui_secret_variable,
 };
 use meridian_engine::events::HarnessEvent;
 use meridian_engine::{LaunchMode, plain_path};
@@ -52,7 +52,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::task::{spawn_local, yield_now};
+use tokio::task::{spawn_blocking, spawn_local, yield_now};
 use tokio::time::timeout;
 
 /// How often whoever waits for a spawn elsewhere has that machine asked how it stands.
@@ -1185,6 +1185,10 @@ impl Daemon {
             }
         };
         let project = &project;
+        let is_saved = match &thread {
+            Some(thread) => self.is_saved(thread, project, &request.env).await?,
+            None => false,
+        };
         let look = async |asked: &mut Asked| {
             if let Some(thread) = &thread {
                 self.out_of_the_way(asked, thread).await?;
@@ -1197,7 +1201,7 @@ impl Daemon {
             let (native_id, recipe, before) = match (&thread, &place) {
                 (Some(thread), _) => {
                     let (native_id, recipe) =
-                        self.continued_chat(asked, thread, &request, project, profile)?;
+                        self.continued_chat(asked, thread, &request, project, profile, is_saved)?;
                     (native_id, recipe, Some(thread.borrow()))
                 }
                 (None, place) => {
@@ -1569,6 +1573,35 @@ impl Daemon {
         Ok(ClientResponse::ChatLaunch(launch))
     }
 
+    /// Whether the CLI can resume this thread's session, by the environment that it is to get.
+    async fn is_saved(
+        &self,
+        thread: &Shared,
+        project: &Project,
+        env: &[(String, String)],
+    ) -> io::Result<bool> {
+        let (harness, native_id, directory) = {
+            let thread = thread.borrow();
+            let state = &thread.state;
+            match (state.process.recipe(), &state.native_id) {
+                (Some(recipe), Some(native_id)) if state.is_chat() => {
+                    (recipe.harness, native_id.clone(), recipe.places.cwd.clone())
+                }
+                // A spawn's was saved before it had anything to say.
+                _ => return Ok(true),
+            }
+        };
+        let env = with_configured(env.to_vec(), &project.config.effective_config.env);
+        let look = move || {
+            let cli = Surroundings {
+                env: &env,
+                directory: &directory,
+            };
+            is_session_saved(harness, &native_id, cli)
+        };
+        spawn_blocking(look).await.map_err(io::Error::other)?
+    }
+
     /// The native session of an ended chat or spawn, and how a TUI goes on with it. **A chat is begun again under the same
     /// native ID when its harness has saved no session yet**, as Claude does until there is a message.
     fn continued_chat(
@@ -1578,6 +1611,7 @@ impl Daemon {
         request: &ChatStartRequest,
         project: &Project,
         profile: Option<&Profile>,
+        is_saved: bool,
     ) -> io::Result<(Option<String>, (Recipe, Texts))> {
         let thread = thread.borrow();
         let (handle, state) = (&thread.handle, &thread.state);
@@ -1591,7 +1625,10 @@ impl Daemon {
             true => state.native_id.clone(),
             false => Some(conversation(state)?.clone()),
         };
-        if let Some(shown) = state.only_showed() {
+        if native_id.is_none()
+            && let Some(shown) = &state.process.shown
+        {
+            let shown = &shown.thread;
             let program = Audience::Person.program();
             let instead = format!("`{program} --continue {shown}` opens it");
             return Err(only_showed(handle, shown, &instead));
@@ -1602,15 +1639,6 @@ impl Daemon {
         recipe.limits = asked
             .caller
             .waking_limits(granted, &recipe.places, false, max_depth)?;
-        // A spawn's was saved before it had anything to say.
-        let is_saved = match &native_id {
-            Some(native_id) if is_chat => {
-                let env = &project.config.effective_config.env;
-                let env = with_configured(request.env.clone(), env);
-                is_session_saved(recipe.harness, native_id, &env)?
-            }
-            _ => true,
-        };
         recipe.resume = native_id.clone().filter(|_| is_saved);
         let mut texts = Texts::default();
         change_by(&mut recipe, request, profile, &mut texts);
