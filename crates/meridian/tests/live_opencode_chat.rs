@@ -172,6 +172,34 @@ fn live_opencode_chat_has_the_tool() {
     );
 }
 
+/// By the address that it is given, OpenCode finds what tabs its window had.
+#[test]
+#[ignore = "live: runs a real OpenCode with a scripted model"]
+fn live_opencode_chat_has_its_tabs_again() {
+    let scene = Scene::new(json!({}));
+    let window = scene.chat(&["--harness", "opencode"]);
+    for (at, words) in ["the first tab", "the second tab"].into_iter().enumerate() {
+        if at > 0 {
+            window.enter("/new");
+            sleep(Duration::from_secs(2));
+        }
+        window.enter(words);
+        is_idle(&scene, &window, at + 1);
+    }
+    let tabs = |window: &Window| {
+        let screen = window.screen();
+        let bar = screen.lines().find(|it| it.trim_end().ends_with('+'));
+        bar.unwrap_or_default().matches("done").count()
+    };
+    wait_for("two tabs", || tabs(&window) == 2);
+    window.press("C-c");
+    // Its tmux has gone with it.
+    wait_for("the end of the chat", || window.screen().is_empty());
+    let window = scene.chat(&["--continue", "c1"]);
+    wait_for("the tabs again", || tabs(&window) == 2);
+    println!("[LIVE] opencode, a chat: its tabs come back when it is continued");
+}
+
 struct Server {
     process: Child,
     url: String,
