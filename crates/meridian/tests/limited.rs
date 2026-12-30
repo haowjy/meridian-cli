@@ -12,6 +12,8 @@ mod spawning;
 
 use home::Home;
 use meridian::ShimLock;
+use meridian::daemon::state::Recipe;
+use meridian::limits::Sandbox;
 use meridian::wire::Status;
 #[cfg(unix)]
 use person::Person;
@@ -34,6 +36,15 @@ impl Home {
         let lines = journal.lines().map(|it| serde_json::from_str(it).unwrap());
         let facts = lines.flat_map(|it: Value| it["facts"].as_array().unwrap().clone());
         facts.filter(|it| it["type"] == "process.started").collect()
+    }
+
+    /// The sandbox of each of its processes, and whether it could start spawns.
+    fn held(&self, handle: &str) -> Vec<(Sandbox, bool)> {
+        let recipes = self.starts(handle).into_iter().map(|mut it| {
+            let recipe: Recipe = serde_json::from_value(it["recipe"].take()).unwrap();
+            recipe.limits()
+        });
+        recipes.map(|it| (it.sandbox(), it.may_spawn)).collect()
     }
 }
 
@@ -580,12 +591,16 @@ fn a_change_to_what_mars_goes_by_starts_nobody_until_its_owner_confirms_it() {
 
 /// A profile that was asked for anew holds the thread from then on, and not only the process that began with it.
 #[test]
-fn what_a_new_profile_takes_away_stays_away() {
+fn a_new_profile_holds_until_the_next_within_what_the_caller_gave() {
     let home = Home::new();
     let work = home.work.path();
-    home.define_agent(work, "---\nsubagents: [other]\n---\nHelp.");
+    home.define_agent(work, "Help.");
     let agent = ["--agent", "helper"];
-    let handle = home.run(&[&spawning::spawn("one", &[])[..], &agent].concat());
+    let handle = home.run(&[&spawning::spawn("zero", &[])[..], &agent].concat());
+    home.end(&handle);
+    home.define_agent(work, "---\nsubagents: [other]\n---\nHelp.");
+    home.run(&["config", "reload", "--force"]);
+    home.message(&handle, "one");
     home.end(&handle);
     home.define_agent(work, "Help.");
     home.hold_agent(work, Some("read-only"));
@@ -594,14 +609,22 @@ fn what_a_new_profile_takes_away_stays_away() {
         home.message(&handle, words);
         home.end(&handle);
     }
-    let starts = home.starts(&handle);
-    let limits = starts.iter().map(|it| &it["recipe"]["limits"]);
-    let limits = limits.map(|it| (it["sandbox"].as_str().unwrap(), it["may_spawn"] == true));
-    let narrow = ("read-only", false);
-    assert_eq!(
-        limits.collect::<Vec<_>>(),
-        [("default", true), narrow, narrow]
-    );
+    let (wide, narrow) = ((Sandbox::Default, true), (Sandbox::ReadOnly, false));
+    let first = (Sandbox::Default, false);
+    assert_eq!(home.held(&handle), [first, wide, narrow, narrow]);
+    // As it would run now, a limited session could do all of that itself, and only the stand-in can't.
+    let said = home.as_limited(&["message", &handle, "four"], &[]);
+    assert!(said.contains("fake can't be held to"), "{said}");
+
+    home.define_agent(work, "---\nsubagents: [other]\n---\nHelp.");
+    home.hold_agent(work, None);
+    home.run(&["config", "reload", "--force"]);
+    // By now it may come to do more than that.
+    let held = home.as_limited(&["message", &handle, "five"], &[]);
+    assert!(held.contains("it may do more than this session"), "{held}");
+    home.message(&handle, "six");
+    home.end(&handle);
+    assert_eq!(home.held(&handle), [first, wide, narrow, narrow, wide]);
 }
 
 /// Mars is asked again for what was asked for, whatever that brought along before.
@@ -623,12 +646,12 @@ fn skills_are_asked_for_again_as_they_were_named() {
     }
     let starts = home.starts(&handle);
     let recipes = starts.iter().map(|it| &it["recipe"]);
-    let found = recipes.map(|it| {
+    let found = recipes.zip(home.held(&handle)).map(|(it, (_, may_spawn))| {
         assert_eq!(it["skills"], json!(["testing", "gone"]));
         assert!(it["agent"].is_null(), "{it}");
         let told = it["system_prompt"].as_str().unwrap();
         let told = std::fs::read_to_string(home.project().join("inputs").join(told)).unwrap();
-        (told, it["limits"]["may_spawn"] == true)
+        (told, may_spawn)
     });
     let first = ("Test.".to_owned(), true);
     let then = ("Test more.".to_owned(), false);

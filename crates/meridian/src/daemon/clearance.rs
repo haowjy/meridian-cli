@@ -135,7 +135,7 @@ impl Launching {
     }
 
     fn is_limited(&self) -> bool {
-        self.recipe.limits.sandbox().is_limited()
+        self.recipe.limits().sandbox().is_limited()
     }
 
     /// What no CLI could be held to, whatever it says.
@@ -144,7 +144,7 @@ impl Launching {
         if !self.is_limited() {
             return Ok(());
         }
-        let sandbox = serde_json::json!(recipe.limits.sandbox());
+        let sandbox = serde_json::json!(recipe.limits().sandbox());
         // Of the conversations that go on, only a spawn's has limits.
         if recipe.mode == LaunchMode::NativeTui && recipe.resume.is_some() {
             return Err(refused(format!(
@@ -273,7 +273,7 @@ impl Daemon {
         let plan = move || {
             let recipe = &launching.recipe;
             let confinement = Confinement::new(&Bounds {
-                limits: &recipe.limits,
+                limits: &recipe.limits(),
                 project_root: launching.root.as_deref(),
                 task_dir: &recipe.places.task_dir,
                 cwd: &recipe.places.cwd,
@@ -309,7 +309,7 @@ impl Daemon {
             let (policy, unheld) = checked.confined.expect("a limited launch is checked");
             warnings = unheld;
             warnings.extend(self.led_astray(launching.recipe.harness, &policy)?);
-            self.remember_projects(&launching.recipe.limits)?;
+            self.remember_projects(&launching.recipe.limits())?;
             confinement = Some(policy);
         }
         let Launching {

@@ -97,8 +97,8 @@ the list covers, name it in `network-deny`. That works only with `network: allow
 
 ## Let it have helpers
 
-Name them in the agent's profile. Like any other spawn, it can start no agent if its profile and its skills name none
-([the rule](agents.md#let-an-agent-start-other-agents)):
+Name them in the agent's profile. Like any other spawn it starts agents only if its profile or one of its skills names some, or
+its profile says so [in another way](agents.md#let-an-agent-start-other-agents):
 
 ```yaml
 sandbox: workspace-write
@@ -191,7 +191,7 @@ read, Meridian says so and shows it again.
 | `either it or p7, which runs now, could put a link in the place of ...` | Wait for `p7`, or keep the worktree beside the checkout and not inside it. |
 | `no agent starts by its profile or with --skills in ...` | [Look at the change it names](#confirm-what-changed-in-a-projects-settings), then run `meridian-next config confirm` there. |
 | `these variables in [env] of ... don't count until the user has looked at them` | Run `meridian-next config confirm` there, [look at them](#variables-that-a-project-sets) and say yes or no. |
-| `this session may not spawn` | Name the agents it needs under `subagents` in its profile, [or in `mars.toml`](agents.md#let-an-agent-start-other-agents). Where the profile has `capabilities.spawn: false`, take that out. An agent that runs already gets it when you run `meridian-next config reload --force` and continue it. |
+| `this session may not spawn` | Name the agents it needs under `subagents` in its profile, [or in `mars.toml`](agents.md#let-an-agent-start-other-agents). Where the profile has `capabilities.spawn: false`, take that out. Then start a new session. A spawn that `spawn list` shows as `warm` can also go on with it: run `meridian-next config reload --force`, then continue it. A chat, and a spawn that is `cold`, keeps what it had. None of this helps an agent whose own caller may not start agents. |
 | `mars.toml is a link` | Put the file itself there. A sandboxed agent has worked in this project, and where a link leads can change while Meridian reads it. |
 | `another build of Meridian than the one that started it has answered` | Start it again. You updated Meridian just then. |
 

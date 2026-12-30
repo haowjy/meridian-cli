@@ -958,15 +958,16 @@ impl Daemon {
             model: new.model.take(),
         };
         let choice = handoff.choose(asked, std::mem::take(&mut new.skills), None);
-        if choice.wanted(LaunchMode::Contained).is_none() && choice.harness.is_none() {
+        if !choice.asks_mars() && choice.chosen.harness.is_none() {
             return Err(handoff.nothing_to_run(caller.program()));
         }
-        new.harness = choice.harness;
+        new.harness = choice.chosen.harness;
         // Before a login shell or Mars runs. A variable only ever narrows what these go by.
         let (task_dir, _) = self.may_begin(caller, &project, &place, task, new.harness)?;
         let env = env.read().await?;
         let project = project.with_variables(caller, &env)?;
         if let Some(agent) = choice
+            .chosen
             .agent
             .as_ref()
             .filter(|_| new.system_prompt.is_some())
@@ -1124,7 +1125,7 @@ impl Daemon {
             from_threads: handoff.ids(),
             instructions_held: copied.as_ref().and_then(|it| it.instructions_held.clone()),
             asked_by: Some(self.caller_record(asked)),
-            ..project.created(handle.clone(), recipe.limits.clone())
+            ..project.created(handle.clone(), recipe.given.clone())
         };
         let introduction = match copied {
             Some(copied) => Some(copied.introduction(&handle, &asked.caller)),
@@ -1188,7 +1189,13 @@ impl Daemon {
         let profile = match &thread {
             Some(thread) => {
                 let model = request.model.as_deref();
-                let profile = self.profile_again(thread, &project, model, &request.env);
+                let profile = self.profile_again(
+                    thread,
+                    &project,
+                    LaunchMode::NativeTui,
+                    model,
+                    &request.env,
+                );
                 let profile = profile.await?;
                 warnings.extend(profile.iter().flat_map(Profile::warnings));
                 profile
@@ -1443,7 +1450,7 @@ impl Daemon {
                 cwd: Some(recipe.places.cwd.clone()),
                 agent: recipe.agent.clone(),
                 asked_by: Some(self.caller_record(asked)),
-                ..project.created(handle.clone(), recipe.limits.clone())
+                ..project.created(handle.clone(), recipe.given.clone())
             };
             // The CLI is told it, so it is known from the start.
             let mut bound = None;
@@ -1667,7 +1674,7 @@ impl Daemon {
         let mut recipe = recipe.clone();
         recipe.mode = LaunchMode::NativeTui;
         let max_depth = project.config.effective_config.spawn.max_depth;
-        recipe.limits = asked
+        recipe.given = asked
             .caller
             .waking_limits(granted, &recipe.places, false, max_depth)?;
         recipe.resume = native_id.clone().filter(|_| is_saved);
@@ -1925,7 +1932,7 @@ fn change_by(
     change_model(recipe, request.model.as_deref(), profile, texts);
 }
 
-/// Go on by a new profile, or as held by the one before, with another model where the thread has none. A model by another of its names
+/// Go on by a new profile, or with another model where the thread has none. A model by another of its names
 /// changes nothing.
 pub fn change_model(
     recipe: &mut Recipe,
@@ -1936,7 +1943,6 @@ pub fn change_model(
     if let Some(profile) = profile {
         return profile.apply(recipe, texts);
     }
-    recipe.hold_to_profile();
     let Some(model) = model else {
         return;
     };
@@ -1977,9 +1983,9 @@ pub fn may_control(caller: &Caller, thread: &Thread) -> io::Result<()> {
         && let Some(started_for) = thread.state.runs_for(process.proc_num)
         && started_for.machine == machine.machine_id
     {
-        return caller.is_under_ceiling(limits);
+        return caller.is_under_ceiling(&limits);
     }
-    caller.may_control(limits)
+    caller.may_control(&limits)
 }
 
 /// What only the machine that runs a spawn can do or say of it while it runs.

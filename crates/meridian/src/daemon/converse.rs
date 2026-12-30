@@ -27,6 +27,7 @@ use crate::wire::{
     Accepted, ClientResponse, HeldBack, HeldBecause, HeldUp, Refusal, Successor, now_ms, utc,
     why_and_how,
 };
+use meridian_engine::LaunchMode;
 use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -382,8 +383,8 @@ impl Daemon {
 
     /// Whether what this caller sends to an ended thread is a note that may not wake it.
     pub fn is_out_of_reach(&self, caller: &Caller, thread: &Thread) -> io::Result<bool> {
-        let granted = thread.state.granted.as_ref();
-        let is_too_wide = granted.is_some_and(|it| !caller.may_rouse(it));
+        let next = thread.state.next_limits();
+        let is_too_wide = next.is_some_and(|it| !caller.may_rouse(&it));
         Ok(is_too_wide && !self.is_own(caller, &thread.handle)?)
     }
 
@@ -521,7 +522,7 @@ impl Daemon {
         let model = model.and_then(|it| it.model.as_deref());
         let env = delivery.env.read().await?;
         let project = project.with_variables(&asked.caller, &env)?;
-        let profile = self.profile_again(thread, &project, model, &env);
+        let profile = self.profile_again(thread, &project, LaunchMode::Contained, model, &env);
         let profile = profile.await?;
         Ok(Readied {
             after,
@@ -560,7 +561,7 @@ impl Daemon {
             let mut recipe = recipe.ok_or_else(|| invalid("no recipe"))?;
             let granted = state.granted.as_ref().ok_or_else(|| invalid("no limits"))?;
             check_headless(config, recipe.harness)?;
-            recipe.limits =
+            recipe.given =
                 caller.waking_limits(granted, &recipe.places, note, config.spawn.max_depth)?;
             recipe.resume = Some(native_id);
             if let Some(changes) = takeover {

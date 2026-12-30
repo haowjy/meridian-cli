@@ -254,6 +254,9 @@ fn a_spawn_opens_with_its_agents_instructions_of_today() {
     reload();
     let (codex, _) = Codex::start(&home, &OPEN);
     assert!(has().contains("Say COBALT."), "{}", has());
+    // It was read for a chat, in which an agent may start spawns whatever its profile leaves out.
+    let journal = std::fs::read_to_string(home.journal("c1")).unwrap();
+    assert!(journal.contains(r#""cap":{"may_spawn":true"#), "{journal}");
     codex.chat.exit();
     // Its own last start was with the first ones.
     let (mut other, _) = Codex::start(&home, &CODEX);

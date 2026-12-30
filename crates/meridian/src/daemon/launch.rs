@@ -6,10 +6,11 @@
 //! again. What it answers is kept in `inputs/` and stays the same until the model changes or `config reload --force`
 //! has asked for a new one, so that the prompt cache survives. The harness and the conversation never change with it.
 //!
-//! **An agent's sandbox narrows its limits for good, and one that can't be enforced is refused.** What else of its
+//! **A profile narrows what the caller gives, and a sandbox that can't be enforced is refused.** What else of its
 //! profile isn't applied yet is said in `Accepted::warnings`: take a name off that list once it is.
 
 use super::confirmed::mars_directory;
+use super::from::Chosen;
 use super::requests::{Asked, invalid};
 use super::settings::Project;
 use super::state::{CallerRecord, Recipe};
@@ -45,8 +46,7 @@ pub struct Profile {
     harness_chosen: bool,
     /// What of the thread that this one starts `--from` it goes by.
     inherited: Vec<String>,
-    sandbox: Sandbox,
-    may_spawn: bool,
+    cap: Cap,
     bundle: LaunchBundle,
 }
 
@@ -68,12 +68,10 @@ impl Texts {
 
 /// What to ask Mars for.
 pub struct Wanted {
-    pub agent: Option<String>,
+    pub chosen: Chosen,
     pub skills: Vec<String>,
-    pub harness: Option<HarnessKind>,
     /// And not only what it has already, or starts in by default.
     pub harness_chosen: bool,
-    pub model: Option<String>,
     pub mode: LaunchMode,
     pub inherited: Inherited,
 }
@@ -83,40 +81,40 @@ fn name_of(agent: Option<&String>) -> &str {
     agent.map_or("the agent", String::as_str)
 }
 
-impl Profile {
-    /// Of its sandbox. Without a word of it there is none.
-    fn network(&self) -> NetworkPolicy {
-        let network = &self.bundle.execution_policy.network;
-        // The two that Mars writes as `**.x`.
-        let hosts = |all: &[NetworkHost]| {
-            let all = all.iter().map(NetworkHost::as_str);
-            let each = all.flat_map(|it| match it.strip_prefix("**.") {
-                Some(domain) => vec![domain.to_owned(), format!("*.{domain}")],
-                None => vec![it.to_owned()],
-            });
-            each.collect()
-        };
-        match network.mode {
-            Some(network::NetworkPolicy::Allow) => NetworkPolicy::Open,
-            Some(network::NetworkPolicy::Allowlist) => NetworkPolicy::Filtered {
-                allow_hosts: hosts(&network.allow),
-                deny_hosts: hosts(&network.deny),
-            },
-            Some(network::NetworkPolicy::Deny) => NetworkPolicy::Off,
-            None => self.sandbox.network(),
-        }
+/// Of a profile's sandbox. Without a word of it there is none.
+fn network_of(bundle: &LaunchBundle, sandbox: Sandbox) -> NetworkPolicy {
+    let network = &bundle.execution_policy.network;
+    // The two that Mars writes as `**.x`.
+    let hosts = |all: &[NetworkHost]| {
+        let all = all.iter().map(NetworkHost::as_str);
+        let each = all.flat_map(|it| match it.strip_prefix("**.") {
+            Some(domain) => vec![domain.to_owned(), format!("*.{domain}")],
+            None => vec![it.to_owned()],
+        });
+        each.collect()
+    };
+    match network.mode {
+        Some(network::NetworkPolicy::Allow) => NetworkPolicy::Open,
+        Some(network::NetworkPolicy::Allowlist) => NetworkPolicy::Filtered {
+            allow_hosts: hosts(&network.allow),
+            deny_hosts: hosts(&network.deny),
+        },
+        Some(network::NetworkPolicy::Deny) => NetworkPolicy::Off,
+        None => sandbox.network(),
     }
+}
 
+impl Profile {
     /// Whether it says something of the network that nothing holds it to, as there is no sandbox.
     fn has_loose_network(&self) -> bool {
-        self.bundle.execution_policy.network.mode.is_some() && !self.sandbox.is_limited()
+        self.bundle.execution_policy.network.mode.is_some() && !self.cap.sandbox.is_limited()
     }
 
     /// A sandbox opens everything or some hosts, but not all but some.
     fn open_though_denied(&self) -> Option<String> {
         let rules = &self.bundle.execution_policy.network;
         let is_open = rules.mode == Some(network::NetworkPolicy::Allow);
-        if !is_open || rules.deny.is_empty() || !self.sandbox.is_limited() {
+        if !is_open || rules.deny.is_empty() || !self.cap.sandbox.is_limited() {
             return None;
         }
         let hosts: Vec<_> = rules.deny.iter().map(NetworkHost::as_str).collect();
@@ -132,14 +130,9 @@ impl Profile {
         self.inherited.clone()
     }
 
-    /// Into the recipe, whose limits it narrows.
+    /// Into the recipe, whose cap it brings.
     pub fn apply(&self, recipe: &mut Recipe, texts: &mut Texts) {
-        recipe.cap = Some(Cap {
-            may_spawn: self.may_spawn,
-            sandbox: self.sandbox,
-            network: self.network(),
-        });
-        recipe.hold_to_profile();
+        recipe.cap = Some(self.cap.clone());
         let bundle = &self.bundle;
         let policy = json!({ "execution": bundle.execution_policy, "tools": bundle.tools });
         let name = |text: &String| Some(text.clone()).filter(|it| !it.is_empty());
@@ -302,11 +295,14 @@ impl Daemon {
         self.takes_new_work()?;
         let config = &project.config.effective_config;
         let Wanted {
-            agent,
+            chosen:
+                Chosen {
+                    agent,
+                    harness,
+                    model,
+                },
             skills,
-            harness,
             harness_chosen,
-            model,
             mode,
             inherited,
         } = wanted;
@@ -350,7 +346,7 @@ impl Daemon {
             .sandbox
             .as_deref()
             .unwrap_or("default");
-        let sandbox = serde_json::from_value(json!(sandbox)).map_err(|_| {
+        let sandbox: Sandbox = serde_json::from_value(json!(sandbox)).map_err(|_| {
             // Whatever it means, the agent couldn't be held to it.
             refused(format!("{name}'s sandbox is {sandbox}, which is unknown"))
         })?;
@@ -369,8 +365,11 @@ impl Daemon {
             harness_chosen: harness_chosen || from_harness.is_some(),
             inherited: used.into_iter().flatten().collect(),
             model_override: model.or(from_model),
-            sandbox,
-            may_spawn,
+            cap: Cap {
+                may_spawn,
+                sandbox,
+                network: network_of(&bundle, sandbox),
+            },
             bundle,
         })
     }
@@ -408,11 +407,12 @@ impl Daemon {
     }
 
     /// The profile that an ended thread's next process needs anew: after `config reload --force`, or for
-    /// another model. Everything else about it stays, above all its harness and conversation.
+    /// another model. `mode` is that of the next process. Everything else about it stays, above all its harness and conversation.
     pub async fn profile_again(
         &self,
         thread: &Shared,
         project: &Project,
+        mode: LaunchMode,
         model: Option<&str>,
         env: &[(String, String)],
     ) -> io::Result<Option<Profile>> {
@@ -431,12 +431,14 @@ impl Daemon {
             return Ok(None);
         }
         let wanted = Wanted {
-            agent: recipe.agent.clone(),
+            chosen: Chosen {
+                agent: recipe.agent.clone(),
+                harness: Some(recipe.harness),
+                model: model.map(str::to_owned).or(recipe.model_override.clone()),
+            },
             skills: recipe.skills.clone(),
-            harness: Some(recipe.harness),
             harness_chosen: recipe.harness_chosen,
-            model: model.map(str::to_owned).or(recipe.model_override.clone()),
-            mode: recipe.mode,
+            mode,
             inherited: Inherited::default(),
         };
         let profile = self.profile(project, &recipe.places.cwd, wanted, env);

@@ -338,8 +338,13 @@ meridian-next --skills house-style
 
 ## Let an agent start other agents
 
-An agent whose profile lists no `subagents` can't start other agents when it runs as a spawn. To
-let an installed one delegate, for example so a tester can hand a long check to a helper, give it
+An agent that runs as a spawn can start other agents only if one of these is so:
+
+- its profile, or a skill that it is started with, lists `subagents`
+- its profile has `mode: primary`
+- its profile sets `capabilities.spawn: true` under `harness-overrides.meridian-cli`
+
+To let an installed one delegate, for example so a tester can hand a long check to a helper, give it
 a list in your config:
 
 ```toml
@@ -358,9 +363,9 @@ agents, as if its profile had the list. The same three files apply as for
 - `["...", "reviewer"]` keeps the list below and adds `reviewer`.
 - `["...", { subagent = "coder", drop = true }]` keeps it without `coder`.
 - `["reviewer"]` replaces it.
-- `[]` empties it. A spawn of that agent can then start nothing; an agent with `mode: primary`, or
-  one you open yourself with `meridian -a NAME`, can still start agents, as one whose profile has
-  no list can.
+- `[]` empties it. A spawn of that agent can then start nothing, unless something else in the list
+  above lets it. One you open yourself with `meridian -a NAME` can still start agents, as one whose
+  profile has no list can.
 
 The list decides what the agent is offered and whether it may start agents at all. It doesn't limit
 which: an agent that may start agents can start any installed one by name. A profile that sets
@@ -379,6 +384,11 @@ with no warning. The change reaches new spawns and forks. A session you `--conti
 it started with, in `meridian spawn subagents` too. An `agy` conversation keeps the agent
 and the list it had when Meridian first tracked it, even when you reopen it with plain `agy` or from
 a session of another agent.
+
+**In `meridian-next`** a session keeps the rights that it started with too. To have a spawn go on by
+the profile as it is now, run `meridian-next config reload --force` while `spawn list` shows it as
+`warm`, then continue it. An agent that an earlier `meridian-next` started, before it had this rule,
+can start agents until then.
 
 If Meridian has no recorded profile for an `agy` conversation's agent, it uses the installed one. If
 Mars can't find or read that either, the conversation can't start agents until that is fixed and

@@ -195,6 +195,15 @@ impl Limits {
         })
     }
 
+    /// Whoever is held by it can do as much as one with these.
+    pub fn as_cap(&self) -> Cap {
+        Cap {
+            may_spawn: self.may_spawn,
+            sandbox: self.sandbox,
+            network: self.network.clone(),
+        }
+    }
+
     /// Its network counts where the sandbox is what limits it. An agent without limits isn't held to a network either.
     pub fn held_by(self, cap: &Cap) -> Self {
         let was_limited = self.sandbox.is_limited();
