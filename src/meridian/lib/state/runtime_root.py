@@ -13,7 +13,8 @@ from meridian.lib.state.project_identity import (
 )
 from meridian.lib.state.user_paths import get_project_home, get_user_home
 
-# A root's own folders, where no other project's root is looked for.
+# A root's own folders, where no other project's root is looked for: `spawns` and `sessions` hold
+# thousands. So a project whose ID has one of these after a slash (`team/telemetry`) is missed.
 _ROOT_FOLDERS: Final = frozenset(
     {
         "artifacts",
