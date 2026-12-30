@@ -606,7 +606,7 @@ impl Command {
                     takes: true,
                     ..Waiting::on(it.handle, it.assignment)
                 };
-                return waiting.wait(client).await?.reply(json);
+                return waiting.wait(client).await?.reply(json, &[]);
             }
             Action::Wait {
                 handle: None,
@@ -1190,7 +1190,8 @@ async fn spawn(
         takes: true,
         ..Waiting::on(handle.clone(), accepted.assignment.clone())
     };
-    let mut reply = waiting.wait(client).await?.reply(json)?;
+    let waited = waiting.wait(client).await?;
+    let mut reply = waited.reply(json, &accepted.warnings)?;
     // Nobody sees stderr there, and the agent may want to go on with it.
     if client.origin.from_mcp && !json {
         reply.text = format!("{warnings}{started}\n\n{}", reply.text);
@@ -1227,17 +1228,23 @@ impl Waited {
     }
 
     /// Of a wait for one.
-    fn reply(self, json: bool) -> io::Result<Reply> {
-        let text = thread_text(&self.thread, json, Some(self.reason))?;
+    fn reply(self, json: bool, warnings: &[String]) -> io::Result<Reply> {
         let notes = self.notes();
-        let text = match json {
-            _ if notes.is_empty() => text,
-            true => {
-                let mut value: Value = serde_json::from_str(&text)?;
-                value["note"] = json!(notes.join("\n"));
-                value.to_string()
+        let text = if json {
+            let mut value = thread_json(&self.thread, Some(self.reason))?;
+            if !warnings.is_empty() {
+                value["warnings"] = json!(warnings);
             }
-            false => format!("{text}\n\n{}", notes.join("\n")),
+            if !notes.is_empty() {
+                value["note"] = json!(notes.join("\n"));
+            }
+            value.to_string()
+        } else {
+            let mut text = thread_text(&self.thread, false, Some(self.reason))?;
+            if !notes.is_empty() {
+                text += &format!("\n\n{}", notes.join("\n"));
+            }
+            text
         };
         let code = match (self.reason, self.thread.status) {
             (WaitEnd::Finished, Status::Ok) => DONE,
@@ -1359,14 +1366,18 @@ fn where_it_runs(state: &ThreadState, runs_on: &RunsOn, waited: Option<WaitEnd>)
     lines
 }
 
+fn thread_json(state: &ThreadState, waited: Option<WaitEnd>) -> io::Result<Value> {
+    let mut value = serde_json::to_value(state)?;
+    if let Some(reason) = waited {
+        value["wait"] = json!(reason);
+    }
+    Ok(value)
+}
+
 /// The report alone when the spawn did well; what is wrong or missing is said first.
 fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::Result<String> {
     if json {
-        let mut value = serde_json::to_value(state)?;
-        if let Some(reason) = waited {
-            value["wait"] = json!(reason);
-        }
-        return Ok(value.to_string());
+        return Ok(thread_json(state, waited)?.to_string());
     }
     let (handle, program) = (&state.handle, program());
     let mut lines = Vec::new();

@@ -130,6 +130,15 @@ fn a_sandbox_that_a_profile_asks_for_is_said_not_to_be_applied() {
             "{warned}"
         );
     }
+    let_agents_start_agents(&home);
+    let answer = by_tool(
+        &home,
+        &["spawn", "--agent", "helper", "--prompt", "one", "--json"],
+    );
+    assert!(
+        answer.contains("doesn't apply helper's sandbox"),
+        "{answer}"
+    );
 }
 
 /// A profile that was asked for anew holds the thread from then on, and not only the process that began with it.
