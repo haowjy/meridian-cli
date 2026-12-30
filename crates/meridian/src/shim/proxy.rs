@@ -51,9 +51,7 @@ impl Asker {
         let native_id = native_id.to_owned();
         let request = ClientRequest::ChatInstructions { native_id };
         let mut daemon = self.home.connect_or_start(&self.image).await?;
-        daemon
-            .send(&Opening::client_of(None, origin, None, request))
-            .await?;
+        daemon.send(&Opening::client(origin, None, request)).await?;
         match daemon.receive().await? {
             Some(ClientResponse::ChatInstructions {
                 file,

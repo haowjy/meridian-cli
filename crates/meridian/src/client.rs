@@ -1,13 +1,16 @@
 //! Asking the daemon, for the command line, the hooks and the MCP server.
 
+use crate::review;
 use meridian::config::load::{CompiledConfig, load, resolve_project_root};
 use meridian::config::schema::{OutputFormat, ReadBy};
 use meridian::image::Image;
 use meridian::limits::{Audience, Claim, Origin};
+use meridian::plain::aside;
 use meridian::registry::lookup;
 use meridian::transport::{ClientStream, Connection, Home, error, random_id};
 use meridian::wire::{
-    ClientRequest, ClientResponse, Opening, Refusal, SpawnFrom, ThreadState, refusal_with,
+    BUILD, ClientHello, ClientRequest, ClientResponse, Opening, Part, PartReview, Refusal,
+    SpawnFrom, ThreadState, refusal,
 };
 use std::io;
 use std::sync::Arc;
@@ -18,6 +21,8 @@ pub struct Client {
     pub origin: Origin,
     /// `--machine`: which one is asked.
     pub machine: Option<String>,
+    /// A person is at the terminal, and this program can ask them something before what they start does.
+    pub asks_person: bool,
 }
 
 /// The daemon's word for it, where the daemon said it.
@@ -88,6 +93,7 @@ impl Client {
         Ok(Self {
             origin,
             machine: None,
+            asks_person: false,
         })
     }
 
@@ -102,9 +108,57 @@ impl Client {
         is_elsewhere && !is_repeatable && !is_new
     }
 
+    /// The answer to one request. What has to be confirmed before that, its person is asked first.
+    pub async fn ask(&self, request: ClientRequest) -> io::Result<ClientResponse> {
+        loop {
+            match self.ask_surely(request.clone()).await? {
+                ClientResponse::Unconfirmed(review) => {
+                    let counts = self.settle(&review).await?;
+                    // It goes without its `[env]`. For anything else there would be the same question again.
+                    if counts == Some(false) && review.part() != Part::Env {
+                        return Err(io::Error::other(format!(
+                            "nothing was started, as you didn't confirm what changed. Undo it, or run `meridian-next config confirm` in \
+                             {} once it is right",
+                            review::shown(&review.place)
+                        )));
+                    }
+                }
+                answer => return Ok(answer),
+            }
+        }
+    }
+
+    /// Ask its person about this and have the answer kept, by this machine also where what starts is to run on another one. `None` when
+    /// the files say something else by now: then there is no answer to that.
+    pub async fn settle(&self, shown: &PartReview) -> io::Result<Option<bool>> {
+        let counts = review::ask(shown)?;
+        let here = Self {
+            origin: self.origin.clone(),
+            machine: None,
+            asks_person: self.asks_person,
+        };
+        let answer = ClientRequest::ConfigConfirm {
+            place: shown.place.clone(),
+            part: shown.part(),
+            seen: shown.seen.clone(),
+            counts,
+        };
+        match here.ask_surely(answer).await {
+            Ok(ClientResponse::Done) => Ok(Some(counts)),
+            Ok(other) => Err(unexpected(&other)),
+            Err(why) if code_of(&why) == "changed_meanwhile" => {
+                aside(
+                    "The files have changed since they were shown, so your answer isn't kept. This looks at them again.\n",
+                );
+                Ok(None)
+            }
+            Err(why) => Err(why),
+        }
+    }
+
     /// The answer to one request. When the daemon or the other machine goes away the next one is asked the same again,
     /// where that is safe.
-    pub async fn ask(&self, mut request: ClientRequest) -> io::Result<ClientResponse> {
+    async fn ask_surely(&self, mut request: ClientRequest) -> io::Result<ClientResponse> {
         let key = random_id()?;
         let asks_once = self.asks_once(&mut request);
         // An upgrade or a crash takes one more; a daemon that keeps dying is a failure to report.
@@ -136,9 +190,15 @@ impl Client {
         match daemon.receive().await {
             Ok(Some(ClientResponse::Error {
                 message,
-                code,
+                code: Some(code),
+                how,
                 successors,
-            })) => Err(refusal_with(message, code, successors)),
+            })) if how.is_some() || !successors.is_empty() => Err(io::Error::other(Refusal {
+                how,
+                successors,
+                ..Refusal::new(code, message)
+            })),
+            Ok(Some(ClientResponse::Error { message, code, .. })) => Err(refusal(message, code)),
             Ok(Some(response)) => Ok((response, daemon)),
             Err(error) if error.kind() == io::ErrorKind::InvalidData => Err(error),
             Ok(None) | Err(_) => Err(gone()),
@@ -147,12 +207,16 @@ impl Client {
 
     fn unknown_outcome(&self, request: &mut ClientRequest) -> io::Error {
         let operation = lookup(request.wire_op()).expect("every request has a row");
-        let handle = request.target_mut().map(|handle| {
-            let machine = self.machine.as_ref().filter(|_| !handle.contains('/'));
-            let machine = machine.map_or(String::new(), |it| format!("{it}/"));
-            format!("{machine}{handle}")
-        });
+        let handle = request.target_mut().map(|it| self.name_here(it));
         operation.unknown_outcome(handle.as_deref(), program())
+    }
+
+    /// What a command without `--machine` calls it.
+    pub fn name_here(&self, handle: &str) -> String {
+        match &self.machine {
+            Some(machine) if !handle.contains('/') => format!("{machine}/{handle}"),
+            _ => handle.to_owned(),
+        }
     }
 
     /// Send one request, starting the daemon if need be.
@@ -161,7 +225,14 @@ impl Client {
         request: ClientRequest,
         key: Option<String>,
     ) -> io::Result<Connection<ClientStream>> {
-        let opening = Opening::client_of(self.machine.clone(), self.origin.clone(), key, request);
+        let opening = Opening::Client(Box::new(ClientHello {
+            build: BUILD.to_owned(),
+            machine: self.machine.clone(),
+            origin: self.origin.clone(),
+            key,
+            asks_person: self.asks_person,
+            request,
+        }));
         let home = Home::from_environment()?;
         let mut daemon = home.connect_or_start(&Image::own(&home)?.path).await?;
         match daemon.send(&opening).await {

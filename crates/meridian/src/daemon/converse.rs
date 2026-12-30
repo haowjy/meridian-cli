@@ -24,7 +24,8 @@ use super::thread::Thread;
 use super::{Daemon, Shared};
 use crate::limits::{Audience, Caller, refused};
 use crate::wire::{
-    Accepted, ClientResponse, HeldBack, HeldBecause, HeldUp, Successor, now_ms, refusal_with, utc,
+    Accepted, ClientResponse, HeldBack, HeldBecause, HeldUp, Refusal, Successor, now_ms, utc,
+    why_and_how,
 };
 use std::io;
 use std::path::PathBuf;
@@ -212,7 +213,7 @@ impl Daemon {
             format!("spawn --continue {there} --prompt <text>")
         });
         if let Some((why, how)) = there {
-            return Err(self.not_running(asked, &borrowed, delivery, why, &how));
+            return Err(self.not_running(asked, &borrowed, delivery, why, how));
         }
         if state.is_chat() {
             if state.native_id.is_none()
@@ -224,8 +225,14 @@ impl Daemon {
             }
             let why = format!("{handle} is a person's chat, and isn't open now");
             let person = Audience::Person.program();
-            let how = format!(". They continue it with `{person} --continue {handle}`");
-            return Err(self.not_running(asked, &borrowed, delivery, why, &how));
+            // Whoever asks from elsewhere is given the name with the machine's before it, which is none there.
+            let how = match asked.caller.machine {
+                None => format!("They continue it with `{person} --continue {handle}`"),
+                Some(_) => format!(
+                    "They continue it there with `{person} --continue <handle>`, by its name without the machine's"
+                ),
+            };
+            return Err(self.not_running(asked, &borrowed, delivery, why, Some(how)));
         }
         if let Some(id) = &delivery.held {
             delivery.text = held_for(&asked.caller, state, id)?;
@@ -324,26 +331,24 @@ impl Daemon {
         Ok(Receives::InChat { because, is_cold })
     }
 
-    /// It has ended, or isn't open, and this message doesn't change that. `how` says what else goes on with it, unless somebody
-    /// carries the work on: then two would do it.
+    /// It has ended, or isn't open, and this message doesn't change that. `how` says what else goes on with it.
     fn not_running(
         &self,
         asked: &Asked,
         thread: &Thread,
         delivery: &Delivery,
         why: String,
-        how: &str,
+        how: Option<String>,
     ) -> io::Error {
         if delivery.takeover.is_some() {
-            return invalid(why + how);
+            return invalid(why_and_how(&why, how.as_deref()));
         }
         let successors = self.successors(&asked.caller, thread, Wanted::LastToo);
-        let message = match successors.iter().any(|it| it.live) {
-            true => why,
-            false => why + how,
-        };
-        let code = Some(NOT_RUNNING.to_owned());
-        refusal_with(message, code, successors)
+        io::Error::other(Refusal {
+            how,
+            successors,
+            ..Refusal::new(NOT_RUNNING, why)
+        })
     }
 
     /// Whether an ended thread may be started again by this at all.
@@ -353,18 +358,18 @@ impl Daemon {
             let why =
                 format!("{handle} has ended, and so far only its own machine goes on with it");
             let how = format!(
-                ". There, by its name without the machine's: {} spawn --continue <handle> --prompt <text>. \
+                "There, by its name without the machine's: {} spawn --continue <handle> --prompt <text>. \
                  `spawn --machine` starts a new one there from here",
                 Audience::Person.program()
             );
-            return Err(self.not_running(asked, thread, delivery, why, &how));
+            return Err(self.not_running(asked, thread, delivery, why, Some(how)));
         }
         let end = state.process.ended.as_ref();
         if end.is_some_and(|end| end.cancelled) {
             if !delivery.wake {
                 let why = format!("{handle} was cancelled");
-                let how = ", so a message wakes it only with --wake";
-                return Err(self.not_running(asked, thread, delivery, why, how));
+                let how = "A message wakes it only with --wake".to_owned();
+                return Err(self.not_running(asked, thread, delivery, why, Some(how)));
             }
             if delivery.takeover.is_none() && !self.is_own(caller, handle)? {
                 return Err(refused(format!(

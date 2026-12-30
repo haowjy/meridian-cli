@@ -178,7 +178,7 @@ does not list them):
 | `harness.pi.background_tasks.enabled` | bool | `managed-bash` in Pi primaries and spawns (`bash`, `bash_manage`, `/ps*`; default `true`) |
 | `harness.pi.spawn_watch.enabled` | bool | The `meridian-spawn-watch` extension in Pi (`/spawn`; default `true`) |
 | `harness.pi.disable_managed_bash` | bool | Legacy spelling of `background_tasks.enabled = false` |
-| `[env]` | table of strings | Variables added to every spawned harness; `meridian.local.toml` overrides `meridian.toml`, and the project overrides the user file |
+| `[env]` | table of strings | Variables added to every spawned harness; `meridian.local.toml` overrides `meridian.toml`, and the project overrides the user file. In `meridian-next` those of `meridian.toml` count only after your yes: see [Variables for every agent](#variables-for-every-agent) |
 | `work.default_worktree`, `work.worktree_base`, `work.artifacts.sync` | | Accepted, and no command reads them |
 
 `model` under any `[harness.<harness>]` table is removed; it never selected launch models.
@@ -216,6 +216,36 @@ meridian spawn --no-bg --prompt-file task.md
 For multiple calls, set `MERIDIAN_SPAWN_AUTO_BG=false` in that script's environment.
 Both override the project default; only set `[spawn] auto_bg = false` in `meridian.toml`
 if you want to change the default for the whole project. An explicit `--bg` still detaches.
+
+### Variables for every agent
+
+Put a variable that all agents of a project need in `[env]`, so that nobody has to export it first:
+
+```toml
+# meridian.toml, committed: for everyone who works on the project
+[env]
+API_URL = "https://staging.example.com"
+```
+
+```toml
+# meridian.local.toml, not committed: for you on this machine, and before the one above
+[env]
+API_URL = "http://localhost:8080"
+```
+
+Keep secrets out of `meridian.toml`, since git shares it with everyone who has the repository.
+
+**In `meridian-next`**, the rewrite that isn't released yet, the variables of `meridian.toml` count once you have said yes to them,
+because an agent or a repository that you cloned may have written them. Your first start in the project from a terminal shows them and asks. To look at
+them yourself, or to change your answer:
+
+```bash
+meridian-next config confirm
+```
+
+Your answer, yes or no, holds until one of them changes. Until you have answered, agents start without them and say so.
+[Variables that a project sets](../sandboxing.md#variables-that-a-project-sets) has the details, also for scripts and
+other machines.
 
 ### OpenCode versions
 

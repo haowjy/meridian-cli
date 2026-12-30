@@ -563,7 +563,10 @@ impl Daemon {
                 accepted.assignment = joined.map_or(String::new(), |it| it.id.clone());
                 accepted.handle.clone_from(&spawn.handle);
             }
-            ClientResponse::Error { message, .. } => *message = answered(machine, message),
+            ClientResponse::Error { message, how, .. } => {
+                *message = answered(machine, message);
+                *how = how.as_deref().map(|it| with_names(it, machine));
+            }
             _ => {}
         }
         Ok(())
@@ -673,7 +676,10 @@ impl Daemon {
                     thread.machine = Some(name.clone());
                 }
             }
-            ClientResponse::Error { message, .. } => *message = answered(name, message),
+            ClientResponse::Error { message, how, .. } => {
+                *message = answered(name, message);
+                *how = how.as_deref().map(|it| with_names(it, name));
+            }
             _ => {}
         }
     }

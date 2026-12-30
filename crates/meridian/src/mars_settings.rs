@@ -9,12 +9,47 @@ use crate::files;
 use crate::limits::refused;
 use crate::platform::{Stamp, stamp};
 use meridian_engine::plain_path;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use toml::{Table, Value};
+
+/// What of a project's files is otherwise than its owner knows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SettingChange {
+    /// With its file.
+    pub name: String,
+    /// In TOML. Absent where it wasn't set, or nobody knows.
+    pub before: Option<String>,
+    /// Absent where it isn't set any more.
+    pub now: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SettingChanges {
+    /// The file and what is the matter with it, where all that it says is in question. Then these are all the settings that count, also
+    /// those that are as they were.
+    pub file: Option<String>,
+    pub settings: Vec<SettingChange>,
+}
+
+impl SettingChanges {
+    pub fn is_empty(&self) -> bool {
+        self.file.is_none() && self.settings.is_empty()
+    }
+
+    /// For whoever may not see the values, or has no room for them.
+    pub fn names(&self) -> Vec<&str> {
+        let settings = self.settings.iter().map(|it| it.name.as_str());
+        match &self.file {
+            Some(file) => vec![file],
+            None => settings.collect(),
+        }
+    }
+}
 
 const MANIFEST: &str = "mars.toml";
 const LOCAL: &str = "mars.local.toml";
@@ -115,44 +150,62 @@ impl MarsSettings {
         Ok(Reading { settings, stamps })
     }
 
-    /// The file that says so.
-    pub fn manifest(&self) -> Option<PathBuf> {
-        self.root().map(|it| it.join(MANIFEST))
-    }
-
     pub fn root(&self) -> Option<&Path> {
         self.root.as_deref()
     }
 
-    /// What of these is otherwise in `known`, by the names that a person finds it by. Empty where all that counts is the same.
-    pub fn changes_since(&self, known: &Self) -> Vec<String> {
-        if self.root != known.root {
-            let place = |root: &Path| plain_path(&root.join(MANIFEST)).display().to_string();
-            return vec![match (&known.root, &self.root) {
+    /// What of these is otherwise in `known`, by the names that a person finds it by. Empty where all that counts is the same. `None`
+    /// where nobody knows what its owner had there.
+    pub fn changes_since(&self, known: Option<&Self>) -> SettingChanges {
+        let place = |root: &Path| plain_path(&root.join(MANIFEST)).display().to_string();
+        let file = match (known.map(Self::root), self.root()) {
+            (None, Some(new)) => Some(format!(
+                "{} (a sandboxed session of the released Meridian may have written any of it)",
+                place(new)
+            )),
+            (Some(old), new) if old != new => Some(match (old, new) {
                 (Some(old), None) => format!("{} (it is gone)", place(old)),
-                (_, Some(new)) => format!("{} (it is new)", place(new)),
+                (Some(old), Some(new)) => {
+                    format!("{} (it is new, and was {})", place(new), place(old))
+                }
+                (None, Some(new)) => format!("{} (it is new)", place(new)),
                 (None, None) => unreachable!("they differ"),
-            }];
-        }
+            }),
+            _ => None,
+        };
+        let nothing = Self::default();
+        let known = known.unwrap_or(&nothing);
         let nothing = Settings::new();
         let locked = self.locked.as_ref();
         let locked = locked.map(|it| (it, known.locked.as_ref().unwrap_or(&nothing)));
-        let mut changed = BTreeSet::new();
+        let mut changed = BTreeMap::new();
         for (now, known) in [(&self.settings, &known.settings)]
             .into_iter()
             .chain(locked)
         {
-            let names = now.keys().chain(known.keys());
-            changed.extend(names.filter(|it| now.get(*it) != known.get(*it)));
+            for name in now.keys().chain(known.keys()) {
+                let (before, now) = (known.get(name), now.get(name));
+                if before != now || file.is_some() {
+                    let change = SettingChange {
+                        name: name.clone(),
+                        before: before.cloned(),
+                        now: now.cloned(),
+                    };
+                    changed.insert(name, change);
+                }
+            }
         }
-        changed.into_iter().cloned().collect()
+        SettingChanges {
+            file,
+            settings: changed.into_values().collect(),
+        }
     }
 }
 
 enum Read {
     Nothing,
-    /// Mars may still make something of it.
-    Unreadable,
+    /// Mars may still make something of it. With what is in it, where that is text.
+    Unreadable(String),
     Table(Table),
 }
 
@@ -166,9 +219,10 @@ fn table(path: &Path) -> io::Result<Read> {
     }
     Ok(match files::read(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Read::Nothing,
-        text => match text.ok().and_then(|it| it.parse().ok()) {
-            Some(table) => Read::Table(table),
-            None => Read::Unreadable,
+        Err(_) => Read::Unreadable(String::new()),
+        Ok(text) => match text.parse() {
+            Ok(table) => Read::Table(table),
+            Err(_) => Read::Unreadable(text),
         },
     })
 }
@@ -206,8 +260,9 @@ fn of_a_launch(mut lock: Table) -> Table {
 fn add(settings: &mut Settings, file: &str, read: Read) {
     let table = match read {
         Read::Nothing => return,
-        Read::Unreadable => {
-            settings.insert(format!("{file}, which can't be read"), String::new());
+        Read::Unreadable(text) => {
+            let text = Value::String(text).to_string();
+            settings.insert(format!("{file}, which can't be read"), text);
             return;
         }
         Read::Table(table) => table,

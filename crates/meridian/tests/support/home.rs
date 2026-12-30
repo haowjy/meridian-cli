@@ -10,7 +10,7 @@ use meridian::config::load::resolve_project_identity;
 use meridian::limits::{Claim, Origin};
 use meridian::transport;
 use meridian::wire::{
-    ClientHello, ClientRequest, ClientResponse, LogEvent, LogLine, Opening, ThreadState,
+    ClientHello, ClientRequest, ClientResponse, LogEvent, LogLine, Opening, Part, ThreadState,
 };
 use std::ffi::OsStr;
 use std::io::{self, BufRead, BufReader, Read};
@@ -273,6 +273,7 @@ impl Home {
                 machine: machine.map(str::to_owned),
                 origin,
                 key: key.map(str::to_owned),
+                asks_person: false,
                 request,
             };
             let opening = Opening::Client(Box::new(hello));
@@ -280,6 +281,39 @@ impl Home {
             let answer = tokio::time::timeout(LIMIT, daemon.receive()).await;
             answer.expect("the daemon answers").unwrap().unwrap()
         })
+    }
+
+    /// Their owner says yes to all that the files of this directory's project say, and to its variables if there is an answer to them.
+    /// Without a terminal, which `terminal.rs` is for. What was changed there, by name.
+    #[allow(dead_code, reason = "not every test needs one")]
+    #[track_caller]
+    pub fn confirm(&self, directory: &Path, env: Option<bool>) -> Vec<String> {
+        let project_root = Some(directory.to_owned());
+        let review = ClientRequest::ConfigReview { project_root };
+        let ClientResponse::ConfigReview(review) = self.ask(Claim::Owner, None, review) else {
+            panic!("it can't be looked at");
+        };
+        let mut changed = Vec::new();
+        for it in review.parts {
+            let part = it.part();
+            let counts = match part {
+                Part::Env => env,
+                Part::Id | Part::Mars => {
+                    changed.extend(it.open());
+                    Some(true)
+                }
+            };
+            let Some(counts) = counts else { continue };
+            let confirm = ClientRequest::ConfigConfirm {
+                place: it.place,
+                part,
+                seen: it.seen,
+                counts,
+            };
+            let answer = self.ask(Claim::Owner, None, confirm);
+            assert!(matches!(answer, ClientResponse::Done), "{answer:?}");
+        }
+        changed
     }
 
     pub fn daemon(&self) -> u32 {

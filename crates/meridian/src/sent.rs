@@ -40,7 +40,7 @@ pub fn accepted(accepted: &Accepted, may_join: bool, json: bool) -> String {
 }
 
 /// Beside a message that goes to the addressed one. **There is no command with it**: it would send the same a second time.
-fn also_with(handle: &str, successors: &[Successor]) -> Vec<String> {
+pub fn also_with(handle: &str, successors: &[Successor]) -> Vec<String> {
     if successors.is_empty() {
         return Vec::new();
     }
@@ -151,10 +151,9 @@ pub fn held(held: &HeldBack, json: bool) -> String {
 pub fn refused(error: &io::Error, handle: &str, json: bool) -> Option<String> {
     let refusal = error.get_ref()?.downcast_ref::<Refusal>()?;
     let Refusal {
-        code,
-        message,
-        successors,
+        code, successors, ..
     } = refusal;
+    let message = refusal.to_string();
     if successors.is_empty() {
         return None;
     }

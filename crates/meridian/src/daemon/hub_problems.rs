@@ -23,11 +23,8 @@ pub fn told(code: &str, error: &io::Error) -> HubProblem {
 
 /// The other way round.
 pub fn failed(problem: &HubProblem) -> io::Error {
-    io::Error::other(Refusal {
-        successors: Vec::new(),
-        code: problem.code.clone(),
-        message: format!("{}\n{}", problem.message, problem.next_step),
-    })
+    let message = format!("{}\n{}", problem.message, problem.next_step);
+    io::Error::other(Refusal::new(&problem.code, message))
 }
 
 /// The one way a damaged `device.key` is reported, whoever comes across it.

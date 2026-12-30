@@ -2,6 +2,7 @@
 //! an agent also gives them through its `meridian` tool.
 
 use crate::client::{Client, Preferences, program, unexpected};
+use crate::confirm::confirm;
 use crate::{listing, sent};
 use meridian::limits::Audience;
 use meridian::plain::{aside, plain};
@@ -111,6 +112,8 @@ pub const USAGE: &str = "\
       command that sends to each, and nothing is sent there by itself. While such a session is open, also a chat that is
       cold gets nothing without --wake, unless that session is a fork, which has a task of its own. What was
       started on a machine that is neither this one nor the session's isn't known here, and so not named.
+      A chat on another machine that doesn't know of such a session keeps the message for its person's prompt all
+      the same. The answer then names the session, and there is nothing more to send.
   meridian-next spawn cancel <handle> [--give-up]
       End it and every spawn below it, and wait until they are gone. One on a machine that is away is cancelled
       once that is back. --give-up ends it here now. It may run on there: `spawn show` says until when.
@@ -129,10 +132,14 @@ pub const USAGE: &str = "\
   meridian-next config show [--all]
       Every setting here: its value, where that comes from, and when a change of it applies.
   meridian-next config get <key>
+  meridian-next config confirm
+      Look at what this project's files say that counts only once its user has agreed: the variables in `[env]` of
+      its meridian.toml, and what changed in mars.toml and `project.id` since a sandboxed agent has worked there. It
+      shows them and asks, so it needs a terminal. For a person only. `docs/sandboxing.md` says why.
   meridian-next config reload [--dry-run] [--force]
       Read the files again, which otherwise happens within seconds. With a mistake in them the settings
-      stay as they were. --dry-run only checks. --force has spawns whose prompt cache is still warm start by
-      the new settings too, next time; nothing that runs is ended.
+      stay as they were. It confirms nothing. --dry-run only checks. --force has spawns whose prompt cache is
+      still warm start by the new settings too, next time; nothing that runs is ended.
   meridian-next schema [<operation>]
       What the daemon can be asked for, as JSON Schema.
 ";
@@ -355,12 +362,14 @@ pub enum Action {
         details: bool,
     },
     Schema(Option<String>),
+    /// What the files of the project around this directory say.
+    Confirm(PathBuf),
 }
 
 pub struct Command {
     action: Action,
     machine: Option<String>,
-    json: bool,
+    pub json: bool,
 }
 
 /// What a command has to say, and its exit code.
@@ -401,17 +410,22 @@ impl Command {
             ["config", "show"] => ("config show", 2),
             ["config", "get"] => ("config get", 2),
             ["config", "reload"] => ("config reload", 2),
+            ["config", "confirm"] => ("config confirm", 2),
             [
                 name @ ("spawn" | "message" | "live" | "standing" | "schema"),
                 ..,
             ] => (name, 1),
             ["work", ..] => return Err("it is `work list`".to_owned()),
-            ["config", ..] => return Err("it is `config show`, `get` or `reload`".to_owned()),
+            ["config", ..] => {
+                return Err("it is `config show`, `get`, `confirm` or `reload`".to_owned());
+            }
             _ => return Err("unknown command".to_owned()),
         };
         let name = name.to_owned();
         let mut args = Args::new(args.split_off(length));
-        let json = args.flag("--json") || preferences.json;
+        // It asks a person, so only who runs it says that a program reads it.
+        let prefers_json = preferences.json && name != "config confirm";
+        let json = args.flag("--json") || prefers_json;
         let mut machine = args.value("--machine")?;
         let action = match name.as_str() {
             "spawn" => parse_spawn(args, machine.is_some())?,
@@ -452,6 +466,16 @@ impl Command {
                     wake,
                     held,
                 }
+            }
+            "config confirm" if machine.is_some() => {
+                return Err(
+                    "each machine asks its own user: run `config confirm` on the other one"
+                        .to_owned(),
+                );
+            }
+            "config confirm" => {
+                let [] = args.positional("only options")?;
+                Action::Confirm(absolute(".")?)
             }
             "schema" if machine.is_some() => {
                 return Err(
@@ -515,12 +539,19 @@ impl Command {
 
     pub async fn perform(self, mut client: Client) -> io::Result<Reply> {
         client.machine = self.machine;
-        let client = &mut client;
         let json = self.json;
+        let client = &mut client;
         let mut code = DONE;
         let text = match self.action {
             Action::Look { request, details } => look(client, *request, details, json).await?,
             Action::Schema(name) => schema(name.as_deref(), json)?,
+            Action::Confirm(directory) => {
+                let said = confirm(client, directory).await?;
+                match json {
+                    true => json!({ "unconfirmed": [] }).to_string(),
+                    false => said,
+                }
+            }
             Action::Spawn {
                 mut request,
                 prompt_file,
@@ -588,11 +619,7 @@ impl Command {
                     }
                     Ok(other) => return Err(unexpected(&other)),
                     Err(error) => {
-                        // What follows from here is asked of this machine again.
-                        let addressed = match &client.machine {
-                            Some(machine) if !handle.contains('/') => format!("{machine}/{handle}"),
-                            _ => handle,
-                        };
+                        let addressed = client.name_here(&handle);
                         let text = sent::refused(&error, &addressed, json).ok_or(error)?;
                         return Ok(Reply::new(text, json, 1));
                     }

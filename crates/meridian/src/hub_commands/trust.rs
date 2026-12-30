@@ -6,6 +6,7 @@
 use super::own::add_problem;
 use crate::client::{Client, code_of, program, unexpected};
 use crate::command::{Args, Reply};
+use crate::person;
 use meridian::limits::Claim;
 use meridian::wire::{
     ClientRequest, ClientResponse, HubCandidate, HubChange, HubConnection, HubMachines, HubProblem,
@@ -13,7 +14,7 @@ use meridian::wire::{
 };
 use serde::Serialize;
 use serde_json::json;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, IsTerminal};
 
 pub enum Trust {
     /// Ask the person of each whether its fingerprint is the same there.
@@ -176,7 +177,7 @@ async fn compare(client: &Client, machines: &[String], replace: bool) -> io::Res
         |it: &HubCandidate| it.trusted_fingerprint.as_deref() != Some(it.fingerprint.as_str());
     let open = candidates.iter().filter(|it| is_open(it)).count();
     if let Some(first) = candidates.iter().find(|it| is_open(it))
-        && !has_person()
+        && !person::is_here()
     {
         let option = if replace { " --replace" } else { "" };
         // By its ID: what a name that looks like an ID means depends on where it is given.
@@ -250,7 +251,7 @@ async fn trust_all(client: &Client) -> io::Result<Outcome> {
     if candidates.is_empty() {
         return Ok(outcome);
     }
-    if !has_person() {
+    if !person::is_here() {
         return Err(io::Error::other(
             "--all asks a person whether they are sure, and there is no terminal here. Trust each machine with what \
              `meridian-next hub status` shows there: `meridian-next hub trust <machine> --fingerprint <fingerprint>`",
@@ -315,20 +316,9 @@ fn has_colour() -> bool {
     io::stderr().is_terminal() && !is_set("NO_COLOR") && !is_dumb
 }
 
-fn has_person() -> bool {
-    io::stdin().is_terminal() && io::stderr().is_terminal()
-}
-
 /// The end of the input is a no.
 fn says_yes(question: &str) -> io::Result<bool> {
-    let mut out = io::stderr();
-    write!(out, "{question}")?;
-    out.flush()?;
-    let mut answer = String::new();
-    let length = io::stdin().read_line(&mut answer)?;
-    // What follows begins a line of its own.
-    writeln!(out, "{}", if length == 0 { "\n" } else { "" })?;
-    Ok(answer.trim().eq_ignore_ascii_case("yes"))
+    Ok(person::answer(question)?.as_deref() == Some("yes"))
 }
 
 fn called(it: &HubCandidate) -> String {

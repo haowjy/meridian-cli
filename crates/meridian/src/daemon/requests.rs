@@ -76,6 +76,8 @@ pub struct Asked {
     pub begun: Option<String>,
     /// The ID of the other machine that is to run the new spawn.
     pub runs_on: Option<String>,
+    /// See [`ClientHello::asks_person`].
+    pub asks_person: bool,
     forced: bool,
     key: Option<String>,
     input_hash: String,
@@ -95,6 +97,11 @@ impl Asked {
             input_hash: self.input_hash.clone(),
             answer,
         })
+    }
+
+    /// Its owner is there to answer for what a project's files here say.
+    pub fn has_person(&self) -> bool {
+        self.asks_person && self.caller.is_owner() && self.caller.machine.is_none()
     }
 
     pub fn key(&self) -> Option<&str> {
@@ -216,6 +223,7 @@ impl Daemon {
             target: target.transpose()?,
             begun,
             runs_on,
+            asks_person: hello.asks_person,
             forced: hello.request.is_forced(),
             key: hello.key.clone(),
             input_hash,
@@ -291,7 +299,9 @@ impl Daemon {
             }
             // Whoever leaves before the answer has asked for nothing, unless it is on disk by then.
             request => tokio::select! {
-                response = self.perform(&mut asked, request) => response,
+                response = self.perform(&mut asked, request) => {
+                    response.or_else(|why| self.ask_instead(&asked, why))
+                }
                 _ = connection.receive::<IgnoredAny>() => return Ok(()),
             },
         };
@@ -661,6 +671,19 @@ impl Daemon {
             } => {
                 self.reload_configuration(asked, project_root, force, dry_run)
                     .await
+            }
+            ClientRequest::ConfigReview { project_root } => {
+                let review = self.review_project(project_root)?;
+                Ok(ClientResponse::ConfigReview(review))
+            }
+            ClientRequest::ConfigConfirm {
+                place,
+                part,
+                seen,
+                counts,
+            } => {
+                self.confirm(&place, part, &seen, counts)?;
+                Ok(ClientResponse::Done)
             }
             ClientRequest::ConfigShow { project_root, all } => {
                 let shown = self.show_configuration(&asked.caller, project_root, all)?;

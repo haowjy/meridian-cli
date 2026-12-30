@@ -26,7 +26,7 @@ use crate::machine::{self, is_machine_id};
 use crate::transport::random_id;
 use crate::wire::{
     Accepted, ClientRequest, ClientResponse, NEVER_STARTED, NewSpawn, PortableLimits, RemoteStart,
-    RunsOn, Task, ThreadState, refusal,
+    RunsOn, Task, ThreadState, refusal, why_and_how,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -186,7 +186,7 @@ impl Daemon {
         };
         let mut warnings = Vec::new();
         if project_id.is_some() {
-            warnings.extend(self.check_project(&project, caller)?);
+            warnings.extend(self.check_project(&project, asked)?);
         }
         let thread = self.next_thread(&project.id, 'p')?;
         let handle = thread.handle.clone();
@@ -713,7 +713,7 @@ impl Daemon {
     ) -> io::Result<()> {
         match self.left_there(thread, command) {
             None => Ok(()),
-            Some((why, how)) => Err(invalid(why + &how)),
+            Some((why, how)) => Err(invalid(why_and_how(&why, how.as_deref()))),
         }
     }
 
@@ -722,24 +722,24 @@ impl Daemon {
         &self,
         thread: &Thread,
         command: impl FnOnce(&str) -> String,
-    ) -> Option<(String, String)> {
+    ) -> Option<(String, Option<String>)> {
         let handle = &thread.handle;
         let remote = thread.state.process.remote()?;
         let name = self.machine_name(&remote.asked.machine);
         let process = &thread.state.process;
         Some(match (name_there(process), &process.ended) {
-            (_, None) => (format!("{handle} is running on {name}"), String::new()),
+            (_, None) => (format!("{handle} is running on {name}"), None),
             (None, _) => (
                 format!("{name} has nothing of {handle}, so there is nothing to continue"),
-                String::new(),
+                None,
             ),
             (Some(there), _) => (
                 format!("{handle} ran on {name}, and so far only a command there goes on with it"),
-                format!(
-                    ". On {name}: {} {}",
+                Some(format!(
+                    "On {name}: {} {}",
                     Audience::Person.program(),
                     command(there)
-                ),
+                )),
             ),
         })
     }

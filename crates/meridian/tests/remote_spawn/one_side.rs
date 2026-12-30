@@ -400,6 +400,7 @@ pub fn error(code: &str) -> ClientResponse {
     ClientResponse::Error {
         message: format!("no: {code}"),
         code: Some(code.to_owned()),
+        how: None,
         successors: Vec::new(),
     }
 }
@@ -1304,6 +1305,7 @@ fn a_text_from_another_machine_moves_no_terminal() {
             ClientResponse::Error {
                 message: sly.to_owned(),
                 code: None,
+                how: None,
                 successors: Vec::new(),
             },
         ),

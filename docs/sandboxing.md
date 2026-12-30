@@ -135,16 +135,26 @@ meridian-next: no agent starts by its profile in /code/app: a sandboxed agent ha
 say what agents are held to and may be its doing: `[agents.triage] sandbox` in mars.toml. ...
 ```
 
-Look at the change, undo it if it isn't yours, and confirm the rest from your own shell in that project:
+Look at the change, undo it if it isn't yours, and confirm the rest from your own shell in the directory that the message names:
 
 ```bash
 git diff mars.toml meridian.toml
-meridian-next config reload
+meridian-next config confirm
 ```
 
-It prints what you confirmed. An agent that runs the same command confirms nothing.
+It shows each setting that changed, with what it was before, and asks. Where the whole `mars.toml` is new or has moved, it shows every
+setting in it that counts, those of `mars.local.toml` and `mars.lock` too. When you start an agent from a terminal you needn't run it
+first: a start that would be refused shows the same and asks. With no, nothing starts, and the next such start asks again.
 
-- **A project where no such agent has worked never asks.** An agent without a sandbox can do all that you
+`mars.toml`, the `project.id` and [the variables](#variables-that-a-project-sets) are a question each, one after the other, and an
+answer to one is kept whatever you say to the next. A start asks only about what it needs: `mars.toml` for an `--agent`, the
+`project.id` for another machine.
+
+`config confirm` needs a terminal, and answers only to you: an agent that runs it is refused. It asks there also when your settings
+have `[output] format = "json"`, but not with `--json`. What you say yes to is what you were shown. If a file changes while you
+read, Meridian says so and shows it again.
+
+- **A project where no such agent has worked never asks about these.** An agent without a sandbox can do all that you
   can, so asking you would stop nothing, and a `read-only` one can't change the files.
 - **Once one has worked there, your own edits need it too**: a file doesn't say who wrote it. So does the
   first `mars.toml` of the project, and a change that came with `git pull` or with switching branches.
@@ -155,8 +165,11 @@ It prints what you confirmed. An agent that runs the same command confirms nothi
   `project.id` need confirming once**, if no sandboxed agent of `meridian-next` worked there before. The refusal then
   names the file, though you may not have changed it: such a session can write both, and Meridian
   first hears of it when it asks for something.
-- In a linked worktree the main checkout's `mars.toml` counts, so look and confirm there. A sandboxed agent
-  in a worktree counts as one in the main checkout, since its commits end up there.
+- **A subdirectory with a `mars.toml` of its own has its own answer.** `config confirm` there asks about that file, and in the project's
+  root about the root's. A project inside another one can go by the outer `mars.toml`. One change can
+  then be asked about in both, as the answers of the two can be to different changes.
+- In a linked worktree the main checkout's `mars.toml` counts, also when you start the agent from outside the project, so look and
+  confirm there. A sandboxed agent in a worktree counts as one in the main checkout, since its commits end up there.
 - After a change of `project.id` alone, agents start here as before. Only a
   sandboxed agent's helpers don't start from that checkout on another machine, or from another machine in it.
 
@@ -169,19 +182,52 @@ It prints what you confirmed. An agent that runs the same command confirms nothi
 | `an argument of its own for the CLI (--arg) could undo that` | Leave out `--arg`. |
 | `a sandboxed agent can't write in ...: what is in ... decides what you run yourself` | Don't give it your home directory or `~/.config`. Give it the checkout of one project. |
 | `either it or p7, which runs now, could put a link in the place of ...` | Wait for `p7`, or keep the worktree beside the checkout and not inside it. |
-| `no agent starts by its profile in ...` | [Look at the change it names](#confirm-what-changed-in-a-projects-settings), then run `meridian-next config reload` there. |
+| `no agent starts by its profile in ...` | [Look at the change it names](#confirm-what-changed-in-a-projects-settings), then run `meridian-next config confirm` there. |
+| `these variables in [env] of ... don't count until the user has looked at them` | Run `meridian-next config confirm` there, [look at them](#variables-that-a-project-sets) and say yes or no. |
 | `mars.toml is a link` | Put the file itself there. A sandboxed agent has worked in this project, and where a link leads can change while Meridian reads it. |
 | `another build of Meridian than the one that started it has answered` | Start it again. You updated Meridian just then. |
 
 If you started both agents yourself, you are only warned of the link. It happens on Linux with a Codex whose
 worktree lies inside a checkout where another agent writes.
 
+## Variables that a project sets
+
+`[env]` in a project's `meridian.toml` gives variables to every agent that starts there. An agent can write that file and a
+repository that you clone can bring one, and a variable can have a program load other code or send your work elsewhere. So
+Meridian shows them to you once, in every project, and asks:
+
+```
+/code/app/meridian.toml sets variables for every agent in this project:
+
+  API_URL = "https://staging.example.com"
+  NODE_OPTIONS = "--max-old-space-size=8192"
+
+Whoever writes that file sets them, and a variable can make programs load other code or connect elsewhere.
+Your answer holds until one of them changes. With no, agents start without them.
+Use them? Type yes or no:
+```
+
+- **You are asked when you start an agent or a chat from a terminal**, or continue or message one that has ended. To look at them
+  before that, or to change your answer, run `meridian-next config confirm` in the project.
+- **Your yes or no holds for exactly these variables in this project.** When one is added, changed or removed you are
+  asked again, and see which. When all of them are taken out and the same ones come back, your answer still holds.
+- **A no is to the project's values.** A variable of the same name in your own `config.toml` or `meridian.local.toml` still counts.
+- **In a linked worktree the main checkout's `meridian.toml` counts**, and so does the answer you gave there.
+- **After a yes, every agent that starts there gets them**, also one that another agent starts. A variable that is set in the shell
+  you start from goes before the project's.
+- **Without a terminal, or with `--json`, nothing waits for you.** The agent starts without the variables, and a warning names them
+  and `meridian-next config confirm`. The same goes for a start on another machine: each asks its own user, so run the command there.
+- **Only you are shown the values**: when you are asked, and by `config show` and `config get`, as with the variables in your own
+  settings. An agent that runs those gets the names alone, and so do warnings and logs. Meridian keeps only a hash of each value. The
+  agents that get the variables can print their values.
+
+What only you need goes in `meridian.local.toml`, which a sandboxed agent can't write, or in your own `config.toml`: nobody
+is asked about those. Variables of Meridian's own (`MERIDIAN_*`) are ignored in every file.
+
 ## Settings that a project can't make
 
-An agent can edit `meridian.toml`, so what would open something for the next agent is ignored there:
-the variables in `[env]` and the directories in `[workspace.*]`. Put them in `meridian.local.toml`,
-which a sandboxed agent can't write, or in your own `config.toml`. Agents that other agents start get
-these variables too. Variables of Meridian's own (`MERIDIAN_*`) are ignored in every file. `meridian-next config show` names what was ignored.
+The directories in `[workspace.*]` would open something for the next agent, so they are ignored in `meridian.toml`. Put them in
+`meridian.local.toml` or in your own `config.toml`. `meridian-next config show` names what was ignored.
 
 Keep `meridian.local.toml` out of git. If git tracks it, whoever writes the repository decides what is
 in it, so Meridian ignores all of it. If you wrote it yourself, take it out of git:
@@ -221,6 +267,9 @@ come after:
   file.** Keep passwords in a file of their own and name that file in the settings.
 - **On Linux, don't run `git clean` in a checkout where a sandboxed agent works.** To protect
   a settings file that doesn't exist yet, an empty one is put in its place, and `git clean` would delete it.
+- **An agent without a sandbox can answer for you.** Meridian refuses `config confirm` from an agent, but such an agent can run any
+  program as you: one that opens a terminal of its own and types yes, or that writes Meridian's files. If you don't want an
+  agent to be able to do that, give it a sandbox.
 - **A CLI's own sandbox isn't Meridian's**, such as that of `agy --sandbox` in a chat. On Linux a command in
   it still reaches Meridian, and can have it start an agent without a sandbox. Only `sandbox` in a profile keeps an agent from that.
 - **A session of the released `meridian` has its own rules.** If such a session is sandboxed and is

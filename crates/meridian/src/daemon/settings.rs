@@ -1,18 +1,20 @@
 //! The configuration as the daemon uses it: which project a directory is in, what `config` says, and
 //! starting warm threads by a new one.
 
+use super::confirmed::open_env;
 use super::requests::{Asked, invalid};
 use super::state::{Created, Fact};
 use super::{Daemon, PROJECT, Shared};
-use crate::config::load::{CompiledConfig, ReloadError, load, resolve_project_root};
+use crate::config::load::{CompiledConfig, EnvStanding, ReloadError, load, resolve_project_root};
 use crate::config::schema::{ConfigWarning, MeridianConfig, ReadBy, Secrecy, key_meta};
 use crate::config::snapshot::{ConfigRow, config_row, config_rows};
+use crate::git::PROJECT_FILE;
 use crate::limits::{Caller, Limits, is_variable};
 use crate::places::Place;
 use crate::transport::error;
 use crate::wire::{
     ClientResponse, ConfigNotice, ConfigReloaded, ConfigSetting, ConfigShown, ForcedRebuild,
-    ThreadState, now_ms,
+    PartReview, ProjectReview, ThreadState, now_ms,
 };
 use meridian_engine::adapter::{HarnessKind, capabilities};
 use std::io;
@@ -120,6 +122,24 @@ fn notice(warning: &ConfigWarning, caller: &Caller) -> ConfigNotice {
     }
 }
 
+/// Why the project's own variables don't count, where they don't.
+fn env_notice(project: &Project) -> Option<ConfigNotice> {
+    let is_declined = project.config.project_env.standing == EnvStanding::Declined;
+    let declined = || {
+        "none of the project's own variables counts, as the user has said. `meridian-next config confirm` asks again".to_owned()
+    };
+    let (code, message) = match is_declined {
+        true => ("declined_env", declined()),
+        false => ("unconfirmed_env", open_env(project)?),
+    };
+    Some(ConfigNotice {
+        code: code.to_owned(),
+        key: "env".to_owned(),
+        path: project.root.as_ref().map(|it| it.join(PROJECT_FILE)),
+        message,
+    })
+}
+
 fn setting(row: ConfigRow, caller: &Caller) -> io::Result<ConfigSetting> {
     let name = |value| -> io::Result<String> { Ok(serde_json::from_value(value)?) };
     let is_secret = row.secrecy != Secrecy::Open;
@@ -148,8 +168,7 @@ impl Daemon {
     /// in use. Elsewhere a file that has only just changed is left alone, as it may still be being written: this is for
     /// a person's request about the very settings it holds.
     pub fn reread_user_configuration(&self) -> io::Result<Arc<CompiledConfig>> {
-        let read = self.config.borrow_mut().reload(None);
-        read.map_err(|problem| unusable(&problem))?;
+        self.reread(None)?;
         self.configuration(None)
     }
 
@@ -162,7 +181,11 @@ impl Daemon {
     /// The project of a directory, with its configuration as the files have it now. For whoever asks, that is
     /// [`project_for`](Self::project_for).
     pub fn project_at(&self, directory: &Path) -> io::Result<Project> {
-        let root = resolve_project_root(directory);
+        self.project_in(resolve_project_root(directory))
+    }
+
+    /// The project with this root.
+    pub fn project_in(&self, root: Option<PathBuf>) -> io::Result<Project> {
         let config = self.configuration(root.as_deref())?;
         Ok(Project::new(root, config))
     }
@@ -181,6 +204,11 @@ impl Daemon {
 
     /// The configuration for one of a project's roots, or for outside of any.
     pub fn configuration(&self, root: Option<&Path>) -> io::Result<Arc<CompiledConfig>> {
+        self.with_project_env(root, self.unanswered_configuration(root)?)
+    }
+
+    /// The same, but whatever its owner has said of the project's own variables, none of them counts. **Nothing starts by this one.**
+    pub fn unanswered_configuration(&self, root: Option<&Path>) -> io::Result<Arc<CompiledConfig>> {
         let config = self.config.borrow_mut().fresh(root);
         config.map_err(|problem| unusable(&problem))
     }
@@ -223,14 +251,10 @@ impl Daemon {
             })?;
             (report.generation, report.diff, report.warnings)
         };
-        let (mut confirmed, mut unconfirmed) = (Vec::new(), Vec::new());
-        if let Some(directory) = directory.and_then(|it| it.canonicalize().ok()) {
-            let project = self.project_at(&directory)?;
-            match dry_run || !asked.caller.is_owner() {
-                true => unconfirmed = self.unconfirmed(&project, &directory)?,
-                false => confirmed = self.confirm_project(&project, &directory)?,
-            }
-        }
+        let unconfirmed = match directory.and_then(|it| it.canonicalize().ok()) {
+            Some(it) => self.review(&self.project_at(&it)?, &it)?.parts,
+            None => Vec::new(),
+        };
         let forced = match force {
             true => Some(self.rebuild_warm(user_before, dry_run).await?),
             false => None,
@@ -250,9 +274,21 @@ impl Daemon {
                 .map(|it| notice(it, &asked.caller))
                 .collect(),
             forced,
-            confirmed,
-            unconfirmed,
+            unconfirmed: unconfirmed.iter().flat_map(PartReview::open).collect(),
         }))
+    }
+
+    /// With this root's files as they are at this moment.
+    pub fn reread(&self, root: Option<&Path>) -> io::Result<()> {
+        let read = self.config.borrow_mut().reload(root);
+        read.map_err(|problem| unusable(&problem)).map(drop)
+    }
+
+    pub fn review_project(&self, directory: Option<PathBuf>) -> io::Result<ProjectReview> {
+        let directory = directory.ok_or_else(|| invalid("no directory says which project"))?;
+        let directory = directory.canonicalize()?;
+        self.reread(resolve_project_root(&directory).as_deref())?;
+        self.review(&self.project_at(&directory)?, &directory)
     }
 
     /// Have each spawn whose process runs or whose cache may be warm start by the new configuration next
@@ -339,6 +375,8 @@ impl Daemon {
             .borrow()
             .last_reload_error(root.as_deref())
             .map(ToString::to_string);
+        let notices = config.warnings.iter().map(|it| notice(it, caller));
+        let project = Project::new(root.clone(), config.clone());
         let mut above = root.iter().flat_map(|it| it.ancestors());
         Ok(ConfigShown {
             generation: config.generation,
@@ -348,11 +386,7 @@ impl Daemon {
                 .map(Path::to_owned),
             project_root: root,
             last_reload_error: problem,
-            warnings: config
-                .warnings
-                .iter()
-                .map(|it| notice(it, caller))
-                .collect(),
+            warnings: notices.chain(env_notice(&project)).collect(),
             settings: rows
                 .map(|row| setting(row, caller))
                 .collect::<io::Result<_>>()?,

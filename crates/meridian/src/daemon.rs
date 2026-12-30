@@ -743,7 +743,8 @@ fn refusal(error: &io::Error) -> ClientResponse {
         _ => "failed",
     };
     ClientResponse::Error {
-        message: error.to_string(),
+        message: said.map_or_else(|| error.to_string(), |it| it.message.clone()),
+        how: said.and_then(|it| it.how.clone()),
         code: Some(code.to_owned()),
         successors: said.map(|it| it.successors.clone()).unwrap_or_default(),
     }

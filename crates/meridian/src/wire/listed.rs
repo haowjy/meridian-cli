@@ -2,6 +2,9 @@
 //! is one that scripts read.
 
 use super::{ChatReports, HubPresence, HubProblem, RemoteScope};
+use crate::config::load::EnvStanding;
+use crate::git::PROJECT_FILE;
+use crate::mars_settings::{SettingChange, SettingChanges};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -199,12 +202,98 @@ pub struct ConfigReloaded {
     pub changed: BTreeMap<String, Vec<String>>,
     pub warnings: Vec<ConfigNotice>,
     pub forced: Option<ForcedRebuild>,
-    /// What an agent could have written in the project, and counts from now on, since its owner has asked for this.
-    #[serde(default)]
-    pub confirmed: Vec<String>,
-    /// The same where it doesn't count yet: this was a dry run, or no person asked.
+    /// What an agent or a clone could have written in the project, by name. It counts once its owner has confirmed it.
     #[serde(default)]
     pub unconfirmed: Vec<String>,
+}
+
+/// What a project's files say that counts only once its owner has confirmed it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectReview {
+    /// Of each [`Part`] one at most.
+    pub parts: Vec<PartReview>,
+}
+
+/// One part of that, which is one question with one answer. **It has values, which may be secret**: only its owner is given one, and
+/// shows it nowhere but at their terminal.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PartReview {
+    /// The project's root, or where its `mars.toml` counts from. Goes back with the answer.
+    pub place: PathBuf,
+    /// Goes back with the answer too: it is about this and nothing later.
+    pub seen: String,
+    pub says: Says,
+}
+
+/// What it says now.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Says {
+    /// A sandboxed agent may have changed this and the next since it first worked there.
+    Id(SettingChange),
+    Mars(SettingChanges),
+    Env(EnvReview),
+}
+
+/// Each is asked about, and kept, whatever becomes of the others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Part {
+    /// `project.id`: which project it is on other machines.
+    Id,
+    /// What Mars goes by when it starts an agent.
+    Mars,
+    /// `[env]` of `meridian.toml`.
+    Env,
+}
+
+impl PartReview {
+    pub fn part(&self) -> Part {
+        match self.says {
+            Says::Id(_) => Part::Id,
+            Says::Mars(_) => Part::Mars,
+            Says::Env(_) => Part::Env,
+        }
+    }
+
+    /// What of it has no answer yet, without a value.
+    pub fn open(&self) -> Vec<String> {
+        match &self.says {
+            Says::Id(change) => vec![change.name.clone()],
+            Says::Mars(changes) => changes.names().into_iter().map(str::to_owned).collect(),
+            Says::Env(env) if env.standing == EnvStanding::Unanswered => {
+                let names = env.variables.iter().map(|it| &it.name);
+                names
+                    .map(|it| format!("`[env] {it}` in {PROJECT_FILE}"))
+                    .collect()
+            }
+            Says::Env(_) => Vec::new(),
+        }
+    }
+}
+
+/// `[env]` in the project's `meridian.toml`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct EnvReview {
+    pub standing: EnvStanding,
+    pub variables: Vec<EnvVariable>,
+    /// Those that the last answer was about too, and that are there no more.
+    pub gone: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct EnvVariable {
+    pub name: String,
+    pub value: String,
+    /// Since the last answer. Absent also where there was none.
+    pub change: Option<EnvChange>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EnvChange {
+    New,
+    Changed,
 }
 
 /// Which threads `config reload --force` has start by the new configuration next time.

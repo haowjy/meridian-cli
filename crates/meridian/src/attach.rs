@@ -2,6 +2,7 @@
 
 use crate::client::{Client, unexpected};
 use crate::command::describe;
+use crate::sent;
 use meridian::plain::{aside, plain};
 use meridian::wire::{
     ClientRequest, ClientResponse, Cursor, LogEvent, LogLine, Permission, Status, ThreadState,
@@ -80,6 +81,12 @@ pub async fn attach(
                         Ok(ClientResponse::Accepted(accepted)) => {
                             let shown = view.state.as_ref().map(|it| it.assignment.clone());
                             before = shown.filter(|it| *it != accepted.assignment);
+                            for warning in &accepted.warnings {
+                                view.note(&format!("warning: {warning}"))?;
+                            }
+                            for line in sent::also_with(&accepted.handle, &accepted.successors) {
+                                view.note(&line)?;
+                            }
                         }
                         Ok(_) => {}
                         Err(error) => view.note(&error.to_string())?,

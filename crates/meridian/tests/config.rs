@@ -145,7 +145,7 @@ fn layers_combine_as_each_key_says() {
         .project(
             "[spawn]\nmax_depth = 4\ndeny_headless = ['codex']\n[idle]\nwarn_minutes = 8\n\
              [primary]\nsandbox = 'full-access'\napproval = 'confirm'\n\
-             [context.notes]\naccess = 'rw'\n[env]\nA = 'project'",
+             [context.notes]\naccess = 'rw'\n[env]\nA = 'project'\nB = 'project'",
         )
         .local("[spawn]\nmax_depth = 5\ndeny_headless = ['pi', 'agy']\n[env]\nB = 'local'");
     let config = files.valid();
@@ -157,11 +157,19 @@ fn layers_combine_as_each_key_says() {
     assert_eq!(values.primary.approval, Some(Approval::Confirm));
     assert_eq!(values.context["notes"].access, Access::Ro);
     assert_eq!((&*values.env["A"], &*values.env["B"]), ("user", "local"));
+
     assert_eq!(config.user_config.spawn.max_depth, 6);
     let source = |key: &str| config_row(&config, key).unwrap().source;
     assert_eq!(source("spawn.max_depth"), "user, project, local");
     assert_eq!(source("idle.warn_minutes"), "project");
     assert_eq!(source("env.A"), "user");
+
+    // Once their owner has said yes, a project's variables are like its other settings.
+    let mut config = config;
+    config.count_project_env();
+    let env = &config.effective_config.env;
+    assert_eq!((&*env["A"], &*env["B"]), ("project", "local"));
+    assert_eq!(config_row(&config, "env.A").unwrap().source, "project");
 
     // Without the user's word, a project can't go above the default.
     let files = Files::new();
@@ -203,7 +211,7 @@ fn a_file_that_is_being_replaced_never_counts_as_missing() {
 const JUDGED: [(&str, &[&str]); 5] = [
     (
         "the owner confirms each change (`daemon/confirmed.rs`)",
-        &["project.id"],
+        &["project.id", "env.<name>"],
     ),
     (
         "it can only make narrower what the user has set: `Min`, `Union` or `Strictest`",
@@ -283,7 +291,7 @@ const JUDGED: [(&str, &[&str]); 5] = [
 fn whatever_a_project_sets_is_judged_by_what_an_agent_could_do_with_it() {
     let of_a_project = KEY_CATALOG
         .iter()
-        .filter(|it| it.scope == ConfigScope::Project);
+        .filter(|it| matches!(it.scope, ConfigScope::Project | ConfigScope::Agreed));
     let mut set: Vec<_> = of_a_project.map(|it| it.key).collect();
     let mut judged: Vec<_> = JUDGED.iter().flat_map(|(_, keys)| *keys).copied().collect();
     set.sort_unstable();
@@ -416,11 +424,11 @@ fn a_local_file_that_git_tracks_is_ignored_whole() {
 }
 
 #[test]
-fn a_project_sets_no_variable_and_nobody_one_of_meridians() {
+fn a_projects_variables_are_set_aside_and_nobody_sets_one_of_meridians() {
     let files = Files::new();
     files
         .user("[env]\nNODE_OPTIONS = 'mine'\nMERIDIAN_HOME = 'x'")
-        .project("[env]\nNODE_OPTIONS = 'x'\nHARMLESS = 'x'")
+        .project("[env]\nNODE_OPTIONS = 'x'\nHARMLESS = 'x'\nMERIDIAN_HOME = 'x'")
         .local("[env]\nCODEX_HOME = 'x'\nFINE = ''\nNUMBER = 1\nmeridian_home = 'x'");
     let config = files.valid();
     let env: Vec<_> = config.effective_config.env.iter().collect();
@@ -430,10 +438,10 @@ fn a_project_sets_no_variable_and_nobody_one_of_meridians() {
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .eq(expected)
     );
-    assert_eq!(config.warnings.len(), 5);
+    assert_eq!(config.warnings.len(), 4);
     assert!(config.warnings.iter().all(|w| w.code == "ignored_env"));
-    let moves = |w: &&_| -> bool { format!("{w:?}").contains("Move it to one of those") };
-    assert_eq!(config.warnings.iter().filter(moves).count(), 2);
+    let aside = config.project_env.variables.keys();
+    assert!(aside.eq(["HARMLESS", "NODE_OPTIONS"]));
 }
 
 #[test]

@@ -615,6 +615,20 @@ fn a_message_that_another_machine_holds_is_not_to_be_sent_again() {
         "{said}"
     );
     lead.chat.exit();
+
+    // What desk says of a chat that isn't open fits what is known here.
+    let (answer, _) = message(&laptop, &["desk/c1", "closed"]);
+    assert_eq!(
+        answer["command"],
+        format!("meridian-next message {here} <text>")
+    );
+    assert!(!answer.to_string().contains("--continue"), "{answer}");
+    laptop.cancel(&here);
+    let said = text(&laptop.output(&["message", "desk/c1", "closed"]).stdout);
+    assert!(
+        said.contains("They continue it there with `meridian-next --continue <handle>`"),
+        "{said}"
+    );
 }
 
 #[test]
