@@ -40,6 +40,44 @@ One section per Meridian release, newest first. Each topic under a release says 
 
 See [Keep packages up to date](getting-started.md#keep-packages-up-to-date).
 
+### Mars 0.57: `mars.lock` can be the same on every machine
+
+Meridian requires `mars-agents==0.57.0`, installed automatically with Meridian.
+
+- **What changed.** `mars.lock` used to record each package's version and also the files the last
+  machine to sync had installed, so teammates kept changing it and got merge conflicts. A project
+  can now switch to a `mars.lock` that holds only versions. The switch also makes the hook and MCP
+  server entries Mars writes for Codex, OpenCode and Pi, and in `.mcp.json`, the same on every
+  machine (not on Windows), so a team can commit them.
+- **Who is affected.** A project that has a `mars.toml` stays as it is until someone writes
+  `min_mars_version = "0.57.0"` in it. A project that `meridian init` creates a `mars.toml` for
+  starts switched.
+- **This breaks older versions.** In a switched project, everyone who shares it needs Meridian
+  0.46.0 or newer, and Mars 0.57.0 or newer if they run `mars` on its own. An older Meridian can't
+  sync the project or start a session in it, and changes nothing. The error is one of these, and the
+  fix for each is to update Meridian:
+  - `this project requires mars >=0.57.0`, on a launch without an agent name.
+  - `mars.lock is lock version 4, written by a newer Mars`, on `meridian mars sync`.
+  - ``agent `<name>` not found``, on a launch or spawn that names an agent the project has.
+- **To switch a project.**
+  1. Everyone updates to Meridian 0.46.0.
+  2. Everyone runs `meridian mars sync` once in the project, before pulling the switch. It is needed
+     only by people whose last sync was with a Mars older than 0.56.12, and does no harm otherwise.
+  3. One person sets the line in `mars.toml`, runs `meridian mars sync`, and commits `mars.toml` and
+     `mars.lock`:
+
+     ```toml
+     [settings]
+     min_mars_version = "0.57.0"
+     ```
+  4. If the project has Codex hooks, each person opens Codex once and runs `/hooks` to review and
+     trust them. Their commands changed, and Codex skips them until then.
+- **Going back.** An older Meridian works in every project that hasn't switched. In a switched one,
+  put the old `min_mars_version` back (or take the line out if there was none), delete `mars.lock`,
+  and run `meridian mars sync`; every package version is then picked again.
+
+See [Share a project with your team](getting-started.md#share-a-project-with-your-team).
+
 ## 0.45.1
 
 ### A refused message names who continued the work
