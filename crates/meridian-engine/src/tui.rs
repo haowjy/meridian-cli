@@ -10,7 +10,7 @@ mod pi;
 use crate::agy::Agy;
 use crate::claude::Claude;
 use crate::codex::Codex;
-use crate::contract::{CliAdapter, Harness, HarnessKind, NESTED_VARIABLE, text};
+use crate::contract::{Harness, HarnessKind, NESTED_VARIABLE, text};
 use crate::fake::Fake;
 use crate::opencode::OpenCode;
 use crate::pi::Pi;
@@ -63,11 +63,6 @@ trait Tui: Harness {
         passed.to_vec()
     }
 
-    /// An adapter for a conversation that is open in the TUI.
-    fn attach(&self, _native_id: &str) -> Option<Box<dyn CliAdapter>> {
-        None
-    }
-
     /// Of the CLI's environment, what a host that itself runs in one has, and a new one mustn't.
     fn env_remove(&self) -> Vec<&'static str> {
         Vec::new()
@@ -93,7 +88,7 @@ enum Instructions {
     InOwnDir,
 }
 
-/// `None` for a CLI whose TUI Meridian can't open yet.
+/// `None` for a program that has no TUI.
 fn tui_of(kind: HarnessKind) -> Option<&'static dyn Tui> {
     match kind {
         HarnessKind::Agy => Some(&Agy),
@@ -291,8 +286,6 @@ pub struct TuiRequest<'a> {
     pub instructions: Option<&'a Path>,
     /// The conversation that goes on may not have these.
     pub instructions_changed: bool,
-    /// It is one of the project's agents, with a profile of its own.
-    pub has_profile: bool,
     /// Its server, once that listens.
     pub server: Option<TuiServer<'a>>,
     /// The person's own arguments.
@@ -302,20 +295,12 @@ pub struct TuiRequest<'a> {
 /// The error is for the person.
 pub fn plan_tui(request: &TuiRequest) -> Result<TuiPlan, &'static str> {
     let tui = tui_of(request.kind);
-    let tui = tui.ok_or("Meridian can't open a chat in this CLI's own screen yet")?;
+    let tui = tui.ok_or("an ACP agent has no screen of its own")?;
     let mut passed = Vec::new();
-    match (tui.instructions(), request.instructions) {
-        (Some(Instructions::ByOption(option)), Some(file)) => {
-            passed.extend([option.to_owned(), utf8(file)?.to_owned()]);
-        }
-        (Some(Instructions::InOwnDir), _) => {}
-        (_, Some(_)) if request.has_profile => {
-            return Err(
-                "this build can't give this CLI's own screen an agent's instructions; start it as a \
-                 spawn, or without --agent",
-            );
-        }
-        _ => {}
+    if let (Some(Instructions::ByOption(option)), Some(file)) =
+        (tui.instructions(), request.instructions)
+    {
+        passed.extend([option.to_owned(), utf8(file)?.to_owned()]);
     }
     passed.extend_from_slice(request.passed);
     let args = tui.args(&TuiRequest {
@@ -400,11 +385,6 @@ pub fn plan_tui_server(request: &TuiServerRequest) -> Result<TuiServerPlan, &'st
 /// The variable in the environment of this CLI's TUI that has to hold the secret. None if it takes any ([`TuiServer`]).
 pub fn tui_secret_variable(kind: HarnessKind) -> Option<&'static str> {
     tui_of(kind)?.secret_variable()
-}
-
-/// An adapter for a conversation that a person has open in a TUI. For [`crate::core::Engine::attached`].
-pub(crate) fn attach_to_tui(kind: HarnessKind, native_id: &str) -> Option<Box<dyn CliAdapter>> {
-    tui_of(kind)?.attach(native_id)
 }
 
 /// The port that a TUI's server listens on by now, from the line that says so.

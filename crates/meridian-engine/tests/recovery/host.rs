@@ -25,7 +25,7 @@ pub enum Op {
     Reply,
     /// The next event can't be read.
     Garble,
-    Cut(u8),
+    Cut,
     Connect,
     Message {
         may_join: bool,
@@ -53,7 +53,7 @@ pub fn ops() -> impl Strategy<Value = Vec<Op>> {
         20 => Just(Op::Event),
         14 => Just(Op::Reply),
         1 => Just(Op::Garble),
-        4 => any::<u8>().prop_map(Op::Cut),
+        4 => Just(Op::Cut),
         8 => Just(Op::Connect),
         8 => any::<bool>().prop_map(|may_join| Op::Message { may_join }),
         3 => Just(Op::Interrupt),
@@ -289,21 +289,16 @@ impl Host {
             (Some(execution), false) => execution.message_ids.first().cloned(),
             (None, false) => return None,
         };
-        let is_the_persons =
-            core.is_shared && core.execution.as_ref().is_some_and(|it| it.began_alone);
         match &target_message_id {
             Some(id) => {
                 let state = core.message(id).unwrap().state;
-                if state == MessageState::Sending
-                    || state == MessageState::Started && !is_the_persons
-                {
+                if matches!(state, MessageState::Sending | MessageState::Started) {
                     self.interrupted.entry(id.clone()).or_insert(self.now_ms);
                 }
             }
-            None if !is_the_persons => {
+            None => {
                 self.interrupted_alone.get_or_insert(self.now_ms);
             }
-            None => {}
         }
         Some(Input::Interrupt {
             interrupt_id: "the-interrupt".into(),
@@ -332,9 +327,6 @@ impl Host {
         let Some(execution) = &self.engine.core.execution else {
             return false;
         };
-        if self.engine.core.is_shared && execution.began_alone {
-            return false;
-        }
         let mut ids = execution.message_ids.iter();
         ids.any(|id| self.interrupted.contains_key(id)) || self.interrupted_alone.is_some()
     }
@@ -346,9 +338,6 @@ impl Host {
         let Some(execution) = &self.engine.core.execution else {
             return Ok(());
         };
-        if self.engine.core.is_shared && execution.began_alone {
-            return Ok(());
-        }
         let since = execution.message_ids.iter();
         let since = since.filter_map(|id| self.interrupted.get(id));
         for since in since.chain(self.interrupted_alone.iter()) {

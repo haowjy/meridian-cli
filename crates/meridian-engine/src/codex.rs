@@ -1,13 +1,7 @@
-//! Codex, as `codex app-server --stdio` or as the server of a person's TUI: JSON-RPC both ways.
-//!
-//! `Session` says which of the two, and its methods hold what they differ in beside connecting. How a shared
-//! thread connects, and catches up after a connection was lost, is in `attached`.
+//! Codex as `codex app-server --stdio`: JSON-RPC both ways.
 
 mod approvals;
-mod attached;
 mod sandbox;
-
-pub(crate) use attached::attach;
 
 use crate::contract::{
     AdapterStep, CALL_LIMIT_SECS, ChatClient, CliAdapter, Harness, HarnessCapabilities,
@@ -17,7 +11,6 @@ use crate::contract::{
 use crate::events::HarnessEvent;
 use crate::sandbox::{System, UserSetup};
 pub(crate) use approvals::Approval;
-use attached::Shared;
 use sandbox::{Projection, READ_ONLY};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -152,8 +145,20 @@ impl Harness for Codex {
             SessionMode::Fresh => Some(Usage::default()),
             SessionMode::Resume(_) | SessionMode::Fork(_) => None,
         };
-        let session = Session::Own(Box::new(request.clone()), projection(request).map(Box::new));
-        Box::new(CodexAdapter::new(session, Link::New, total))
+        Box::new(CodexAdapter {
+            request: request.clone(),
+            sandbox: projection(request),
+            link: Link::New,
+            sending: None,
+            execution: None,
+            total,
+            mcp_servers: Map::new(),
+            permissions: BTreeMap::new(),
+            phase: Phase::default(),
+            owed: Owed::default(),
+            hand_back: HandBack::Idle,
+            configured: None,
+        })
     }
 
     /// Codex's key for the cache is the thread's ID, and a fork has a new one.
@@ -210,77 +215,12 @@ fn projection(request: &LaunchRequest) -> Option<Projection> {
     Some(sandbox::project(request, sandbox))
 }
 
-/// Whose thread it is.
-enum Session {
-    /// Ours, in a process that the engine started.
-    Own(Box<LaunchRequest>, Option<Box<Projection>>),
-    /// A person's too, who has it open in their TUI. Nothing of theirs may change by us.
-    Shared(Shared),
-}
-
-impl Session {
-    /// Codex waits for an answer, but not for ours alone where a TUI gets the request too.
-    fn on_unknown_request(
-        &self,
-        method: &str,
-        rpc_id: &Value,
-        line: &Value,
-        out: &mut AdapterStep,
-    ) {
-        match self {
-            Self::Own(..) => {
-                let error = json!({ "code": -32601, "message": "Method not found" });
-                out.write(json!({ "jsonrpc": "2.0", "id": rpc_id, "error": error }));
-                out.report(method, line);
-            }
-            Self::Shared(_) => attached::leave_to_the_tui(method, line, out),
-        }
-    }
-
-    /// What became of a permission request that we answered. A person may have been faster, and Codex doesn't
-    /// say whose answer counted.
-    fn decision(&self, allow: bool) -> &'static str {
-        match self {
-            Self::Own(..) if allow => "allow",
-            Self::Own(..) => "deny",
-            Self::Shared(_) => "answered",
-        }
-    }
-
-    /// Whether what came with a new connection isn't complete yet.
-    fn is_unsettled(&self) -> bool {
-        matches!(self, Self::Shared(shared) if shared.is_unsettled)
-    }
-
-    fn why_silent(&self, owed: &str) -> String {
-        match self {
-            Self::Shared(Shared {
-                lost: Some(lost), ..
-            }) => format!("the connection is lost: {lost}"),
-            _ => format!("{owed} never came"),
-        }
-    }
-
-    /// The server isn't ours to signal, so there only the connection to it ends.
-    fn end(&self, why: &str, out: &mut AdapterStep) {
-        match self {
-            Self::Own(..) => out.request_signal_interrupt = true,
-            Self::Shared(_) => out.events.push(HarnessEvent::HarnessExited {
-                code: None,
-                signal: None,
-                killed: 0,
-                error: Some(why.into()),
-            }),
-        }
-    }
-}
-
 struct CodexAdapter {
-    session: Session,
+    request: LaunchRequest,
+    sandbox: Option<Projection>,
     link: Link,
     sending: Option<Sending>,
     execution: Option<Execution>,
-    told: Told,
     /// The conversation's count so far, a fork's with its parent's. Unknown after a resume or a fork until
     /// Codex says it.
     total: Option<Usage>,
@@ -307,26 +247,13 @@ enum HandBack {
 enum Link {
     /// The first message opens it.
     New,
-    /// Of a shared thread: until the host has a connection. A message may wait for that.
-    Lost {
-        awaited: bool,
-    },
     Opening,
     /// It is open, and has yet to take our new instructions.
     Telling(String),
-    /// Shared, and without its first turn: it takes a message, and can't be subscribed to.
-    Unsaved(String),
     /// With the thread's ID.
     Ready(String),
     /// Why this process can't be used any more.
     Broken(String),
-}
-
-/// Which turns of the thread are told, up to their end.
-enum Told {
-    Unknown,
-    Nothing,
-    UpTo(String),
 }
 
 /// The one message that is written and no execution carries yet.
@@ -348,8 +275,6 @@ enum Reply {
     Accepted,
     /// An error that doesn't say that Codex took nothing.
     Doubtful(String),
-    /// The connection that the message was written to is gone.
-    Lost,
 }
 
 /// Codex calls an execution a turn.
@@ -375,8 +300,6 @@ struct Permission {
     rpc_id: Value,
     kind: Approval,
     params: Value,
-    /// This connection brought it.
-    repeated: bool,
 }
 
 impl Execution {
@@ -421,33 +344,12 @@ impl Execution {
 }
 
 impl CodexAdapter {
-    fn new(session: Session, link: Link, total: Option<Usage>) -> Self {
-        Self {
-            session,
-            link,
-            sending: None,
-            execution: None,
-            told: Told::Unknown,
-            total,
-            mcp_servers: Map::new(),
-            permissions: BTreeMap::new(),
-            phase: Phase::default(),
-            owed: Owed::default(),
-            hand_back: HandBack::Idle,
-            configured: None,
-        }
-    }
-
     fn on_line(&mut self, line: &Value, out: &mut AdapterStep) {
-        let method = text(line, "/method");
-        if method.is_some() && self.hold(line) {
-            return;
-        }
-        match (method, line.get("id")) {
+        match (text(line, "/method"), line.get("id")) {
             (Some(method), Some(id)) => self.on_request(method, id, line, out),
             (Some(method), None) => self.on_notification(method, line, out),
             (None, Some(id)) => self.on_reply(id.as_str().unwrap_or_default(), line, out),
-            (None, None) => self.on_connection(line, out),
+            (None, None) => out.report("untyped", line),
         }
     }
 
@@ -478,30 +380,22 @@ impl CodexAdapter {
             }
             INITIALIZE => {
                 out.write(json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }));
-                match &self.session {
-                    Session::Own(request, Some(_)) => {
-                        if let Err(why) = request.check_version(text(result, "/userAgent")) {
-                            return self.give_up("sandbox_unsafe", &why, out);
-                        }
-                        self.call(REQUIREMENTS, "configRequirements/read", json!({}), out);
+                if self.sandbox.is_some() {
+                    if let Err(why) = self.request.check_version(text(result, "/userAgent")) {
+                        return self.give_up("sandbox_unsafe", &why, out);
                     }
-                    Session::Own(request, None) if request.system_prompt.is_some() => {
-                        let params = config_params(&json!(request.cwd));
-                        self.call(CONFIG, "config/read", params, out);
-                    }
-                    Session::Own(..) => self.find_thread(Map::new(), out),
-                    Session::Shared(_) => self.subscribe(out),
+                    self.call(REQUIREMENTS, "configRequirements/read", json!({}), out);
+                } else if self.request.system_prompt.is_some() {
+                    self.read_config(out);
+                } else {
+                    self.find_thread(Map::new(), out);
                 }
             }
             REQUIREMENTS => self.on_requirements(result, out),
             CONFIG => self.on_config(result, out),
             PARENT => self.on_parent(result, error, out),
-            THREAD => match self.session {
-                Session::Own(..) => self.on_thread(result, error, out),
-                Session::Shared(_) => self.on_subscribed(result, error, out),
-            },
+            THREAD => self.on_thread(result, error, out),
             NEW_INSTRUCTIONS => self.on_told(error, out),
-            attached::HISTORY => self.on_history(result, error, out),
             INTERRUPT => {}
             HAND_BACK => {
                 self.hand_back = HandBack::Idle;
@@ -509,7 +403,6 @@ impl CodexAdapter {
                     out.report("thread/settings/update", line);
                 }
             }
-            _ if self.on_settled(id, out) => {}
             _ => {
                 let is_refusal =
                     failure.is_some_and(|error| REFUSALS.iter().any(|code| error["code"] == *code));
@@ -520,7 +413,7 @@ impl CodexAdapter {
 
     /// Whoever manages the machine or the account sets these, and no setting of ours is above them.
     fn on_requirements(&mut self, result: &Value, out: &mut AdapterStep) {
-        let Session::Own(request, Some(sandbox)) = &self.session else {
+        let Some(sandbox) = &self.sandbox else {
             return;
         };
         let Some(requirements) = result.get("requirements") else {
@@ -529,27 +422,28 @@ impl CodexAdapter {
         if let Err(why) = sandbox.check_requirements(&requirements["network"]) {
             return self.give_up("sandbox_unsafe", &why, out);
         }
-        let params = config_params(&json!(request.cwd));
+        self.read_config(out);
+    }
+
+    fn read_config(&mut self, out: &mut AdapterStep) {
+        let params = config_params(&json!(self.request.cwd));
         self.call(CONFIG, "config/read", params, out);
     }
 
     /// What a policy and our instructions need to know of the user's configuration, before a thread is there.
     fn on_config(&mut self, result: &Value, out: &mut AdapterStep) {
-        let Session::Own(request, sandbox) = &self.session else {
-            return;
-        };
         let servers = &result["config"]["mcp_servers"];
         if !result["config"].is_object() || !(servers.is_null() || servers.is_object()) {
             return self.give_up("protocol_changed", "config/read without config", out);
         }
         self.configured = text(&result["config"], INSTRUCTIONS).map(str::to_owned);
-        let Some(sandbox) = sandbox else {
+        let Some(sandbox) = &self.sandbox else {
             return self.find_thread(Map::new(), out);
         };
         let Some(layers) = result["layers"].as_array() else {
             return self.give_up("protocol_changed", "config/read without layers", out);
         };
-        if let Err(why) = sandbox.check_layers(layers, request) {
+        if let Err(why) = sandbox.check_layers(layers, &self.request) {
             return self.give_up("sandbox_unsafe", &why, out);
         }
         let proxy = &result["config"]["features"]["network_proxy"];
@@ -567,10 +461,7 @@ impl CodexAdapter {
     /// A fork would run on the configured model and effort, so its parent is asked for its own first.
     fn find_thread(&mut self, mcp_servers: Map<String, Value>, out: &mut AdapterStep) {
         self.mcp_servers = mcp_servers;
-        let Session::Own(request, _) = &self.session else {
-            return;
-        };
-        match &request.mode {
+        match &self.request.mode {
             SessionMode::Fork(parent) => {
                 let params = json!({ "threadId": parent, "includeTurns": false });
                 self.call(PARENT, "thread/read", params, out);
@@ -580,9 +471,7 @@ impl CodexAdapter {
     }
 
     fn on_parent(&mut self, result: &Value, error: Option<&str>, out: &mut AdapterStep) {
-        let Session::Own(request, _) = &mut self.session else {
-            return;
-        };
+        let request = &mut self.request;
         if let Some(error) = error {
             let failure = request.mode.failure();
             return self.give_up(failure, error, out);
@@ -604,15 +493,13 @@ impl CodexAdapter {
             return;
         }
         let mut mcp_servers = std::mem::take(&mut self.mcp_servers);
-        let Session::Own(request, sandbox) = &self.session else {
-            return;
-        };
+        let request = &self.request;
         let mut params = json!({ "cwd": request.cwd });
         if let Some(model) = &request.model {
             params["model"] = json!(model);
         }
         let mut config = Map::new();
-        if let Some(sandbox) = sandbox {
+        if let Some(sandbox) = &self.sandbox {
             // A thread with a history otherwise keeps what it was saved with. Never `sandbox` too: it would undo these.
             config.extend(sandbox.config.clone());
             params["approvalPolicy"] = json!(sandbox.approval_policy);
@@ -654,9 +541,7 @@ impl CodexAdapter {
     }
 
     fn on_thread(&mut self, result: &Value, error: Option<&str>, out: &mut AdapterStep) {
-        let Session::Own(request, sandbox) = &self.session else {
-            return;
-        };
+        let request = &self.request;
         let mode = &request.mode;
         let failure = mode.failure();
         if let Some(error) = error {
@@ -668,7 +553,7 @@ impl CodexAdapter {
         if let Some(why) = mode.rejects(id) {
             return self.give_up(failure, why, out);
         }
-        if let Some(sandbox) = sandbox
+        if let Some(sandbox) = &self.sandbox
             && text(result, "/activePermissionProfile/id") != Some(sandbox.profile)
         {
             let why = "Codex didn't take the permissions of this launch";
@@ -692,9 +577,10 @@ impl CodexAdapter {
 
     /// Codex has written them down by now.
     fn on_told(&mut self, error: Option<&str>, out: &mut AdapterStep) {
-        let (Link::Telling(id), Session::Own(request, _)) = (&self.link, &self.session) else {
+        let Link::Telling(id) = &self.link else {
             return;
         };
+        let request = &self.request;
         if let Some(error) = error {
             let why = format!("it didn't take the new instructions: {error}");
             return self.give_up(request.mode.failure(), &why, out);
@@ -726,8 +612,7 @@ impl CodexAdapter {
             sending.reply = Reply::Doubtful(error.into());
             let running = self.execution.as_ref().map(|it| it.turn_id.clone());
             sending.turn = sending.turn.take().or(running);
-            self.settle_sent(out);
-            return self.on_stir(out);
+            return self.settle_sent(out);
         }
         if let Some(error) = error {
             self.sending = None;
@@ -752,7 +637,6 @@ impl CodexAdapter {
             );
         }
         self.settle_sent(out);
-        self.on_stir(out);
     }
 
     /// The turn that would have taken the message is over without it.
@@ -793,7 +677,7 @@ impl CodexAdapter {
     }
 
     /// The running execution carries the message being sent, or began without one. Only the message's own item says that
-    /// it does: Codex accepts one before it has written it down, and in a shared thread the turn may be the person's.
+    /// it does: Codex accepts one before it has written it down.
     fn announce(&mut self, message: Option<String>, out: &mut AdapterStep) {
         let Some(execution) = &mut self.execution else {
             return;
@@ -816,9 +700,6 @@ impl CodexAdapter {
 
     fn on_notification(&mut self, method: &str, line: &Value, out: &mut AdapterStep) {
         let params = &line["params"];
-        if method == "thread/status/changed" {
-            self.on_status(params, out);
-        }
         // One connection carries every thread, a subagent's too. A resume may repeat old executions.
         let Link::Ready(thread_id) = &self.link else {
             return;
@@ -877,7 +758,6 @@ impl CodexAdapter {
         *told.or_default() += delta.len();
     }
 
-    /// An item as it stands, from an event or from the thread's history.
     fn on_item(&mut self, item: &Value, turn_id: &str, ended: bool, out: &mut AdapterStep) {
         let kind = text(item, "/type").unwrap_or("untyped");
         if kind == "userMessage" {
@@ -997,7 +877,6 @@ impl CodexAdapter {
         let Some(Execution { turn_id, .. }) = self.execution.take() else {
             return;
         };
-        self.told = Told::UpTo(turn_id.clone());
         if let Some(sending) = &mut self.sending {
             sending.over.push(turn_id.clone());
         }
@@ -1010,21 +889,17 @@ impl CodexAdapter {
     fn on_request(&mut self, method: &str, rpc_id: &Value, line: &Value, out: &mut AdapterStep) {
         let params = &line["params"];
         let Some(kind) = Approval::of(method) else {
-            return self.session.on_unknown_request(method, rpc_id, line, out);
+            let error = json!({ "code": -32601, "message": "Method not found" });
+            out.write(json!({ "jsonrpc": "2.0", "id": rpc_id, "error": error }));
+            return out.report(method, line);
         };
         // Codex counts from 0 in every process, so its ID alone would fit a later request too.
         if self.is_of_the_running_turn(params) {
             // Whatever asks comes after the message that its turn began with.
             self.announce(None, out);
-        } else if self.is_shared() {
-            return;
         }
         let within = text(params, "/turnId").or(text(params, "/threadId"));
         let id = format!("{}:{rpc_id}", within.unwrap_or_default());
-        if let Some(known) = self.permissions.get_mut(&id) {
-            known.repeated = true;
-            return;
-        }
         let mut detail = params.clone();
         if kind == Approval::FileChange {
             let execution = self.execution.as_ref();
@@ -1041,7 +916,6 @@ impl CodexAdapter {
             rpc_id: rpc_id.clone(),
             kind,
             params: params.clone(),
-            repeated: true,
         };
         self.permissions.insert(id, permission);
     }
@@ -1069,7 +943,7 @@ impl CodexAdapter {
         let broken = format!("{reason}: {detail}");
         self.sent_unknown(out);
         self.end_execution(failed_with(reason, detail), out);
-        self.session.end(&broken, out);
+        out.request_signal_interrupt = true;
         self.link = Link::Broken(broken);
     }
 
@@ -1097,6 +971,10 @@ impl CodexAdapter {
         }
     }
 
+    fn is_opening(&self) -> bool {
+        matches!(self.link, Link::Opening | Link::Telling(_))
+    }
+
     fn owes(&self) -> Vec<(String, u64)> {
         match self.hand_back {
             HandBack::Idle => {}
@@ -1105,15 +983,7 @@ impl CodexAdapter {
         }
         let mut owed = Vec::new();
         let execution = self.execution.as_ref();
-        let waits = self.sending.is_some() || execution.is_some();
-        let is_behind = match self.link {
-            Link::Opening | Link::Telling(_) => true,
-            // The host may take its time while nobody waits.
-            Link::Lost { awaited } => awaited || waits,
-            Link::Ready(_) | Link::Unsaved(_) => self.session.is_unsettled(),
-            Link::New | Link::Broken(_) => false,
-        };
-        if is_behind {
+        if self.is_opening() {
             owed.push(("the conversation as it stands".into(), REPLY_LIMIT_MS));
         }
         match &self.sending {
@@ -1175,29 +1045,19 @@ impl CliAdapter for CodexAdapter {
         Codex.capabilities()
     }
 
-    fn is_shared(&self) -> bool {
-        matches!(self.session, Session::Shared(_))
-    }
-
     fn readiness(&self) -> Readiness {
         match &self.link {
-            Link::Ready(_) | Link::Unsaved(_) if !self.session.is_unsettled() => Readiness::Ready,
+            Link::Ready(_) => Readiness::Ready,
             Link::New => Readiness::NotYet,
-            Link::Lost { .. }
-            | Link::Opening
-            | Link::Telling(_)
-            | Link::Ready(_)
-            | Link::Unsaved(_) => Readiness::Behind,
+            Link::Opening | Link::Telling(_) => Readiness::Behind,
             Link::Broken(reason) => Readiness::Never(reason.clone()),
         }
     }
 
     fn on_message_waiting(&mut self, _: &str) -> AdapterStep {
         let mut out = AdapterStep::default();
-        match &mut self.link {
-            Link::New => self.initialize(&mut out),
-            Link::Lost { awaited } => *awaited = true,
-            _ => {}
+        if let Link::New = self.link {
+            self.initialize(&mut out);
         }
         self.finish(out)
     }
@@ -1214,7 +1074,7 @@ impl CliAdapter for CodexAdapter {
 
     fn on_send_message(&mut self, id: &str, text: &str, join_active: bool) -> AdapterStep {
         let mut out = AdapterStep::default();
-        let (Link::Ready(thread_id) | Link::Unsaved(thread_id)) = &self.link else {
+        let Link::Ready(thread_id) = &self.link else {
             return out;
         };
         let mut params = json!({
@@ -1227,9 +1087,7 @@ impl CliAdapter for CodexAdapter {
             params["expectedTurnId"] = json!(execution.turn_id);
             "turn/steer"
         } else {
-            if let Session::Own(request, _) = &self.session
-                && let Some(effort) = &request.effort
-            {
+            if let Some(effort) = &self.request.effort {
                 params["effort"] = json!(effort);
             }
             "turn/start"
@@ -1259,7 +1117,7 @@ impl CliAdapter for CodexAdapter {
         out.write(json!({ "jsonrpc": "2.0", "id": asked.rpc_id, "result": result }));
         out.events.push(HarnessEvent::PermissionClosed {
             id: id.into(),
-            decision: self.session.decision(allow).into(),
+            decision: if allow { "allow" } else { "deny" }.into(),
         });
         self.finish(out)
     }
@@ -1272,9 +1130,7 @@ impl CliAdapter for CodexAdapter {
 
     /// The saved thread names the profile it ran under, and without one of that name a bare Codex doesn't open it.
     fn on_close(&mut self) -> AdapterStep {
-        if let (Session::Own(_, Some(_)), Link::Opening | Link::Telling(_) | Link::Ready(_)) =
-            (&self.session, &self.link)
-        {
+        if self.sandbox.is_some() && (self.is_opening() || matches!(self.link, Link::Ready(_))) {
             self.hand_back = HandBack::Due;
         }
         self.finish(AdapterStep::default())
@@ -1294,7 +1150,7 @@ impl CliAdapter for CodexAdapter {
                 out.report("thread/settings/update", &json!(why));
             }
         } else if let Some(owed) = overdue {
-            let why = self.session.why_silent(&owed);
+            let why = format!("{owed} never came");
             self.give_up("protocol_changed", &why, &mut out);
         }
         self.finish(out)

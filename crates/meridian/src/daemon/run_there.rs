@@ -703,7 +703,11 @@ impl Daemon {
     }
 
     /// Why nothing goes on with it from here.
-    pub fn stays_there(&self, thread: &Thread) -> io::Result<()> {
+    pub fn stays_there(
+        &self,
+        thread: &Thread,
+        command: impl FnOnce(&str) -> String,
+    ) -> io::Result<()> {
         let handle = &thread.handle;
         let Some(remote) = thread.state.process.remote() else {
             return Ok(());
@@ -716,9 +720,9 @@ impl Daemon {
                 "{name} has nothing of {handle}, so there is nothing to continue"
             )),
             (Some(there), _) => invalid(format!(
-                "{handle} ran on {name}, and so far only a command there goes on with it. On {name}: {} spawn --continue \
-                 {there} --prompt <text>",
-                Audience::Person.program()
+                "{handle} ran on {name}, and so far only a command there goes on with it. On {name}: {} {}",
+                Audience::Person.program(),
+                command(there)
             )),
         })
     }

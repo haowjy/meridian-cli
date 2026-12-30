@@ -2,10 +2,9 @@
 //! one CLI.
 
 use crate::adapter::{adapter, harness};
-use crate::contract::{AdapterStep, CliAdapter, HarnessKind, LaunchRequest, Readiness, withdrawn};
+use crate::contract::{AdapterStep, CliAdapter, LaunchRequest, Readiness, withdrawn};
 use crate::events::HarnessEvent;
 use crate::sandbox::Approvals;
-use crate::tui::attach_to_tui;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,8 +77,7 @@ impl ExecutionText {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Execution {
     pub message_ids: Vec<String>,
-    /// The CLI started it itself, or a person did where the conversation is shared. A message may have joined it
-    /// since.
+    /// The CLI started it itself. A message may have joined it since.
     pub began_alone: bool,
     pub said: ExecutionText,
     /// It is to be interrupted, or was.
@@ -157,8 +155,6 @@ pub struct EngineCore {
     answers: BTreeMap<String, (bool, Option<String>)>,
     pub cache_lifetime_secs: Option<u64>,
     can_join_mid_execution: bool,
-    /// A person works in this conversation too. Set by `Engine`, and unknown to the Quint model so far.
-    pub is_shared: bool,
 }
 
 impl EngineCore {
@@ -172,7 +168,6 @@ impl EngineCore {
             answers: BTreeMap::new(),
             cache_lifetime_secs,
             can_join_mid_execution,
-            is_shared: false,
         }
     }
 
@@ -281,17 +276,8 @@ impl EngineCore {
         }
     }
 
-    /// What runs is the person's, even once a message of ours joined it: an interrupt would stop their work and
-    /// drop what they typed since, and they answer its requests in their TUI.
-    fn is_the_persons(&self) -> bool {
-        self.is_shared && self.execution.as_ref().is_none_or(|it| it.began_alone)
-    }
-
     /// Only intends it. More of the same moment may follow, and the execution be over by then.
     fn interrupt_execution(&mut self, interrupt_id: String) {
-        if self.is_the_persons() {
-            return;
-        }
         if let Some(execution) = self.execution.as_mut().filter(|it| !it.interrupting) {
             execution.interrupting = true;
             execution.interrupt_id = Some(interrupt_id);
@@ -301,7 +287,6 @@ impl EngineCore {
     /// Take in an adapter's event, with what follows from it.
     fn take(&mut self, mut event: HarnessEvent, adapter: &Readiness, out: &mut CoreStep) {
         match &mut event {
-            HarnessEvent::PermissionOpened { .. } if self.is_the_persons() => return,
             HarnessEvent::PermissionClosed { id, .. } if !self.permissions.contains(id) => return,
             HarnessEvent::ExecutionCancelled { interrupt_id, text } => {
                 if let Some(execution) = &mut self.execution {
@@ -535,30 +520,10 @@ impl Engine {
         }
     }
 
-    /// Drives a conversation that a person has open in a TUI, over a connection of its own to the TUI's server. `None`
-    /// for a CLI whose TUI has no server.
-    ///
-    /// Nothing can be asked of it but that conversation, as every setting is the person's. The host connects, and
-    /// again whenever the connection is lost. It tells the engine of each with [`StreamState::line`], in order with
-    /// the server's messages, and gives those as lines. `harness.exited` then says that the adapter gave up, or, from
-    /// [`Engine::exited`], that the host did: the host closes its connection, and the TUI goes on.
-    ///
-    /// An execution that began without a message of the engine's is the person's (`Execution::began_alone`). An
-    /// interrupt of it does nothing, also where it names a message that joined, and what it asks for is left to the
-    /// person. One that began with a message of ours can be interrupted, also once the person has typed into it: the
-    /// CLI then drops what it hasn't taken of theirs. Whoever offers an interrupt here has to say so, or not offer it.
-    ///
-    /// [`StreamState::line`]: crate::contract::StreamState::line
-    pub fn attached(kind: HarnessKind, native_id: &str) -> Option<Self> {
-        Some(Self::with(attach_to_tui(kind, native_id)?, None))
-    }
-
     fn with(adapter: Box<dyn CliAdapter>, cache_lifetime_secs: Option<u64>) -> Self {
         let can_join = adapter.capabilities().can_join_mid_execution;
-        let mut core = EngineCore::new(can_join, cache_lifetime_secs);
-        core.is_shared = adapter.is_shared();
         Self {
-            core,
+            core: EngineCore::new(can_join, cache_lifetime_secs),
             adapter,
             denies_requests: false,
         }

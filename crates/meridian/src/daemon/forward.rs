@@ -16,8 +16,8 @@ use crate::platform::ServerStream;
 use crate::registry::lookup;
 use crate::transport::Connection;
 use crate::wire::{
-    ClientHello, ClientRequest, ClientResponse, Continued, Opening, RemoteScope, SpawnFrom,
-    SpawnRequest, ThreadState, ThreadSummary, refused_as, unix,
+    ChatStartRequest, ClientHello, ClientRequest, ClientResponse, Continued, Opening, RemoteScope,
+    SpawnFrom, SpawnRequest, ThreadState, ThreadSummary, refused_as, unix,
 };
 use serde::de::IgnoredAny;
 use std::error::Error;
@@ -359,6 +359,20 @@ impl Daemon {
                         "so far a spawn is continued only on its own machine. Run it on {name}: {person} spawn --continue \
                          {there} --prompt <text>. From here `{caller} spawn show {name}/{there}` has its report, \
                          and `spawn --machine {name}` starts a new one there"
+                    ),
+                ));
+            }
+            if let ClientRequest::ChatStart(ChatStartRequest {
+                resume: Some(there),
+                ..
+            }) = &hello.request
+            {
+                let person = Audience::Person.program();
+                return Err(refused_as(
+                    "not_remote",
+                    format!(
+                        "a conversation opens in its CLI's own screen only on its own machine. Run it on {name}: {person} \
+                         attach --tui {there}. From here `{person} attach {name}/{there}` shows a spawn and takes messages"
                     ),
                 ));
             }

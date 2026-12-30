@@ -121,9 +121,7 @@ leaves behind. Then the CLI goes into `CLIS` in `tests/live_sandbox.rs`.
 - **Only the adapter says that a message it was given can no longer start.** The core can't settle it at an
   execution's end: Claude starts the message as its next execution, and Codex may refuse it only after
   `turn/completed`. After a refusal the core sends it again.
-- **Every request a CLI makes gets an answer**, a refusal for one we don't know. It waits forever otherwise. The
-  exception is a conversation shared with a person's TUI (`Engine::attached`): there the first answer wins, so one
-  that isn't ours is left to the TUI.
+- **Every request a CLI makes gets an answer**, a refusal for one we don't know. It waits forever otherwise.
 - **What a CLI doesn't say proves nothing.** A message was refused, taken, or nobody knows. Only an error that is known to
   mean that nothing was taken is a refusal, after which the core sends it again. After any other it stays sent until
   what follows tells, and is `message.unknown` at the last. A field that may be absent is read with `text_if_any`: one
@@ -164,7 +162,7 @@ says when it ends: how fast the model answers then doesn't matter.
 the model written again in Rust, and over histories Quint made. A change to what the core decides changes the model,
 its copy in that test, and the histories. `PROPTEST_CASES=20000` searches longer than the 256 it runs by default.
 
-`tests/recovery/` holds the catching up of OpenCode and of Codex's shared thread to what a simulated server did, in
+`tests/recovery/` holds the catching up of OpenCode to what a simulated server did, in
 orders made at random: what it does, takes in, sends, repeats and loses. **When you change how an adapter catches up, run
 it with `PROPTEST_CASES=200000` and `--release`**, a minute or two: the 500 of a plain run find a common mistake and may
 miss a rare one. If it fails, look for the rule that is wrong, and don't add a case for that order. Where a server may do
@@ -173,16 +171,6 @@ the server is done after every step, not only at the end. To see that a rule is 
 without which nothing fails is needless, or the simulation doesn't do what it is for.
 
 ## Beside a person's TUI
-
-`Engine::attached` gives an adapter for a conversation that a person has open in Codex's TUI. The host makes the
-connection and starts no process, so it signals none: `harness.exited` means that the attachment is over. Its
-settings and executions are the person's. An execution goes through the same functions as in a process of our own, so
-the states that only this mode has are the adapter's too (`Link::Lost`, `Link::Unsaved`, `Reply::Lost`,
-`Permission::repeated`). What becomes of a lost connection is in `codex/attached.rs`. How it answers
-and what it takes for proof that a message arrived is in `Session` in `codex.rs`.
-
-`tests/live_codex_tui.rs` runs it beside a real TUI in a private tmux server, and needs a Codex login:
-`cargo test -p meridian-engine --test live_codex_tui -- --ignored`.
 
 A person's OpenCode has a server of its own too. What the requests between the two mean is in `tui/opencode.rs`, and the proxy between
 them in `crates/meridian`, which alone does HTTP as a server.
@@ -195,6 +183,13 @@ sent and what its answer proves, `talk.rs` where the person is and whether they 
 the shim's own. `tool.rs` has the `meridian` tool of its agent, which goes by the variable of OpenCode's configuration, and why no
 permission rule goes with it. `tests/live_opencode_chat.rs` in `crates/meridian` asks the real server for
 what that rests on, in a home of its own and with a scripted model. Run it after each update of OpenCode.
+
+A person's `agy` has no server that a shim could hold, so `meridian-next chat` itself gives its chat the reports (`chat/agy/` there), and `tui/agy.rs`
+has the arguments and files that open it. `tui/agy/talk.rs` says when `agy` may be woken and what became of a text, by its hook before
+each call of the model and by what it has saved. `tests/live_agy_chat.rs` in `crates/meridian` asks the real one, also with a scripted model. Run
+it after each update of `agy`.
+
+`tests/live_attach_tui.rs` in `crates/meridian` opens a spawn's conversation in each of the five real TUIs. Run it after an update of any.
 
 ## Starting and cleaning up
 

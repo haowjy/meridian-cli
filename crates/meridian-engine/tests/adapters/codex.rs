@@ -224,6 +224,13 @@ fn codex_message_it_needs_and_cannot_read_is_no_success() {
     run.feed(codex_end(json!({ "status": "completed" })));
     run.expect(&["error protocol_changed"]);
 
+    let mut run = codex_execution();
+    let textless = json!({ "type": "agentMessage", "id": "m" });
+    let params = json!({ "threadId": "th", "turnId": "t", "item": textless });
+    run.feed(json!({ "method": "item/completed", "params": params }));
+    run.feed(codex_end(json!({ "id": "t", "status": "completed" })));
+    run.expect(&["error protocol_changed"]);
+
     // Those servers would run unasked.
     let mut run = Run::new(HarnessKind::Codex, SessionMode::Fresh, true, "");
     run.input(message("a", true));
@@ -246,6 +253,75 @@ fn codex_message_it_needs_and_cannot_read_is_no_success() {
     let error = json!({ "code": -32602, "message": "too long" });
     run.feed(json!({ "id": "a", "error": error }));
     run.expect(&["bound", "sending a", "failed a"]);
+}
+
+/// Codex has the message only once it says so, and it runs one twice that comes twice.
+#[test]
+fn codex_message_that_it_may_have_is_never_sent_again() {
+    let item = |turn: &str| {
+        let item = json!({ "type": "userMessage", "id": "item-b", "clientId": "b" });
+        let params = json!({ "threadId": "th", "turnId": turn, "item": item });
+        json!({ "method": "item/completed", "params": params })
+    };
+    let internal = json!({ "id": "b", "error": { "code": -32603, "message": "broke" } });
+    let accepted = json!({ "id": "b", "result": { "turnId": "t" } });
+    // As a steer, which Codex took or answered with an error that doesn't say that it took nothing.
+    for (reply, taken) in [(&internal, true), (&internal, false), (&accepted, false)] {
+        let mut run = codex_execution();
+        run.input(message("b", true));
+        run.feed(reply.clone());
+        run.expect(&["sending b"]);
+        if taken {
+            run.feed(item("t"));
+        }
+        run.feed(codex_end(json!({ "id": "t", "status": "completed" })));
+        run.expect(&[if taken { "joined b" } else { "unknown b" }, "completed "]);
+        assert_eq!(run.written().len(), 1);
+    }
+
+    // As a turn of its own, which comes after the error, if it comes.
+    let idle = || {
+        let mut run = codex_execution();
+        run.feed(codex_end(json!({ "id": "t", "status": "completed" })));
+        run.input(message("b", true));
+        run.feed(internal.clone());
+        run.expect(&["completed ", "sending b"]);
+        run
+    };
+    for taken in [true, false] {
+        let mut run = idle();
+        let params = json!({ "threadId": "th", "turn": { "id": "next" } });
+        run.feed(json!({ "method": "turn/started", "params": params }));
+        run.expect(&[]);
+        if taken {
+            run.feed(item("next"));
+        }
+        run.feed(codex_end(json!({ "id": "next", "status": "completed" })));
+        run.expect(match taken {
+            true => &["started b", "completed "],
+            false => &["started ", "unknown b", "completed "],
+        });
+        assert_eq!(run.written().len(), 1);
+    }
+    let mut run = idle();
+    run.tick(0);
+    run.tick(120_000);
+    run.expect(&["unknown b"]);
+    assert!(run.signalled);
+}
+
+#[test]
+fn codex_that_ignores_an_interrupt_is_given_up_whatever_else_it_says() {
+    let mut run = codex_execution();
+    run.input(interrupt(Some("a")));
+    run.tick(0);
+    let params = json!({ "threadId": "th", "turnId": "t", "itemId": "m", "delta": "more" });
+    run.feed(json!({ "method": "item/agentMessage/delta", "params": params }));
+    run.tick(29_999);
+    run.expect(&[]);
+    run.tick(30_000);
+    run.expect(&["error protocol_changed"]);
+    assert!(run.signalled);
 }
 
 #[test]

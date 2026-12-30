@@ -165,6 +165,7 @@ It prints what you confirmed. An agent that runs the same command confirms nothi
 | It says | Do this |
 |---|---|
 | `a chat can't be held to the "workspace-write" sandbox` | Start it with `spawn`. Only spawns are sandboxed. |
+| `this conversation is held to the "workspace-write" sandbox` | Open it with `meridian-next attach p7`, without `--tui`: it shows what the agent does and takes your messages. The CLI's own screen can't be held to a sandbox. |
 | `an argument of its own for the CLI (--arg) could undo that` | Leave out `--arg`. |
 | `a sandboxed agent can't write in ...: what is in ... decides what you run yourself` | Don't give it your home directory or `~/.config`. Give it the checkout of one project. |
 | `either it or p7, which runs now, could put a link in the place of ...` | Wait for `p7`, or keep the worktree beside the checkout and not inside it. |

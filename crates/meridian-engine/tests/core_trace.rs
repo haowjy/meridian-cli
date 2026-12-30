@@ -88,8 +88,6 @@ struct Mail {
 /// `Engine` in `shim_engine.qnt`, with the text and the IDs that it leaves out.
 struct Model {
     can_join: bool,
-    /// With a person. The Quint model doesn't know it yet.
-    is_shared: bool,
     adapter: Readiness,
     process: ProcessState,
     mail: Vec<Mail>,
@@ -107,10 +105,9 @@ struct Model {
 }
 
 impl Model {
-    fn new(can_join: bool, is_shared: bool) -> Self {
+    fn new(can_join: bool) -> Self {
         Self {
             can_join,
-            is_shared,
             adapter: Readiness::NotYet,
             process: ProcessState::Starting,
             mail: Vec::new(),
@@ -241,15 +238,13 @@ impl Model {
     }
 
     fn interrupt_execution(&mut self, interrupt_id: &str) {
-        if self.interrupting.is_none() && !(self.is_shared && self.began_alone) {
+        if self.interrupting.is_none() {
             self.interrupting = Some(interrupt_id.to_owned());
         }
     }
 
     fn event(&mut self, event: &Event, out: &mut CoreStep) {
-        let is_ours = self.active && !self.began_alone;
         match event {
-            Event::PermissionOpened { .. } if self.is_shared && !is_ours => return,
             Event::PermissionClosed { id, .. } if !self.permissions.contains(id) => return,
             Event::HarnessExited { .. } => self.exit(out),
             Event::ExecutionCancelled { .. } => {
@@ -428,12 +423,10 @@ struct Conversation {
 }
 
 impl Conversation {
-    fn new(can_join: bool, is_shared: bool, questions_end_with_execution: bool) -> Self {
-        let mut core = EngineCore::new(can_join, None);
-        core.is_shared = is_shared;
+    fn new(can_join: bool, questions_end_with_execution: bool) -> Self {
         Self {
-            core,
-            model: Model::new(can_join, is_shared),
+            core: EngineCore::new(can_join, None),
+            model: Model::new(can_join),
             reader: EngineCore::new(can_join, None),
             cli: Cli::new(questions_end_with_execution),
             was_behind: false,
@@ -599,10 +592,8 @@ impl Conversation {
                 }
                 Action::Interrupt => {
                     let execution = self.core.execution.as_ref();
-                    let is_wanted = execution.is_some_and(|it| {
-                        it.interrupting && !(self.model.is_shared && it.began_alone)
-                    });
-                    prop_assert!(is_wanted, "an interrupt of nothing, or of a person's");
+                    let is_wanted = execution.is_some_and(|it| it.interrupting);
+                    prop_assert!(is_wanted, "an interrupt of nothing");
                     prop_assert!(
                         !interrupted || ended || self.was_behind,
                         "an execution was interrupted twice"
@@ -628,11 +619,10 @@ proptest! {
     #[test]
     fn the_core_does_what_the_model_says(
         can_join in any::<bool>(),
-        is_shared in any::<bool>(),
         questions_end_with_execution in any::<bool>(),
         ops in conversation(),
     ) {
-        let mut conversation = Conversation::new(can_join, is_shared, questions_end_with_execution);
+        let mut conversation = Conversation::new(can_join, questions_end_with_execution);
         for op in ops {
             conversation.run(op)?;
             // A shim leaves then.
