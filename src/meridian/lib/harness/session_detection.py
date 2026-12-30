@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 from typing import Any, cast
 
@@ -8,6 +9,8 @@ from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.bundle import get_launch_registry
 from meridian.lib.harness.registry import HarnessRegistry, get_default_harness_registry
 
+_SESSION_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+
 
 def infer_harness_from_untracked_session_ref(
     project_root: Path,
@@ -15,9 +18,14 @@ def infer_harness_from_untracked_session_ref(
     *,
     registry: HarnessRegistry | None = None,
 ) -> HarnessId | None:
+    """The harness holding *session_ref* for this project.
+
+    Only ID-shaped text is looked up: the ID is put unescaped into file names, globs, and the
+    commands and prompt blocks agents read.
+    """
 
     normalized = session_ref.strip()
-    if not normalized:
+    if _SESSION_ID_RE.fullmatch(normalized) is None:
         return None
 
     seen_harnesses: set[HarnessId] = set()

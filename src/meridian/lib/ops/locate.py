@@ -17,7 +17,7 @@ directory; a legacy ID (no claim) and a selector or native ID look in the curren
 project. A hit carries the runtime root and project root it was found in.
 
 A native session ID with no record is ``Untracked``: reading a session Meridian never
-saw, and primary ``--continue`` / ``--fork`` and ``spawn --fork``, accept it. ``spawn
+saw, ``--from``, primary ``--continue`` / ``--fork`` and ``spawn --fork`` accept it. ``spawn
 --continue`` refuses it (it needs retained spawn metadata). Every other reference that
 names nothing is a ``RefNotFound``.
 """
