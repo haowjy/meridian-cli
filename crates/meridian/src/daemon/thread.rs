@@ -1092,7 +1092,7 @@ fn left_behind_in(assignment: &Assignment) -> String {
 /// What a person knows the terminal by. A plain one has no name.
 fn terminal_label(terminal: &TerminalInfo) -> Option<&str> {
     match terminal {
-        TerminalInfo::Plain => None,
+        TerminalInfo::Plain {} => None,
         TerminalInfo::Herdr { id, name } => Some(name.as_ref().unwrap_or(id)),
     }
 }

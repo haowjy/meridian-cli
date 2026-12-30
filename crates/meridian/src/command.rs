@@ -22,14 +22,17 @@ use std::time::{Duration, Instant};
 
 /// Of the commands here, which an agent can give through its `meridian` tool too.
 pub const USAGE: &str = "\
-  meridian-next spawn --agent <name> | --harness <name> | --fork [<handle>] | --from [<handle>] --prompt <text> [options]
+  meridian-next spawn --agent <name> | --skills <names> | --harness <name> | --fork [<handle>] | --from [<handle>]
+                      --prompt <text> [options]
       Run an agent and print its report.
       --agent <name>               one of the project's agents, as Mars knows it: its instructions, model and
                                    harness. --harness and --model overrule the last two
+      --skills <name>[,<name>...]  give it these skills of the project's too, with those that they bring along, or start one
+                                   that has only them; repeatable, also -s: `spawn --skills testing --prompt \"...\"`
       --harness <name>             claude, codex, agy, pi or opencode
       --fork [<handle>]            a copy of this conversation, a spawn's or a chat's, or of your own: it knows all
                                    that was said there, and the original goes on undisturbed. It runs just as that
-                                   does, so it takes no other agent, harness, model, instructions, directory or --arg.
+                                   does, so it takes no other agent, skills, harness, model, instructions, directory or --arg.
                                    With most harnesses it reads the conversation from the prompt cache; where it
                                    can't, a warning says so. An agent forks itself and its own spawns
       --from [<handle>]            start a new agent that is told where the work of this session, a spawn's or a chat's,
@@ -40,7 +43,7 @@ pub const USAGE: &str = "\
                                    unless you name others; --agent \"\" is for none. From a session of another project or
                                    machine come only the references
       --prompt-file <path>         read the prompt from a file, or from stdin with -
-      --system-prompt-file <path>  give the agent these instructions
+      --system-prompt-file <path>  give the agent these instructions. Not with --agent or --skills, which bring their own
       --model <name>               which of the harness's models
       --program <path>             run this instead of the harness's own program
       --arg <argument>             pass this to it; repeatable
@@ -178,6 +181,7 @@ const WITH_VALUE: &[&str] = &[
     "--prompt",
     "--prompt-file",
     "--retire-at",
+    "--skills",
     "--status",
     "--system-prompt-file",
     "--task-dir",
@@ -228,6 +232,11 @@ impl Args {
             if arg == "--" {
                 break;
             }
+            let arg = if arg == "-s" {
+                "--skills".to_owned()
+            } else {
+                arg
+            };
             args.push(match arg.split_once('=') {
                 _ if !arg.starts_with("--") => Arg::Word(arg),
                 Some((name, value)) => Arg::Option {
@@ -291,6 +300,16 @@ impl Args {
         let all = std::iter::from_fn(|| self.optional_value("--from"));
         let all = all.map(|it| it.map_or(ThreadRef::Caller, ThreadRef::Thread));
         all.collect()
+    }
+
+    pub fn skills(&mut self) -> Result<Vec<String>, String> {
+        let named = self.values("--skills")?;
+        let all = named.iter().flat_map(|it| it.split(','));
+        let all: Vec<_> = all.map(|it| it.trim().to_owned()).collect();
+        match all.iter().any(String::is_empty) {
+            true => Err("--skills takes names with a comma between them: --skills a,b".to_owned()),
+            false => Ok(all),
+        }
     }
 
     /// Whichever of these is there.
@@ -717,6 +736,7 @@ pub fn parse_program(args: &mut Args) -> Result<Option<PathBuf>, String> {
 /// What a fork has from its parent, for good: it would miss the parent's prompt cache with anything else.
 const FIXED_IN_A_FORK: &[&str] = &[
     "--agent",
+    "--skills",
     "--harness",
     "--model",
     "--program",
@@ -773,18 +793,20 @@ fn parse_spawn(mut args: Args, is_elsewhere: bool) -> Result<Action, String> {
     let resume = args.value("--continue")?;
     let harness = parse_harness(&mut args)?;
     let agent = args.value("--agent")?;
+    let skills = args.skills()?;
     let task_dir = args.value("--task-dir")?;
     let system_prompt_file = args.value("--system-prompt-file")?;
     let description = args.value("--desc")?;
     let work = args.value("--work")?;
     let keeps = [&agent, &task_dir, &system_prompt_file, &description];
-    if resume.is_some() && (harness.is_some() || keeps.iter().any(|it| it.is_some())) {
-        let problem = "a continued spawn keeps its agent, harness, directory, instructions and \
+    let names_another = harness.is_some() || !skills.is_empty();
+    if resume.is_some() && (names_another || keeps.iter().any(|it| it.is_some())) {
+        let problem = "a continued spawn keeps its agent, skills, harness, directory, instructions and \
                        description";
         return Err(problem.to_owned());
     }
-    if agent.is_some() && system_prompt_file.is_some() {
-        return Err("an --agent brings its own instructions".to_owned());
+    if system_prompt_file.is_some() && (agent.is_some() || !skills.is_empty()) {
+        return Err("--agent and --skills bring their own instructions, so they can't be combined with --system-prompt-file".to_owned());
     }
     let program = match is_elsewhere {
         true => args.value("--program")?.map(PathBuf::from),
@@ -811,8 +833,8 @@ fn parse_spawn(mut args: Args, is_elsewhere: bool) -> Result<Action, String> {
             args: passed,
             model,
         }),
-        (None, None) if harness.is_none() && agent.is_none() && sources.is_empty() => {
-            return Err("--agent, --harness, --fork or --from is required".to_owned());
+        (None, None) if !names_another && agent.is_none() && sources.is_empty() => {
+            return Err("--agent, --skills, --harness, --fork or --from is required".to_owned());
         }
         (None, None) => SpawnFrom::New(NewSpawn {
             harness,
@@ -823,6 +845,7 @@ fn parse_spawn(mut args: Args, is_elsewhere: bool) -> Result<Action, String> {
             caller_dir: Some(absolute(".")?),
             task_dir: task_dir.map(absolute).transpose()?,
             agent,
+            skills,
             task_dir_there,
             from: sources,
         }),

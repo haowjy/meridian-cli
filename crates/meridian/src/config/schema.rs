@@ -269,9 +269,6 @@ pub const KEY_CATALOG: &[ConfigKeyMeta] = &[
         .merged(Union)
         .env("MERIDIAN_SPAWN_DENY_HEADLESS")
         .aliases(&[same("spawn.deny_headless_harnesses")]),
-    key("spawn.skill_delivery", Choice(&["inline", "named"]), text("inline"), Project, Restart, Launch)
-        .env("MERIDIAN_SKILL_DELIVERY")
-        .aliases(&[same("experimental.skill_delivery")]),
     key("primary.agent", Text, UNSET, Project, Restart, Launch).env("MERIDIAN_AGENT"),
     key("primary.account", Text, UNSET, Project, Restart, Launch).env("MERIDIAN_PRIMARY_ACCOUNT"),
     key("primary.effort", EFFORT, UNSET, Project, NextSpawn, Launch).env("MERIDIAN_EFFORT"),
@@ -399,6 +396,8 @@ const REMOVED_KEYS: &[&str] = &[
     "resident_poll_seconds",
     "timeouts.resident_rearm_budget",
     "resident_rearm_budget",
+    "spawn.skill_delivery",
+    "experimental.skill_delivery",
     "spawn.default_wait_yield_seconds",
     "spawn.min_wait_yield_seconds",
     "harness.<id>.wait_yield_seconds",
@@ -487,14 +486,6 @@ pub struct SpawnConfig {
     pub auto_bg: bool,
     pub builtin_agents: bool,
     pub deny_headless: Vec<String>,
-    pub skill_delivery: SkillDelivery,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum SkillDelivery {
-    Inline,
-    Named,
 }
 
 /// Defaults of interactive chats only.

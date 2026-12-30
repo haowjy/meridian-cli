@@ -9,7 +9,7 @@ use super::offers::{ChatOffer, Offers};
 use super::permissions::Told;
 use super::receipts::Receipts;
 use crate::hub::keys::Kind;
-use crate::limits::{Audience, Limits, Sandbox, Who, is_handle};
+use crate::limits::{Audience, Cap, Limits, Sandbox, Who, is_handle};
 use crate::places::Places;
 use crate::sandbox::Confinement;
 use crate::wire::Fate;
@@ -87,7 +87,13 @@ pub struct Recipe {
     pub harness_chosen: bool,
     #[serde(flatten)]
     pub places: Places,
-    pub limits: Limits,
+    /// What whoever started this process gave it, whatever its profile says. What it may do is [`Recipe::limits`]. An older build
+    /// wrote that here.
+    #[serde(alias = "limits")]
+    pub given: Limits,
+    /// What its profile and skills allow. Absent where Mars wasn't asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cap: Option<Cap>,
     /// The name of a file in `inputs/`, which is the hash of what it holds. Older builds know it
     /// only by the shorter name.
     #[serde(rename = "system_prompt", alias = "system_prompt_hash")]
@@ -110,6 +116,9 @@ pub struct Recipe {
     pub cache_ttl_seconds: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// As they were asked for, without what they bring along: that may be something else the next time that Mars is asked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
 }
@@ -129,6 +138,19 @@ impl Recipe {
             cli_path: self.program.clone(),
             ..LaunchRequest::new(self.harness, mode, self.places.cwd.clone())
         }
+    }
+
+    /// What a process by it may do.
+    pub fn limits(&self) -> Limits {
+        within(self.given.clone(), self.cap.as_ref())
+    }
+
+    /// An older build wrote no cap, and what the process of an agent was held to is all that is known of its profile.
+    fn with_cap(mut self: Box<Self>) -> Box<Self> {
+        if self.agent.is_some() && self.cap.is_none() {
+            self.cap = Some(self.given.as_cap());
+        }
+        self
     }
 
     /// What to tell the harness.
@@ -165,7 +187,7 @@ impl Recipe {
     }
 
     /// Everything else is left to the harness.
-    pub fn new(harness: HarnessKind, mode: LaunchMode, places: Places, limits: Limits) -> Self {
+    pub fn new(harness: HarnessKind, mode: LaunchMode, places: Places, given: Limits) -> Self {
         Self {
             harness,
             program: None,
@@ -175,7 +197,8 @@ impl Recipe {
             model_override: None,
             harness_chosen: false,
             places,
-            limits,
+            given,
+            cap: None,
             system_prompt_hash: None,
             resume: None,
             fork: None,
@@ -185,8 +208,16 @@ impl Recipe {
             account: None,
             cache_ttl_seconds: None,
             agent: None,
+            skills: Vec::new(),
             effort: None,
         }
+    }
+}
+
+fn within(given: Limits, cap: Option<&Cap>) -> Limits {
+    match cap {
+        Some(cap) => given.held_by(cap),
+        None => given,
     }
 }
 
@@ -269,7 +300,7 @@ pub struct Created {
     pub handle: String,
     pub project: String,
     pub parent: Option<String>,
-    /// The most it is ever given.
+    /// The most it is ever given, whatever a profile says.
     pub limits: Limits,
     /// Of a chat that began in another chat's TUI: how to open it in one of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -990,10 +1021,10 @@ impl ProcessState {
         }
     }
 
-    pub fn limits(&self) -> Option<&Limits> {
+    pub fn limits(&self) -> Option<Limits> {
         self.runs.as_ref().map(|runs| match runs {
-            Runs::Here(recipe) => &recipe.limits,
-            Runs::There(remote) => &remote.asked.limits,
+            Runs::Here(recipe) => recipe.limits(),
+            Runs::There(remote) => remote.asked.limits.clone(),
         })
     }
 
@@ -1153,7 +1184,7 @@ impl State {
                     self.follow_recipe(recipe);
                     self.process.ended = Some(ProcessEnd::default());
                 }
-                self.process.runs = created.recipe.map(|it| Runs::Here(Box::new(it)));
+                self.process.runs = created.recipe.map(|it| Runs::Here(Box::new(it).with_cap()));
                 self.cwd = created.cwd.or(self.cwd.take());
                 self.agent = created.agent.or(self.agent.take());
             }
@@ -1176,7 +1207,7 @@ impl State {
                     // Its CLI may be given them, and be gone before that is known.
                     self.instructions_held = None;
                 }
-                self.start(proc_num, attempt_id, Runs::Here(recipe), ts_ms);
+                self.start(proc_num, attempt_id, Runs::Here(recipe.with_cap()), ts_ms);
                 self.process.instructions_changed = instructions_changed;
                 self.process.confinement = confinement;
             }
@@ -1638,6 +1669,14 @@ impl State {
             let declined = format!("{}{why}", permission.tool);
             self.on_open_assignment(|assignment| assignment.declined.push(declined));
         }
+    }
+
+    /// The most that its next process may do, whoever starts that. A profile that is read anew then may allow all that the thread
+    /// was given.
+    pub fn next_limits(&self) -> Option<Limits> {
+        let cap = self.process.recipe().and_then(|it| it.cap.as_ref());
+        let cap = cap.filter(|_| !self.rebuild_recipe_on_next_start);
+        self.granted.clone().map(|it| within(it, cap))
     }
 
     pub fn open_assignment(&self) -> Option<&Assignment> {

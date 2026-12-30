@@ -12,10 +12,11 @@ mod spawning;
 
 use home::Home;
 use meridian::ShimLock;
+use meridian::daemon::state::Recipe;
+use meridian::limits::Sandbox;
 use meridian::wire::Status;
 #[cfg(unix)]
 use person::Person;
-#[cfg(unix)]
 use serde_json::{Value, json};
 use spawning::AGENT;
 #[cfg(unix)]
@@ -28,6 +29,24 @@ use std::path::PathBuf;
 use std::time::Duration;
 #[cfg(unix)]
 use std::time::Instant;
+
+impl Home {
+    fn starts(&self, handle: &str) -> Vec<Value> {
+        let journal = std::fs::read_to_string(self.journal(handle)).unwrap();
+        let lines = journal.lines().map(|it| serde_json::from_str(it).unwrap());
+        let facts = lines.flat_map(|it: Value| it["facts"].as_array().unwrap().clone());
+        facts.filter(|it| it["type"] == "process.started").collect()
+    }
+
+    /// The sandbox of each of its processes, and whether it could start spawns.
+    fn held(&self, handle: &str) -> Vec<(Sandbox, bool)> {
+        let recipes = self.starts(handle).into_iter().map(|mut it| {
+            let recipe: Recipe = serde_json::from_value(it["recipe"].take()).unwrap();
+            recipe.limits()
+        });
+        recipes.map(|it| (it.sandbox(), it.may_spawn)).collect()
+    }
+}
 
 #[test]
 fn it_names_neither_a_program_nor_an_argument() {
@@ -100,10 +119,7 @@ impl WithCodex {
     }
 
     fn starts(&self, handle: &str) -> Vec<Value> {
-        let journal = std::fs::read_to_string(self.person.home.journal(handle)).unwrap();
-        let lines = journal.lines().map(|it| serde_json::from_str(it).unwrap());
-        let facts = lines.flat_map(|it: Value| it["facts"].as_array().unwrap().clone());
-        facts.filter(|it| it["type"] == "process.started").collect()
+        self.person.home.starts(handle)
     }
 
     /// The policy of its newest process, which is the one of this number, once that has ended.
@@ -571,6 +587,75 @@ fn a_change_to_what_mars_goes_by_starts_nobody_until_its_owner_confirms_it() {
         planted.contains("mars.toml (it is new, and was "),
         "{planted}"
     );
+}
+
+/// A profile that was asked for anew holds the thread from then on, and not only the process that began with it.
+#[test]
+fn a_new_profile_holds_until_the_next_within_what_the_caller_gave() {
+    let home = Home::new();
+    let work = home.work.path();
+    home.define_agent(work, "Help.");
+    let agent = ["--agent", "helper"];
+    let handle = home.run(&[&spawning::spawn("zero", &[])[..], &agent].concat());
+    home.end(&handle);
+    home.define_agent(work, "---\nsubagents: [other]\n---\nHelp.");
+    home.run(&["config", "reload", "--force"]);
+    home.message(&handle, "one");
+    home.end(&handle);
+    home.define_agent(work, "Help.");
+    home.hold_agent(work, Some("read-only"));
+    home.run(&["config", "reload", "--force"]);
+    for words in ["two", "three"] {
+        home.message(&handle, words);
+        home.end(&handle);
+    }
+    let (wide, narrow) = ((Sandbox::Default, true), (Sandbox::ReadOnly, false));
+    let first = (Sandbox::Default, false);
+    assert_eq!(home.held(&handle), [first, wide, narrow, narrow]);
+    // As it would run now, a limited session could do all of that itself, and only the stand-in can't.
+    let said = home.as_limited(&["message", &handle, "four"], &[]);
+    assert!(said.contains("fake can't be held to"), "{said}");
+
+    home.define_agent(work, "---\nsubagents: [other]\n---\nHelp.");
+    home.hold_agent(work, None);
+    home.run(&["config", "reload", "--force"]);
+    // By now it may come to do more than that.
+    let held = home.as_limited(&["message", &handle, "five"], &[]);
+    assert!(held.contains("it may do more than this session"), "{held}");
+    home.message(&handle, "six");
+    home.end(&handle);
+    assert_eq!(home.held(&handle), [first, wide, narrow, narrow, wide]);
+}
+
+/// Mars is asked again for what was asked for, whatever that brought along before.
+#[test]
+fn skills_are_asked_for_again_as_they_were_named() {
+    let home = Home::new();
+    let work = home.work.path();
+    home.define_agent(work, "");
+    let skill = work.join("testing.skill.md");
+    std::fs::write(&skill, "---\nsubagents: [other]\n---\nTest.").unwrap();
+    let start = [&spawning::spawn("one", &[])[..], &["-s", "testing,gone"]].concat();
+    let handle = home.run(&start);
+    home.end(&handle);
+    std::fs::write(&skill, "Test more.").unwrap();
+    for words in ["two", "three"] {
+        home.run(&["config", "reload", "--force"]);
+        home.message(&handle, words);
+        home.end(&handle);
+    }
+    let starts = home.starts(&handle);
+    let recipes = starts.iter().map(|it| &it["recipe"]);
+    let found = recipes.zip(home.held(&handle)).map(|(it, (_, may_spawn))| {
+        assert_eq!(it["skills"], json!(["testing", "gone"]));
+        assert!(it["agent"].is_null(), "{it}");
+        let told = it["system_prompt"].as_str().unwrap();
+        let told = std::fs::read_to_string(home.project().join("inputs").join(told)).unwrap();
+        (told, may_spawn)
+    });
+    let first = ("Test.".to_owned(), true);
+    let then = ("Test more.".to_owned(), false);
+    assert_eq!(found.collect::<Vec<_>>(), [first, then.clone(), then]);
 }
 
 /// It isn't known here before it asks for something, and may have written both files by then.

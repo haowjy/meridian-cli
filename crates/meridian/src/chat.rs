@@ -50,8 +50,8 @@ pub async fn chat(
         harness.is_some_and(|harness| capabilities(harness).chat_client == ChatClient::ServersShim);
     // Of one that goes on, an agent's profile may be worked out again and the CLI be asked for its version.
     // So may one that starts from another session have all that this one had.
-    if has_server || request.agent.is_some() || request.resume.is_some() || !request.from.is_empty()
-    {
+    let asks_mars = request.agent.is_some() || !request.skills.is_empty();
+    if has_server || asks_mars || request.resume.is_some() || !request.from.is_empty() {
         // What the agent runs is the server's, which the daemon starts, as it does those.
         request.env = env.clone();
     } else {
@@ -211,7 +211,7 @@ pub fn terminal() -> TerminalInfo {
             let name = herdr_name(id.clone());
             TerminalInfo::Herdr { id, name }
         }
-        _ => TerminalInfo::Plain,
+        _ => TerminalInfo::Plain {},
     }
 }
 

@@ -78,6 +78,14 @@ pub struct Limits {
     pub network: NetworkPolicy,
 }
 
+/// What an agent's profile holds it to, whoever starts it. It only narrows what that one gives.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cap {
+    pub may_spawn: bool,
+    pub sandbox: Sandbox,
+    pub network: NetworkPolicy,
+}
+
 /// Also as an earlier build wrote them, with one `workspace` and nothing about the network.
 #[derive(Deserialize)]
 struct Recorded {
@@ -133,7 +141,11 @@ impl Limits {
 
     pub fn may_start(&self) -> io::Result<()> {
         if !self.may_spawn {
-            return Err(refused("this session may not spawn"));
+            return Err(refused(
+                "this session may not spawn. An agent may where its profile or one of its skills names `subagents`, or its profile \
+                 has `mode: primary` or `harness-overrides.meridian-cli.capabilities.spawn: true`, unless whoever started it may \
+                 not. `spawn: false` there rules it out",
+            ));
         }
         if self.remaining_depth == 0 {
             return Err(refused("this session is at the deepest level of spawns"));
@@ -176,21 +188,33 @@ impl Limits {
             true => self.network.clone(),
             false => sandbox.network(),
         };
-        self.capped_with(sandbox, network)
+        self.held_by(&Cap {
+            may_spawn: true,
+            sandbox,
+            network,
+        })
     }
 
-    /// Also kept to this sandbox, with that network where the sandbox is what limits it. An agent without limits isn't held to a
-    /// network either.
-    pub fn capped_with(self, sandbox: Sandbox, network: NetworkPolicy) -> Self {
+    /// Whoever is held by it can do as much as one with these.
+    pub fn as_cap(&self) -> Cap {
+        Cap {
+            may_spawn: self.may_spawn,
+            sandbox: self.sandbox,
+            network: self.network.clone(),
+        }
+    }
+
+    /// Its network counts where the sandbox is what limits it. An agent without limits isn't held to a network either.
+    pub fn held_by(self, cap: &Cap) -> Self {
         let was_limited = self.sandbox.is_limited();
-        let sandbox = self.sandbox.min(sandbox);
+        let sandbox = self.sandbox.min(cap.sandbox);
         let network = match (was_limited, sandbox.is_limited()) {
-            (true, _) => self.network.and(&network),
-            (false, true) => network,
+            (true, _) => self.network.and(&cap.network),
+            (false, true) => cap.network.clone(),
             (false, false) => sandbox.network(),
         };
         Self::new(
-            self.may_spawn,
+            self.may_spawn && cap.may_spawn,
             self.remaining_depth,
             sandbox,
             self.grants,

@@ -34,6 +34,8 @@ usage:
   meridian-next [chat] [--harness <claude|codex|opencode|pi|agy|fake>] [options]
       Chat with an agent in this terminal; by default with Claude.
       --agent <name>               one of the project's agents, as Mars knows it
+      --skills <name>[,<name>...]  give it these skills of the project's too, with those that they bring along; repeatable,
+                                   also -s, and works without --agent: `meridian-next --skills testing`
       --model <name>               which of the harness's models
       --program <path>             run this instead of the harness's own program
       --arg <argument>             pass this to it; repeatable
@@ -164,7 +166,7 @@ fn in_runtime(command: impl Future<Output = io::Result<ExitCode>>) -> io::Result
 }
 
 enum Program {
-    Chat(ChatStartRequest),
+    Chat(Box<ChatStartRequest>),
     Attach {
         handle: String,
         machine: Option<String>,
@@ -179,7 +181,9 @@ fn parse(mut args: Vec<String>, preferences: &Preferences) -> Result<Program, St
     let words: Vec<&str> = args.iter().map(String::as_str).take(2).collect();
     match words[..] {
         [] => Ok(Program::Chat(parse_chat(Args::new(args))?)),
-        [option, ..] if option.starts_with("--") => Ok(Program::Chat(parse_chat(Args::new(args))?)),
+        [option, ..] if option.starts_with("--") || option == "-s" => {
+            Ok(Program::Chat(parse_chat(Args::new(args))?))
+        }
         ["chat", ..] => Ok(Program::Chat(parse_chat(Args::new(args.split_off(1)))?)),
         ["attach", ..] => {
             let mut args = Args::new(args.split_off(1));
@@ -212,7 +216,7 @@ impl Program {
         match self {
             Self::Chat(request) => {
                 client.asks_person = person::is_here();
-                chat::chat(&client, request, environment()).await
+                chat::chat(&client, *request, environment()).await
             }
             Self::Attach { handle, machine } => {
                 client.machine = machine;
@@ -235,7 +239,7 @@ impl Program {
     }
 }
 
-fn parse_chat(mut args: Args) -> Result<ChatStartRequest, String> {
+fn parse_chat(mut args: Args) -> Result<Box<ChatStartRequest>, String> {
     if args.value("--machine")?.is_some() {
         return Err(
             "a chat runs in this terminal; start it on the other machine itself".to_owned(),
@@ -252,23 +256,25 @@ fn parse_chat(mut args: Args) -> Result<ChatStartRequest, String> {
     }
     let harness = parse_harness(&mut args)?;
     let agent = args.value("--agent")?;
+    let skills = args.skills()?;
     let task_dir = args.value("--task-dir")?;
-    if resume.is_some() && (harness.is_some() || agent.is_some() || task_dir.is_some()) {
-        return Err("a continued chat keeps its agent, harness and directory".to_owned());
+    let names_another = harness.is_some() || agent.is_some() || !skills.is_empty();
+    if resume.is_some() && (names_another || task_dir.is_some()) {
+        return Err("a continued chat keeps its agent, skills, harness and directory".to_owned());
     }
     let [] = args.positional("only options")?;
     if harness == Some(HarnessKind::Fake) && request.program.is_none() {
         return Err("--harness fake needs a --program".to_owned());
     }
     request.task_dir = task_dir.map(absolute).transpose()?;
-    (request.resume, request.agent) = (resume, agent);
+    (request.resume, request.agent, request.skills) = (resume, agent, skills);
     (request.harness, request.from) = (harness, from);
     Ok(request)
 }
 
 /// What a chat may be given anew each time that it is opened.
-fn chat_request(args: &mut Args) -> Result<ChatStartRequest, String> {
-    Ok(ChatStartRequest {
+fn chat_request(args: &mut Args) -> Result<Box<ChatStartRequest>, String> {
+    Ok(Box::new(ChatStartRequest {
         resume: None,
         harness: None,
         program: parse_program(args)?,
@@ -279,8 +285,9 @@ fn chat_request(args: &mut Args) -> Result<ChatStartRequest, String> {
         terminal: chat::terminal(),
         env: Vec::new(),
         agent: None,
+        skills: Vec::new(),
         from: Vec::new(),
-    })
+    }))
 }
 
 async fn stop_daemon(client: &Client, json: bool) -> io::Result<ExitCode> {

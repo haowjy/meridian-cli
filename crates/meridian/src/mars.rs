@@ -6,8 +6,11 @@ use std::io;
 use std::path::Path;
 use std::process::{Command, Output};
 
+use mars_schema::agent::{self, AgentMode};
 pub use mars_schema::launch_bundle::LaunchBundle;
 use mars_schema::launch_bundle::LaunchBundleError;
+use mars_schema::ordered::OrderedValue;
+use meridian_engine::LaunchMode;
 
 /// The harnesses that Mars routes to. It takes no other name.
 const HARNESSES: [&str; 5] = ["claude", "codex", "pi", "opencode", "agy"];
@@ -87,41 +90,6 @@ impl std::error::Error for MarsError {
     }
 }
 
-/// Mars's instructions, then what is to be appended, in its order, and then the texts of the skills where they are
-/// to be `inline`.
-pub fn compose_system_prompt(bundle: &LaunchBundle, inline: bool) -> String {
-    let mut sections = Vec::new();
-
-    let base = bundle.prompt_surface.system_instruction.trim();
-    if !base.is_empty() {
-        sections.push(base.to_owned());
-    }
-
-    if let Some(appended) = mars_schema::append_instructions::joined(&bundle.append_instructions) {
-        let trimmed = appended.trim();
-        if !trimmed.is_empty() {
-            sections.push(trimmed.to_owned());
-        }
-    }
-
-    if inline {
-        for doc in &bundle.prompt_surface.supplemental_documents {
-            let content = doc.content.trim();
-            if content.is_empty() {
-                continue;
-            }
-            let name = doc.name.trim();
-            if name.is_empty() || content.starts_with('#') {
-                sections.push(content.to_owned());
-            } else {
-                sections.push(format!("## {name}\n\n{content}"));
-            }
-        }
-    }
-
-    sections.join("\n\n")
-}
-
 /// Strip a leading provider prefix (`anthropic/claude-sonnet-4-6` -> `claude-sonnet-4-6`)
 /// for model-change comparisons across Mars `#666`.
 pub fn normalize_model_for_comparison(model: &str) -> &str {
@@ -142,7 +110,9 @@ pub fn models_equivalent(recorded: &str, requested: &str) -> bool {
 /// Arguments of `mars build launch-bundle`.
 #[derive(Debug, Clone)]
 pub struct LaunchBundleArgs {
-    pub agent: String,
+    pub agent: Option<String>,
+    /// It adds those that these bring along.
+    pub skills: Vec<String>,
     pub model: Option<String>,
     pub harness: Option<String>,
     pub excluded_harnesses: Vec<String>,
@@ -150,7 +120,7 @@ pub struct LaunchBundleArgs {
 }
 
 /// What was chosen for the thread that this one starts `--from`. Mars leaves out what can't run, and says so.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Inherited {
     pub harness: Option<String>,
     pub model: Option<String>,
@@ -166,7 +136,8 @@ impl LaunchBundleArgs {
             "build".into(),
             "launch-bundle".into(),
         ];
-        let agent = std::iter::once(("--agent", &self.agent));
+        let agent = self.agent.iter().map(|it| ("--agent", it));
+        let skills = self.skills.iter().map(|it| ("--skill", it));
         let model = self.model.iter().map(|it| ("--model", it));
         let harness = self.harness.iter().map(|it| ("--harness", it));
         let excluded = self.excluded_harnesses.iter();
@@ -186,7 +157,11 @@ impl LaunchBundleArgs {
             };
             args.extend(["--inherited-rank".into(), rank.into()]);
         }
-        let own = agent.chain(model).chain(harness).chain(excluded);
+        let own = agent
+            .chain(skills)
+            .chain(model)
+            .chain(harness)
+            .chain(excluded);
         for (option, value) in own.chain(from) {
             args.extend([option.into(), value.into()]);
         }
@@ -216,6 +191,32 @@ pub fn run_launch_bundle(
             stderr: stderr.into_owned(),
         }),
     }
+}
+
+/// Whether an agent by this bundle may start spawns, by the rule of Python Meridian's `resolve_spawn_access`. `subagents` in
+/// the bundle are the profile's and its skills', with what `mars.toml` says of them. The rest is in the profile's file alone, and
+/// one that can't be read gives no right.
+pub fn gives_spawns(bundle: &LaunchBundle, mode: LaunchMode) -> bool {
+    let mut is_primary = mode == LaunchMode::NativeTui;
+    if bundle.agent.is_some() {
+        let file = bundle.agent_source_path.as_ref();
+        let text = file.and_then(|it| std::fs::read_to_string(it).ok());
+        let Some(profile) = text.and_then(|it| agent::read(&it).into_fields().ok()) else {
+            return false;
+        };
+        let own = profile.harness_overrides.entries.get("meridian-cli");
+        let says = match own.and_then(|it| it.get("capabilities")) {
+            Some(OrderedValue::Object(all)) => all.get("spawn"),
+            _ => None,
+        };
+        if let Some(OrderedValue::Bool(says)) = says {
+            return *says;
+        }
+        is_primary = profile
+            .mode
+            .map_or(is_primary, |it| it == AgentMode::Primary);
+    }
+    is_primary || !bundle.subagents.is_empty()
 }
 
 fn run_mars_command(
@@ -392,7 +393,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_valid_bundle_and_composes_prompt_in_order() {
+    fn parses_valid_bundle() {
         let bundle = read(&valid_bundle_json()).expect("valid bundle");
         assert_eq!(bundle.version, LAUNCH_BUNDLE_VERSION);
         assert_eq!(bundle.subagents, vec!["reviewer"]);
@@ -400,24 +401,6 @@ mod tests {
         assert_eq!(bundle.tools.allowed, vec!["Read", "Edit"]);
         assert_eq!(bundle.skills.loaded.len(), 1);
         assert_eq!(bundle.diagnostics.len(), 1);
-
-        assert_eq!(
-            compose_system_prompt(&bundle, true),
-            "Base system prompt.\n\n\
-             First appended instruction.\n\n\
-             Second appended instruction.\n\n\
-             Third appended instruction.\n\n\
-             ## testing\n\nAlways run targeted tests first.\n\n\
-             # Git Rules\n\nKeep commits small."
-        );
-
-        assert_eq!(
-            compose_system_prompt(&bundle, false),
-            "Base system prompt.\n\n\
-             First appended instruction.\n\n\
-             Second appended instruction.\n\n\
-             Third appended instruction."
-        );
     }
 
     #[test]
@@ -450,6 +433,53 @@ mod tests {
             read(&non_numeric.to_string()).unwrap_err(),
             LaunchBundleError::InvalidVersion { .. }
         ));
+    }
+
+    #[test]
+    fn who_may_start_spawns() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("coder.md");
+        let gives = |profile: Option<&str>, subagents: &[&str], is_chat| {
+            let mut bundle = read(&valid_bundle_json()).unwrap();
+            bundle.subagents = subagents.iter().copied().map(str::to_owned).collect();
+            match profile {
+                Some(text) => std::fs::write(&file, format!("---\n{text}\n---\n")).unwrap(),
+                None => bundle.agent = None,
+            }
+            bundle.agent_source_path = profile.map(|_| file.clone());
+            gives_spawns(
+                &bundle,
+                if is_chat {
+                    LaunchMode::NativeTui
+                } else {
+                    LaunchMode::Contained
+                },
+            )
+        };
+        let says = |spawn: &str| {
+            format!("harness-overrides: {{meridian-cli: {{capabilities: {{spawn: {spawn}}}}}}}")
+        };
+        let (yes, no) = (&says("true"), &says("false"));
+        for (profile, subagents, [spawn, chat]) in [
+            (Some(""), &[][..], [false, true]),
+            (Some(""), &["helper"], [true, true]),
+            (Some("mode: primary"), &[], [true, true]),
+            (Some("mode: subagent"), &[], [false, false]),
+            (Some("mode: subagent"), &["helper"], [true, true]),
+            (Some(yes), &[], [true, true]),
+            (Some(no), &["helper"], [false, false]),
+            (Some(&format!("mode: primary\n{no}")), &[], [false, false]),
+            // It can't be read.
+            (Some("mode: ["), &["helper"], [false, false]),
+            (None, &[], [false, true]),
+            (None, &["helper"], [true, true]),
+        ] {
+            let found = [false, true].map(|it| gives(profile, subagents, it));
+            assert_eq!(found, [spawn, chat], "{profile:?} {subagents:?}");
+        }
+        let mut gone = read(&valid_bundle_json()).unwrap();
+        gone.agent_source_path = Some(directory.path().join("gone.md"));
+        assert!(!gives_spawns(&gone, LaunchMode::NativeTui));
     }
 
     #[test]
@@ -509,7 +539,8 @@ mod tests {
         let missing = Path::new("/nonexistent/meridian-test-mars-binary");
         let root = Path::new(".");
         let args = LaunchBundleArgs {
-            agent: "coder".to_owned(),
+            agent: Some("coder".to_owned()),
+            skills: Vec::new(),
             model: None,
             harness: None,
             excluded_harnesses: Vec::new(),
@@ -522,7 +553,8 @@ mod tests {
     #[test]
     fn launch_bundle_cli_args_encode_expected_flags() {
         let args = LaunchBundleArgs {
-            agent: "coder".to_owned(),
+            agent: Some("coder".to_owned()),
+            skills: ["testing", "git"].map(str::to_owned).to_vec(),
             model: Some("sonnet".to_owned()),
             harness: Some("claude".to_owned()),
             excluded_harnesses: vec!["codex".to_owned()],
@@ -543,6 +575,10 @@ mod tests {
                 "launch-bundle",
                 "--agent",
                 "coder",
+                "--skill",
+                "testing",
+                "--skill",
+                "git",
                 "--model",
                 "sonnet",
                 "--harness",

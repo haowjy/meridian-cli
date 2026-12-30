@@ -97,7 +97,7 @@ fn a_journal_of_an_earlier_build_gives_one_grant_on_its_workspace() {
             let process = &state.process;
             let depth = if process.remote().is_some() { 1 } else { 2 };
             assert_eq!(state.granted, Some(expected(depth)));
-            assert_eq!(process.limits(), Some(&expected(depth)));
+            assert_eq!(process.limits(), Some(expected(depth)));
             if let Some(remote) = process.remote() {
                 let portable = remote.asked.start.limits.as_ref().unwrap();
                 let whole = PortableGrant {
@@ -110,6 +110,33 @@ fn a_journal_of_an_earlier_build_gives_one_grant_on_its_workspace() {
         }
     }
     assert_eq!(seen, 2);
+}
+
+/// It gave an agent's process its limits alone. They are all that is known of the profile, until that is read again.
+#[test]
+fn an_agent_of_an_earlier_build_is_held_to_what_its_last_process_was() {
+    use Sandbox::{Default, ReadOnly};
+    let journals = include_str!("fixtures/earlier-journals.jsonl");
+    let journal = journals.lines().find(|it| it.contains("process.started"));
+    let state_of = |agent: Option<&str>| {
+        let mut entry: serde_json::Value = serde_json::from_str(journal.unwrap()).unwrap();
+        let facts = entry["facts"].as_array_mut().unwrap();
+        let start = facts.iter_mut().find(|it| it["type"] == "process.started");
+        let recipe = &mut start.unwrap()["recipe"];
+        recipe["agent"] = agent.into();
+        recipe["limits"]["sandbox"] = "read-only".into();
+        let mut state = State::default();
+        state.apply(serde_json::from_value(entry).unwrap());
+        state
+    };
+    let next = |state: &State| state.next_limits().unwrap().sandbox();
+    let mut state = state_of(Some("reader"));
+    assert_eq!(next(&state), ReadOnly);
+    let rebuild = r#"{"ts_ms":1,"facts":[{"type":"recipe.rebuild_on_next_start"}]}"#;
+    state.apply(serde_json::from_str(rebuild).unwrap());
+    assert_eq!(next(&state), Default);
+    // Without a profile it was held only by whoever woke it.
+    assert_eq!(next(&state_of(None)), Default);
 }
 
 /// A session of Python Meridian says nothing about it either.

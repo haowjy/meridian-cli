@@ -15,6 +15,7 @@
 use super::converse::first_message;
 use super::courier::{Turns, until};
 use super::forward::{answered, not_trusted, with_names};
+use super::from::NOTHING_TO_RUN;
 use super::place::{place_of, places_of};
 use super::requests::{Asked, invalid};
 use super::run_for::is_final;
@@ -160,8 +161,8 @@ impl Daemon {
                 "only a person names a program or a directory on another machine",
             ));
         }
-        if new.agent.is_none() && new.harness.is_none() {
-            return Err(invalid("name an --agent or a --harness"));
+        if new.agent.is_none() && new.skills.is_empty() && new.harness.is_none() {
+            return Err(invalid(NOTHING_TO_RUN));
         }
         if let Some(text) = &task.description {
             super::launch::check_description(text)?;

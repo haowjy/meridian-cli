@@ -6,7 +6,7 @@ use super::clearance::{Before, Cleared, Launching, Seen};
 use super::converse::{Delivery, Takeover, conversation, first_message};
 use super::environment::Environment;
 use super::fork::Copied;
-use super::from::{Chosen, Handoff};
+use super::from::{Chosen, Handoff, NOTHING_TO_RUN};
 use super::instructions::price;
 use super::launch::{
     Profile, Texts, check_description, check_headless, give_instructions, is_model_of,
@@ -957,16 +957,17 @@ impl Daemon {
             harness: new.harness,
             model: new.model.take(),
         };
-        let choice = handoff.choose(asked, None);
-        if choice.agent.is_none() && choice.harness.is_none() {
+        let choice = handoff.choose(asked, std::mem::take(&mut new.skills), None);
+        if !choice.asks_mars() && choice.chosen.harness.is_none() {
             return Err(handoff.nothing_to_run(caller.program()));
         }
-        new.harness = choice.harness;
+        new.harness = choice.chosen.harness;
         // Before a login shell or Mars runs. A variable only ever narrows what these go by.
         let (task_dir, _) = self.may_begin(caller, &project, &place, task, new.harness)?;
         let env = env.read().await?;
         let project = project.with_variables(caller, &env)?;
         if let Some(agent) = choice
+            .chosen
             .agent
             .as_ref()
             .filter(|_| new.system_prompt.is_some())
@@ -974,6 +975,12 @@ impl Daemon {
             return Err(invalid(format!(
                 "an agent brings its own instructions, and this is to be {agent}. `--agent \"\"` starts it without one"
             )));
+        }
+        if !choice.skills.is_empty() && new.system_prompt.is_some() {
+            return Err(invalid(
+                "skills are part of what an agent is instructed with, so they can't be combined with a system prompt. Put that \
+                 into the prompt",
+            ));
         }
         let settled = self.settle(
             &handoff,
@@ -1032,7 +1039,7 @@ impl Daemon {
         let harness = match source {
             Source::New(new, profile) => {
                 let harness = profile.as_ref().map(|it| it.harness).or(new.harness);
-                harness.ok_or_else(|| invalid("name an --agent or a --harness"))?
+                harness.ok_or_else(|| invalid(NOTHING_TO_RUN))?
             }
             Source::Copy(copied) => copied.recipe.harness,
         };
@@ -1118,7 +1125,7 @@ impl Daemon {
             from_threads: handoff.ids(),
             instructions_held: copied.as_ref().and_then(|it| it.instructions_held.clone()),
             asked_by: Some(self.caller_record(asked)),
-            ..project.created(handle.clone(), recipe.limits.clone())
+            ..project.created(handle.clone(), recipe.given.clone())
         };
         let introduction = match copied {
             Some(copied) => Some(copied.introduction(&handle, &asked.caller)),
@@ -1182,7 +1189,13 @@ impl Daemon {
         let profile = match &thread {
             Some(thread) => {
                 let model = request.model.as_deref();
-                let profile = self.profile_again(thread, &project, model, &request.env);
+                let profile = self.profile_again(
+                    thread,
+                    &project,
+                    LaunchMode::NativeTui,
+                    model,
+                    &request.env,
+                );
                 let profile = profile.await?;
                 warnings.extend(profile.iter().flat_map(Profile::warnings));
                 profile
@@ -1193,7 +1206,8 @@ impl Daemon {
                     harness: request.harness,
                     model: request.model.take(),
                 };
-                let choice = handoff.choose(asked, Some(DEFAULT_HARNESS));
+                let skills = std::mem::take(&mut request.skills);
+                let choice = handoff.choose(asked, skills, Some(DEFAULT_HARNESS));
                 let directory = place.as_ref().map_or(Path::new(""), Place::path);
                 let settled = self.settle(
                     &handoff,
@@ -1325,7 +1339,7 @@ impl Daemon {
         recipe.harness_chosen = request.harness.is_some();
         let mut texts = Texts::default();
         change_by(&mut recipe, request, profile, &mut texts);
-        if recipe.agent.is_none() {
+        if profile.is_none() {
             give_instructions(&mut recipe, &mut texts, None);
         }
         let native_id = takes_new_session_id(harness)
@@ -1436,7 +1450,7 @@ impl Daemon {
                 cwd: Some(recipe.places.cwd.clone()),
                 agent: recipe.agent.clone(),
                 asked_by: Some(self.caller_record(asked)),
-                ..project.created(handle.clone(), recipe.limits.clone())
+                ..project.created(handle.clone(), recipe.given.clone())
             };
             // The CLI is told it, so it is known from the start.
             let mut bound = None;
@@ -1660,7 +1674,7 @@ impl Daemon {
         let mut recipe = recipe.clone();
         recipe.mode = LaunchMode::NativeTui;
         let max_depth = project.config.effective_config.spawn.max_depth;
-        recipe.limits = asked
+        recipe.given = asked
             .caller
             .waking_limits(granted, &recipe.places, false, max_depth)?;
         recipe.resume = native_id.clone().filter(|_| is_saved);
@@ -1969,9 +1983,9 @@ pub fn may_control(caller: &Caller, thread: &Thread) -> io::Result<()> {
         && let Some(started_for) = thread.state.runs_for(process.proc_num)
         && started_for.machine == machine.machine_id
     {
-        return caller.is_under_ceiling(limits);
+        return caller.is_under_ceiling(&limits);
     }
-    caller.may_control(limits)
+    caller.may_control(&limits)
 }
 
 /// What only the machine that runs a spawn can do or say of it while it runs.
