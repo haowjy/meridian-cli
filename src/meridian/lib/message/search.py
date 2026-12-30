@@ -342,7 +342,9 @@ def _last_held(
         )
     # The project meant first, as for the running ones, then the role meant, then the newest.
     held = [item for item in held if item[1].place_full] or held
-    held.sort(key=lambda item: (item[1].full, item[0]), reverse=True)
+    held.sort(
+        key=lambda item: (_fit(address.role, (item[1].agent,)) is True, item[0]), reverse=True
+    )
     return [match for _, match in held[:MAX_LAST_HELD]], missing
 
 
