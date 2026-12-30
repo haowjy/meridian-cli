@@ -2,6 +2,29 @@
 
 One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one.
 
+## 0.46.2
+
+### `upgrade` mode reads the hourly background check instead of waiting on remotes
+
+- **What changed.** With `primary.auto_update = "upgrade"`, a launch by hand now learns about newer
+  compatible package versions from the same hourly per-project background record that `sync` mode
+  uses (`~/.meridian/projects/<id>/mars-outdated-cache.json`) instead of running a live
+  `mars upgrade --diff` before asking.
+  - When the record is missing, stale (older than an hour), or for an older `mars.lock`, the launch
+    starts the background refresh and does not ask about upgrades on that launch; pinned changes
+    still follow the warm-session rule.
+  - When the record is fresh and lists newer versions not declined within 24 hours, Meridian asks
+    as before (`[Y/n]` or `[Y/s/n]`) and runs `meridian mars upgrade` (which contacts remotes) only
+    when you agree.
+  - `meridian mars upgrade` and `meridian mars outdated` run by hand still check remotes live.
+- **What to do.** Nothing is required. To check for or apply newer releases immediately without
+  waiting for the background refresh, run `meridian mars outdated` or `meridian mars upgrade`.
+- **Going back.** Downgrading to 0.46.0 or 0.46.1 restores live `mars upgrade --diff` checks at
+  launch; no config or state changes are needed.
+
+See [Keep packages up to date](getting-started.md#keep-packages-up-to-date) and
+[Package updates at launch](reference/configuration.md#package-updates-at-launch).
+
 ## 0.46.0
 
 ### Launching a session asks before changing packages when something is at stake

@@ -107,7 +107,33 @@ class _StubHarness:
     cfg_path: Path
     log_path: Path
     monkeypatch: pytest.MonkeyPatch
+    refresh_spawns: list[tuple[Path, Path]] = field(default_factory=list)
     _held_fds: list[int] = field(default_factory=list)
+
+    def write_outdated_cache(
+        self,
+        updates: list[dict[str, str]],
+        *,
+        age_seconds: float = 0.0,
+        lock_sha: str | None = None,
+    ) -> Path:
+        sha = (
+            lock_sha
+            if lock_sha is not None
+            else hashlib.sha256((self.project / "mars.lock").read_bytes()).hexdigest()
+        )
+        path = self.runtime_root / "mars-outdated-cache.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "checked_at": time.time() - age_seconds,
+                    "lock_sha256": sha,
+                    "updates": updates,
+                }
+            ),
+            encoding="utf-8",
+        )
+        return path
 
     def set_mode(self, mode: Literal["off", "sync", "upgrade"]) -> None:
         (self.project / "meridian.toml").write_text(
@@ -294,12 +320,17 @@ def _stub_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[_Stu
         "installed_executable",
         lambda name: stub_bin.as_posix() if name == "mars" else orig_installed(name),
     )
-    # Never spawn detached background refresh workers during unit/integration tests.
-    monkeypatch.setattr(package_update, "_spawn_outdated_refresh", lambda *_a, **_kw: None)
-
     runtime_root = plan_runtime_authority_for_write(project).runtime_root
     assert runtime_root is not None
     runtime_root.mkdir(parents=True, exist_ok=True)
+
+    refresh_spawns: list[tuple[Path, Path]] = []
+    # Never spawn detached background refresh workers during unit/integration tests.
+    monkeypatch.setattr(
+        package_update,
+        "_spawn_outdated_refresh",
+        lambda root, cache_path: refresh_spawns.append((root, cache_path)),
+    )
 
     harness = _StubHarness(
         project=project,
@@ -307,6 +338,7 @@ def _stub_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[_Stu
         cfg_path=cfg_path,
         log_path=log_path,
         monkeypatch=monkeypatch,
+        refresh_spawns=refresh_spawns,
     )
     harness.set_mode("sync")
     harness.set_machine_lock(stale=False)
@@ -318,19 +350,8 @@ def _stub_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[_Stu
 
 
 _PINNED_REPORT = {"has_changes": True, "updated": 1}
-_UPGRADE_ONLY_REPORT = {
-    "has_changes": True,
-    "updated": 1,
-    "dependencies_moved": [{"name": "pkg-a", "from": "0.1.0", "to": "0.2.0", "optional": True}],
-}
-_UPGRADE_AND_PINNED_REPORT = {
-    "has_changes": True,
-    "updated": 2,
-    "dependencies_moved": [
-        {"name": "pkg-a", "from": "0.1.0", "to": "0.2.0", "optional": True},
-        {"name": "pkg-b", "from": "1.0.0", "to": "1.1.0", "optional": False},
-    ],
-}
+_CACHED_OFFER_V2 = [{"name": "pkg-a", "locked": "0.1.0", "updateable": "0.2.0"}]
+_CACHED_OFFER_V3 = [{"name": "pkg-a", "locked": "0.1.0", "updateable": "0.3.0"}]
 
 
 @pytest.mark.integration
@@ -436,10 +457,10 @@ def test_upgrade_mode_matrix(
     with _stub_env(tmp_path, monkeypatch) as env:
         env.set_mode("upgrade")
         env.set_machine_lock(stale=host_sync_due)
+        env.write_outdated_cache(_CACHED_OFFER_V2)
         env.set_mars_behavior(
             sync={"write_machine_lock": True},
             sync_diff={"report": {"has_changes": False}},
-            upgrade_diff={"report": _UPGRADE_ONLY_REPORT},
             upgrade={},
         )
         if session_state == "cold":
@@ -451,20 +472,62 @@ def test_upgrade_mode_matrix(
         assert prep.host_sync_handled is True
         calls = env.read_calls()
 
-        expected_upgrade_calls = [
-            {"sub": "upgrade", "diff": True, "json": True},
-            {"sub": "sync", "diff": True, "json": True},
-            {"sub": "upgrade", "diff": False, "json": False},
-        ]
+        # Upgrade mode never runs live `mars upgrade --diff` before asking.
+        assert env.refresh_spawns == []
         if host_sync_due:
-            # R1: Mandatory host sync runs first without asking, then normal upgrade prompt.
-            assert calls == [{"sub": "sync", "diff": False, "json": False}, *expected_upgrade_calls]
+            # Mandatory host sync runs first without asking, then prompts from fresh cache.
+            assert calls == [
+                {"sub": "sync", "diff": False, "json": False},
+                {"sub": "upgrade", "diff": False, "json": False},
+            ]
             assert "syncing Mars packages" in stderr
             assert "n = sync without upgrading" not in stderr
         else:
-            assert calls == expected_upgrade_calls
+            assert calls == [
+                {"sub": "sync", "diff": True, "json": True},
+                {"sub": "upgrade", "diff": False, "json": False},
+            ]
         assert "Upgrade before launching? [Y/n]" in stderr
         assert "pkg-a 0.1.0 → 0.2.0" in stderr
+
+
+@pytest.mark.integration
+@posix_only
+@pytest.mark.parametrize("cache_state", ["missing", "stale", "lock_mismatch"])
+@pytest.mark.parametrize("session_state", ["none", "warm"])
+def test_upgrade_mode_missing_or_stale_cache_refreshes_without_asking(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cache_state: Literal["missing", "stale", "lock_mismatch"],
+    session_state: Literal["none", "warm"],
+) -> None:
+    with _stub_env(tmp_path, monkeypatch) as env:
+        env.set_mode("upgrade")
+        if cache_state == "stale":
+            env.write_outdated_cache(_CACHED_OFFER_V2, age_seconds=7200.0)
+        elif cache_state == "lock_mismatch":
+            env.write_outdated_cache(_CACHED_OFFER_V2, lock_sha="0" * 64)
+        if session_state == "warm":
+            env.add_open_session("p1", "c1", "agy", warm=True)
+        env.set_mars_behavior(
+            sync_diff={"report": _PINNED_REPORT},
+            sync={"report": _PINNED_REPORT},
+        )
+
+        prep, stderr = env.run_prep(answer="n\n")
+        assert prep.host_sync_handled is True
+        assert len(env.refresh_spawns) == 1
+        assert "Upgrade before launching?" not in stderr
+        assert all(call["sub"] != "upgrade" for call in env.read_calls())
+
+        # Pinned changes still follow the warm-session rule.
+        if session_state == "none":
+            assert env.read_calls() == [{"sub": "sync", "diff": False, "json": True}]
+            assert "Synced Mars packages" in stderr
+            assert "Install before launching?" not in stderr
+        else:
+            assert env.read_calls() == [{"sub": "sync", "diff": True, "json": True}]
+            assert "Install before launching? [Y/n]" in stderr
 
 
 @pytest.mark.integration
@@ -530,9 +593,9 @@ def test_declined_upgrade_suppressed_for_24h_until_newer_or_lock_change(
 ) -> None:
     with _stub_env(tmp_path, monkeypatch) as env:
         env.set_mode("upgrade")
+        env.write_outdated_cache(_CACHED_OFFER_V2)
         env.set_mars_behavior(
             sync_diff={"report": _PINNED_REPORT},
-            upgrade_diff={"report": _UPGRADE_AND_PINNED_REPORT},
             sync={},
         )
 
@@ -541,36 +604,33 @@ def test_declined_upgrade_suppressed_for_24h_until_newer_or_lock_change(
         assert "[Y/s/n]" in stderr
         assert env.read_calls()[-1] == {"sub": "sync", "diff": False, "json": False}
 
-        # Next launch suppresses the same 0.2.0 offer (no upgrade prompt) and syncs pinned only.
+        # Next launch suppresses the same 0.2.0 offer (no upgrade prompt) and syncs directly.
         env.clear_calls()
-        env.set_mars_behavior(
-            sync_diff={"report": {"has_changes": False}},
-            upgrade_diff={"report": _UPGRADE_ONLY_REPORT},
-        )
+        env.set_mars_behavior(sync={"report": {"has_changes": False}})
         _prep, stderr = env.run_prep()
         assert "Upgrade before launching?" not in stderr
+        assert env.read_calls() == [{"sub": "sync", "diff": False, "json": True}]
 
         # A newer version (0.3.0) asks immediately.
         env.clear_calls()
-        newer_report = {
-            "has_changes": True,
-            "updated": 1,
-            "dependencies_moved": [
-                {"name": "pkg-a", "from": "0.1.0", "to": "0.3.0", "optional": True}
-            ],
-        }
-        env.set_mars_behavior(
-            sync_diff={"report": {"has_changes": False}},
-            upgrade_diff={"report": newer_report},
-        )
+        env.write_outdated_cache(_CACHED_OFFER_V3)
+        env.set_mars_behavior(sync_diff={"report": {"has_changes": False}})
         _prep, stderr = env.run_prep(timeout=True)
         assert "pkg-a 0.1.0 → 0.3.0" in stderr
         assert "No answer, so nothing was changed" in stderr
 
-        # Changing mars.lock clears the declined record even for 0.3.0.
+        # Changing mars.lock clears the declined record even for 0.3.0 once cache matches new lock.
         (env.project / "mars.lock").write_text("version = 1\n# changed\n", encoding="utf-8")
+        cache_path = env.write_outdated_cache(_CACHED_OFFER_V3)
         _prep, stderr = env.run_prep(answer="n\n")
         assert "Upgrade before launching?" in stderr
+
+        # Saying yes when `mars upgrade` succeeds without changing mars.lock clears stale cache.
+        (env.runtime_root / "mars-declined-upgrade.json").unlink()
+        env.set_mars_behavior(sync_diff={"report": {"has_changes": False}}, upgrade={})
+        _prep, stderr = env.run_prep(answer="y\n")
+        assert "Upgrade before launching?" in stderr
+        assert not cache_path.exists()
 
 
 @pytest.mark.integration
@@ -634,3 +694,73 @@ def test_direct_sync_reports_error_diagnostics_and_stays_silent_on_noop(
         assert prep.host_sync_handled is True
         assert "target `.claude`: Permission denied" in stderr
         assert "exit code 3" not in stderr
+
+
+@pytest.mark.integration
+@posix_only
+@pytest.mark.parametrize("session_state", ["none", "warm"])
+def test_upgrade_mode_filters_pinned_moves_from_cached_offers(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    session_state: Literal["none", "warm"],
+) -> None:
+    pinned_move = {
+        "has_changes": True,
+        "updated": 1,
+        "dependencies_moved": [{"name": "pkg-a", "from": "0.1.0", "to": "0.2.0"}],
+    }
+    with _stub_env(tmp_path, monkeypatch) as env:
+        env.set_mode("upgrade")
+        env.write_outdated_cache(_CACHED_OFFER_V2)
+        if session_state == "warm":
+            env.add_open_session("p1", "c1", "agy", warm=True)
+        env.set_mars_behavior(sync_diff={"report": pinned_move}, sync={"report": pinned_move})
+
+        prep, stderr = env.run_prep(answer="n\n")
+        assert prep.host_sync_handled is True
+        assert "Upgrade before launching?" not in stderr
+        assert "Mars package updates" not in stderr
+        if session_state == "none":
+            assert env.read_calls() == [
+                {"sub": "sync", "diff": True, "json": True},
+                {"sub": "sync", "diff": False, "json": True},
+            ]
+            assert "Synced Mars packages" in stderr
+            assert "pkg-a 0.1.0 → 0.2.0" in stderr
+        else:
+            assert env.read_calls() == [{"sub": "sync", "diff": True, "json": True}]
+            assert "Install before launching? [Y/n]" in stderr
+            assert "pkg-a 0.1.0 → 0.2.0" in stderr
+
+        # When another package is still genuinely optional, only it stays in the upgrade list.
+        env.clear_calls()
+        env.write_outdated_cache(
+            [
+                {"name": "pkg-a", "locked": "0.1.0", "updateable": "0.2.0"},
+                {"name": "pkg-b", "locked": "1.0.0", "updateable": "1.1.0"},
+            ]
+        )
+        _prep, stderr = env.run_prep(answer="n\n")
+        assert "Upgrade before launching? [Y/s/n]" in stderr
+        assert "pkg-a 0.1.0 → 0.2.0" in stderr
+        updates_section = stderr.split("Mars package updates", 1)[1]
+        assert "pkg-b 1.0.0 → 1.1.0" in updates_section
+        assert "pkg-a" not in updates_section
+
+
+@pytest.mark.integration
+@posix_only
+def test_upgrade_mode_reports_sync_diff_failure_instead_of_prompting(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with _stub_env(tmp_path, monkeypatch) as env:
+        env.set_mode("upgrade")
+        env.write_outdated_cache(_CACHED_OFFER_V2)
+        env.set_mars_behavior(sync_diff={"rc": 2, "error": "invalid mars.toml"})
+
+        prep, stderr = env.run_prep(answer="y\n")
+        assert prep.host_sync_handled is True
+        assert env.read_calls() == [{"sub": "sync", "diff": True, "json": True}]
+        assert "mars sync did not finish (invalid mars.toml). The launch goes on." in stderr
+        assert "Upgrade before launching?" not in stderr
