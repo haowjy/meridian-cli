@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Final
 
 from meridian.lib.state.project_identity import (
     ADHOC_PROJECT_ID_PREFIX,
@@ -11,6 +12,24 @@ from meridian.lib.state.project_identity import (
     state_id,
 )
 from meridian.lib.state.user_paths import get_project_home, get_user_home
+
+# A root's own folders, where no other project's root is looked for: `spawns` and `sessions` hold
+# thousands. So a project whose ID has one of these after a slash (`team/telemetry`) is missed.
+_ROOT_FOLDERS: Final = frozenset(
+    {
+        "artifacts",
+        "history-archives",
+        "history-index",
+        "locks",
+        "pi-bash",
+        "policies",
+        "roots",
+        "sessions",
+        "spawns",
+        "telemetry",
+        "work-items",
+    }
+)
 
 
 def root_has_runtime_state(runtime_root: Path) -> bool:
@@ -24,6 +43,29 @@ def root_has_runtime_state(runtime_root: Path) -> bool:
             runtime_root / "telemetry",
         )
     )
+
+
+def project_runtime_roots() -> list[Path]:
+    """Every project's runtime root on this machine, sorted. A project ID may hold slashes, so a
+    root can sit any number of folders down, below another root too."""
+
+    projects = get_user_home() / "projects"
+    roots: list[Path] = []
+    pending = [projects]
+    while pending:
+        folder = pending.pop()
+        try:
+            entries = [Path(entry.path) for entry in os.scandir(folder) if entry.is_dir()]
+        except FileNotFoundError:
+            continue
+        for path in entries:
+            if path.name.startswith(".") or (folder != projects and path.name in _ROOT_FOLDERS):
+                continue
+            pending.append(path)
+            # At the top a folder with no state yet may still be a project with work items.
+            if folder == projects or root_has_runtime_state(path):
+                roots.append(path)
+    return sorted(roots)
 
 
 def derive_runtime_root_from_project(
@@ -96,6 +138,7 @@ def runtime_root_project_id(runtime_root: Path) -> str | None:
 __all__ = [
     "derive_runtime_root_from_project",
     "environment_runtime_root",
+    "project_runtime_roots",
     "root_has_runtime_state",
     "runtime_override_root",
     "runtime_root_project_id",

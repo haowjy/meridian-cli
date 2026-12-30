@@ -134,6 +134,14 @@ the program in `[message] people` of the user's `config.toml`, read from no othe
 file: the command runs outside the sandbox, and a repository file is content a
 sandboxed session can write.
 
+A `<project>/<role>` address is resolved by `lib/message/search.py` before any of this, and
+`send_message` then starts over with the ID it chose. Two rules keep a loose name from reaching
+the wrong session: an address sends only when it names the project and role in full and nothing else in that project
+matches, and every machine
+is asked even after a match here. The search asks other machines with `spawn list --global
+--primary`, which older builds answer, so a build that can't be searched is rare; `spawn last-held`
+(hidden, internal to the call) is asked only when nobody matches, and an older build refuses it.
+
 A finished spawn the `wake` setting (or `--wake`) allows is woken instead of refused:
 `lib/message/wake.py` runs `spawn --continue … --bg` as a subprocess **as the spawn's recorded
 owner**: `_owner_env` swaps the sender's spawn and chat IDs for the owner's, so the same command

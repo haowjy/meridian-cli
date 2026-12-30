@@ -61,6 +61,8 @@ class GlobalOptions(BaseModel):
     caller: RuntimeContext | None = None
     """The caller set aside by cross-project selection; never restored to the environment."""
     forwarding: Forwarding | None = None
+    machine_is_here: bool = False
+    """``--machine`` named this machine: a command that looks on every machine looks only here."""
 
 
 class Emitter(Protocol):

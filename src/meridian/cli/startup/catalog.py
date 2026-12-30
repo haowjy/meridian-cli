@@ -345,11 +345,20 @@ def _unless_named(parameter: str) -> Unless:
 
 
 def _message_needs_project(arguments: Mapping[str, object]) -> bool:
-    """A message to a session finds its project through the session; one to an inbox or a
-    person needs none."""
+    """A message to a session finds its project through the session; one to an inbox, a
+    person or a search needs none."""
+
+    from meridian.lib.message.address import search_address
 
     ref = arguments.get("ref")
-    return not (isinstance(ref, str) and (ref.startswith("@") or ref.rpartition("/")[2] == "inbox"))
+    return not (
+        isinstance(ref, str)
+        and (
+            ref.startswith("@")
+            or ref.rpartition("/")[2] == "inbox"
+            or search_address(ref) is not None
+        )
+    )
 
 
 _REPEAT_IS_SAFE: Final = "Run it again: a repeat is safe."
@@ -556,6 +565,13 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         "Internal: what `--from` carries, for another machine's `--from`.",
         effect="none",
         agent_tier="spawner",
+    ),
+    _read_rootless(
+        ("spawn", "last-held"),
+        "Internal: who last held a role here, for another machine's `message`.",
+        effect="none",
+        agent_tier="spawner",
+        needs_project=_never,
     ),
     replace(
         _read_runtime(("spawn", "report", "show"), "Show a spawn report.", agent_route="shell"),

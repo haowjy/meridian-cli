@@ -10,11 +10,12 @@ import json
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Final, Literal, Self, cast
+from typing import Final, Literal, Self, TextIO, cast
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from meridian.lib.core.delivery import DeliveryKind
+from meridian.lib.core.formatting import clip, tabular
 from meridian.lib.core.refs import is_chat_id, is_spawn_id
 from meridian.lib.inbox.fields import shown
 from meridian.lib.state.session_fold import LineageKind
@@ -46,6 +47,7 @@ ERROR_KINDS: Final = frozenset(
 MAX_SUCCESSORS: Final = 20
 MAX_SUCCESSOR_HOPS: Final = 16
 _SUCCESSORS_IN_TEXT: Final = 5
+_ABOUT_WIDTH: Final = 60
 
 type SuccessorStatus = Literal["running", "idle", "succeeded", "failed", "cancelled", "unknown"]
 
@@ -136,6 +138,70 @@ def _work(successor: Successor) -> str | None:
 
 
 @dataclass(frozen=True)
+class Match:
+    """A session a search found: running, or with ``ended_at`` the last to hold the role."""
+
+    id: str
+    spawn_id: str
+    machine: str
+    remote: bool
+    """On a saved machine, whose name its address then needs."""
+    project_name: str
+    project_id: str | None
+    agent: str
+    work_id: str | None
+    desc: str | None
+    state: str
+    """What it is doing, or how long ago it was active, as ``meridian live`` says it."""
+    idle_since: str | None = None
+    place_full: bool = False
+    """The address gave its project, and its machine if any, in full."""
+    full: bool = False
+    """It gave its role in full too."""
+    ended_at: str | None = None
+    project_root: str | None = None
+    claimed: bool = False
+    command: str | None = None
+    """Sends the saved text to it."""
+
+    @property
+    def address(self) -> str:
+        return f"{self.machine}/{self.id}" if self.remote else self.id
+
+
+@dataclass(frozen=True)
+class Unsearched:
+    """A machine that gave no answer, so a match there is unknown."""
+
+    machine: str
+    kind: str
+    text: str
+    last_held: bool = False
+    """It listed its running sessions, but not who held the role before."""
+
+
+@dataclass(frozen=True)
+class Search:
+    query: str
+    chosen: Match | None
+    """The one session the message goes to."""
+    matches: tuple[Match, ...]
+    last_held: tuple[Match, ...] = ()
+    """Newest first, one for each project and role; looked for only without a match."""
+    unsearched: tuple[Unsearched, ...] = ()
+    searched: tuple[str, ...] = ()
+    itself: bool = False
+    """The sending session fits the address, and was left out."""
+
+    @property
+    def machine(self) -> str | None:
+        """The saved machine a retry is about, or ``None`` for this one."""
+
+        about = self.chosen or next(iter(self.last_held), None)
+        return about.machine if about is not None and about.remote else None
+
+
+@dataclass(frozen=True)
 class Receiver:
     """What is known of the receiver, filled in as far as the address resolved."""
 
@@ -159,6 +225,7 @@ class Delivered:
     woke."""
     successors: tuple[Successor, ...] = ()
     """The live sessions the work of the spawn this message woke had also moved on to."""
+    search: Search | None = None
 
 
 @dataclass(frozen=True)
@@ -219,6 +286,8 @@ class Retry:
     # where the session lives; the sender's machine has no claims for it.
     claimed: tuple[str, ...] = ()
     successors: tuple[Successor, ...] = ()
+    agent: str | None = None
+    """The agent a fresh start runs, when it takes over a role."""
 
 
 @dataclass(frozen=True)
@@ -228,6 +297,7 @@ class Failed:
     receiver: Receiver = field(default_factory=Receiver)
     recovery: Recovery | None = None
     retry: Retry | None = None
+    search: Search | None = None
 
 
 type MessageResult = Delivered | Filed | Failed
@@ -262,6 +332,20 @@ def result_json(result: MessageResult) -> dict[str, object]:
     ):
         if value is not None:
             payload[key] = value
+    search = result.search if not isinstance(result, Filed) else None
+    if search is not None:
+        if search.chosen is not None:
+            payload["match"] = _match_json(search.chosen)
+        if search.unsearched:
+            payload["not_searched"] = [
+                {
+                    "machine": item.machine,
+                    "kind": item.kind,
+                    "text": item.text,
+                    "looked_for": "last_held" if item.last_held else "running",
+                }
+                for item in search.unsearched
+            ]
     if isinstance(result, Delivered):
         payload["delivery"] = result.delivery.value
         if result.note is not None:
@@ -277,6 +361,11 @@ def result_json(result: MessageResult) -> dict[str, object]:
         payload["message"] = result.message
     else:
         error: dict[str, object] = {"kind": result.kind, "text": result.text}
+        if search is not None and search.chosen is None:
+            if search.matches:
+                error["matches"] = [_match_json(match) for match in search.matches]
+            if search.last_held:
+                error["last_held"] = [_match_json(match) for match in search.last_held]
         if result.recovery is not None:
             error["command"] = result.recovery.command
             if result.recovery.saved_path is not None:
@@ -324,6 +413,25 @@ def result_json(result: MessageResult) -> dict[str, object]:
     return payload
 
 
+def _match_json(match: Match) -> dict[str, object]:
+    fields: dict[str, object] = {
+        "address": match.address,
+        "machine": match.machine,
+        "chat_id": match.id if is_chat_id(match.id) else None,
+        "spawn_id": match.spawn_id,
+        "project_name": match.project_name,
+        "project_id": match.project_id,
+        "agent": match.agent,
+        "work_id": match.work_id,
+        "desc": match.desc,
+        "state": match.state,
+    }
+    if match.ended_at is not None:
+        return {**fields, "ended_at": match.ended_at}
+    fields.update(idle_since=match.idle_since, full_match=match.full)
+    return {**fields, "command": match.command} if match.command is not None else fields
+
+
 def _successors_json(successors: Sequence[Successor]) -> list[dict[str, object]]:
     return [entry.model_dump(exclude={"claimed"}) for entry in successors]
 
@@ -350,6 +458,8 @@ def print_result(result: MessageResult, *, json_mode: bool) -> int:
                 print(f"Message queued for {result.to}")
             case DeliveryKind.POSTED:
                 print(f"Message posted to {result.to} (no receipt)")
+        if result.search is not None:
+            _print_search(result.search, sys.stdout)
         if result.note is not None:
             print(result.note)
         elif not result.to.startswith("@"):
@@ -361,9 +471,42 @@ def print_result(result: MessageResult, *, json_mode: bool) -> int:
         print(f"Message {result.message} filed in {where} inbox")
     else:
         print(f"Error: {result.text}", file=sys.stderr)
+        if result.search is not None:
+            _print_search(result.search, sys.stderr)
         if result.recovery is not None:
             _print_recovery(result.recovery)
     return 1 if isinstance(result, Failed) else 0
+
+
+def _print_search(search: Search, out: TextIO) -> None:
+    chosen = search.chosen
+    if chosen is not None:
+        about = [chosen.address, chosen.state]
+        if chosen.work_id is not None:
+            about.append(f"work: {chosen.work_id}")
+        print(
+            f"`{search.query}` is {chosen.agent} of {chosen.project_name} on {chosen.machine} "
+            f"({', '.join(about)}).",
+            file=out,
+        )
+    elif rows := search.matches or search.last_held:
+        table = [["ADDRESS", "ROLE", "PROJECT", "MACHINE", "STATE", "WORK", "ABOUT"]]
+        table.extend(
+            [
+                match.address,
+                match.agent,
+                match.project_name,
+                match.machine,
+                match.state,
+                match.work_id or "-",
+                clip(" ".join((match.desc or "-").split()), _ABOUT_WIDTH),
+            ]
+            for match in rows
+        )
+        print(tabular(table, free_text=(5, 6), drop=(3,), header=True, indent="  "), file=out)
+    for item in search.unsearched:
+        what = "ask who held the role before" if item.last_held else "look"
+        print(f"Couldn't {what} on {item.machine} ({item.kind}): {item.text}", file=out)
 
 
 def _print_recovery(recovery: Recovery) -> None:
@@ -431,12 +574,15 @@ __all__ = [
     "Delivered",
     "Failed",
     "Filed",
+    "Match",
     "MessageResult",
     "Receiver",
     "Recovery",
     "Retry",
+    "Search",
     "Successor",
     "SuccessorStatus",
+    "Unsearched",
     "also_continued",
     "delivery_kind",
     "error_kind",

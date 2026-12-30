@@ -263,7 +263,7 @@ Teaching: [Messaging](../messaging.md).
 
 | Command | Does |
 | --- | --- |
-| `meridian message ADDRESS "text"` | Send to a session (spawn or chat ID, `<machine>/<id>`), a person (`@name`) or the inbox (`inbox`, `<machine>/inbox`). A spawn that finished while its cache is still warm, or with a [small context](../notifications.md#small-sessions-may-go-cold), is woken in the background ([when](../messaging.md#choose-when-a-message-wakes-a-session)); `--wake` wakes it, or a cold session, regardless; text `-` reads stdin. `--prompt-file PATH` sends the file's text instead of the text argument |
+| `meridian message ADDRESS "text"` | Send to a session (spawn or chat ID, `<machine>/<id>`), to whoever [has a role](../messaging.md#message-a-role) (`<project>/<role>`), a person (`@name`) or the inbox (`inbox`, `<machine>/inbox`). A spawn that finished while its cache is still warm, or with a [small context](../notifications.md#small-sessions-may-go-cold), is woken in the background ([when](../messaging.md#choose-when-a-message-wakes-a-session)); `--wake` wakes it, or a cold session, regardless; text `-` reads stdin. `--prompt-file PATH` sends the file's text instead of the text argument |
 | `meridian message inbox "text"` | File a message in this machine's inbox and print its ID; `--reply-to`, `--via-program`, `--via-ref`, `--via-sender`, `--project-id` |
 | `meridian inbox list [--taken] [--all]` | Waiting messages, oldest first |
 | `meridian inbox read ID [--all]` | Print one message and the command that answers it; changes nothing |

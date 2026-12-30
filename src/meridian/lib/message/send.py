@@ -50,6 +50,7 @@ from meridian.lib.message.address import (
     InboxAddress,
     MachineAddress,
     PersonAddress,
+    SearchAddress,
     local_machine_name,
     parse_address,
 )
@@ -70,6 +71,7 @@ from meridian.lib.message.result import (
     error_kind,
     read_successors,
 )
+from meridian.lib.message.search import find_sessions, not_sent
 from meridian.lib.message.successors import find_successors
 from meridian.lib.message.wake import (
     held_reason,
@@ -700,6 +702,39 @@ def _send_to_machine(
             return _delivered_or_failed(result, receiver, machine.name, f"{machine.name}/{address}")
 
 
+async def _send_to_match(
+    parsed: SearchAddress,
+    message: str,
+    typed: str,
+    *,
+    machine: SavedMachine | None,
+    here_only: bool,
+    sender_spawn_id: str | None,
+    sender_project_root: Path | None,
+    wake: bool,
+    on_wait: Callable[[str], None] | None,
+) -> MessageResult:
+    """Send to the one session a search chose, by its ID: from there on every rule for an ID
+    applies. The global options stay behind, since none of them helps find the session."""
+
+    search = find_sessions(
+        parsed, machine=machine, here_only=here_only, sender_spawn_id=sender_spawn_id
+    )
+    if search.chosen is None:
+        return not_sent(search, Receiver(address=typed))
+    result = await send_message(
+        search.chosen.address,
+        message,
+        sender_spawn_id=sender_spawn_id,
+        sender_project_root=sender_project_root,
+        wake=wake,
+        on_wait=on_wait,
+    )
+    assert not isinstance(result, Filed)
+    receiver = dataclasses.replace(result.receiver, address=typed)
+    return dataclasses.replace(result, receiver=receiver, search=search)
+
+
 async def send_message(
     ref: str,
     message: str,
@@ -710,16 +745,19 @@ async def send_message(
     filing: FilingOptions | None = None,
     machine: SavedMachine | None = None,
     machine_options: tuple[str, ...] = (),
+    here_only: bool = False,
     on_wait: Callable[[str], None] | None = None,
 ) -> MessageResult:
     """Send *message* to the receiver *ref* names and return what happened.
 
-    *ref* is a spawn ID, a chat ID, ``<machine>/<id>``, an ``@person`` or ``inbox``. Another
+    *ref* is a spawn ID, a chat ID, ``<machine>/<id>``, ``<project>/<role>``, an ``@person`` or
+    ``inbox``. Another
     machine's inbox is the CLI's: ``meridian message <machine>/inbox`` runs there whole.
     *sender_project_root* is the sender's project when it differs from this one; the sender's
     record is read from there. *filing* holds the flags of the ``inbox`` address. *machine* is
     the other machine startup already resolved for the address, with *machine_options* the
-    global options that go with the call there. Nothing is printed.
+    global options that go with the call there. *here_only* keeps a search on this machine, when
+    the user named it. Nothing is printed.
     """
 
     address = ref.strip()
@@ -728,8 +766,8 @@ async def send_message(
     if not address:
         return Failed(
             "usage",
-            "an address is required: a spawn ID, a chat ID, `<machine>/<id>`, an @person, "
-            "`inbox` or `<machine>/inbox`",
+            "an address is required: a spawn ID, a chat ID, `<machine>/<id>`, `<project>/<role>`, "
+            "an @person, `inbox` or `<machine>/inbox`",
             receiver,
         )
     if not text:
@@ -767,6 +805,18 @@ async def send_message(
                 raise AddressError("usage", "--wake belongs to a session address, not an @ address")
             return await deliver_to_person(
                 parsed.address, text, receiver, env=starting_env(), cwd=starting_cwd()
+            )
+        if isinstance(parsed, SearchAddress):
+            return await _send_to_match(
+                parsed,
+                message,
+                address,
+                machine=target,
+                here_only=here_only,
+                sender_spawn_id=sender_spawn_id,
+                sender_project_root=sender_project_root,
+                wake=wake,
+                on_wait=on_wait,
             )
         if isinstance(parsed, MachineAddress):
             flags = list(machine_options)

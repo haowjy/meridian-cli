@@ -54,7 +54,7 @@ from meridian.lib.state.primary_meta import (
     read_primary_surface_metadata,
 )
 from meridian.lib.state.project_identity import ADHOC_PROJECT_ID_PREFIX, ProjectNames
-from meridian.lib.state.runtime_root import runtime_root_project_id
+from meridian.lib.state.runtime_root import project_runtime_roots, runtime_root_project_id
 from meridian.lib.state.session_fold import SessionRecord
 from meridian.lib.state.session_identity import get_row_launch_policy
 from meridian.lib.state.spawn.model import SpawnRecord
@@ -63,7 +63,6 @@ from meridian.lib.state.spawn_status import (
 )
 from meridian.lib.state.spawn_store import SpawnScan
 from meridian.lib.state.spawn_tree import collect_descendants, iter_descendant_ids
-from meridian.lib.state.user_paths import get_user_home
 
 from .display import elapsed_secs
 from .models import (
@@ -320,12 +319,7 @@ def _live_project_roots() -> list[Path]:
     lock is only tried and released at once; no project's rows are opened to find out.
     """
 
-    projects = get_user_home() / "projects"
-    try:
-        roots = sorted(path for path in projects.iterdir() if path.is_dir())
-    except FileNotFoundError:
-        return []
-    return [root for root in roots if project_lifetime_lock_held(root)]
+    return [root for root in project_runtime_roots() if project_lifetime_lock_held(root)]
 
 
 def _search_global() -> str:

@@ -49,7 +49,9 @@ which project the session is in.
 `parse_ref` in `lib/core/refs.py`. Shapes: `p<digits>`, `c<digits>`, a selector (`@latest` and the
 other names in `SELECTORS`), `<machine>/<spawn or chat ID>`, `inbox` and `<machine>/inbox`, and
 anything else as a native session ID. An `@` address for a person is not a reference: only
-`meridian message` takes one (`lib/message/address.py`).
+`meridian message` takes one (`lib/message/address.py`). Nor is `<project>/<role>`: `message`
+searches the running primaries of this machine and the saved ones for it
+(`lib/message/search.py`) and goes on with the ID of the one it finds.
 
 - Kind: module
 - Paths: `src/meridian/lib/core/refs.py`, `src/meridian/lib/message/address.py`

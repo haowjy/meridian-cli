@@ -1637,6 +1637,22 @@ def _spawn_context(
     emit(context_for_machine(resolve_cli_project_root(), ref).model_dump(mode="json"))
 
 
+def _spawn_last_held(
+    emit: Emitter,
+    address: Annotated[str, Parameter(help="The address as typed: `<project>/<role>`.")],
+) -> None:
+    """Internal to machine calls: the last ended primary to hold each role here that another
+    machine's `message` search fits. Its output is that call's protocol, not an interface."""
+
+    from meridian.lib.message.address import search_address
+    from meridian.lib.message.search import last_held_here
+
+    search = search_address(address)
+    if search is None:
+        raise ValueError(f"`{address}` is not `<project>/<role>`")
+    emit(last_held_here(search))
+
+
 def _spawn_log_removed(
     spawn_id: Annotated[
         str,
@@ -1723,6 +1739,14 @@ def register_spawn_commands(app: App) -> None:
         show=False,
     )
     registered.add("spawn.context")
+    app.command(
+        partial(_spawn_last_held, emit),
+        name="last-held",
+        help="Internal to machine calls: who last held a role here, for another machine's "
+        "`message`. Not for people or scripts; its output may change in any release.",
+        show=False,
+    )
+    registered.add("spawn.last-held")
     app.command(
         _spawn_log_removed,
         name="log",
