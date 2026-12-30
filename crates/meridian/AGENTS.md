@@ -519,6 +519,11 @@ to either belongs there too):
 - **OpenCode's own user has two passwords**: the TUI's opens only the proxy, and the server's never leaves the shim and the server's
   environment, from which OpenCode takes it before it runs anything. The built-in terminal's WebSocket has a ticket in its address and no
   password, so that address is never logged or put into an error.
+- **OpenCode keeps the tabs of a window by the address of its server, so a chat's proxy has the same one each time** (`shim/opencode/address.rs`): a
+  port and a path that follow from the home and the chat's handle. The path is what keeps two chats apart, as they can come to the same port. Change
+  either and everybody's tabs are gone, without a word. If the port is taken, the chat opens on another one without them. Limit: a conversation
+  begun with `/new` is a chat of its own, so `--continue` of that one brings back only its own tab, and `--continue` of the chat whose
+  window it was brings back all.
 - **What a person runs inside an OpenCode chat, by `!command` or in the built-in terminal, has the chat's token and names no
   conversation**, so Meridian refuses it there (`Daemon::holder`). Don't take the one on the screen: an agent that takes the name out of its
   environment would act as that one.
