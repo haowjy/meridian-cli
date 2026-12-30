@@ -1,16 +1,15 @@
-"""The package update a launch by hand runs first, as ``primary.auto_update`` says.
+"""Interactive pre-launch Mars package preparation, governed by ``primary.auto_update``.
 
-It runs before the launch pipeline and hands it nothing: the pipeline reads what Mars installed.
-The pipeline's own sync of a stale host row in ``.mars/machine.lock`` finds nothing to do after a
-sync or upgrade here, which both leave a current row. Everything here prints to stderr, because a
-launch's stdout may be parsed.
+Runs once before ``begin_continue`` (so an open question never holds a continue lock) and owns
+mandatory host syncs for interactive terminal launches, returning ``LaunchPackagePrep`` so the
+launch pipeline does not sync a second time after a failure or Ctrl-C. Everything here prints to
+stderr, because a launch's stdout may be parsed.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-import os
 import select
 import subprocess
 import sys
@@ -18,9 +17,8 @@ import time
 from collections.abc import Generator
 from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal, cast
+from typing import Literal, TypeVar, cast
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -34,31 +32,22 @@ from meridian.cli.mars_passthrough import (
 from meridian.lib.catalog.mars_cli import host_sync_reason
 from meridian.lib.config.loader import load_config
 from meridian.lib.config.project_root import resolve_project_root_resolution
-from meridian.lib.core.domain import is_active_spawn_status
+from meridian.lib.harness.adapter import PackageSyncCacheImpact
+from meridian.lib.harness.registry import HarnessRegistry, get_default_harness_registry
 from meridian.lib.mars_launch import MARS_NOT_FOUND, mars_env, resolve_mars_executable
 from meridian.lib.ops.mars import mars_root_report
 from meridian.lib.ops.runtime import (
     plan_runtime_authority_for_write,
     resolve_runtime_authority_for_read,
 )
-from meridian.lib.ops.spawn.idle import row_idle
+from meridian.lib.ops.spawn.live_locks import OpenSession, open_sessions_in_project
 from meridian.lib.platform import termios
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 from meridian.lib.platform.launch_gate import LaunchGate
 from meridian.lib.platform.locking import try_lock_file
 from meridian.lib.platform.python_module import module_argv
-from meridian.lib.state.launch_lock import shared_try
-from meridian.lib.state.machine_ids import recent_claim_roots
-from meridian.lib.state.spawn.model import SpawnRecord
-from meridian.lib.state.spawn.repository import SpawnStateQuarantined, read_state
-from meridian.lib.state.user_paths import project_lifetime_lock_path
 
-# Ask before syncing pinned changes only when another open session is estimated warm.
-# Flip to False to ask before every sync even when no warm session is open.
-_ASK_BEFORE_SYNC_ONLY_WITH_OPEN_SESSIONS = True
-
-# Every launch by hand waits for the check. It takes about half a second online and
-# fails at once with no network; only a network that swallows packets reaches the limit.
+# Unattended check/sync timeout: ~0.5s online and instant offline; only dropped packets hit it.
 _CHECK_TIMEOUT_SECONDS = 10
 
 # Background `mars outdated` refresh runs off the launch path and may talk to git remotes.
@@ -79,20 +68,16 @@ _MARS_SOURCE_FAILURE = 3
 # Maximum open sessions listed individually before summarizing the rest.
 _MAX_NAMED_SESSIONS = 6
 
-# Window during which a brand-new spawn may exist before taking the project lifetime lock.
-_NEW_CLAIM_WINDOW_SECONDS = 120.0
-
-_CACHE_LOSING_HARNESSES = frozenset({"agy", "opencode"})
-_CACHE_KEEPING_HARNESSES = frozenset({"claude", "pi"})
-_HARNESS_DISPLAY_NAMES: dict[str, str] = {
-    "agy": "Antigravity",
-    "opencode": "OpenCode",
-    "claude": "Claude Code",
-    "pi": "Pi",
-    "codex": "Codex",
-}
-
 _Answer = Literal["yes", "sync", "no"]
+_FailureKind = Literal["source", "timeout", "other"]
+_ModelT = TypeVar("_ModelT", bound=BaseModel)
+
+
+@dataclass(frozen=True)
+class LaunchPackagePrep:
+    """Outcome of interactive pre-launch package prep handed to ``launch_primary``."""
+
+    host_sync_handled: bool = False
 
 
 class _Move(BaseModel):
@@ -109,8 +94,8 @@ class _TargetOutcome(BaseModel):
     removed: int = 0
 
 
-class _Preview(BaseModel):
-    """What a Mars ``--diff --json`` says an upgrade or a sync would change."""
+class _MarsReport(BaseModel):
+    """What ``mars sync|upgrade [--diff] --json`` reports."""
 
     has_changes: bool
     installed: int = 0
@@ -123,6 +108,12 @@ class _Preview(BaseModel):
     dropped_targets: tuple[str, ...] = ()
     dependencies_moved: tuple[_Move, ...] = ()
     targets: tuple[_TargetOutcome, ...] = ()
+
+
+@dataclass(frozen=True)
+class _MarsFailure:
+    kind: _FailureKind
+    message: str
 
 
 class _OutdatedMove(BaseModel):
@@ -153,219 +144,285 @@ class _MarsError(BaseModel):
     message: str
 
 
-class _Failure(BaseModel):
+class _FailurePayload(BaseModel):
     error: _MarsError
 
 
 @dataclass(frozen=True)
-class _OpenSession:
-    label: str
-    harness: str
-    warm: bool = True
-
-    @property
-    def app_name(self) -> str:
-        return _HARNESS_DISPLAY_NAMES.get(self.harness, self.harness or "session")
-
-    @property
-    def display(self) -> str:
-        return f"{self.app_name} {self.label}"
+class _UpdatePlan:
+    offers: tuple[_Move, ...] = ()
+    pinned_preview: _MarsReport | None = None
+    has_pinned_changes: bool = False
+    newer_versions: tuple[_OutdatedMove, ...] = ()
 
 
-def update_packages(project_root: Path) -> None:
-    """Sync or upgrade the project's Mars packages when a person at a terminal placed this
-    launch. Never raises for a Mars failure or Ctrl-C: the launch goes on with what is installed.
+def prepare_launch_packages(
+    project_root: Path,
+    *,
+    harness_registry: HarnessRegistry | None = None,
+) -> LaunchPackagePrep:
+    """Handle mandatory host sync and ``primary.auto_update`` for an interactive launch.
+
+    Returns ``LaunchPackagePrep(host_sync_handled=True)`` once interactive prep owns this project
+    so ``try_mars_agent_inventory`` will not double-sync after a failure or Ctrl-C. Non-terminal
+    and agent-placed launches return ``host_sync_handled=False`` and keep inventory-time host sync.
     """
 
     if not is_terminal() or placed_by_session(get_global_options()):
-        return
+        return LaunchPackagePrep(host_sync_handled=False)
     project = resolve_project_root_resolution(project_root).project_root
     root = mars_root_report(project).root
     if root is None or root.kind != "project":
-        return
+        return LaunchPackagePrep(host_sync_handled=False)
     try:
         # The config of the project whose packages change, which can enclose this directory.
         config = load_config(root.path)
     except ValueError as exc:
         _say(f"Skipped the check for Mars package updates: {exc}")
-        return
+        return LaunchPackagePrep(host_sync_handled=True)
+
+    registry = harness_registry or get_default_harness_registry()
     mode = config.primary.auto_update
-    if mode == "off":
-        return
-    sync_reason = host_sync_reason(root, builtin_agents=config.builtin_agents)
+    mandatory_reason = host_sync_reason(root, builtin_agents=config.builtin_agents)
+    sessions = _sort_sessions(open_sessions_in_project(root.path), registry)
+    has_warm = any(session.warm for session in sessions)
+
     try:
-        if mode == "sync":
-            _handle_sync_mode(root.path, mandatory_sync_reason=sync_reason)
-            return
-        _handle_upgrade_mode(root.path, mandatory_sync_reason=sync_reason)
+        if mandatory_reason is not None:
+            synced_ok = _run_mandatory_host_sync(
+                root.path,
+                reason=mandatory_reason,
+                sessions=sessions,
+                registry=registry,
+            )
+            if mode == "sync":
+                newer = _cached_outdated_updates(root.path)
+                if newer:
+                    _say(_format_newer_versions(newer))
+            if mode in ("off", "sync") or not synced_ok:
+                return LaunchPackagePrep(host_sync_handled=True)
+
+        if mode == "off":
+            return LaunchPackagePrep(host_sync_handled=True)
+
+        if mode == "sync" and not has_warm:
+            _run_direct_sync(root.path)
+            return LaunchPackagePrep(host_sync_handled=True)
+
+        plan = _gather_plan(root.path, mode)
+        if plan is not None:
+            _execute_plan(root.path, plan, sessions, registry)
     except KeyboardInterrupt:
         _say("Skipped the check for Mars package updates.")
+    return LaunchPackagePrep(host_sync_handled=True)
 
 
 def _run_mandatory_host_sync(
     root: Path,
     *,
     reason: str,
-    newer_versions: tuple[_OutdatedMove, ...] = (),
-) -> None:
-    """Run the mandatory host sync once up front without asking a question the pipeline would
-    overrule, naming any open warm sessions that lose their prompt cache."""
+    sessions: tuple[OpenSession, ...],
+    registry: HarnessRegistry,
+) -> bool:
+    """Run the mandatory host sync without asking, naming any warm cache-losing sessions."""
 
     _say(f"{reason}; syncing Mars packages in {root}.")
-    if newer_versions:
-        _say(_format_newer_versions(newer_versions))
     losing = tuple(
-        s for s in _open_sessions(root) if s.warm and s.harness in _CACHE_LOSING_HARNESSES
+        s
+        for s in sessions
+        if s.warm and _cache_impact(registry, s.harness) is PackageSyncCacheImpact.LOSES
     )
     if losing:
-        _say(_format_mandatory_sync_cache_notice(losing))
-    _run(root, "sync")
+        _say(_format_open_sessions(losing, registry=registry, mandatory=True))
+    return _run_interactive(root, "sync")
 
 
-def _apply_pinned_sync(
-    root: Path,
-    preview: _Preview,
-    *,
-    newer_versions: tuple[_OutdatedMove, ...] = (),
-) -> None:
-    sessions = _open_sessions(root)
-    warm_sessions = tuple(s for s in sessions if s.warm)
-    should_ask = (not _ASK_BEFORE_SYNC_ONLY_WITH_OPEN_SESSIONS) or bool(warm_sessions)
-    if not should_ask:
-        if newer_versions:
-            _say(_format_newer_versions(newer_versions))
-        _run(root, "sync")
-        return
-    _say(f"Package changes in {root}: {_describe_changes(preview)}.")
-    for move in preview.dependencies_moved:
-        _say(f"  {move.name} {move.from_} → {move.to}")
+def _run_direct_sync(root: Path) -> None:
+    """Single-call ``mars sync --json`` used when ``sync`` mode cannot prompt."""
+
+    outcome = _run_mars_json(root, "sync", diff=False)
+    if isinstance(outcome, _MarsFailure):
+        _say(f"mars sync did not finish ({outcome.message}). The launch goes on.")
+    elif outcome.has_changes:
+        _say(f"Synced Mars packages in {root}: {_describe_changes(outcome, applied=True)}.")
+        for move in outcome.dependencies_moved:
+            _say(f"  {move.name} {move.from_} → {move.to}")
+    newer_versions = _cached_outdated_updates(root)
     if newer_versions:
         _say(_format_newer_versions(newer_versions))
-    if sessions:
-        _say(_format_open_sessions(sessions))
-    if _ask("Install before launching?", allow_sync_only=False) == "yes":
-        _run(root, "sync")
 
 
-def _handle_sync_mode(root: Path, *, mandatory_sync_reason: str | None = None) -> None:
-    newer_versions = _cached_outdated_updates(root)
-    if mandatory_sync_reason is not None:
-        _run_mandatory_host_sync(root, reason=mandatory_sync_reason, newer_versions=newer_versions)
-        return
-    preview = _preview(root, "sync")
-    if preview is None:
-        return
-    if not preview.has_changes:
-        if newer_versions:
-            _say(_format_newer_versions(newer_versions))
-        return
-    _apply_pinned_sync(root, preview, newer_versions=newer_versions)
+def _gather_plan(root: Path, mode: Literal["sync", "upgrade"]) -> _UpdatePlan | None:
+    """Inspect pending pinned changes and/or optional upgrades without mutating disk."""
 
+    if mode == "sync":
+        newer_versions = _cached_outdated_updates(root)
+        outcome = _run_mars_json(root, "sync", diff=True)
+        if isinstance(outcome, _MarsFailure):
+            _say(f"mars sync did not finish ({outcome.message}). The launch goes on.")
+            return None
+        return _UpdatePlan(
+            pinned_preview=outcome if outcome.has_changes else None,
+            has_pinned_changes=outcome.has_changes,
+            newer_versions=newer_versions,
+        )
 
-def _handle_upgrade_mode(root: Path, *, mandatory_sync_reason: str | None = None) -> None:
-    preview = _preview(
-        root, "upgrade", progress="Checking for Mars package updates (Ctrl-C to skip)…"
+    outcome = _run_mars_json(
+        root, "upgrade", diff=True, progress="Checking for Mars package updates (Ctrl-C to skip)…"
     )
-    if preview is None or not preview.has_changes:
-        if mandatory_sync_reason is not None:
-            _run_mandatory_host_sync(root, reason=mandatory_sync_reason)
-        return
-    moves = preview.dependencies_moved
+    if isinstance(outcome, _MarsFailure):
+        if outcome.kind == "other":
+            _say(f"Could not check for Mars package updates: {outcome.message}")
+        return None
+    if not outcome.has_changes:
+        return _UpdatePlan()
+
+    moves = outcome.dependencies_moved
     offers = tuple(move for move in moves if move.optional)
     if not offers:
-        if mandatory_sync_reason is not None:
-            _run_mandatory_host_sync(root, reason=mandatory_sync_reason)
-            return
-        _apply_pinned_sync(root, preview)
-        return
+        return _UpdatePlan(pinned_preview=outcome, has_pinned_changes=True)
 
+    sync_out = _run_mars_json(root, "sync", diff=True)
+    pinned = sync_out if isinstance(sync_out, _MarsReport) and sync_out.has_changes else None
     if _offers_declined(root, offers):
-        if mandatory_sync_reason is not None:
-            _run_mandatory_host_sync(root, reason=mandatory_sync_reason)
-            return
-        sync_preview = _preview(root, "sync", quiet_source_failure=True)
-        if sync_preview is not None and sync_preview.has_changes:
-            _apply_pinned_sync(root, sync_preview)
-        return
+        return _UpdatePlan(pinned_preview=pinned, has_pinned_changes=pinned is not None)
+    return _UpdatePlan(
+        offers=offers,
+        pinned_preview=pinned,
+        has_pinned_changes=(pinned is not None) or (offers != moves),
+    )
 
-    sessions = _open_sessions(root)
-    if mandatory_sync_reason is not None:
-        _say(f"{mandatory_sync_reason}; Mars packages in {root} must be synced.")
+
+def _execute_plan(
+    root: Path,
+    plan: _UpdatePlan,
+    sessions: tuple[OpenSession, ...],
+    registry: HarnessRegistry,
+) -> None:
+    """Decide once and apply the gathered plan."""
+
+    if plan.offers:
+        if plan.has_pinned_changes:
+            summary = (
+                _describe_changes(plan.pinned_preview)
+                if plan.pinned_preview is not None
+                else "pinned dependency updates"
+            )
+            _say(f"Package changes in {root}: {summary}.")
         _say(f"Mars package updates in {root}:")
-        for move in offers:
+        for move in plan.offers:
             _say(f"  {move.name} {move.from_} → {move.to}")
         if sessions:
-            _say(_format_open_sessions(sessions))
-        answer = _ask(
-            "Upgrade before launching?",
-            allow_sync_only=False,
-            no_action_note="n = sync without upgrading",
-            timeout_note="No answer, so syncing without upgrading; the launch goes on.",
-        )
+            _say(_format_open_sessions(sessions, registry=registry))
+        answer = _ask("Upgrade before launching?", allow_sync_only=plan.has_pinned_changes)
         if answer == "yes":
-            _run(root, "upgrade")
+            _run_interactive(root, "upgrade")
+        elif answer == "sync":
+            _run_interactive(root, "sync")
+            _record_declined_offers(root, plan.offers)
         else:
-            _run(root, "sync")
-            _record_declined_offers(root, offers)
+            _record_declined_offers(root, plan.offers)
         return
 
-    sync_preview = _preview(root, "sync", quiet_source_failure=True)
-    has_pinned_changes = (sync_preview is not None and sync_preview.has_changes) or (
-        offers != moves
+    if plan.has_pinned_changes:
+        if not any(session.warm for session in sessions):
+            if plan.newer_versions:
+                _say(_format_newer_versions(plan.newer_versions))
+            _run_interactive(root, "sync")
+            return
+        assert plan.pinned_preview is not None
+        _say(f"Package changes in {root}: {_describe_changes(plan.pinned_preview)}.")
+        for move in plan.pinned_preview.dependencies_moved:
+            _say(f"  {move.name} {move.from_} → {move.to}")
+        if plan.newer_versions:
+            _say(_format_newer_versions(plan.newer_versions))
+        if sessions:
+            _say(_format_open_sessions(sessions, registry=registry))
+        if _ask("Install before launching?", allow_sync_only=False) == "yes":
+            _run_interactive(root, "sync")
+        return
+
+    if plan.newer_versions:
+        _say(_format_newer_versions(plan.newer_versions))
+
+
+def _app_name(registry: HarnessRegistry, harness: str) -> str:
+    adapter = registry.find(harness)
+    if adapter is not None and adapter.contract.display_name:
+        return adapter.contract.display_name
+    return harness or "session"
+
+
+def _cache_impact(registry: HarnessRegistry, harness: str) -> PackageSyncCacheImpact:
+    adapter = registry.find(harness)
+    if adapter is None:
+        return PackageSyncCacheImpact.UNKNOWN
+    return adapter.contract.package_sync_cache_impact
+
+
+def _sort_sessions(
+    sessions: tuple[OpenSession, ...], registry: HarnessRegistry
+) -> tuple[OpenSession, ...]:
+    order = {
+        PackageSyncCacheImpact.LOSES: 0,
+        PackageSyncCacheImpact.UNKNOWN: 1,
+        PackageSyncCacheImpact.KEEPS: 2,
+    }
+    return tuple(
+        sorted(
+            sessions,
+            key=lambda s: (
+                0 if s.warm else 1,
+                order[_cache_impact(registry, s.harness)],
+                _app_name(registry, s.harness),
+                s.label,
+            ),
+        )
     )
-    if has_pinned_changes:
-        summary = (
-            _describe_changes(sync_preview)
-            if sync_preview is not None and sync_preview.has_changes
-            else "pinned dependency updates"
-        )
-        _say(f"Package changes in {root}: {summary}.")
-    _say(f"Mars package updates in {root}:")
-    for move in offers:
-        _say(f"  {move.name} {move.from_} → {move.to}")
-    if sessions:
-        _say(_format_open_sessions(sessions))
-    answer = _ask("Upgrade before launching?", allow_sync_only=has_pinned_changes)
-    if answer == "yes":
-        _run(root, "upgrade")
-    elif answer == "sync":
-        _run(root, "sync")
-        _record_declined_offers(root, offers)
-    else:
-        _record_declined_offers(root, offers)
 
 
-def _describe_changes(preview: _Preview) -> str:
+def _describe_changes(report: _MarsReport, *, applied: bool = False) -> str:
+    install = "installed" if applied else "to install"
+    update = "updated" if applied else "to update"
+    remove = "removed" if applied else "to remove"
+    write = "written" if applied else "to write"
     parts: list[str] = []
-    if preview.installed:
-        parts.append(_plural(preview.installed, "item to install", "items to install"))
-    if preview.updated:
-        parts.append(_plural(preview.updated, "item to update", "items to update"))
-    if preview.removed:
-        parts.append(_plural(preview.removed, "item to remove", "items to remove"))
-    if preview.hook_files_rewritten:
+    if report.installed:
+        parts.append(_plural(report.installed, f"item {install}", f"items {install}"))
+    if report.updated:
+        parts.append(_plural(report.updated, f"item {update}", f"items {update}"))
+    if report.removed:
+        parts.append(_plural(report.removed, f"item {remove}", f"items {remove}"))
+    if report.hook_files_rewritten:
         parts.append(
-            _plural(preview.hook_files_rewritten, "hook file to update", "hook files to update")
+            _plural(report.hook_files_rewritten, f"hook file {update}", f"hook files {update}")
         )
-    if preview.mcp_files_changed:
+    if report.mcp_files_changed:
         parts.append(
-            _plural(preview.mcp_files_changed, "MCP config to update", "MCP configs to update")
+            _plural(report.mcp_files_changed, f"MCP config {update}", f"MCP configs {update}")
         )
-    if preview.dropped_targets:
-        parts.append(f"remove {', '.join(preview.dropped_targets)}")
+    if report.dropped_targets:
+        verb = "removed" if applied else "remove"
+        parts.append(f"{verb} {', '.join(report.dropped_targets)}")
     if not parts:
-        native_total = preview.native_emitted + preview.native_removed
+        native_total = report.native_emitted + report.native_removed
         if native_total:
             parts.append(
-                _plural(native_total, "native agent file to update", "native agent files to update")
+                _plural(
+                    native_total,
+                    f"native agent file {update}",
+                    f"native agent files {update}",
+                )
             )
-        target_synced = sum(target.synced for target in preview.targets)
-        target_removed = sum(target.removed for target in preview.targets)
+        target_synced = sum(target.synced for target in report.targets)
+        target_removed = sum(target.removed for target in report.targets)
         if target_synced:
-            parts.append(_plural(target_synced, "target file to write", "target files to write"))
+            parts.append(_plural(target_synced, f"target file {write}", f"target files {write}"))
         if target_removed:
-            parts.append(_plural(target_removed, "target file to remove", "target files to remove"))
-    return ", ".join(parts) if parts else "pending package changes"
+            parts.append(_plural(target_removed, f"target file {remove}", f"target files {remove}"))
+    if parts:
+        return ", ".join(parts)
+    return "package changes applied" if applied else "pending package changes"
 
 
 def _plural(count: int, singular: str, plural: str) -> str:
@@ -378,160 +435,60 @@ def _format_newer_versions(updates: tuple[_OutdatedMove, ...]) -> str:
     return f"{label}: {items}. To upgrade, run `meridian mars upgrade`."
 
 
-def _has_recent_claim(runtime_root: Path) -> bool:
-    try:
-        resolved = runtime_root.resolve()
-        return any(
-            root.resolve() == resolved for root in recent_claim_roots(_NEW_CLAIM_WINDOW_SECONDS)
-        )
-    except OSError:
-        return True
-
-
-def _project_has_no_live_sessions(runtime_root: Path) -> bool:
-    """Fast O(1) check via the project lifetime lock; returns True only when provably empty."""
-
-    lifetime_lock = project_lifetime_lock_path(runtime_root)
-    if not lifetime_lock.exists():
-        return False
-    try:
-        with try_lock_file(lifetime_lock, reentrant=False, read_only_existing=True) as handle:
-            if handle is None:
-                return False
-    except OSError:
-        return False
-    return not _has_recent_claim(runtime_root)
-
-
-def _session_cache_cold(runtime_root: Path, row: SpawnRecord, now: datetime) -> bool:
-    """Return True only when the idle estimate explicitly marks *row* cold.
-
-    Uses ``row_idle`` (the same ``spawn_idle`` + ``cache_deadline`` computation ``meridian live``
-    shows). Active turns, missing idle records, missing cache TTLs, and read errors return False
-    so the session is treated as warm.
-    """
-
-    try:
-        idle = row_idle(runtime_root, row)
-    except (OSError, ValueError):
-        return False
-    if idle is None or idle.warm_until is None:
-        return False
-    try:
-        warm_until = datetime.fromisoformat(idle.warm_until.replace("Z", "+00:00"))
-    except ValueError:
-        return False
-    return now >= warm_until
-
-
-def _open_sessions(project_root: Path) -> tuple[_OpenSession, ...]:
-    """Live sessions currently open in *project_root*, without opening or building SQLite.
-
-    Uses the project lifetime lock for an O(1) empty fast path and scans per-spawn
-    ``launch.lock`` files directly, reading ``state.json`` and idle state only for exclusively
-    held runners.
-    """
-
-    try:
-        runtime_root = resolve_runtime_authority_for_read(project_root).runtime_root
-    except (OSError, ValueError):
-        return ()
-    if runtime_root is None or not runtime_root.is_dir():
-        return ()
-    spawns_dir = runtime_root / "spawns"
-    if not spawns_dir.is_dir():
-        return ()
-    if _project_has_no_live_sessions(runtime_root):
-        return ()
-
-    now = datetime.now(UTC)
-    by_label: dict[str, _OpenSession] = {}
-    try:
-        with os.scandir(spawns_dir) as entries:
-            for entry in entries:
-                if entry.name.startswith(".") or not entry.is_dir():
-                    continue
-                try:
-                    if shared_try(Path(entry.path) / "launch.lock") is not False:
-                        continue
-                    row = read_state(spawns_dir, entry.name, include_prompt=False)
-                except SpawnStateQuarantined as exc:
-                    label = (exc.report.current_chat_id or exc.report.chat_id or entry.name).strip()
-                    if label:
-                        existing = by_label.get(label)
-                        by_label[label] = _OpenSession(
-                            label=label,
-                            harness=existing.harness if existing else "",
-                            warm=True,
-                        )
-                    continue
-                except OSError:
-                    continue
-                if row is None or not is_active_spawn_status(row.status):
-                    continue
-                label = (row.continue_chat_id or row.id).strip()
-                if not label:
-                    continue
-                harness = (row.harness or "").strip().lower()
-                warm = not _session_cache_cold(runtime_root, row, now)
-                existing = by_label.get(label)
-                if existing is not None:
-                    by_label[label] = _OpenSession(
-                        label=label,
-                        harness=existing.harness or harness,
-                        warm=existing.warm or warm,
-                    )
-                else:
-                    by_label[label] = _OpenSession(label=label, harness=harness, warm=warm)
-    except OSError:
-        return ()
-
-    def _sort_key(session: _OpenSession) -> tuple[int, int, str, str]:
-        if session.harness in _CACHE_LOSING_HARNESSES or not session.harness:
-            bucket = 0
-        elif session.harness in _CACHE_KEEPING_HARNESSES:
-            bucket = 2
-        else:
-            bucket = 1
-        return (0 if session.warm else 1, bucket, session.app_name, session.label)
-
-    sessions = list(by_label.values())
-    sessions.sort(key=_sort_key)
-    return tuple(sessions)
-
-
-def _format_mandatory_sync_cache_notice(losing: tuple[_OpenSession, ...]) -> str:
-    count = len(losing)
-    header = (
-        "1 other session is open here" if count == 1 else f"{count} other sessions are open here"
-    )
-    names = _join_session_names(losing)
-    effect = (
-        "If its skills or agents change, it re-sends its whole conversation once."
-        if count == 1
-        else "If their skills or agents change, each re-sends its whole conversation once."
-    )
-    return f"{header} ({names}). {effect}"
-
-
-def _format_open_sessions(sessions: tuple[_OpenSession, ...]) -> str:
+def _format_open_sessions(
+    sessions: tuple[OpenSession, ...],
+    *,
+    registry: HarnessRegistry,
+    mandatory: bool = False,
+) -> str:
     count = len(sessions)
-    warm_losing = tuple(s for s in sessions if s.warm and s.harness in _CACHE_LOSING_HARNESSES)
-    warm_keeping = tuple(s for s in sessions if s.warm and s.harness in _CACHE_KEEPING_HARNESSES)
-    warm_other = tuple(
-        s
-        for s in sessions
-        if s.warm
-        and s.harness not in _CACHE_LOSING_HARNESSES
-        and s.harness not in _CACHE_KEEPING_HARNESSES
-    )
-    cold = tuple(s for s in sessions if not s.warm)
     header = (
         "1 other session is open here" if count == 1 else f"{count} other sessions are open here"
     )
+    warm_losing: list[OpenSession] = []
+    warm_keeping: list[OpenSession] = []
+    warm_other: list[OpenSession] = []
+    cold: list[OpenSession] = []
+    for session in sessions:
+        if not session.warm:
+            cold.append(session)
+            continue
+        impact = _cache_impact(registry, session.harness)
+        if impact is PackageSyncCacheImpact.LOSES:
+            warm_losing.append(session)
+        elif impact is PackageSyncCacheImpact.KEEPS:
+            warm_keeping.append(session)
+        else:
+            warm_other.append(session)
 
-    if warm_losing and not warm_keeping and not warm_other and not cold:
-        names = _join_session_names(warm_losing)
+    clauses: list[str] = []
+    if warm_losing or warm_other:
+        clauses.append(_join_session_names(tuple(warm_losing + warm_other), registry))
+    if warm_keeping:
+        names = _join_session_names(tuple(warm_keeping), registry)
+        verb = "keeps its cache" if len(warm_keeping) == 1 else "keep their cache"
+        sep = " — " if not clauses and not cold else " "
+        clauses.append(f"{names}{sep}{verb}")
+    if cold:
+        names = _join_session_names(tuple(cold), registry)
+        if not clauses:
+            state = "cache already cold" if count == 1 else "caches already cold"
+            return f"{header} ({names} — {state})."
+        clauses.append(f"{names} cold")
+
+    details = "; ".join(clauses)
+    if mandatory:
+        effect = (
+            "If its skills or agents change, it re-sends its whole conversation once."
+            if count == 1
+            else "If their skills or agents change, each re-sends its whole conversation once."
+        )
+        return f"{header} ({details}). {effect}"
+
+    if not warm_losing:
+        return f"{header} ({details}). Installing now updates installed files on disk while open."
+
+    if len(warm_losing) == count:
         effect = (
             "Installing now changes its skills or agents, so it re-sends its whole "
             "conversation once."
@@ -539,54 +496,20 @@ def _format_open_sessions(sessions: tuple[_OpenSession, ...]) -> str:
             else "Installing now changes their skills or agents, so each re-sends its whole "
             "conversation once."
         )
-        return f"{header} ({names}). {effect}"
-
-    if warm_keeping and not warm_losing and not warm_other and not cold:
-        names = _join_session_names(warm_keeping)
-        verb = "keeps its cache" if count == 1 else "keep their cache"
-        return (
-            f"{header} ({names} — {verb}). "
-            "Installing now updates installed files on disk while open."
-        )
-
-    if cold and not warm_losing and not warm_keeping and not warm_other:
-        names = _join_session_names(cold)
-        state = "cache already cold" if count == 1 else "caches already cold"
-        return f"{header} ({names} — {state})."
-
-    if warm_losing:
-        affected_list = tuple(dict.fromkeys(s.app_name for s in warm_losing))
-        affected_apps = _join_words(affected_list)
-        parts = [_join_session_names(warm_losing + warm_other)]
-        if warm_keeping:
-            verb = "keeps its cache" if len(warm_keeping) == 1 else "keep their cache"
-            parts.append(f"{_join_session_names(warm_keeping)} {verb}")
-        if cold:
-            parts.append(f"{_join_session_names(cold)} cold")
+    else:
+        apps = tuple(dict.fromkeys(_app_name(registry, s.harness) for s in warm_losing))
+        apps_text = _join_words(apps)
         re_send = (
-            f"{affected_apps} re-sends its conversation once."
-            if len(affected_list) == 1
-            else f"{affected_apps} each re-send their conversation once."
+            f"{apps_text} re-sends its conversation once."
+            if len(apps) == 1
+            else f"{apps_text} each re-send their conversation once."
         )
-        return (
-            f"{header} ({'; '.join(parts)}). Installing now changes skills or agents, so {re_send}"
-        )
-
-    parts: list[str] = []
-    if warm_other:
-        parts.append(_join_session_names(warm_other))
-    if warm_keeping:
-        verb = "keeps its cache" if len(warm_keeping) == 1 else "keep their cache"
-        parts.append(f"{_join_session_names(warm_keeping)} {verb}")
-    if cold:
-        parts.append(f"{_join_session_names(cold)} cold")
-    return (
-        f"{header} ({'; '.join(parts)}). Installing now updates installed files on disk while open."
-    )
+        effect = f"Installing now changes skills or agents, so {re_send}"
+    return f"{header} ({details}). {effect}"
 
 
-def _join_session_names(sessions: tuple[_OpenSession, ...]) -> str:
-    shown = [session.display for session in sessions[:_MAX_NAMED_SESSIONS]]
+def _join_session_names(sessions: tuple[OpenSession, ...], registry: HarnessRegistry) -> str:
+    shown = [f"{_app_name(registry, s.harness)} {s.label}" for s in sessions[:_MAX_NAMED_SESSIONS]]
     remaining = len(sessions) - len(shown)
     if remaining > 0:
         shown.append(f"+{remaining} more")
@@ -608,17 +531,7 @@ def _project_cache_path(mars_root: Path, filename: str) -> Path | None:
             runtime_root = plan_runtime_authority_for_write(mars_root).runtime_root
     except (OSError, ValueError):
         return None
-    if runtime_root is None:
-        return None
-    return runtime_root / filename
-
-
-def _outdated_cache_path(mars_root: Path) -> Path | None:
-    return _project_cache_path(mars_root, "mars-outdated-cache.json")
-
-
-def _declined_upgrade_path(mars_root: Path) -> Path | None:
-    return _project_cache_path(mars_root, "mars-declined-upgrade.json")
+    return runtime_root / filename if runtime_root is not None else None
 
 
 def _lock_sha256(mars_root: Path) -> str | None:
@@ -629,20 +542,38 @@ def _lock_sha256(mars_root: Path) -> str | None:
     return hashlib.sha256(data).hexdigest()
 
 
+def _read_project_json(path: Path | None, model_cls: type[_ModelT]) -> _ModelT | None:
+    if path is None:
+        return None
+    try:
+        return model_cls.model_validate_json(path.read_bytes())
+    except (OSError, ValidationError):
+        return None
+
+
+def _write_project_json(path: Path | None, model: BaseModel) -> None:
+    if path is None:
+        return
+    with suppress(OSError):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(
+            path,
+            model.model_dump_json() + "\n",
+            durable=False,
+            permissions=PRIVATE_FILE_MODE,
+        )
+
+
 def _offers_declined(mars_root: Path, offers: tuple[_Move, ...]) -> bool:
     """Whether every offer in *offers* was declined within 24 hours for the current
     ``mars.lock``."""
 
     if not offers:
         return False
-    record_path = _declined_upgrade_path(mars_root)
-    if record_path is None:
-        return False
-    try:
-        record = _DeclinedUpgrade.model_validate_json(record_path.read_bytes())
-    except (OSError, ValidationError):
-        return False
-    if record.lock_sha256 != _lock_sha256(mars_root):
+    record = _read_project_json(
+        _project_cache_path(mars_root, "mars-declined-upgrade.json"), _DeclinedUpgrade
+    )
+    if record is None or record.lock_sha256 != _lock_sha256(mars_root):
         return False
     if (time.time() - record.declined_at) >= _DECLINED_UPGRADE_TTL_SECONDS:
         return False
@@ -654,49 +585,33 @@ def _record_declined_offers(mars_root: Path, offers: tuple[_Move, ...]) -> None:
 
     if not offers:
         return
-    record_path = _declined_upgrade_path(mars_root)
-    if record_path is None:
-        return
-    payload = _DeclinedUpgrade(
-        declined_at=time.time(),
-        lock_sha256=_lock_sha256(mars_root),
-        versions={move.name: move.to for move in offers},
+    _write_project_json(
+        _project_cache_path(mars_root, "mars-declined-upgrade.json"),
+        _DeclinedUpgrade(
+            declined_at=time.time(),
+            lock_sha256=_lock_sha256(mars_root),
+            versions={move.name: move.to for move in offers},
+        ),
     )
-    with suppress(OSError):
-        record_path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(
-            record_path,
-            payload.model_dump_json() + "\n",
-            durable=False,
-            permissions=PRIVATE_FILE_MODE,
-        )
 
 
 def _cached_outdated_updates(mars_root: Path) -> tuple[_OutdatedMove, ...]:
     """Read cached ``mars outdated`` results without blocking; refresh in background if stale."""
 
-    cache_path = _outdated_cache_path(mars_root)
+    cache_path = _project_cache_path(mars_root, "mars-outdated-cache.json")
     if cache_path is None:
         return ()
     lock_hash = _lock_sha256(mars_root)
-    cache: _OutdatedCache | None = None
-    try:
-        cache = _OutdatedCache.model_validate_json(cache_path.read_bytes())
-    except (OSError, ValidationError):
-        cache = None
-
-    now = time.time()
+    cache = _read_project_json(cache_path, _OutdatedCache)
     lock_matches = cache is not None and cache.lock_sha256 == lock_hash
     is_fresh = (
         lock_matches
         and cache is not None
-        and (now - cache.checked_at) < _OUTDATED_CACHE_TTL_SECONDS
+        and (time.time() - cache.checked_at) < _OUTDATED_CACHE_TTL_SECONDS
     )
     if not is_fresh:
         _spawn_outdated_refresh(mars_root, cache_path)
-    if lock_matches and cache is not None:
-        return cache.updates
-    return ()
+    return cache.updates if lock_matches and cache is not None else ()
 
 
 def _spawn_outdated_refresh(mars_root: Path, cache_path: Path) -> None:
@@ -727,8 +642,7 @@ def _run_outdated_refresh(mars_root: Path, cache_path: Path) -> None:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
     except OSError:
         return
-    lock_path = cache_path.with_suffix(".lock")
-    with try_lock_file(lock_path, reentrant=False) as handle:
+    with try_lock_file(cache_path.with_suffix(".lock"), reentrant=False) as handle:
         if handle is None:
             return
         executable = resolve_mars_executable()
@@ -747,23 +661,12 @@ def _run_outdated_refresh(mars_root: Path, cache_path: Path) -> None:
         if result.returncode != 0:
             return
         updates = _parse_outdated_moves(result.stdout)
-        if updates is None:
+        if updates is None or _lock_sha256(mars_root) != lock_hash:
             return
-        # If mars.lock changed while `mars outdated` ran, drop the now-stale snapshot.
-        if _lock_sha256(mars_root) != lock_hash:
-            return
-        payload = _OutdatedCache(
-            checked_at=time.time(),
-            lock_sha256=lock_hash,
-            updates=updates,
+        _write_project_json(
+            cache_path,
+            _OutdatedCache(checked_at=time.time(), lock_sha256=lock_hash, updates=updates),
         )
-        with suppress(OSError):
-            atomic_write_text(
-                cache_path,
-                payload.model_dump_json() + "\n",
-                durable=False,
-                permissions=PRIVATE_FILE_MODE,
-            )
 
 
 def _parse_outdated_moves(stdout: str) -> tuple[_OutdatedMove, ...] | None:
@@ -782,30 +685,20 @@ def _parse_outdated_moves(stdout: str) -> tuple[_OutdatedMove, ...] | None:
         constraint = row.get("constraint")
         if isinstance(constraint, str) and constraint.strip().upper() == "HEAD":
             continue
-        source = row.get("source")
-        locked = row.get("locked")
-        updateable = row.get("updateable")
-        latest = row.get("latest")
-        if (
-            not isinstance(source, str)
-            or not isinstance(locked, str)
-            or not isinstance(updateable, str)
-            or not isinstance(latest, str)
-        ):
+        fields = tuple(row.get(k) for k in ("source", "locked", "updateable", "latest"))
+        if not all(isinstance(v, str) for v in fields):
             continue
-        name = source.strip()
-        locked_s = locked.strip()
-        updateable_s = updateable.strip()
-        latest_s = latest.strip()
-        if not name or not locked_s or not updateable_s or not latest_s:
-            continue
+        name, locked_s, updateable_s, latest_s = (cast("str", v).strip() for v in fields)
         if (
-            "?" in (locked_s, updateable_s, latest_s)
+            not name
+            or not locked_s
+            or not updateable_s
+            or not latest_s
+            or "?" in (locked_s, updateable_s, latest_s)
             or "-" in (locked_s, updateable_s)
             or locked_s == updateable_s
+            or name in seen
         ):
-            continue
-        if name in seen:
             continue
         seen.add(name)
         moves.append(_OutdatedMove(name=name, locked=locked_s, updateable=updateable_s))
@@ -824,8 +717,8 @@ def _say(line: str) -> None:
     print(line, file=sys.stderr, flush=True)
 
 
-def _run(root: Path, subcommand: Literal["sync", "upgrade"]) -> None:
-    """Run ``meridian mars sync`` or ``upgrade`` with Mars's own output."""
+def _run_interactive(root: Path, subcommand: Literal["sync", "upgrade"]) -> bool:
+    """Run ``meridian mars sync`` or ``upgrade`` with Mars's own output on stderr."""
 
     try:
         request = parse_mars_passthrough(
@@ -833,17 +726,17 @@ def _run(root: Path, subcommand: Literal["sync", "upgrade"]) -> None:
         )
         result = execute_mars_passthrough(request, stdout=sys.stderr)
         if result.returncode == 0:
-            return
+            return True
         failure = f"exit code {result.returncode}, see above"
     except KeyboardInterrupt:
         _say("")
         failure = "interrupted"
     except SystemExit:
-        # The passthrough printed why.
         failure = "see above"
     except (ValueError, OSError) as exc:
         failure = str(exc)
     _say(f"mars {subcommand} did not finish ({failure}). The launch goes on.")
+    return False
 
 
 def _executable() -> str:
@@ -853,56 +746,39 @@ def _executable() -> str:
     return executable
 
 
-def _preview(
+def _run_mars_json(
     root: Path,
     subcommand: Literal["sync", "upgrade"],
     *,
+    diff: bool,
     progress: str = "",
-    quiet_source_failure: bool | None = None,
-) -> _Preview | None:
-    """What a sync or an upgrade would change, or None when the check did not finish.
+) -> _MarsReport | _MarsFailure:
+    """Run ``mars sync|upgrade [--diff] --json`` unattended and return a typed outcome."""
 
-    When *quiet_source_failure* is True (the default for ``upgrade``), network/source failures and
-    timeouts stay silent so an offline launch doesn't nag. When False (top-level ``sync``), cached
-    packages need no network, so a source failure or timeout means a required package could not be
-    downloaded and is reported before the launch goes on.
-    """
-
-    quiet = (subcommand == "upgrade") if quiet_source_failure is None else quiet_source_failure
+    argv = ["--root", root.as_posix(), subcommand]
+    if diff:
+        argv.append("--diff")
     try:
-        request = parse_mars_passthrough(
-            ["--root", root.as_posix(), subcommand, "--diff"],
-            executable=_executable(),
-            output_format="json",
-        )
+        request = parse_mars_passthrough(argv, executable=_executable(), output_format="json")
         with _progress_line(progress):
             result = execute_mars_passthrough(request, run=_run_unattended)
         if result.returncode == 0:
-            return _Preview.model_validate_json(result.stdout_text)
-        if quiet and result.returncode == _MARS_SOURCE_FAILURE:
-            return None
-        failure = _failure_line(result)
+            return _MarsReport.model_validate_json(result.stdout_text)
+        kind: _FailureKind = "source" if result.returncode == _MARS_SOURCE_FAILURE else "other"
+        return _MarsFailure(kind=kind, message=_failure_line(result))
     except subprocess.TimeoutExpired:
-        if quiet:
-            return None
-        failure = f"timed out after {_CHECK_TIMEOUT_SECONDS}s"
+        return _MarsFailure(kind="timeout", message=f"timed out after {_CHECK_TIMEOUT_SECONDS}s")
     except SystemExit:
-        return None
+        return _MarsFailure(kind="other", message="Mars refused the command")
     except ValidationError:
-        failure = "Mars's answer was not readable."
+        return _MarsFailure(kind="other", message="Mars's answer was not readable.")
     except (ValueError, OSError) as exc:
-        failure = str(exc)
-    if not quiet:
-        _say(f"mars sync did not finish ({failure}). The launch goes on.")
-    else:
-        _say(f"Could not check for Mars package updates: {failure}")
-    return None
+        return _MarsFailure(kind="other", message=str(exc))
 
 
 @contextmanager
 def _progress_line(text: str) -> Generator[None]:
-    """Show *text* on the terminal while the check runs. At the end the line is cleared, with
-    any ``^C`` the terminal echoed on it."""
+    """Show *text* on the terminal while the check runs; clear it (and any echoed ``^C``) after."""
 
     if not text:
         yield
@@ -916,7 +792,7 @@ def _progress_line(text: str) -> Generator[None]:
 
 def _failure_line(result: MarsPassthroughResult) -> str:
     try:
-        message = _Failure.model_validate_json(result.stdout_text).error.message
+        message = _FailurePayload.model_validate_json(result.stdout_text).error.message
     except ValidationError:
         message = ""
     return next(iter(message.splitlines()), "") or f"exit code {result.returncode}"
@@ -929,7 +805,7 @@ def _run_unattended(
     env: dict[str, str],
     **_: object,
 ) -> subprocess.CompletedProcess[str]:
-    """``subprocess.run`` for a check nobody asked for by name."""
+    """``subprocess.run`` for a check or silent sync nobody asked for by name."""
 
     return _run_gated(command, cwd=cwd, env=env, timeout=_CHECK_TIMEOUT_SECONDS)
 
@@ -941,13 +817,7 @@ def _run_gated(
     env: dict[str, str],
     timeout: float,
 ) -> subprocess.CompletedProcess[str]:
-    """Run *command* unattended behind a ``LaunchGate`` so child ``git`` stops with ``mars``.
-
-    Never asks for a password: no terminal, and git and ssh get no askpass program. The gate stops
-    Mars and its git together, with SIGTERM first so git removes a half-made clone from Mars's
-    cache, then SIGKILL. It does so on timeout, on early exit, and when Meridian dies, so nothing
-    is left holding ``.mars/sync.lock``.
-    """
+    """Run *command* unattended behind a ``LaunchGate`` so child ``git`` stops with ``mars``."""
 
     gate = LaunchGate()
     unattended = _unattended_env(env)
@@ -971,22 +841,13 @@ def _run_gated(
     return subprocess.CompletedProcess(command, process.returncode, stdout, "")
 
 
-def _ask(
-    question: str,
-    *,
-    allow_sync_only: bool,
-    no_action_note: str | None = None,
-    timeout_note: str = "No answer, so nothing was changed; the launch goes on.",
-) -> _Answer:
-    """Enter means yes, and so does ``--yes``. Ctrl-C, Ctrl-D and no answer in time mean no: they
-    skip the update, not the launch."""
+def _ask(question: str, *, allow_sync_only: bool) -> _Answer:
+    """Enter means yes, and so does ``--yes``. Ctrl-C, Ctrl-D and timeout mean no."""
 
     if get_global_options().yes:
         return "yes"
     if allow_sync_only:
         prompt = f"{question} [Y/s/n] (s = sync pinned only; no in {_ANSWER_TIMEOUT_SECONDS}s) "
-    elif no_action_note:
-        prompt = f"{question} [Y/n] ({no_action_note}; no in {_ANSWER_TIMEOUT_SECONDS}s) "
     else:
         prompt = f"{question} [Y/n] (no in {_ANSWER_TIMEOUT_SECONDS}s) "
     while True:
@@ -997,7 +858,7 @@ def _ask(
             if not select.select([sys.stdin], [], [], _ANSWER_TIMEOUT_SECONDS)[0]:
                 # An answer typed without Enter would otherwise reach the harness.
                 _discard_typed_keys()
-                _say(f"\n{timeout_note}")
+                _say("\nNo answer, so nothing was changed; the launch goes on.")
                 return "no"
             line = sys.stdin.readline()
         except KeyboardInterrupt:
@@ -1024,4 +885,4 @@ if __name__ == "__main__":
         _run_outdated_refresh(Path(sys.argv[2]), Path(sys.argv[3]))
 
 
-__all__ = ["update_packages"]
+__all__ = ["LaunchPackagePrep", "prepare_launch_packages"]
