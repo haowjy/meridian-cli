@@ -245,11 +245,10 @@ impl Daemon {
     pub fn holds_back(
         &self,
         thread: &Shared,
-        opening: Option<&Opening>,
+        opening: Option<OpeningKind>,
     ) -> io::Result<Option<HeldBecause>> {
         // Neither begins an execution that wouldn't be there without it.
-        let is_there = |it: &Opening| matches!(it.kind, OpeningKind::Busy | OpeningKind::Prompt);
-        if opening.is_some_and(is_there) {
+        if matches!(opening, Some(OpeningKind::Busy | OpeningKind::Prompt)) {
             return Ok(None);
         }
         let config = self.project_of(thread)?.config;
@@ -288,7 +287,8 @@ impl Daemon {
             (held.for_chat(), held.any_at_once())
         };
         // With one that wakes it anyway the others go too.
-        if next.0.is_empty() || (!at_once && self.holds_back(thread, Some(opening))?.is_some()) {
+        if next.0.is_empty() || (!at_once && self.holds_back(thread, Some(opening.kind))?.is_some())
+        {
             return Ok(Default::default());
         }
         Ok(next)
