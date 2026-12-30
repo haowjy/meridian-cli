@@ -3,8 +3,7 @@
 //!
 //! `--hold-ms N` keeps each execution open that long, using no CPU, and `--hold-until FILE` until this file is there,
 //! which it then deletes. `--alloc-mb N` holds that much
-//! memory. `--permission` asks in the middle of each execution, `--ask-after-ms N` that long after it began, `--ask-for TOOL` and
-//! `--ask-path PATH` for something else than to write `/etc/hosts`. `--background-ms N` runs work of its own
+//! memory. `--permission` asks in the middle of each execution to write `/etc/hosts`. `--background-ms N` runs work of its own
 //! after the first execution, then says so in one of its own. `--lose-messages` never says that it read
 //! one, and `--save-nothing` that it wrote one down. `--interrupt-ms N` takes that long to stop when it is interrupted, and `--linger-ms N` keeps it
 //! running that long after stdin closes.
@@ -151,17 +150,10 @@ impl Agent {
         say(&text);
         let mut asking = self.options.has("--permission").then(|| "ask-1".to_owned());
         if let Some(id) = asking.clone() {
-            std::thread::sleep(self.options.duration("--ask-after-ms"));
             emit(&HarnessEvent::PermissionOpened {
                 id,
-                tool: self
-                    .options
-                    .value("--ask-for")
-                    .unwrap_or("Write")
-                    .to_owned(),
-                detail: serde_json::json!({
-                    "path": self.options.value("--ask-path").unwrap_or("/etc/hosts"),
-                }),
+                tool: "Write".to_owned(),
+                detail: serde_json::json!({ "path": "/etc/hosts" }),
             });
         }
         let commands = |name| self.options.values(name).filter(|_| !is_told);

@@ -59,7 +59,7 @@ pub(super) fn entries(offer: &str, text: &str, longest: usize) -> Map<String, Va
 }
 
 /// Codex knows it by this, and shows the person nothing else of what has no prompt.
-pub(super) const SHOWN: &str = "automation_run";
+const SHOWN: &str = "automation_run";
 
 /// What the TUI shows of a turn without a prompt, in Markdown.
 pub(super) fn line_for_person(offer: &str, shown: &str, now: &str) -> (String, Value) {
@@ -68,7 +68,7 @@ pub(super) fn line_for_person(offer: &str, shown: &str, now: &str) -> (String, V
 }
 
 /// The form that Codex knows of such a value.
-pub(super) fn envelope(id: &str, shown: &str, now: &str) -> String {
+fn envelope(id: &str, shown: &str, now: &str) -> String {
     let automation = automation(id);
     format!(
         "<heartbeat>\n{automation}\n<current_time_iso>{now}</current_time_iso>\n<instructions>\n{shown}\n</instructions>\n</heartbeat>"
