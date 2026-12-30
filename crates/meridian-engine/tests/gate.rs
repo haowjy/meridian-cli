@@ -4,6 +4,10 @@
 //!
 //! `[GATE <system>]` lines say what happened; run with `--nocapture` to see them.
 
+#[path = "support/limit.rs"]
+mod limit;
+
+use limit::in_time;
 use meridian_engine::{
     AttemptFile, AttemptSpec, BlockReason, CleanupOutcome, CliStdio, EngineError, LaunchMode,
     Leftover, RunningCli, cleanup_attempt, read_attempt, resolve_executable, start_cli,
@@ -88,7 +92,7 @@ fn lock_is_free(path: &Path) -> bool {
 /// The numbers after `word` in the next line, which must start with it.
 fn numbers(reader: &mut impl BufRead, word: &str) -> Vec<u32> {
     let mut line = String::new();
-    reader.read_line(&mut line).expect("read a line");
+    in_time(word, || reader.read_line(&mut line)).expect("read a line");
     let mut words = line.split_whitespace();
     assert_eq!(words.next(), Some(word), "in {line:?}");
     words.map(|it| it.parse().expect("a number")).collect()
@@ -352,7 +356,7 @@ fn gate_waiting_for_a_recorded_process_ends_with_it() {
     watch.join().unwrap().unwrap();
     // While nobody has collected it, and once somebody has.
     wait_for_exit(&record).expect("an exited one");
-    let exit = run.cli.wait().expect("collect it");
+    let exit = in_time("the CLI's end", || run.cli.wait()).expect("collect it");
     assert_eq!((exit.code, exit.signal), (Some(0), None));
     wait_for_exit(&record).expect("one that is gone");
     report!("a wait for a recorded process ends with it, and never begins for another");
@@ -379,7 +383,7 @@ fn gate_waiting_for_a_native_tui_outlasts_its_suspension() {
         drop(stdin);
         before
     });
-    let exit = run.cli.wait().expect("wait for the TUI");
+    let exit = in_time("the TUI's end", || run.cli.wait()).expect("wait for the TUI");
     let ended = Instant::now();
     assert!(ended >= resumed.join().unwrap(), "the wait ended early");
     assert_eq!((exit.code, exit.signal, exit.killed), (Some(0), None, 0));
@@ -608,7 +612,7 @@ fn gate_ending_a_cli_ends_its_tools() {
     let mut stdin = quiet.stdio.stdin.take().unwrap();
     stdin.write_all(b"hello\n").unwrap();
     let mut echo = String::new();
-    quiet.stdout.read_line(&mut echo).unwrap();
+    in_time("an echo", || quiet.stdout.read_line(&mut echo)).unwrap();
     assert_eq!(echo.trim_end(), "hello");
     assert_eq!(quiet.cli.try_wait().unwrap(), None);
     let outcome = quiet.cli.end(Some(stdin), LONG).unwrap();
