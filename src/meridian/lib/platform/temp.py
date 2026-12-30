@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import os
 import stat
 import sys
@@ -31,11 +32,22 @@ def ensure_private_directory(path: Path) -> None:
     """Create ``path`` for this user alone, refusing one that another user planted."""
 
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    found = path.lstat()
-    if not stat.S_ISDIR(found.st_mode) or found.st_uid != os.getuid():
-        raise PermissionError(f"not a directory owned by the current user: {path}")
-    if stat.S_IMODE(found.st_mode) != 0o700:
-        path.chmod(0o700)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise PermissionError(f"not a directory owned by the current user: {path}") from exc
+        raise
+    try:
+        found = os.fstat(fd)
+        if not stat.S_ISDIR(found.st_mode) or found.st_uid != os.getuid():
+            raise PermissionError(f"not a directory owned by the current user: {path}")
+        mode = stat.S_IMODE(found.st_mode)
+        if mode & 0o077:
+            os.fchmod(fd, mode & 0o700)
+    finally:
+        os.close(fd)
 
 
 __all__ = ["ensure_private_directory", "system_temp_dir", "user_temp_dir_name"]
