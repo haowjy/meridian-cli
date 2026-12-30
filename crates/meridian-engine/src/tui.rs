@@ -1,5 +1,5 @@
 //! What Meridian needs of a CLI that a person drives in their terminal: how to open it, and what tells which
-//! conversation is on its screen. Only [`is_session_saved`] and [`codex::Look::read`] do I/O.
+//! conversation is on its screen. Only [`is_session_saved`], [`tui_resumes_by`] and [`codex::Look::read`] do I/O.
 
 pub mod agy;
 mod claude;
@@ -70,6 +70,17 @@ trait Tui: Harness {
 
     /// The variable in which it looks for the secret that lets it into its server. None if it is told which one.
     fn secret_variable(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// For the person, once it has ended: how this conversation goes on without the host, where the TUI itself has just named
+    /// a command that can't work. `home` and `set` are as for [`Tui::sessions`].
+    fn resumes_by(
+        &self,
+        _native_id: &str,
+        _home: &Path,
+        _set: &dyn Fn(&str) -> Option<PathBuf>,
+    ) -> Option<String> {
         None
     }
 
@@ -146,12 +157,8 @@ pub fn tui_plugin(kind: HarnessKind, meridian: &str) -> Vec<(&'static str, Strin
 /// Whether a CLI with this program's environment can resume the session. Until it has saved one, its ID is free to begin
 /// one with.
 pub fn is_session_saved(kind: HarnessKind, native_id: &str) -> io::Result<bool> {
-    let set = |name: &str| {
-        let value = std::env::var_os(name).filter(|it| !it.is_empty());
-        value.map(PathBuf::from)
-    };
     let home = std::env::home_dir().unwrap_or_default();
-    let Some(sessions) = tui_of(kind).and_then(|it| it.sessions(&home, &set)) else {
+    let Some(sessions) = tui_of(kind).and_then(|it| it.sessions(&home, &own_path)) else {
         return Ok(true);
     };
     let is_it = |file: &Path| {
@@ -160,16 +167,28 @@ pub fn is_session_saved(kind: HarnessKind, native_id: &str) -> io::Result<bool> 
     };
     match sessions.by_project {
         false => any_in(&sessions.directory, is_it),
-        true => any_in(&sessions.directory, |project| {
-            Ok(project.is_dir() && any_in(project, is_it)?)
-        }),
+        true => any_in(&sessions.directory, |project| any_in(project, is_it)),
     }
+}
+
+/// What a person is told as their TUI ends, where the command that it printed can't work.
+pub fn tui_resumes_by(kind: HarnessKind, native_id: &str) -> Option<String> {
+    let home = std::env::home_dir().unwrap_or_default();
+    tui_of(kind)?.resumes_by(native_id, &home, &own_path)
+}
+
+/// A path that this program's environment sets.
+fn own_path(name: &str) -> Option<PathBuf> {
+    let value = std::env::var_os(name).filter(|it| !it.is_empty());
+    value.map(PathBuf::from)
 }
 
 /// Nothing is in a directory that isn't there.
 fn any_in(directory: &Path, is_it: impl Fn(&Path) -> io::Result<bool>) -> io::Result<bool> {
+    use io::ErrorKind::{NotADirectory, NotFound};
     let entries = match std::fs::read_dir(directory) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        // A file may lie beside the directories.
+        Err(error) if matches!(error.kind(), NotFound | NotADirectory) => return Ok(false),
         entries => entries?,
     };
     for entry in entries {

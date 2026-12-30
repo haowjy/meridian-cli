@@ -24,7 +24,9 @@ use meridian::transport::Home;
 use meridian::wire::{
     ChatLaunch, ChatStartRequest, ClientRequest, ClientResponse, ShimOf, TerminalInfo,
 };
-use meridian_engine::adapter::{ChatClient, agy_tui, capabilities, is_session_saved};
+use meridian_engine::adapter::{
+    ChatClient, agy_tui, capabilities, is_session_saved, tui_resumes_by,
+};
 use meridian_engine::{AttemptSpec, LaunchMode, cleanup_attempt, start_cli};
 use serde_json::Value;
 use std::io::{self, IsTerminal};
@@ -144,6 +146,12 @@ pub async fn chat(
         _ => handle.clone(),
     };
     if io::stdout().is_terminal() {
+        if let Ok(state) = client.show(&shown, None).await
+            && let Some((harness, native_id)) = state.harness.zip(state.native_id)
+            && let Some(command) = tui_resumes_by(harness, &native_id)
+        {
+            aside(&format!("\n{command}"));
+        }
         aside(&format!("\n{}", how_to_continue(&shown)));
     }
     let code = exit.code.or(exit.signal.map(|signal| 128 + signal));
