@@ -75,15 +75,6 @@ pub(super) fn envelope(id: &str, shown: &str, now: &str) -> String {
     )
 }
 
-/// As Markdown that shows just this. It can't end the envelope either. After a backslash Codex takes some for a formula.
-pub(super) fn escaped(text: &str) -> String {
-    let escape = |it: char| match it.is_ascii_punctuation() {
-        true => format!("&#{};", u32::from(it)),
-        false => it.to_string(),
-    };
-    text.chars().map(escape).collect()
-}
-
 /// Whose automation it is, in the item that Codex makes of it.
 const OURS: &str = "<automation_id>meridian:";
 

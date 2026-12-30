@@ -4,13 +4,13 @@
 //! waits for nothing but a prompt of the person's, and that for `chat::PROMPT_LIMIT` at most.
 
 use crate::shim::chat::{Act, Chat, Given};
-use crate::shim::client::{self, in_words};
+use crate::shim::client;
 use crate::transport::Home;
-use crate::wire::{AsksPerson, Fate, HeldUp, ShimOf, now_ms, utc};
+use crate::wire::{Fate, HeldUp, ShimOf, now_ms, utc};
 use meridian_engine::ExitOutcome;
 use meridian_engine::adapter::codex_tui::{Gift, Look, News, Prompt, Seen, Talk};
 use std::cell::RefCell;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
@@ -32,19 +32,10 @@ struct State {
     talk: Talk,
     /// The TUI's connections so far.
     links: u64,
-    link: Option<Ends>,
+    server: Option<UnboundedSender<String>>,
     held: VecDeque<(Prompt, oneshot::Sender<String>)>,
     /// Conversations and offers to look for there. The daemon may ask before the TUI has opened the one that it goes on with.
     finds: Vec<(String, String)>,
-    /// What the TUI was told to show of what the person is asked to permit, since the conversation came on the screen. It can't
-    /// take that back.
-    were_shown: BTreeSet<String>,
-}
-
-/// The ways to both ends of a connection of the TUI's.
-pub struct Ends {
-    pub server: UnboundedSender<String>,
-    pub tui: UnboundedSender<String>,
 }
 
 impl Client {
@@ -52,10 +43,9 @@ impl Client {
         let state = State {
             talk: Talk::default(),
             links: 0,
-            link: None,
+            server: None,
             held: VecDeque::new(),
             finds: Vec::new(),
-            were_shown: BTreeSet::new(),
         };
         let client = Rc::new_cyclic(|this: &Weak<Self>| {
             let this = this.clone();
@@ -76,10 +66,10 @@ impl Client {
     }
 
     /// Returns its number.
-    pub fn link(&self, ends: Ends) -> u64 {
+    pub fn link(&self, server: UnboundedSender<String>) -> u64 {
         let state = &mut *self.state.borrow_mut();
         state.links += 1;
-        state.link = Some(ends);
+        state.server = Some(server);
         state.links
     }
 
@@ -87,7 +77,7 @@ impl Client {
         if self.state.borrow().links != number {
             return;
         }
-        self.state.borrow_mut().link = None;
+        self.state.borrow_mut().server = None;
         self.with(Talk::disconnected);
     }
 
@@ -125,7 +115,6 @@ impl Client {
                 News::Shown { native_id } => {
                     chat.switched(native_id);
                     let state = &mut *self.state.borrow_mut();
-                    state.were_shown.clear();
                     self.find(state);
                 }
                 News::Began { native_id } => chat.turn_began(&native_id),
@@ -158,8 +147,7 @@ impl Client {
         let mut never_arrived = |given: Given| chat.settle(given.offer, Fate::NotArrived);
         match act {
             Act::Start(given) => {
-                let server = state.link.as_ref().map(|it| &it.server);
-                let server = server.filter(|it| !it.is_closed());
+                let server = state.server.as_ref().filter(|it| !it.is_closed());
                 let now = utc(now_ms());
                 let request = server.and_then(|_| state.talk.start(gift(&given), &now));
                 match (server, request) {
@@ -186,9 +174,6 @@ impl Client {
                 state.finds.push((native_id, offer));
                 self.find(state);
             }
-            // It can't take back what it has shown, and that may still count.
-            Act::Show { open, .. } if open.is_empty() => {}
-            Act::Show { open, others } => state.show_asks(&open, others),
             Act::Say(_) | Act::End => {}
         }
     }
@@ -230,27 +215,6 @@ impl Client {
         for look in looks {
             let seen = read(look).await;
             self.with(|talk| talk.looked(seen));
-        }
-    }
-}
-
-impl State {
-    /// What the person hasn't been shown yet.
-    fn show_asks(&mut self, open: &[AsksPerson], others: usize) {
-        let key = |it: &AsksPerson| format!("{} {}", it.answer, it.until_ms);
-        self.were_shown
-            .retain(|shown| open.iter().any(|it| key(it) == *shown));
-        let now = now_ms();
-        for it in open {
-            let lines = in_words(it, now, others);
-            let is_new = !self.were_shown.contains(&key(it));
-            if is_new
-                && let Some(link) = &self.link
-                && let Some(notice) = self.talk.notice(&lines, now, &utc(now))
-                && link.tui.send(notice).is_ok()
-            {
-                self.were_shown.insert(key(it));
-            }
         }
     }
 }

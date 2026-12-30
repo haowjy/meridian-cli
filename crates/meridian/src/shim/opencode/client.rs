@@ -9,26 +9,23 @@
 
 use super::server::{Server, said};
 use crate::shim::chat::{Act, Chat, Given};
-use crate::shim::client::{self, in_words};
+use crate::shim::client;
 use crate::transport::Home;
-use crate::wire::{AsksPerson, Fate, HeldUp, ShimOf, now_ms};
+use crate::wire::{Fate, HeldUp, ShimOf};
 use hyper::Response;
-use hyper::body::Bytes;
 use meridian_engine::adapter::opencode_tui::{
     Asks, Gate, Gift, Lack, News, Posted, Room, Said, Talk, ask_for_active, ask_for_inbox,
-    ask_for_message, ask_for_session, give, is_there, notice, posted,
+    ask_for_message, ask_for_session, give, is_there, posted,
 };
 use meridian_engine::events::HarnessEvent;
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::io;
-use std::path::Path;
 use std::pin::pin;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 use tokio::sync::Notify;
-use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::spawn_local;
 use tokio::time::{Instant, timeout, timeout_at};
 
@@ -37,8 +34,6 @@ use tokio::time::{Instant, timeout, timeout_at};
 const LIMIT: Duration = Duration::from_millis(500);
 /// How long OpenCode has to answer a post.
 const POST_LIMIT: Duration = Duration::from_secs(5);
-/// It takes a box away by one that is over at once.
-const NO_TIME: u64 = 1;
 
 pub struct Client {
     server: Rc<Server>,
@@ -54,12 +49,6 @@ struct State {
     gates: BTreeMap<String, Gate>,
     /// The prompts that the chat was told of and hasn't let go, in this order: their conversations and numbers.
     held: VecDeque<(String, u64)>,
-    /// The ways into the TUIs' streams of events. Those that are closed go with the next box.
-    streams: Vec<UnboundedSender<Bytes>>,
-    /// Those of the tabs that the TUIs have, and of the chat itself.
-    directories: BTreeSet<String>,
-    /// What the person is asked to permit, if there is anything, and how many more wait after that.
-    asks: Option<(Vec<AsksPerson>, usize)>,
 }
 
 /// A request of the person's that the gate has let through, and that has no answer yet.
@@ -138,14 +127,11 @@ impl Drop for Theirs {
 }
 
 impl Client {
-    pub fn start(home: Home, shim: ShimOf, server: Rc<Server>, directory: &Path) -> Rc<Self> {
+    pub fn start(home: Home, shim: ShimOf, server: Rc<Server>) -> Rc<Self> {
         let state = State {
             talk: Talk::default(),
             gates: BTreeMap::new(),
             held: VecDeque::new(),
-            streams: Vec::new(),
-            directories: BTreeSet::from([directory.to_string_lossy().into_owned()]),
-            asks: None,
         };
         Rc::new_cyclic(|this: &Weak<Self>| {
             let this = this.clone();
@@ -222,13 +208,6 @@ impl Client {
         self.with(|talk| talk.show(native_id))
     }
 
-    /// A TUI has a stream of events. It has nothing on its screen yet.
-    pub fn link(&self, way: UnboundedSender<Bytes>) {
-        let state = &mut *self.state.borrow_mut();
-        state.streams.push(way);
-        state.show_asks();
-    }
-
     pub fn on_event(&self, event: &str) -> Option<HarnessEvent> {
         self.with(|talk| talk.on_event(event))
     }
@@ -243,14 +222,6 @@ impl Client {
         match said(&active) {
             Said::Done(Value::Object(active)) => Ok(self.with(|talk| talk.on_active(active))),
             _ => Err(io::Error::other("OpenCode doesn't say what runs")),
-        }
-    }
-
-    /// The TUI has a tab there.
-    pub fn is_in(&self, directory: String) {
-        let state = &mut *self.state.borrow_mut();
-        if state.directories.insert(directory) {
-            state.show_asks();
         }
     }
 
@@ -285,16 +256,6 @@ impl Client {
                     let fate = client.look_for(&native_id, &offer).await;
                     client.chat.run(|chat| chat.settle(offer, fate));
                 });
-            }
-            Act::Show { open, others } => {
-                let state = &mut *self.state.borrow_mut();
-                let was_shown = state.asks.take().is_some();
-                if !open.is_empty() {
-                    state.asks = Some((open, others));
-                    state.show_asks();
-                } else if was_shown {
-                    state.put("[Meridian]", NO_TIME);
-                }
             }
             Act::Say(_) | Act::End => {}
         }
@@ -405,33 +366,6 @@ impl Client {
             Ok(true) => Fate::Arrived,
             Ok(false) | Err(_) => Fate::Unknown,
         }
-    }
-}
-
-impl State {
-    /// In a corner of each TUI, until the first request is over. The one box takes the place of the other.
-    fn show_asks(&mut self) {
-        let Some((open, others)) = &self.asks else {
-            return;
-        };
-        let now = now_ms();
-        let last = open.len() - 1;
-        let lines = open.iter().enumerate().flat_map(|(at, it)| {
-            let others = if at == last { *others } else { 0 };
-            in_words(it, now, others)
-        });
-        let lines: Vec<_> = lines.collect();
-        let until = open.iter().map(|it| it.until_ms).min();
-        let left = until.unwrap_or_default().saturating_sub(now);
-        self.put(&lines.join("\n"), left.max(NO_TIME));
-    }
-
-    fn put(&mut self, lines: &str, for_ms: u64) {
-        let now = now_ms();
-        let events = self.directories.iter();
-        let events = events.map(|it| format!("data: {}\n\n", notice(it, lines, now, for_ms)));
-        let events = Bytes::from(events.collect::<String>());
-        self.streams.retain(|way| way.send(events.clone()).is_ok());
     }
 }
 

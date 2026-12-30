@@ -6,7 +6,6 @@
 
 use super::held::{HeldMessage, HeldMessages};
 use super::offers::{ChatOffer, Offers};
-use super::permissions::Told;
 use super::receipts::Receipts;
 use crate::hub::keys::Kind;
 use crate::limits::{Audience, Cap, Limits, Sandbox, Who, is_handle};
@@ -519,9 +518,6 @@ pub enum Fact {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         never_arrived: bool,
     },
-    /// The answer to a `spawn wait` has told this thread of these permission requests.
-    #[serde(rename = "permissions.told")]
-    PermissionsTold { asks: Vec<Ask> },
     /// The machine that asked for this assignment has its report.
     #[serde(rename = "report.taken")]
     ReportTaken { assignment: String },
@@ -645,9 +641,6 @@ pub struct Message {
     /// The reports that it brings.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reports: Vec<Debt>,
-    /// The permission requests that it tells of.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub asks: Vec<Ask>,
     /// The held messages whose text it brings.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub carries: Vec<String>,
@@ -669,13 +662,6 @@ pub struct Message {
     interrupt_asked: bool,
 }
 
-/// A spawn's permission request, by [`Permission::id`].
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct Ask {
-    pub spawn: String,
-    pub id: String,
-}
-
 /// Why a message is sent.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -687,8 +673,6 @@ pub enum Purpose {
     Note,
     /// Reports that the thread is owed. One that doesn't arrive is sent again.
     Reports,
-    /// What its spawns ask permission for. Nobody owes it these.
-    Permissions,
     /// Messages that were held for it. Only in journals from when a spawn was sent them by itself.
     Held,
 }
@@ -729,7 +713,6 @@ impl Message {
             notice,
             may_join,
             reports: Vec::new(),
-            asks: Vec::new(),
             carries: Vec::new(),
             text_is_held: false,
             report_to: None,
@@ -747,14 +730,6 @@ impl Message {
         Self {
             reports,
             ..Self::new(id, from, Purpose::Reports, false, text, None, false)
-        }
-    }
-
-    pub fn of_permissions(id: String, asks: Vec<Ask>, text: String) -> Self {
-        let from = "meridian".to_owned();
-        Self {
-            asks,
-            ..Self::new(id, from, Purpose::Permissions, false, text, None, true)
         }
     }
 
@@ -884,8 +859,6 @@ pub struct State {
     /// What became of the reports that it is owed.
     pub receipts: Receipts,
     pub held: HeldMessages,
-    /// What it knows that its spawns ask for.
-    pub told: Told,
     /// What it was given while a chat had it open.
     pub offers: Offers,
     /// The processes of a cancel made here that isn't complete.
@@ -1104,9 +1077,6 @@ impl State {
         self.receipts.settle(id, fate);
         self.offers.settle(id, fate);
         self.held.settle(id, fate, None);
-        if fate == Fate::NotArrived {
-            self.told.take_back(id);
-        }
     }
 
     /// What has become of all that messages bring.
@@ -1121,10 +1091,6 @@ impl State {
             }
             if !message.carries.is_empty() {
                 self.held.settle(&message.id, fate, message.refusal());
-            }
-            // A CLI that refuses such a message would be given it again and again.
-            if fate == Fate::NotArrived && message.refusal().is_none() {
-                self.told.take_back(&message.id);
             }
         }
     }
@@ -1234,7 +1200,6 @@ impl State {
                     self.receipts.intend(&message.id, &message.reports);
                 }
                 self.held.carry(&message.carries, &message.id);
-                self.told.tell(Some(&message.id), message.asks.clone());
                 self.process.last_seq += 1;
                 let text = match &message.notice {
                     Some(notice) => format!("{notice}\n\n{}", message.text),
@@ -1328,7 +1293,6 @@ impl State {
                 self.receipts.intend(&id, &debts);
                 if let Some(offer) = offer {
                     self.held.carry(&offer.held, &id);
-                    self.told.tell(Some(&id), offer.asks.clone());
                     self.offers.make(&id, offer);
                 }
             }
@@ -1340,9 +1304,6 @@ impl State {
                     false => Fate::Unknown,
                 },
             ),
-            Fact::PermissionsTold { asks } => {
-                self.told.tell(None, asks);
-            }
             Fact::ReportTaken { assignment } => self.report_is_taken(&assignment, true),
             Fact::ReportOwed { assignment } => self.report_is_taken(&assignment, false),
             Fact::AcceptedThere { handle, warnings } => self.process.on_remote(|it| {
@@ -1856,7 +1817,7 @@ impl State {
                 || it.is_saved
                 || match it.purpose {
                     Purpose::Request => true,
-                    Purpose::Note | Purpose::Permissions | Purpose::Held => false,
+                    Purpose::Note | Purpose::Held => false,
                     Purpose::Reports => is_refused,
                 }
         };

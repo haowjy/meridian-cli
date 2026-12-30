@@ -174,28 +174,22 @@ impl ShimByHand {
 }
 
 #[test]
-fn a_busy_spawn_is_told_what_its_spawns_ask_and_has_their_reports_once_it_rests() {
+fn a_busy_spawn_is_not_told_what_its_spawns_ask_and_has_their_reports_once_it_rests() {
     let home = Home::new();
     home.cools_at_once();
     let spawns = [nested("asks", &["--permission"]), nested("ends", &[])];
     let (lead, _) = home.lead(&spawns);
     home.end("p3");
-    home.wait_for_story(&lead, &["request", "permissions"]);
+    home.wait_until("p2", |it| !it.permissions.is_empty());
+    assert_eq!(home.story(&lead), ["request"]);
     // The report was there before it came to rest, so it doesn't wait for the other.
     home.release();
-    home.wait_for_story(&lead, &["request", "permissions", "rest", "reports"]);
+    home.wait_for_story(&lead, &["request", "rest", "reports"]);
     home.release();
     home.wait_until(&lead, |it| it.status == Status::Waiting);
     std::thread::sleep(Duration::from_millis(1100));
     home.allow("p2");
-    let mut story = vec![
-        "request",
-        "permissions",
-        "rest",
-        "reports",
-        "rest",
-        "reports",
-    ];
+    let mut story = vec!["request", "rest", "reports", "rest", "reports"];
     home.wait_for_story(&lead, &story);
     home.release();
     let ended = home.end(&lead);
@@ -297,68 +291,10 @@ fn a_wait_asked_again_gives_the_same_reports_and_proves_that_they_arrived() {
 }
 
 #[test]
-fn a_wait_that_brings_only_permission_requests_has_told_of_them_once_it_is_printed() {
-    let home = Home::new();
-    for (child, is_printed, story) in [
-        ("p2", true, &["request"][..]),
-        ("p4", false, &["request", "permissions"]),
-    ] {
-        // Not before somebody waits for it.
-        let asks = nested("asks", &["--permission", "--ask-after-ms", "2500"]);
-        let (lead, token) = home.lead(&[asks]);
-        let child = home.show(child);
-        match home.wait_as(&token, "a key", &child, is_printed) {
-            ClientResponse::Waited {
-                reason: WaitEnd::Permission,
-                thread,
-                ..
-            } => {
-                assert_eq!(thread.permissions.len(), 1);
-            }
-            other => panic!("{other:?}"),
-        }
-        home.wait_for_story(&lead, story);
-        assert_eq!(
-            home.count(&lead, "permissions.told"),
-            usize::from(is_printed)
-        );
-        assert_eq!(home.count(&lead, "reports.given"), 0);
-        home.release();
-        home.wait_until(&lead, |it| it.status == Status::Waiting);
-        assert_eq!(home.story(&lead), [story, &["rest"]].concat());
-    }
-}
-
-#[test]
-fn a_permission_request_is_told_again_only_when_it_certainly_did_not_arrive() {
-    let home = Home::new();
-    let (lead, _) = home.lead(&[nested("asks", &["--permission"])]);
-    home.wait_for_story(&lead, &["request", "permissions"]);
-    // It asks for the next one once it has the first.
-    home.run(&["message", "p2", "again", "--may-join=false"]);
-    home.release();
-    home.wait_until(&lead, |it| it.status == Status::Waiting);
-    let mut shim = ShimByHand::take_over(&home, &lead, "test", &["message", "close"]);
-    home.allow("p2");
-    shim.connect();
-    let (first, text) = shim.given();
-    assert!(text.contains("asks for permission"), "{text}");
-    shim.write(value!({"type": "message.withdrawn", "id": first}));
-    shim.notify();
-    let (second, again) = shim.given();
-    assert_eq!(text, again);
-    shim.write(value!({"type": "message.unknown", "id": second}));
-    shim.notify();
-    // Whatever else it is given comes after that.
-    home.run(&["message", &lead, "more"]);
-    assert_eq!(shim.given().1, "more");
-}
-
-#[test]
 fn a_report_that_is_found_after_nobody_could_tell_has_arrived() {
     let home = Home::new();
     let (lead, _) = home.lead(&[nested("asks", &["--permission"])]);
-    home.wait_for_story(&lead, &["request", "permissions"]);
+    home.wait_until("p2", |it| !it.permissions.is_empty());
     home.release();
     home.wait_until(&lead, |it| it.status == Status::Waiting);
     let mut shim = ShimByHand::take_over(&home, &lead, "test", &["message", "close"]);
@@ -444,10 +380,9 @@ fn no_unrelated_agent_sees_what_has_not_reached_another() {
     assert_eq!(texts(&lost), is("", "for its eyes"));
 }
 
-/// Wherever a conversation is shown, its agent decides only what its own process could do unasked, and the one that
-/// shows it.
+/// Only the person answers permission requests; an agent is refused and told nothing of them.
 #[test]
-fn no_agent_allows_more_by_having_its_conversation_shown_elsewhere() {
+fn only_the_person_answers_permission_requests() {
     let home = Home::new();
     let starts = ClientRequest::Spawn(SpawnRequest {
         task: Task {
@@ -463,42 +398,25 @@ fn no_agent_allows_more_by_having_its_conversation_shown_elsewhere() {
         }),
         env: Vec::new(),
     });
-    // One whose CLI may refuse or ask itself, and so may not allow a spawn anything.
-    let asks_itself = [&FAKE[..], &["--arg", "--permission"]].concat();
-    for (own, other, may_allow) in [
-        (&FAKE[..], None, true),
-        (&FAKE[..], Some(&asks_itself[..]), false),
-        (&asks_itself[..], Some(&FAKE[..]), false),
-    ] {
-        let mut chat = Chat::start(&home, own);
-        let list = home.every_thread();
-        let handles = list.iter().map(|it| home::handle_in(it));
-        let chats = handles.filter_map(|it| it.strip_prefix('c')?.parse::<u32>().ok());
-        let handle = format!("c{}", chats.max().unwrap());
-        let session = home.show(&handle).native_id.unwrap();
-        let spawn = match chat.ask(&session, &starts) {
-            ClientResponse::Accepted(accepted) => accepted.handle,
-            other => panic!("{other:?}"),
-        };
-        let mut chat = match other {
-            None => chat,
-            Some(other) => {
-                chat.exit();
-                let mut chat = Chat::start(&home, other);
-                chat.turn_to(&session);
-                chat
-            }
-        };
-        let state = home.wait_until(&spawn, |it| !it.permissions.is_empty());
-        let allows = ClientRequest::Answer {
-            handle: spawn.clone(),
-            request_id: state.permissions[0].id.clone(),
-            allow: true,
-            message: None,
-        };
-        let answer = chat.ask(&session, &allows);
-        let is_allowed = matches!(answer, ClientResponse::Done);
-        assert_eq!(is_allowed, may_allow, "{other:?}: {answer:?}");
-        chat.exit();
-    }
+    let mut chat = Chat::start(&home, &FAKE);
+    let session = home.show("c1").native_id.unwrap();
+    let spawn = match chat.ask(&session, &starts) {
+        ClientResponse::Accepted(accepted) => accepted.handle,
+        other => panic!("{other:?}"),
+    };
+    let state = home.wait_until(&spawn, |it| !it.permissions.is_empty());
+    let allows = ClientRequest::Answer {
+        handle: spawn.clone(),
+        request_id: state.permissions[0].id.clone(),
+        allow: true,
+        message: None,
+    };
+    let answer = chat.ask(&session, &allows);
+    assert!(
+        matches!(&answer, ClientResponse::Error { message, .. } if message.contains("only a person")),
+        "{answer:?}"
+    );
+    home.allow(&spawn);
+    assert_eq!(home.end(&spawn).status, Status::Ok);
+    chat.exit();
 }

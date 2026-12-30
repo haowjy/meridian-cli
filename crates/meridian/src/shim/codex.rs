@@ -17,7 +17,6 @@ use super::proxy::{ASK_LIMIT, Asker};
 use super::server::Record;
 use crate::transport::{error, hash};
 use crate::wire::LogEvent;
-use client::Ends;
 use futures_util::stream::FuturesUnordered;
 use futures_util::{SinkExt, StreamExt};
 use meridian_engine::adapter::Telling;
@@ -103,10 +102,7 @@ impl Link {
         let (to_person, mut told) = mpsc::unbounded_channel();
         let present = Present {
             client: &self.client,
-            number: self.client.link(Ends {
-                server: release.clone(),
-                tui: to_person.clone(),
-            }),
+            number: self.client.link(release.clone()),
         };
         let mut asked = FuturesUnordered::new();
         let mut late = FuturesUnordered::new();

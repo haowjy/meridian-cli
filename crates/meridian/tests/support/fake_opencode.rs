@@ -54,18 +54,74 @@ fn read(stream: &TcpStream) -> (String, String, Value) {
 
 /// Prints what one stream of events brings. The first one stops there at `join`, and goes at `leave`.
 fn print_events(stream: TcpStream, is_first: bool, connected: &Sender<()>) {
-    for line in BufReader::new(stream).lines().map_while(Result::ok) {
-        while is_first && IS_JOINED.load(Ordering::Relaxed) {
-            if HAS_LEFT.load(Ordering::Relaxed) {
+    let mut reader = BufReader::new(stream);
+    let mut header = String::new();
+    let mut chunked = false;
+    loop {
+        header.clear();
+        if reader.read_line(&mut header).unwrap_or(0) <= 2 {
+            break;
+        }
+        if header
+            .to_ascii_lowercase()
+            .starts_with("transfer-encoding:")
+            && header.to_ascii_lowercase().contains("chunked")
+        {
+            chunked = true;
+        }
+    }
+    let mut rest = String::new();
+    let mut emit = |chunk: &str| {
+        rest.push_str(chunk);
+        while let Some(at) = rest.find('\n') {
+            let line = rest[..at].trim_end_matches('\r').to_owned();
+            rest.drain(..=at);
+            while is_first && IS_JOINED.load(Ordering::Relaxed) {
+                if HAS_LEFT.load(Ordering::Relaxed) {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if let Some(event) = line.strip_prefix("data: ")
+                && event.len() < 1 << 20
+            {
+                let _ = writeln!(stdout(), "{{\"event\":{event}}}");
+                let _ = connected.send(());
+            }
+        }
+        true
+    };
+    if !chunked {
+        for line in reader.lines().map_while(Result::ok) {
+            if !emit(&format!("{line}\n")) {
                 return;
             }
-            std::thread::sleep(Duration::from_millis(10));
         }
-        if let Some(event) = line.strip_prefix("data: ")
-            && event.len() < 1 << 20
-        {
-            let _ = writeln!(stdout(), "{{\"event\":{event}}}");
-            let _ = connected.send(());
+        return;
+    }
+    let mut size_line = String::new();
+    loop {
+        size_line.clear();
+        if reader.read_line(&mut size_line).unwrap_or(0) == 0 {
+            return;
+        }
+        let hex = size_line.trim().split(';').next().unwrap_or("");
+        let Ok(size) = usize::from_str_radix(hex, 16) else {
+            return;
+        };
+        if size == 0 {
+            return;
+        }
+        let mut buf = vec![0; size];
+        if reader.read_exact(&mut buf).is_err() {
+            return;
+        }
+        let mut crlf = [0; 2];
+        if reader.read_exact(&mut crlf).is_err() {
+            return;
+        }
+        if !emit(&String::from_utf8_lossy(&buf)) {
+            return;
         }
     }
 }

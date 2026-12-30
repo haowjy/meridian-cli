@@ -1,41 +1,19 @@
-//! OpenCode's streams of events. **One is Meridian's own**, from before the first TUI is let in until the server ends: it is
-//! read as it comes, whatever the TUIs do. Those of the TUIs only pass, and what the person is to see of Meridian's comes
-//! between two events.
+//! OpenCode's stream of events. **One is Meridian's own**, from before the first TUI is let in until the server ends: it is
+//! read as it comes, whatever the TUIs do.
 
 use super::Link;
 use super::server::other;
 use crate::shim::proxy::ASK_LIMIT;
 use http_body_util::BodyExt;
-use hyper::body::{Body, Bytes, Frame, Incoming};
-use std::convert::Infallible;
+use hyper::body::{Bytes, Incoming};
 use std::io;
-use std::pin::Pin;
 use std::rc::Rc;
-use std::task::{Context, Poll};
 use std::time::Duration;
-use tokio::sync::mpsc::{Receiver, channel, unbounded_channel};
 use tokio::task::spawn_local;
 use tokio::time::{sleep, timeout};
 
-/// What the TUI has not taken yet. The server waits then, as it would without this program.
-const AHEAD: usize = 16;
 /// Before the stream that has broken off is opened again.
 const OPEN_AGAIN: Duration = Duration::from_millis(250);
-
-pub struct Events(Receiver<Bytes>);
-
-impl Body for Events {
-    type Data = Bytes;
-    type Error = Infallible;
-
-    fn poll_frame(
-        mut self: Pin<&mut Self>,
-        context: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
-        let next = self.0.poll_recv(context);
-        next.map(|it| it.map(|bytes| Ok(Frame::data(bytes))))
-    }
-}
 
 struct Stream {
     from: Incoming,
@@ -66,36 +44,6 @@ impl Stream {
 }
 
 impl Link {
-    /// A TUI's.
-    pub(super) fn follow(self: &Rc<Self>, from: Incoming) -> Events {
-        let (to, events) = channel(AHEAD);
-        let (way, mut own) = unbounded_channel();
-        let mut way = Some(way);
-        let link = self.clone();
-        spawn_local(async move {
-            let mut from = Stream::new(from);
-            loop {
-                let passes = tokio::select! {
-                    // The TUI is gone.
-                    () = to.closed() => break,
-                    Some(own) = own.recv() => own,
-                    events = from.next() => match events {
-                        Some(events) => events,
-                        None => break,
-                    },
-                };
-                if to.send(passes).await.is_err() {
-                    break;
-                }
-                // It shows nothing before its first event.
-                if let Some(way) = way.take() {
-                    link.client.link(way);
-                }
-            }
-        });
-        Events(events)
-    }
-
     /// Opens Meridian's own, and keeps it open. It is known what runs once this returns.
     pub async fn listen(self: &Rc<Self>) -> io::Result<()> {
         let mut stream = self.open().await?;

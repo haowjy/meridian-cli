@@ -48,10 +48,6 @@ impl Harness for Fake {
         LaunchPlan::new(self, request, "fake_agent", args, Some("FAKE_HOME"))
     }
 
-    fn may_hold_back(&self, args: &[String]) -> bool {
-        args.iter().any(|it| it == "--permission")
-    }
-
     fn adapter(&self, _: &LaunchRequest) -> Box<dyn CliAdapter> {
         Box::new(FakeAdapter)
     }

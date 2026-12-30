@@ -1,10 +1,9 @@
 //! What a person's chat was given beside its prompts, folded from the journal of the conversation that got it.
 //!
-//! **An offer is an intent as every other is** (`receipts.rs`), and carries held messages and permission requests as well.
+//! **An offer is an intent as every other is** (`receipts.rs`), and carries held messages as well.
 //! It is journaled before it is sent, its text never. The chat's client says what became of it, and no clock does. When
 //! the process that took it has ended, nobody can tell, and the next client that has the conversation is asked once more.
 
-use super::state::Ask;
 use crate::wire::Fate;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -18,8 +17,6 @@ pub struct ChatOffer {
     /// The held messages in it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub asks: Vec<Ask>,
 }
 
 #[derive(Debug)]

@@ -69,9 +69,6 @@ at that moment, and the report shows as one that may not have arrived until a wa
 A cancelled report becomes ready only after final log reconciliation; physical cancellation can complete first.
 
 Coarser than the code: one wait at a time, no limit to a batch's size, and no other thread that takes over a child.
-Permission requests (`permissions.rs`) aren't in it: none is sent again when its fate is unknown. They put off the end of
-an assignment only while there is one to send (`Daemon::next_step`), which is once for each, or again when it is proved
-not to have arrived.
 
 Simulations check safety for bounded histories, not liveness or the
 OS/filesystem implementation.
@@ -125,7 +122,7 @@ The random search has two reports, six texts and four processes of the CLI, TLC 
   hears at once in the model. Before it sends `agy` a message it reads once more. A turn that fails between the two is followed by one of ours
   without a text, which the model doesn't count as one.
 - That `agy` has summed a report up after the model answered to it counts in the model as one that nobody can tell of.
-- Held messages and permission requests aren't either. They go with an offer as its reports do, and none is sent again
+- Held messages aren't either. They go with an offer as its reports do, and none is sent again
   when its fate is unknown.
 - That an agent interrupts its own `spawn wait` is one that ends without `Printed`.
 

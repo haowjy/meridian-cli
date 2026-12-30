@@ -182,7 +182,10 @@ pub static OPERATIONS: &[OperationSpec] = &[
         .repeatable()
         .by_the_log(),
     asked_for_by("spawn answer", "thread.answer", "answer", &["done"])
-        .by(CallerPolicy::OwnSpawns)
+        .by(CallerPolicy::Owner(
+            "only a person may answer a permission request. They answer with `meridian-next spawn answer` or `attach`, \
+             and unanswered it is declined after 4 minutes",
+        ))
         .remotely(RemoteScope::Control)
         .by_the_log(),
     asked_for_by("attach", "thread.interrupt", "interrupt", &["done"])

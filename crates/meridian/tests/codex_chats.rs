@@ -134,25 +134,6 @@ fn a_report_begins_a_turn_in_which_the_person_is_asked() {
     assert_eq!(lead.codex.answer(&id), answer);
     lead.done("finish", json!({}));
     wait_for(|| lead.held_up() == Some(HeldUp::WaitsForPerson));
-
-    // Only the person may allow what a spawn asks for, and the agent isn't told.
-    let args = [
-        "spawn",
-        "--bg",
-        "--harness",
-        "fake",
-        "--prompt",
-        "more",
-        "--arg",
-    ];
-    let args = [&args[..], &["--permission"]].concat();
-    let (said, done) = lead.codex.meridian("tool", &lead.thread, &args);
-    assert!(done, "{said}");
-    let asked = lead.codex.asked();
-    let text = asked["params"]["item"]["output"].as_str().unwrap();
-    assert!(text.contains("asks you to let it use") && text.contains("spawn answer p2 "));
-    assert_eq!(asked["params"]["threadId"], lead.thread);
-    assert_eq!(lead.given().len(), 1);
     lead.codex.chat.exit();
 }
 

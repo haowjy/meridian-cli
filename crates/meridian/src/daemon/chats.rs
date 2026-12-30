@@ -12,9 +12,7 @@
 //! ([`Daemon::in_question`]). The proof may be about to come. Its answer, its end, or another conversation on its screen
 //! takes the question away. A person's prompt doesn't wait for that, and a `spawn wait` gets the report all the same.
 
-use super::courier::until;
 use super::openings::{Opening, OpeningKind, Taker};
-use super::permissions::Asking;
 use super::state::{Conversation, Debt, Fact, Idle, ProcessState};
 use super::thread::Thread;
 use super::{Daemon, Shared};
@@ -30,9 +28,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::rc::Rc;
-use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tokio::time::Instant;
 
 /// A thread and the number of its process: the one whose TUI the client is in.
 pub type Process = (String, u32);
@@ -78,8 +74,6 @@ struct Client {
     knows: BTreeSet<String>,
     /// Those of them that it was asked about and hasn't answered.
     asked: BTreeSet<String>,
-    /// What it was told that its person is asked for, and in which conversation.
-    asks_person: (Option<String>, Vec<Asking>),
 }
 
 #[derive(Default)]
@@ -110,13 +104,6 @@ impl Chats {
                 },
             })
         })
-    }
-
-    /// When the first of the requests is over that this one's person is asked.
-    fn next_over(&self, process: &Process) -> Option<Instant> {
-        let clients = self.clients.borrow();
-        let over = clients.get(process)?.asks_person.1.first()?.until_ms();
-        Some(Instant::now() + Duration::from_millis(over.saturating_sub(now_ms())))
     }
 
     pub fn has_client(&self, process: &Process) -> bool {
@@ -258,7 +245,6 @@ impl Daemon {
                         return connection.send(&ChatAnswer::Refused { message }).await;
                     }
                 },
-                () = until(self.chats.next_over(&present.process)) => self.follow_up(),
             }
         }
     }
@@ -332,7 +318,6 @@ impl Daemon {
             shows: None,
             knows: BTreeSet::new(),
             asked: BTreeSet::new(),
-            asks_person: (None, Vec::new()),
         };
         let mut clients = self.chats.clients.borrow_mut();
         if let Some(older) = clients.insert(process.clone(), client) {
@@ -397,26 +382,6 @@ impl Daemon {
                     });
                 }
             }
-        }
-    }
-
-    /// Shows each chat's person what waits for them now, where that has changed.
-    pub fn show_asks(&self, note: &dyn Fn(&str, &io::Error)) {
-        let shown = |it: &Client| it.shows.as_ref().map(|it| it.0.thread.clone());
-        let mut clients = self.chats.clients.borrow_mut();
-        if clients.is_empty() {
-            return;
-        }
-        let asked = self.ask_persons(&clients.values().filter_map(shown).collect(), note);
-        for client in clients.values_mut() {
-            let now = shown(client).and_then(|it| asked.get(&it).cloned());
-            let native_id = client.shows.as_ref().map(|it| it.0.native_id.clone());
-            let now = (native_id, now.unwrap_or_default());
-            let (before, is_empty) = (&client.asks_person, now.1.is_empty());
-            if *before != now && !(is_empty && before.1.is_empty()) {
-                client.answer(self.text_for_person(now.0.clone(), &now.1));
-            }
-            client.asks_person = now;
         }
     }
 

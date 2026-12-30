@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import cases from "./cases.json" with { type: "json" };
 import { type Case, play } from "./cases.ts";
-import { type Bridge, Chat, type Cli, type Fate, type Line, NOTHING, PROMPT_LIMIT, fill, lineOf, proofOf } from "./chat.ts";
+import { type Bridge, Chat, type Cli, type Fate, NOTHING, PROMPT_LIMIT, fill, lineOf, proofOf } from "./chat.ts";
 
 interface Row {
 	conversation: string;
@@ -22,8 +22,6 @@ class Stand implements Cli {
 	isRunning = false;
 	canSubmit = true;
 	bridges = 0;
-	/** What the person has before their eyes. */
-	screen: Line[] = [];
 	hear: (line: string) => void = () => {};
 	lose: () => void = () => {};
 	chat = new Chat(this, this.conversation);
@@ -50,10 +48,6 @@ class Stand implements Cli {
 	find(offer: string): Fate {
 		const isThere = (it: Row) => it.conversation === this.conversation && it.text.includes(proofOf(offer));
 		return this.rows.some(isThere) ? "arrived" : "unknown";
-	}
-
-	show(lines: Line[]): void {
-		this.screen = lines;
 	}
 
 	tell(answer: object): void {
@@ -361,36 +355,6 @@ withClock("a fate is said again until it is settled", async () => {
 	stand.tell({ answer: "settled", offer: "c1.a" });
 	stand.connect();
 	assert.equal(count(), 3);
-});
-
-withClock("the person sees what waits for them as long as it is known to, and nothing else changes by it", async () => {
-	const stand = await ready();
-	const ask = (spawn: string) => {
-		return { spawn, tool: "Write", detail: '{"path":"x"}', answer: `answer ${spawn}`, until_ms: Date.now() + 240_000 };
-	};
-	const open = [ask("p1"), ask("p2")];
-	const tell = (asks: object[], others: number) => stand.tell({ answer: "permissions", open: asks, others });
-	const hasAll = (asks: ReturnType<typeof ask>[]) => {
-		const text = stand.screen.map((it) => it.text).join("\n");
-		return asks.every((it) => [it.spawn, it.tool, it.detail, it.answer].every((part) => text.includes(part)));
-	};
-	stand.box = "a draft";
-	const said = stand.said.length;
-	tell(open, 7);
-	assert.ok(hasAll(open) && stand.screen.some((it) => it.text.includes("7")));
-	tell([open[1]], 0);
-	assert.ok(hasAll([open[1]]) && !hasAll([open[0]]));
-	tell([], 0);
-	assert.deepEqual(stand.screen, []);
-	assert.deepEqual([stand.said.length, stand.queue.length, stand.rows.length, stand.box], [said, 0, 0, "a draft"]);
-	// Whoever knows whether it still counts is gone, or is another one.
-	for (const change of [() => stand.lose(), () => stand.connect(), () => stand.chat.stop()]) {
-		tell(open, 0);
-		assert.ok(hasAll(open));
-		change();
-		assert.deepEqual(stand.screen, []);
-		await pass(1_000);
-	}
 });
 
 withClock("a refused plugin starts no bridge and says nothing any more", async () => {

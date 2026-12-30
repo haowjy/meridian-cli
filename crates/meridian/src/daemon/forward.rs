@@ -502,9 +502,6 @@ impl Daemon {
         if is_own && !caller.is_owner() {
             may_control(caller, &spawn)?;
         }
-        if name == "thread.answer" {
-            self.must_decide(asked, &spawn)?;
-        }
         Ok(match process.remote() {
             Some(remote) if is_own && !caller.is_owner() => remote.asked.who.clone(),
             _ => caller.who.clone(),

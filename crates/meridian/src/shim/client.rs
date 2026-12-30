@@ -5,9 +5,7 @@
 
 use super::chat::{Act, Chat};
 use crate::transport::Home;
-use crate::wire::{
-    AsksPerson, ChatAnswer, ChatWord, ClientResponse, Opening, ShimOf, duration, now_ms,
-};
+use crate::wire::{ChatAnswer, ChatWord, ClientResponse, Opening, ShimOf, now_ms};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -179,24 +177,4 @@ impl Client {
             wait = LONGEST_WAIT.min(wait * 2);
         }
     }
-}
-
-/// What the person is asked to permit, and how. `others`: how many more wait after it.
-pub fn in_words(asks: &AsksPerson, now: u64, others: usize) -> Vec<String> {
-    let AsksPerson {
-        spawn,
-        tool,
-        detail,
-        answer,
-        until_ms,
-    } = asks;
-    let left = duration(until_ms.saturating_sub(now) / 1000);
-    let mut lines = vec![
-        format!("[Meridian] {spawn} asks you to let it use {tool} {detail}"),
-        format!("Within {left}, in another terminal: {answer}"),
-    ];
-    if others > 0 {
-        lines.push(format!("More that wait for you after these: {others}"));
-    }
-    lines
 }

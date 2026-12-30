@@ -61,7 +61,7 @@ pub const USAGE: &str = "\
       --machine <machine>          run it on another machine that is trusted here (`hub list`), in the same place in
                                    this project, which needs the same `project.id` there, and with the environment
                                    of that user's login shell. It is one of your spawns here, by its handle here.
-                                   Its files stay there. When it asks for a permission, this and `spawn wait` return
+                                   Its files stay there. When it asks for a permission, a person's `spawn` or `spawn wait` returns
                                    with that, and `spawn answer` answers it. --task-dir with an absolute path names a
                                    directory there; that and --program are for a person only. An ended one goes on only there
   meridian-next spawn list [--view <recent|active|all>] [--limit <n>] [--global] [--work <name>]
@@ -88,14 +88,12 @@ pub const USAGE: &str = "\
       Wait for the report of what it is working on now, by default `timeouts.wait_seconds`, 1800. Without a
       handle: for every report that you are owed. A spawn, or a chat in anything but agy, is given the reports of the spawns
       it started by itself, once its turn has ended, so waiting is for when you need one before you go on. That starts a
-      turn, also when the prompt cache has expired. A report that you got from here doesn't come again. It also returns when the spawn asks for a permission that is yours to give, both
+      turn, also when the prompt cache has expired. A report that you got from here doesn't come again. For a person, it also returns when the spawn asks for a permission, both
       with exit code 3. It cancels nothing and can be repeated. For a spawn on another machine all of this is the same. It also returns, once for each spawn and
       with exit code 3, when nothing has come from that machine for `timeouts.remote_unreachable_seconds`, 600:
       the spawn isn't over then, and `spawn show` says why and what to do.
   meridian-next spawn answer <handle> <request> (--allow | --deny [<why>])
-      Answer a permission request, as `spawn show` names it. Unanswered it is declined after 4 minutes. A spawn's
-      request comes to the agent that started it only if that one could do the same itself with nobody asked.
-      All others are for the person.
+      Answer a permission request, as `spawn show` names it. Only a person may answer; unanswered it is declined after 4 minutes.
   meridian-next message <handle> <text> [--wake] [--may-join=false]
   meridian-next message <handle> --wake --held <id>
       Tell it something. A working spawn reads it in its running execution, or after that with

@@ -65,7 +65,7 @@ is said at its head: read that before you change it.
 - **`Daemon::next_step` is the one place that decides what a thread is given next, or that its assignment ends**, and its
   code is the order. It begins with the thread's `Opening` (`openings.rs`), which says whether and by which process
   anything can be given: look for that there, never at the assignment or the process again. What each kind puts in the
-  message is in the file of its `Purpose`: `permissions.rs`, `held.rs`, `deliver.rs`. Only `converse.rs`, for what
+  message is in the file of its `Purpose`: `held.rs`, `deliver.rs`. Only `converse.rs`, for what
   somebody says to it, sends anything else. A new kind goes into `Given`.
   `State::ending` says for each purpose whether one that was lost fails the assignment.
 - **`Daemon::receives` is the one place that decides what becomes of a message** (`converse.rs`): held for the chat that shows the
@@ -94,7 +94,7 @@ is said at its head: read that before you change it.
 - **What became of a report is in the journal of the thread that is owed it** (`receipts.rs`), never in the spawn's. An
   intent names its reports before anything is sent. Its text is fixed then: don't rebuild it from how things stand
   later. A resend is a new intent.
-- **An offer to a person's chat is an intent too, and also carries held messages and permission requests**
+- **An offer to a person's chat is an intent too, and also carries held messages**
   (`offers.rs`). It belongs to the conversation that is owed them, whichever process shows that. Only the chat's client,
   or the end of the process that took it, says what became of it: no clock does. `specs/chat_delivery.qnt` is its model.
 - **While a client is asked what became of an offer, no report that was in it is offered again** (`Daemon::in_question`): the
@@ -114,13 +114,8 @@ is said at its head: read that before you change it.
 - **An open `spawn wait` goes first** (`waits.rs`). It claims its reports before its first `await`, journals them before
   it answers, and counts them as given once the client says `Printed`. A command that prints reports calls
   `Reply::confirm` when it is done, or they are sent again.
-- **Only an agent that could do a thing itself unasked allows it for its spawn** (`permissions::may_allow`,
-  `Harness::may_hold_back`), in every process that has its conversation: another chat can open that, with other limits.
-  That a CLI never asks doesn't show this: it may refuse instead.
-- **What only a person may answer is shown to them in their chat, and never told to an agent** (`Daemon::ask_persons`): at the
-  highest conversation above the spawn that a chat with a client shows. It isn't an offer, so it isn't journaled and nobody proves
-  that it arrived. The client gets all that is open each time that this changes (`ChatAnswer::Permissions`), and
-  what it was told holds as long as its connection. On what a request says of itself see `Harness::asked_fields`.
+- **Only the person answers permission requests** (`thread.answer` is `CallerPolicy::Owner` in `registry.rs`): in `attach`
+  or with `spawn answer`. No agent is told of them, and no chat shows a notice for them.
 - **A text that gives a command calls the program by `Audience::program`**: `meridian` for an agent of ours, whose `PATH`
   has it by that name, and `meridian-next` for the person, whose `meridian` is the Python one.
 - **Whether a thread is cold comes from `State::cold_at`**, never from `is_warm_or_live`: a process that runs and does
@@ -497,12 +492,6 @@ to either belongs there too):
 - **Limit: a message that goes along with the first prompt of a new Codex conversation is listed as one that may have arrived, if the
   server is killed before the thread has a file**, and waits for somebody to send it again (`held.rs`). A file that isn't found proves
   nothing, wherever it is looked for.
-- **What a client shows of permissions fits the conversation on the screen**: the daemon's answer names it, and may come after the
-  person has gone to another one.
-- **What a plugin shows the person** (`Cli.show`) **is in no conversation, stays until it is taken away, and takes no key.** It gets
-  text without control characters and decides nothing but the look and the person's own time of day. Codex has no such place: there a
-  request is shown once, as an item that only the TUI hears of (`Talk::notice`), and it scrolls away. In OpenCode it is a box in the
-  corner, put into the TUI's events, which the person can close.
 - **Which row or turn is Meridian's a plugin knows by where it came from, never by its text.** A person may quote our line, and
   such a prompt was once taken for ours and swallowed.
 - **A client says `not_arrived` only after a look that would have found the last write of whoever had the offer.** What a CLI
