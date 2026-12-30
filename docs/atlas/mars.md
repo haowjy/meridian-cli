@@ -50,12 +50,15 @@ flowchart LR
 ## person
 
 Whoever changes the project's packages, usually through `meridian mars sync`, `add` or
-`upgrade`. In a project, a launch a person makes at a terminal checks `mars sync --diff --json` by
-default (`primary.auto_update = "sync"`), installing pinned changes without asking when no other
-session is live in the project and asking first when another session is open (while reporting newer
-versions from a background `mars outdated --json` cache). When set to `upgrade`, it checks
-`mars upgrade --diff --json`, always asks when optional newer versions exist, and follows the
-open-session rule when only pinned changes are waiting; when set to `off`, it does neither (see
+`upgrade`. Explicit commands run without asking; a launch a person makes at a terminal checks
+`mars sync --diff --json` by default (`primary.auto_update = "sync"`), installing pinned changes
+without asking when no other session is open or every open session is estimated cold, and asking
+first whenever any other live session in the project is estimated warm (using the same warm/cold
+estimate `meridian live` shows, whatever its app), while reporting newer versions from an hourly
+background `mars outdated --json` cache. When set to `upgrade`, it checks
+`mars upgrade --diff --json`, asks before moving packages to optional newer versions (remembering a
+declined version for 24 hours per `mars.lock`), and follows the warm-session rule when only pinned
+changes are waiting; when set to `off`, it does neither (see
 `docs/reference/configuration.md#package-updates-at-launch` for prompt options).
 
 Every launch except `--dry-run` reads what the last sync left, and runs `meridian mars sync` once

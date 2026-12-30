@@ -18,6 +18,7 @@ import time
 from collections.abc import Generator
 from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, cast
 
@@ -40,6 +41,7 @@ from meridian.lib.ops.runtime import (
     plan_runtime_authority_for_write,
     resolve_runtime_authority_for_read,
 )
+from meridian.lib.ops.spawn.idle import row_idle
 from meridian.lib.platform import termios
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 from meridian.lib.platform.launch_gate import LaunchGate
@@ -47,11 +49,12 @@ from meridian.lib.platform.locking import try_lock_file
 from meridian.lib.platform.python_module import module_argv
 from meridian.lib.state.launch_lock import shared_try
 from meridian.lib.state.machine_ids import recent_claim_roots
+from meridian.lib.state.spawn.model import SpawnRecord
 from meridian.lib.state.spawn.repository import SpawnStateQuarantined, read_state
 from meridian.lib.state.user_paths import project_lifetime_lock_path
 
-# Ask before syncing pinned changes only when another session is open in this project.
-# Flip to False to ask before every sync even with no other sessions open.
+# Ask before syncing pinned changes only when another open session is estimated warm.
+# Flip to False to ask before every sync even when no warm session is open.
 _ASK_BEFORE_SYNC_ONLY_WITH_OPEN_SESSIONS = True
 
 # Every launch by hand waits for the check. It takes about half a second online and
@@ -62,7 +65,10 @@ _CHECK_TIMEOUT_SECONDS = 10
 _BACKGROUND_OUTDATED_TIMEOUT_SECONDS = 30
 
 # How long a cached `mars outdated` result is reused before a background refresh starts.
-_OUTDATED_CACHE_TTL_SECONDS = 900.0
+_OUTDATED_CACHE_TTL_SECONDS = 3600.0
+
+# How long a declined upgrade offer stays suppressed before asking about the same version again.
+_DECLINED_UPGRADE_TTL_SECONDS = 86400.0
 
 # A launch nobody is watching must still start.
 _ANSWER_TIMEOUT_SECONDS = 15
@@ -135,6 +141,14 @@ class _OutdatedCache(BaseModel):
     updates: tuple[_OutdatedMove, ...] = ()
 
 
+class _DeclinedUpgrade(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    declined_at: float
+    lock_sha256: str | None = None
+    versions: dict[str, str] = Field(default_factory=dict)
+
+
 class _MarsError(BaseModel):
     message: str
 
@@ -147,6 +161,7 @@ class _Failure(BaseModel):
 class _OpenSession:
     label: str
     harness: str
+    warm: bool = True
 
     @property
     def app_name(self) -> str:
@@ -194,31 +209,28 @@ def _run_mandatory_host_sync(
     newer_versions: tuple[_OutdatedMove, ...] = (),
 ) -> None:
     """Run the mandatory host sync once up front without asking a question the pipeline would
-    overrule, naming any open sessions that lose their prompt cache."""
+    overrule, naming any open warm sessions that lose their prompt cache."""
 
     _say(f"{reason}; syncing Mars packages in {root}.")
     if newer_versions:
         _say(_format_newer_versions(newer_versions))
-    losing = tuple(s for s in _open_sessions(root) if s.harness in _CACHE_LOSING_HARNESSES)
+    losing = tuple(
+        s for s in _open_sessions(root) if s.warm and s.harness in _CACHE_LOSING_HARNESSES
+    )
     if losing:
         _say(_format_mandatory_sync_cache_notice(losing))
     _run(root, "sync")
 
 
-def _handle_sync_mode(root: Path, *, mandatory_sync_reason: str | None = None) -> None:
-    newer_versions = _cached_outdated_updates(root)
-    if mandatory_sync_reason is not None:
-        _run_mandatory_host_sync(root, reason=mandatory_sync_reason, newer_versions=newer_versions)
-        return
-    preview = _preview(root, "sync")
-    if preview is None:
-        return
-    if not preview.has_changes:
-        if newer_versions:
-            _say(_format_newer_versions(newer_versions))
-        return
+def _apply_pinned_sync(
+    root: Path,
+    preview: _Preview,
+    *,
+    newer_versions: tuple[_OutdatedMove, ...] = (),
+) -> None:
     sessions = _open_sessions(root)
-    should_ask = (not _ASK_BEFORE_SYNC_ONLY_WITH_OPEN_SESSIONS) or bool(sessions)
+    warm_sessions = tuple(s for s in sessions if s.warm)
+    should_ask = (not _ASK_BEFORE_SYNC_ONLY_WITH_OPEN_SESSIONS) or bool(warm_sessions)
     if not should_ask:
         if newer_versions:
             _say(_format_newer_versions(newer_versions))
@@ -235,6 +247,21 @@ def _handle_sync_mode(root: Path, *, mandatory_sync_reason: str | None = None) -
         _run(root, "sync")
 
 
+def _handle_sync_mode(root: Path, *, mandatory_sync_reason: str | None = None) -> None:
+    newer_versions = _cached_outdated_updates(root)
+    if mandatory_sync_reason is not None:
+        _run_mandatory_host_sync(root, reason=mandatory_sync_reason, newer_versions=newer_versions)
+        return
+    preview = _preview(root, "sync")
+    if preview is None:
+        return
+    if not preview.has_changes:
+        if newer_versions:
+            _say(_format_newer_versions(newer_versions))
+        return
+    _apply_pinned_sync(root, preview, newer_versions=newer_versions)
+
+
 def _handle_upgrade_mode(root: Path, *, mandatory_sync_reason: str | None = None) -> None:
     preview = _preview(
         root, "upgrade", progress="Checking for Mars package updates (Ctrl-C to skip)…"
@@ -249,18 +276,16 @@ def _handle_upgrade_mode(root: Path, *, mandatory_sync_reason: str | None = None
         if mandatory_sync_reason is not None:
             _run_mandatory_host_sync(root, reason=mandatory_sync_reason)
             return
-        sessions = _open_sessions(root)
-        should_ask = (not _ASK_BEFORE_SYNC_ONLY_WITH_OPEN_SESSIONS) or bool(sessions)
-        if not should_ask:
-            _run(root, "sync")
+        _apply_pinned_sync(root, preview)
+        return
+
+    if _offers_declined(root, offers):
+        if mandatory_sync_reason is not None:
+            _run_mandatory_host_sync(root, reason=mandatory_sync_reason)
             return
-        _say(f"Package changes in {root}: {_describe_changes(preview)}.")
-        for move in moves:
-            _say(f"  {move.name} {move.from_} → {move.to}")
-        if sessions:
-            _say(_format_open_sessions(sessions))
-        if _ask("Install before launching?", allow_sync_only=False) == "yes":
-            _run(root, "sync")
+        sync_preview = _preview(root, "sync", quiet_source_failure=True)
+        if sync_preview is not None and sync_preview.has_changes:
+            _apply_pinned_sync(root, sync_preview)
         return
 
     sessions = _open_sessions(root)
@@ -281,6 +306,7 @@ def _handle_upgrade_mode(root: Path, *, mandatory_sync_reason: str | None = None
             _run(root, "upgrade")
         else:
             _run(root, "sync")
+            _record_declined_offers(root, offers)
         return
 
     sync_preview = _preview(root, "sync", quiet_source_failure=True)
@@ -304,6 +330,9 @@ def _handle_upgrade_mode(root: Path, *, mandatory_sync_reason: str | None = None
         _run(root, "upgrade")
     elif answer == "sync":
         _run(root, "sync")
+        _record_declined_offers(root, offers)
+    else:
+        _record_declined_offers(root, offers)
 
 
 def _describe_changes(preview: _Preview) -> str:
@@ -374,11 +403,33 @@ def _project_has_no_live_sessions(runtime_root: Path) -> bool:
     return not _has_recent_claim(runtime_root)
 
 
+def _session_cache_cold(runtime_root: Path, row: SpawnRecord, now: datetime) -> bool:
+    """Return True only when the idle estimate explicitly marks *row* cold.
+
+    Uses ``row_idle`` (the same ``spawn_idle`` + ``cache_deadline`` computation ``meridian live``
+    shows). Active turns, missing idle records, missing cache TTLs, and read errors return False
+    so the session is treated as warm.
+    """
+
+    try:
+        idle = row_idle(runtime_root, row)
+    except (OSError, ValueError):
+        return False
+    if idle is None or idle.warm_until is None:
+        return False
+    try:
+        warm_until = datetime.fromisoformat(idle.warm_until.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return now >= warm_until
+
+
 def _open_sessions(project_root: Path) -> tuple[_OpenSession, ...]:
     """Live sessions currently open in *project_root*, without opening or building SQLite.
 
     Uses the project lifetime lock for an O(1) empty fast path and scans per-spawn
-    ``launch.lock`` files directly, reading ``state.json`` only for exclusively held runners.
+    ``launch.lock`` files directly, reading ``state.json`` and idle state only for exclusively
+    held runners.
     """
 
     try:
@@ -393,8 +444,8 @@ def _open_sessions(project_root: Path) -> tuple[_OpenSession, ...]:
     if _project_has_no_live_sessions(runtime_root):
         return ()
 
-    seen: set[str] = set()
-    sessions: list[_OpenSession] = []
+    now = datetime.now(UTC)
+    by_label: dict[str, _OpenSession] = {}
     try:
         with os.scandir(spawns_dir) as entries:
             for entry in entries:
@@ -406,33 +457,45 @@ def _open_sessions(project_root: Path) -> tuple[_OpenSession, ...]:
                     row = read_state(spawns_dir, entry.name, include_prompt=False)
                 except SpawnStateQuarantined as exc:
                     label = (exc.report.current_chat_id or exc.report.chat_id or entry.name).strip()
-                    if label and label not in seen:
-                        seen.add(label)
-                        sessions.append(_OpenSession(label=label, harness=""))
+                    if label:
+                        existing = by_label.get(label)
+                        by_label[label] = _OpenSession(
+                            label=label,
+                            harness=existing.harness if existing else "",
+                            warm=True,
+                        )
                     continue
                 except OSError:
                     continue
                 if row is None or not is_active_spawn_status(row.status):
                     continue
                 label = (row.continue_chat_id or row.id).strip()
-                if not label or label in seen:
+                if not label:
                     continue
-                seen.add(label)
-                sessions.append(
-                    _OpenSession(label=label, harness=(row.harness or "").strip().lower())
-                )
+                harness = (row.harness or "").strip().lower()
+                warm = not _session_cache_cold(runtime_root, row, now)
+                existing = by_label.get(label)
+                if existing is not None:
+                    by_label[label] = _OpenSession(
+                        label=label,
+                        harness=existing.harness or harness,
+                        warm=existing.warm or warm,
+                    )
+                else:
+                    by_label[label] = _OpenSession(label=label, harness=harness, warm=warm)
     except OSError:
         return ()
 
-    def _sort_key(session: _OpenSession) -> tuple[int, str, str]:
-        if session.harness in _CACHE_LOSING_HARNESSES:
+    def _sort_key(session: _OpenSession) -> tuple[int, int, str, str]:
+        if session.harness in _CACHE_LOSING_HARNESSES or not session.harness:
             bucket = 0
         elif session.harness in _CACHE_KEEPING_HARNESSES:
             bucket = 2
         else:
             bucket = 1
-        return (bucket, session.app_name, session.label)
+        return (0 if session.warm else 1, bucket, session.app_name, session.label)
 
+    sessions = list(by_label.values())
     sessions.sort(key=_sort_key)
     return tuple(sessions)
 
@@ -453,19 +516,22 @@ def _format_mandatory_sync_cache_notice(losing: tuple[_OpenSession, ...]) -> str
 
 def _format_open_sessions(sessions: tuple[_OpenSession, ...]) -> str:
     count = len(sessions)
-    losing = tuple(s for s in sessions if s.harness in _CACHE_LOSING_HARNESSES)
-    keeping = tuple(s for s in sessions if s.harness in _CACHE_KEEPING_HARNESSES)
-    other = tuple(
+    warm_losing = tuple(s for s in sessions if s.warm and s.harness in _CACHE_LOSING_HARNESSES)
+    warm_keeping = tuple(s for s in sessions if s.warm and s.harness in _CACHE_KEEPING_HARNESSES)
+    warm_other = tuple(
         s
         for s in sessions
-        if s.harness not in _CACHE_LOSING_HARNESSES and s.harness not in _CACHE_KEEPING_HARNESSES
+        if s.warm
+        and s.harness not in _CACHE_LOSING_HARNESSES
+        and s.harness not in _CACHE_KEEPING_HARNESSES
     )
+    cold = tuple(s for s in sessions if not s.warm)
     header = (
         "1 other session is open here" if count == 1 else f"{count} other sessions are open here"
     )
 
-    if losing and not keeping and not other:
-        names = _join_session_names(losing)
+    if warm_losing and not warm_keeping and not warm_other and not cold:
+        names = _join_session_names(warm_losing)
         effect = (
             "Installing now changes its skills or agents, so it re-sends its whole "
             "conversation once."
@@ -475,21 +541,28 @@ def _format_open_sessions(sessions: tuple[_OpenSession, ...]) -> str:
         )
         return f"{header} ({names}). {effect}"
 
-    if keeping and not losing and not other:
-        names = _join_session_names(keeping)
+    if warm_keeping and not warm_losing and not warm_other and not cold:
+        names = _join_session_names(warm_keeping)
         verb = "keeps its cache" if count == 1 else "keep their cache"
         return (
             f"{header} ({names} — {verb}). "
             "Installing now updates installed files on disk while open."
         )
 
-    if losing:
-        affected_list = tuple(dict.fromkeys(s.app_name for s in losing))
+    if cold and not warm_losing and not warm_keeping and not warm_other:
+        names = _join_session_names(cold)
+        state = "cache already cold" if count == 1 else "caches already cold"
+        return f"{header} ({names} — {state})."
+
+    if warm_losing:
+        affected_list = tuple(dict.fromkeys(s.app_name for s in warm_losing))
         affected_apps = _join_words(affected_list)
-        parts = [_join_session_names(losing + other)]
-        if keeping:
-            verb = "keeps its cache" if len(keeping) == 1 else "keep their cache"
-            parts.append(f"{_join_session_names(keeping)} {verb}")
+        parts = [_join_session_names(warm_losing + warm_other)]
+        if warm_keeping:
+            verb = "keeps its cache" if len(warm_keeping) == 1 else "keep their cache"
+            parts.append(f"{_join_session_names(warm_keeping)} {verb}")
+        if cold:
+            parts.append(f"{_join_session_names(cold)} cold")
         re_send = (
             f"{affected_apps} re-sends its conversation once."
             if len(affected_list) == 1
@@ -499,13 +572,17 @@ def _format_open_sessions(sessions: tuple[_OpenSession, ...]) -> str:
             f"{header} ({'; '.join(parts)}). Installing now changes skills or agents, so {re_send}"
         )
 
-    names = _join_session_names(other + keeping)
-    if keeping:
-        verb = "keeps its cache" if len(keeping) == 1 else "keep their cache"
-        details = f"{_join_session_names(other)}; {_join_session_names(keeping)} {verb}"
-    else:
-        details = names
-    return f"{header} ({details}). Installing now updates installed files on disk while open."
+    parts: list[str] = []
+    if warm_other:
+        parts.append(_join_session_names(warm_other))
+    if warm_keeping:
+        verb = "keeps its cache" if len(warm_keeping) == 1 else "keep their cache"
+        parts.append(f"{_join_session_names(warm_keeping)} {verb}")
+    if cold:
+        parts.append(f"{_join_session_names(cold)} cold")
+    return (
+        f"{header} ({'; '.join(parts)}). Installing now updates installed files on disk while open."
+    )
 
 
 def _join_session_names(sessions: tuple[_OpenSession, ...]) -> str:
@@ -524,7 +601,7 @@ def _join_words(words: tuple[str, ...]) -> str:
     return f"{', '.join(words[:-1])}, and {words[-1]}"
 
 
-def _outdated_cache_path(mars_root: Path) -> Path | None:
+def _project_cache_path(mars_root: Path, filename: str) -> Path | None:
     try:
         runtime_root = resolve_runtime_authority_for_read(mars_root).runtime_root
         if runtime_root is None:
@@ -533,7 +610,15 @@ def _outdated_cache_path(mars_root: Path) -> Path | None:
         return None
     if runtime_root is None:
         return None
-    return runtime_root / "mars-outdated-cache.json"
+    return runtime_root / filename
+
+
+def _outdated_cache_path(mars_root: Path) -> Path | None:
+    return _project_cache_path(mars_root, "mars-outdated-cache.json")
+
+
+def _declined_upgrade_path(mars_root: Path) -> Path | None:
+    return _project_cache_path(mars_root, "mars-declined-upgrade.json")
 
 
 def _lock_sha256(mars_root: Path) -> str | None:
@@ -542,6 +627,49 @@ def _lock_sha256(mars_root: Path) -> str | None:
     except OSError:
         return None
     return hashlib.sha256(data).hexdigest()
+
+
+def _offers_declined(mars_root: Path, offers: tuple[_Move, ...]) -> bool:
+    """Whether every offer in *offers* was declined within 24 hours for the current
+    ``mars.lock``."""
+
+    if not offers:
+        return False
+    record_path = _declined_upgrade_path(mars_root)
+    if record_path is None:
+        return False
+    try:
+        record = _DeclinedUpgrade.model_validate_json(record_path.read_text(encoding="utf-8"))
+    except (OSError, ValidationError):
+        return False
+    if record.lock_sha256 != _lock_sha256(mars_root):
+        return False
+    if (time.time() - record.declined_at) >= _DECLINED_UPGRADE_TTL_SECONDS:
+        return False
+    return all(record.versions.get(move.name) == move.to for move in offers)
+
+
+def _record_declined_offers(mars_root: Path, offers: tuple[_Move, ...]) -> None:
+    """Remember declined optional upgrade versions for 24 hours, keyed by ``mars.lock``."""
+
+    if not offers:
+        return
+    record_path = _declined_upgrade_path(mars_root)
+    if record_path is None:
+        return
+    payload = _DeclinedUpgrade(
+        declined_at=time.time(),
+        lock_sha256=_lock_sha256(mars_root),
+        versions={move.name: move.to for move in offers},
+    )
+    with suppress(OSError):
+        record_path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(
+            record_path,
+            payload.model_dump_json() + "\n",
+            durable=False,
+            permissions=PRIVATE_FILE_MODE,
+        )
 
 
 def _cached_outdated_updates(mars_root: Path) -> tuple[_OutdatedMove, ...]:
