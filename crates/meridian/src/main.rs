@@ -257,7 +257,6 @@ fn chat_request(args: &mut Args) -> Result<ChatStartRequest, String> {
         caller_dir: Some(absolute(".")?),
         task_dir: None,
         terminal: chat::terminal(),
-        begin_again: false,
         env: Vec::new(),
         agent: None,
         from: Vec::new(),

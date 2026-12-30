@@ -14,6 +14,7 @@ use crate::contract::{Harness, HarnessKind, NESTED_VARIABLE, text};
 use crate::fake::Fake;
 use crate::opencode::OpenCode;
 use crate::pi::Pi;
+use crate::setup::{HOME, is_variable};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::ffi::OsStr;
@@ -53,8 +54,8 @@ trait Tui: Harness {
         false
     }
 
-    /// Of a CLI that saves a session only once it has a message. `set` gives a variable of the CLI's environment.
-    fn sessions(&self, _home: &Path, _set: &dyn Fn(&str) -> Option<PathBuf>) -> Option<Sessions> {
+    /// Of a CLI that saves a session only once it has a message.
+    fn sessions(&self, _env: Paths) -> Option<Sessions> {
         None
     }
 
@@ -74,13 +75,8 @@ trait Tui: Harness {
     }
 
     /// For the person, once it has ended: how this conversation goes on without the host, where the TUI itself has just named
-    /// a command that can't work. `home` and `set` are as for [`Tui::sessions`].
-    fn resumes_by(
-        &self,
-        _native_id: &str,
-        _home: &Path,
-        _set: &dyn Fn(&str) -> Option<PathBuf>,
-    ) -> Option<String> {
+    /// a command that can't work. `shell` is where they type the next one, which may look for sessions elsewhere.
+    fn resumes_by(&self, _native_id: &str, _env: Paths, _shell: Paths) -> Option<String> {
         None
     }
 
@@ -133,6 +129,22 @@ struct Plugin {
 
 const CHAT: &str = include_str!("../clients/chat.ts");
 
+/// The paths that an environment sets.
+#[derive(Clone, Copy)]
+struct Paths<'a>(&'a [(String, String)]);
+
+impl Paths<'_> {
+    fn set(self, name: &str) -> Option<PathBuf> {
+        let (_, value) = self.0.iter().find(|(it, _)| is_variable(it, name))?;
+        (!value.is_empty()).then(|| PathBuf::from(value))
+    }
+
+    fn home(self) -> PathBuf {
+        let home = self.set(HOME).or_else(std::env::home_dir);
+        home.unwrap_or_default()
+    }
+}
+
 /// Where a CLI keeps its sessions, each in one file.
 struct Sessions {
     directory: PathBuf,
@@ -154,11 +166,13 @@ pub fn tui_plugin(kind: HarnessKind, meridian: &str) -> Vec<(&'static str, Strin
     files.chain([(plugin.program, program)]).collect()
 }
 
-/// Whether a CLI with this program's environment can resume the session. Until it has saved one, its ID is free to begin
-/// one with.
-pub fn is_session_saved(kind: HarnessKind, native_id: &str) -> io::Result<bool> {
-    let home = std::env::home_dir().unwrap_or_default();
-    let Some(sessions) = tui_of(kind).and_then(|it| it.sessions(&home, &own_path)) else {
+/// Whether a CLI with this environment can resume the session. Until it has saved one, its ID is free to begin one with.
+pub fn is_session_saved(
+    kind: HarnessKind,
+    native_id: &str,
+    env: &[(String, String)],
+) -> io::Result<bool> {
+    let Some(sessions) = tui_of(kind).and_then(|it| it.sessions(Paths(env))) else {
         return Ok(true);
     };
     let is_it = |file: &Path| {
@@ -171,16 +185,14 @@ pub fn is_session_saved(kind: HarnessKind, native_id: &str) -> io::Result<bool> 
     }
 }
 
-/// What a person is told as their TUI ends, where the command that it printed can't work.
-pub fn tui_resumes_by(kind: HarnessKind, native_id: &str) -> Option<String> {
-    let home = std::env::home_dir().unwrap_or_default();
-    tui_of(kind)?.resumes_by(native_id, &home, &own_path)
-}
-
-/// A path that this program's environment sets.
-fn own_path(name: &str) -> Option<PathBuf> {
-    let value = std::env::var_os(name).filter(|it| !it.is_empty());
-    value.map(PathBuf::from)
+/// What a person is told as their TUI ends, where the command that it printed can't work. `env` is the TUI's own.
+pub fn tui_resumes_by(
+    kind: HarnessKind,
+    native_id: &str,
+    env: &[(String, String)],
+    shell: &[(String, String)],
+) -> Option<String> {
+    tui_of(kind)?.resumes_by(native_id, Paths(env), Paths(shell))
 }
 
 /// Nothing is in a directory that isn't there.

@@ -1144,8 +1144,19 @@ mod unix {
         std::fs::create_dir_all(&day).unwrap();
         std::fs::write(day.join(format!("rollout-1-{id}.jsonl")), "").unwrap();
         terminal.enter("exit 0");
-        terminal.wait_for(&format!("codex resume {id}"));
+        terminal.wait_for(&format!("\ncodex resume {id}"));
         terminal.wait_for("meridian-next --from c1");
+
+        // The next command wouldn't look where Meridian had it saved.
+        let theirs = home.root.path().display();
+        let config = format!("[env]\nCODEX_HOME = \"{theirs}\"\n");
+        std::fs::write(home.root.path().join("config.toml"), config).unwrap();
+        home.run(&["config", "reload"]);
+        terminal.enter("unset CODEX_HOME");
+        terminal.start(&home, &["--continue", "c1"]);
+        terminal.wait_for("\"result\"");
+        terminal.enter("exit 0");
+        terminal.wait_for(&format!("\nCODEX_HOME='{theirs}' codex resume {id}"));
     }
 
     #[test]

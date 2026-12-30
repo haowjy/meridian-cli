@@ -39,8 +39,8 @@ use crate::wire::{
     SpawnRequest, Status, Task, ThreadRef, ThreadState, ToFollow, refused_as,
 };
 use meridian_engine::adapter::{
-    ChatClient, HarnessKind, TuiPlan, TuiRequest, TuiServer, capabilities, plan_tui,
-    refuses_message, takes_new_session_id, tui_secret_variable,
+    ChatClient, HarnessKind, TuiPlan, TuiRequest, TuiServer, capabilities, is_session_saved,
+    plan_tui, refuses_message, takes_new_session_id, tui_secret_variable,
 };
 use meridian_engine::events::HarnessEvent;
 use meridian_engine::{LaunchMode, plain_path};
@@ -1549,8 +1549,8 @@ impl Daemon {
         Ok(ClientResponse::ChatLaunch(launch))
     }
 
-    /// The native session of an ended chat or spawn, and how a TUI goes on with it. `begin_again` when the harness has no
-    /// such session yet, which counts for a chat's alone.
+    /// The native session of an ended chat or spawn, and how a TUI goes on with it. **A chat is begun again under the same
+    /// native ID when its harness has saved no session yet**, as Claude does until there is a message.
     fn continued_chat(
         &self,
         asked: &Asked,
@@ -1586,9 +1586,16 @@ impl Daemon {
         recipe.limits = asked
             .caller
             .waking_limits(granted, &recipe.places, false, max_depth)?;
-        recipe.resume = native_id
-            .clone()
-            .filter(|_| !(is_chat && request.begin_again));
+        // A spawn's was saved before it had anything to say.
+        let is_saved = match &native_id {
+            Some(native_id) if is_chat => {
+                let env = &project.config.effective_config.env;
+                let env = with_configured(request.env.clone(), env);
+                is_session_saved(recipe.harness, native_id, &env)?
+            }
+            _ => true,
+        };
+        recipe.resume = native_id.clone().filter(|_| is_saved);
         recipe.follow_model(state.model.clone());
         let mut texts = Texts::default();
         change_by(&mut recipe, request, profile, &mut texts);

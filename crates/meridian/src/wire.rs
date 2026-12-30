@@ -809,11 +809,7 @@ pub struct ChatStartRequest {
     #[serde(default, alias = "cwd")]
     pub task_dir: Option<PathBuf>,
     pub terminal: TerminalInfo,
-    /// The harness never saved the continued chat's session, so it is begun under the same ID. Only the
-    /// client can tell: where the harness keeps sessions follows from its environment.
-    #[serde(default)]
-    pub begin_again: bool,
-    /// For the server behind the TUI, for Mars, and to ask a CLI for its version. Where none of that is needed, only what sets
+    /// For the server behind the TUI, for Mars, to ask a CLI for its version, and for where it keeps its sessions. Where none of that is needed, only what sets
     /// a launch's configuration.
     #[serde(default)]
     pub env: Vec<(String, String)>,
