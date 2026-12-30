@@ -2,7 +2,7 @@
 //! have come meanwhile. Each request then checks what it needs of its caller, and nothing may `await`
 //! between those checks and the journal.
 
-use super::clearance::{Before, Cleared, Launching, Seen};
+use super::clearance::{Cleared, Launching, Seen};
 use super::converse::{Delivery, Takeover, conversation, first_message};
 use super::environment::Environment;
 use super::fork::Copied;
@@ -198,7 +198,6 @@ impl Daemon {
         self.learn_conversation(&hello.origin).await?;
         let operation = lookup(hello.request.wire_op()).expect("every request has a row");
         let caller = self.identify(&via, &hello.origin, operation)?;
-        self.remember_session(&hello.origin.claim)?;
         let input_hash = input_hash(&hello.request, runs_on.as_deref())?;
         if let ClientRequest::Spawn(SpawnRequest {
             from: SpawnFrom::Fork(fork @ ThreadRef::Caller),
@@ -679,11 +678,10 @@ impl Daemon {
             }
             ClientRequest::ConfigConfirm {
                 place,
-                part,
                 seen,
                 counts,
             } => {
-                self.confirm(&place, part, &seen, counts)?;
+                self.confirm(&place, &seen, counts)?;
                 Ok(ClientResponse::Done)
             }
             ClientRequest::ConfigShow { project_root, all } => {
@@ -801,10 +799,7 @@ impl Daemon {
         let can_wake = match self.held_up(thread) {
             Some(HeldUp::OpenTwice) => false,
             // Only its person continues a chat.
-            Some(HeldUp::NotOpen) => {
-                let is_out_of_reach = state.ended && self.is_out_of_reach(caller, thread)?;
-                !(state.ended && is_elsewhere) && !is_out_of_reach && !thread.state.is_chat()
-            }
+            Some(HeldUp::NotOpen) => !(state.ended && is_elsewhere) && !thread.state.is_chat(),
             Some(HeldUp::NotWithThisCli) => false,
             Some(
                 HeldUp::NoClient
@@ -1046,10 +1041,10 @@ impl Daemon {
         };
         let (task_dir, limits) = self.may_begin(caller, project, place, task, Some(harness))?;
         let mut texts = Texts::default();
-        let (recipe, before) = match source {
+        let (recipe, held) = match source {
             Source::Copy(copied) => {
                 let held = copied.instructions_held.as_deref();
-                (copied.recipe_within(limits)?, Before::Copy(held))
+                (copied.recipe_within(limits), held)
             }
             Source::New(new, profile) => {
                 let places = Places::new(project.root.as_deref(), task_dir)?;
@@ -1065,16 +1060,10 @@ impl Daemon {
                     Some(profile) => profile.apply(&mut recipe, &mut texts),
                     None => give_instructions(&mut recipe, &mut texts, new.system_prompt.clone()),
                 }
-                (recipe, Before::Nothing)
+                (recipe, None)
             }
         };
-        Ok(Launching::new(
-            (recipe, texts),
-            &before,
-            project,
-            caller,
-            env,
-        ))
+        Ok(Launching::new((recipe, texts), held, project, env))
     }
 
     /// Have the spawn on disk before anything of it runs. `report_to` when it is another machine's, which gets its report.
@@ -1126,7 +1115,7 @@ impl Daemon {
             from_threads: handoff.ids(),
             instructions_held: copied.as_ref().and_then(|it| it.instructions_held.clone()),
             asked_by: Some(self.caller_record(asked)),
-            ..project.created(handle.clone(), recipe.given.clone())
+            ..project.created(handle.clone(), recipe.given)
         };
         let introduction = match copied {
             Some(copied) => Some(copied.introduction(&handle, &asked.caller)),
@@ -1250,13 +1239,10 @@ impl Daemon {
                     (native_id, recipe, None)
                 }
             };
-            let before = before
+            let held = before
                 .as_ref()
-                .map_or(Before::Nothing, |thread| Before::Thread {
-                    state: &thread.state,
-                    is_taken_over: false,
-                });
-            let launching = Launching::new(recipe, &before, project, &asked.caller, &request.env);
+                .and_then(|it| it.state.instructions_held.as_deref());
+            let launching = Launching::new(recipe, held, project, &request.env);
             Ok(Seen::Launch(launching, native_id))
         };
         let launch = match self.clear(asked, look).await? {
@@ -1451,7 +1437,7 @@ impl Daemon {
                 cwd: Some(recipe.places.cwd.clone()),
                 agent: recipe.agent.clone(),
                 asked_by: Some(self.caller_record(asked)),
-                ..project.created(handle.clone(), recipe.given.clone())
+                ..project.created(handle.clone(), recipe.given)
             };
             // The CLI is told it, so it is known from the start.
             let mut bound = None;
@@ -1476,8 +1462,6 @@ impl Daemon {
             attempt_id,
             recipe: Box::new(recipe),
             instructions_changed,
-            // `must_fit` lets no chat have one.
-            confinement: None,
         });
         // From this line on, the spawn is on that screen for everybody: nothing else starts it, and messages are kept for the chat.
         facts.extend(shown);
@@ -1654,7 +1638,7 @@ impl Daemon {
     ) -> io::Result<(Option<String>, (Recipe, Texts))> {
         let thread = thread.borrow();
         let (handle, state) = (&thread.handle, &thread.state);
-        let (Some(recipe), Some(granted)) = (state.process.recipe(), &state.granted) else {
+        let (Some(recipe), Some(granted)) = (state.process.recipe(), state.granted) else {
             return Err(invalid(format!("nothing says how {handle} was started")));
         };
         self.must_be_free(handle)?;
@@ -1808,10 +1792,7 @@ impl Daemon {
         self.caught_up(asked, handle).await?;
         let thread = self.thread(handle)?;
         self.permit(asked)?;
-        // Which sandboxes other machines may control says nothing of an owner who only watches.
-        if !asked.caller.is_owner() {
-            may_control(&asked.caller, &thread.borrow())?;
-        }
+        may_control(&asked.caller, &thread.borrow())?;
         self.follow(asked, &thread, after, connection).await
     }
 
@@ -1980,13 +1961,13 @@ pub fn may_control(caller: &Caller, thread: &Thread) -> io::Result<()> {
         return Ok(());
     };
     // The machine that it was started for knows the limits of its agents, and has looked at them. This one's stay.
-    if let (Authority::Stranger { .. }, Some(machine)) = (&caller.authority, &caller.machine)
+    if let (Authority::Stranger, Some(machine)) = (&caller.authority, &caller.machine)
         && let Some(started_for) = thread.state.runs_for(process.proc_num)
         && started_for.machine == machine.machine_id
     {
-        return caller.is_under_ceiling(&limits);
+        return Ok(());
     }
-    caller.may_control(&limits)
+    caller.may_control(limits)
 }
 
 /// What only the machine that runs a spawn can do or say of it while it runs.

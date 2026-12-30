@@ -1,13 +1,10 @@
-//! What lets Claude's agent work in another directory than Claude starts in, and all that Claude loads settings from.
+//! What lets Claude's agent work in another directory than Claude starts in.
 
 use crate::checkouts::{Checkouts, System, UserFiles};
 use crate::contract::LaunchRequest;
 use serde_json::{Value, json};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
-
-pub(super) const MANAGED: &str = "the managed";
-const USERS: &str = "the user's";
 
 /// The tools whose rules name a path. In another's, a `/` at the beginning is a program's.
 const WITH_PATHS: [&str; 8] = [
@@ -21,16 +18,7 @@ const WITH_PATHS: [&str; 8] = [
     "Cd",
 ];
 
-/// A file of settings.
-pub(super) struct Source {
-    pub whose: &'static str,
-    pub path: PathBuf,
-    /// What its paths are relative to.
-    pub base: PathBuf,
-    pub may_sign_in: bool,
-}
-
-pub(super) fn read(files: &UserFiles, path: &Path) -> Result<Value, String> {
+fn read(files: &UserFiles, path: &Path) -> Result<Value, String> {
     let text = files.read(path)?;
     let text = match text.trim_start_matches('\u{feff}') {
         it if it.trim().is_empty() => "null",
@@ -40,7 +28,7 @@ pub(super) fn read(files: &UserFiles, path: &Path) -> Result<Value, String> {
         .map_err(|error| format!("can't read {}: {error}", path.display()))
 }
 
-/// The settings of a Claude without a policy whose agent works in another directory than it starts in. Else it asks before each
+/// The settings of a Claude whose agent works in another directory than it starts in. Else it asks before each
 /// edit there, also in `acceptEdits`. An allow rule would let it edit unasked in every mode, and `--add-dir` would load what is in there.
 ///
 /// What is forbidden by its place in the first checkout comes along, for the same place in the other. An error where that can't be
@@ -48,7 +36,6 @@ pub(super) fn read(files: &UserFiles, path: &Path) -> Result<Value, String> {
 pub(super) fn settings(
     request: &LaunchRequest,
     files: &UserFiles,
-    account: &Path,
     task_dir: &Path,
 ) -> Result<Value, String> {
     let checkouts = Checkouts::new(files, &request.cwd, task_dir)?;
@@ -60,12 +47,10 @@ pub(super) fn settings(
         "permissions": { "deny": [], "ask": [], "additionalDirectories": [task_dir] },
         "sandbox": { "filesystem": { "denyRead": [], "denyWrite": [] } },
     });
-    let sources = sources(request, files, &cwd, &checkouts.first, account, false)?;
-    // The user's own mean the same in a Claude that they start in the other checkout.
-    for source in sources.iter().filter(|it| it.whose != USERS) {
-        let found = read(files, &source.path)?;
+    for source in sources(request, files, &cwd, &checkouts.first)? {
+        let found = read(files, &source)?;
         let unsure = |what: &dyn fmt::Display| {
-            let path = source.path.display();
+            let path = source.display();
             format!(
                 "can't tell what {what} in {path} forbids in {}",
                 task_dir.display()
@@ -209,32 +194,21 @@ fn reach(text: &str, is_rule: bool, files: &UserFiles, checkouts: &Checkouts) ->
     }
 }
 
-/// All that Claude would load settings from, the strongest first. Whoever takes some of them has to say which it leaves out.
-pub(super) fn sources(
+/// All that Claude loads settings from but the user's own, which mean the same in a Claude that they start in the other checkout.
+fn sources(
     request: &LaunchRequest,
     files: &UserFiles,
     cwd: &Path,
     root: &Path,
-    account: &Path,
-    is_trusted: bool,
-) -> Result<Vec<Source>, String> {
-    let source = |whose, path, may_sign_in| Source {
-        whose,
-        path,
-        base: cwd.into(),
-        may_sign_in,
-    };
+) -> Result<Vec<PathBuf>, String> {
     let directory = Path::new(match request.system {
         System::Linux => "/etc/claude-code",
         System::MacOs => "/Library/Application Support/ClaudeCode",
         System::Windows => r"C:\Program Files\ClaudeCode",
     });
-    let mut managed = vec![directory.join("managed-settings.json")];
-    managed.extend((files.names)(&directory.join("managed-settings.d"))?);
-    managed.retain(|it| it.extension().is_some_and(|it| it == "json"));
-    // Of these the last one wins.
-    let managed = managed.into_iter().rev();
-    let mut all: Vec<_> = managed.map(|it| source(MANAGED, it, true)).collect();
+    let mut all = vec![directory.join("managed-settings.json")];
+    all.extend((files.names)(&directory.join("managed-settings.d"))?);
+    all.retain(|it| it.extension().is_some_and(|it| it == "json"));
 
     // Claude keeps the project's local ones at the root of the repository too, or of its main checkout.
     let link = files.read(&root.join(".git")).unwrap_or_default();
@@ -244,30 +218,18 @@ pub(super) fn sources(
     let main = main
         .filter(|it| it.ends_with(".git"))
         .and_then(Path::parent);
-    const LOCAL: &str = ".claude/settings.local.json";
-    // An agent may have written the link, and what is only forbidden does no harm.
-    for (root, may_sign_in) in [(main, false), (Some(root), is_trusted)] {
-        if let Some(root) = root.filter(|it| *it != cwd) {
-            let whose = "the repository's local";
-            all.push(source(whose, root.join(LOCAL), may_sign_in));
-        }
-    }
-    let shared = cwd.join(".claude/settings.json");
-    all.extend([
-        source("the project's local", cwd.join(LOCAL), is_trusted),
-        source("the project's", shared, is_trusted),
-        Source {
-            whose: USERS,
-            path: account.join("settings.json"),
-            base: account.into(),
-            may_sign_in: true,
-        },
-    ]);
+    let roots = main.into_iter().chain([root]).filter(|it| *it != cwd);
+    all.extend(
+        roots
+            .chain([cwd])
+            .map(|it| it.join(".claude/settings.local.json")),
+    );
+    all.push(cwd.join(".claude/settings.json"));
     Ok(all)
 }
 
 /// A rule that means in our settings what it means in its own: there a single `/` begins at its base.
-pub(super) fn anchored(rule: String, base: &Path, system: System) -> String {
+fn anchored(rule: String, base: &Path, system: System) -> String {
     match rule.split_once('(') {
         Some((tool, path))
             if WITH_PATHS.contains(&tool) && path.starts_with('/') && !path.starts_with("//") =>
@@ -279,7 +241,7 @@ pub(super) fn anchored(rule: String, base: &Path, system: System) -> String {
 }
 
 /// As a rule spells a whole path. Claude ignores `//C:/` without a word.
-pub(super) fn in_rule(system: System, path: &Path) -> String {
+fn in_rule(system: System, path: &Path) -> String {
     let path = path.display().to_string();
     if system != System::Windows {
         return format!("/{path}");

@@ -8,7 +8,7 @@ mod codex;
 mod opencode;
 mod pi;
 mod replay;
-mod sandbox;
+mod task_dir;
 
 use meridian_engine::adapter::{
     AcpProgram, HarnessKind, LaunchError, LaunchRequest, SessionMode, capabilities, plan_launch,
@@ -43,7 +43,7 @@ fn a_failed_resume_or_fork_is_an_error_and_never_a_fresh_start() {
                 (HarnessKind::Agy, SessionMode::Fork(_)) => "acp/bad-resume.txt",
                 _ => recording,
             };
-            let mut run = Run::new(kind, mode, false, recording);
+            let mut run = Run::new(kind, mode, recording);
             run.input(message(id, true));
             run.rest();
             let started = |line: &Value| {
@@ -69,7 +69,7 @@ fn a_failed_resume_or_fork_is_an_error_and_never_a_fresh_start() {
     }
 
     let mode = SessionMode::Resume("wanted".into());
-    let mut run = Run::new(HarnessKind::Claude, mode, false, "");
+    let mut run = Run::new(HarnessKind::Claude, mode, "");
     run.input(message("a", true));
     run.feed(json!({ "type": "command_lifecycle", "command_uuid": "a", "state": "started" }));
     run.feed(json!({ "type": "system", "subtype": "init", "session_id": "another" }));
@@ -79,19 +79,19 @@ fn a_failed_resume_or_fork_is_an_error_and_never_a_fresh_start() {
 #[test]
 fn a_fork_that_is_its_parent_is_never_bound() {
     let mode = SessionMode::Fork("parent".into());
-    let mut run = Run::new(HarnessKind::Claude, mode.clone(), false, "");
+    let mut run = Run::new(HarnessKind::Claude, mode.clone(), "");
     run.input(message("a", true));
     run.feed(json!({ "type": "command_lifecycle", "command_uuid": "a", "state": "started" }));
     run.feed(json!({ "type": "system", "subtype": "init", "session_id": "parent" }));
     run.expect(&["sending a", "started a", "error fork_failed"]);
 
-    let mut run = Run::new(HarnessKind::Codex, mode.clone(), false, "");
+    let mut run = Run::new(HarnessKind::Codex, mode.clone(), "");
     run.input(message("a", true));
     run.feed(json!({ "id": "engine:initialize", "result": {} }));
     run.feed(json!({ "id": "engine:thread", "result": { "thread": { "id": "parent" } } }));
     run.expect(&["failed a"]);
 
-    let mut run = Run::new(HarnessKind::OpenCode, mode, false, "");
+    let mut run = Run::new(HarnessKind::OpenCode, mode, "");
     run.input(message("a", true));
     run.feed(json!({ "event": { "type": "server.connected" } }));
     run.feed(json!({ "reply": "open", "status": 200, "body": { "data": { "id": "parent" } } }));
@@ -116,7 +116,7 @@ fn wrote(run: &Run, text: &str) -> bool {
 /// How many lines the CLI says before `a` is written. Checks that until then the log has it unsent, so a host
 /// that dies meanwhile leaves no doubt about it.
 fn handshake(kind: HarnessKind, recording: &str) -> usize {
-    let mut run = Run::new(kind, SessionMode::Fresh, true, recording);
+    let mut run = Run::new(kind, SessionMode::Fresh, recording);
     run.input(message("a", true));
     for lines in 0.. {
         let sending = briefs(&run.events).contains(&"sending a".to_owned());
@@ -141,7 +141,7 @@ fn a_message_withdrawn_during_a_handshake_is_never_written() {
     for (kind, recording) in HANDSHAKES {
         let lines = handshake(kind, recording);
         for before in 0..lines {
-            let mut run = Run::new(kind, SessionMode::Fresh, true, recording);
+            let mut run = Run::new(kind, SessionMode::Fresh, recording);
             run.input(message("a", true));
             (0..before).for_each(|_| run.until(""));
             run.input(interrupt(Some("a")));
@@ -204,16 +204,6 @@ fn launches_say_what_was_asked() {
         line(&request).0,
         "app-server --stdio -c allow_login_shell=false"
     );
-    ask_first(&mut request);
-    let (args, _) = line(&request);
-    for setting in [
-        r#"-c default_permissions=":read-only""#,
-        r#"-c approvals_reviewer="user""#,
-        r#"-c web_search="disabled""#,
-        "--disable apps",
-    ] {
-        assert!(args.contains(setting), "{setting}");
-    }
 }
 
 #[test]
@@ -277,7 +267,7 @@ fn no_diagnostic_opens_the_account() {
     let said = |event: &Event| serde_json::to_value(event).unwrap();
     for (from, shown) in PRIVATE {
         // The fake CLI prints events, so these pass what every adapter's pass.
-        let mut run = Run::new(HarnessKind::Fake, SessionMode::Fresh, false, "");
+        let mut run = Run::new(HarnessKind::Fake, SessionMode::Fresh, "");
         run.input(message("a", true));
         run.events.clear();
         let mut through = |event: Value| {

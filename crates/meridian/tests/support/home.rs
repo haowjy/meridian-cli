@@ -10,7 +10,7 @@ use meridian::config::load::resolve_project_identity;
 use meridian::limits::{Claim, Origin};
 use meridian::transport;
 use meridian::wire::{
-    ClientHello, ClientRequest, ClientResponse, LogEvent, LogLine, Opening, Part, ThreadState,
+    ClientHello, ClientRequest, ClientResponse, LogEvent, LogLine, Opening, ThreadState,
 };
 use std::ffi::OsStr;
 use std::io::{self, BufRead, BufReader, Read};
@@ -41,6 +41,15 @@ pub fn put_program(program: &Path, at: &Path) {
     if std::fs::hard_link(program, at).is_err() {
         std::fs::copy(program, at).unwrap();
     }
+}
+
+/// Where `put_program` would put one.
+#[allow(dead_code, reason = "not every test needs one")]
+#[cfg(unix)]
+pub fn put_script(at: &Path, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(at, script).unwrap();
+    std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 impl Home {
@@ -117,13 +126,6 @@ impl Home {
             std::fs::create_dir(self.mars()).unwrap();
             put_program(program, &mars);
         }
-    }
-
-    /// The next profile that is asked for holds its agent to where it works.
-    #[allow(dead_code, reason = "not every test needs one")]
-    pub fn hold_agent(&self, root: &Path, sandbox: Option<&str>) {
-        let policy = serde_json::json!({ "sandbox": sandbox });
-        std::fs::write(root.join("policy.json"), policy.to_string()).unwrap();
     }
 
     /// As a session that Python Meridian holds to its workspace runs it, with variables of its own.
@@ -292,37 +294,22 @@ impl Home {
         })
     }
 
-    /// Their owner says yes to all that the files of this directory's project say, and to its variables if there is an answer to them.
-    /// Without a terminal, which `terminal.rs` is for. What was changed there, by name.
+    /// Their owner's answer to the variables of this directory's project. Without a terminal, which `terminal.rs` is for.
     #[allow(dead_code, reason = "not every test needs one")]
     #[track_caller]
-    pub fn confirm(&self, directory: &Path, env: Option<bool>) -> Vec<String> {
+    pub fn confirm(&self, directory: &Path, counts: bool) {
         let project_root = Some(directory.to_owned());
         let review = ClientRequest::ConfigReview { project_root };
-        let ClientResponse::ConfigReview(review) = self.ask(Claim::Owner, None, review) else {
-            panic!("it can't be looked at");
+        let ClientResponse::ConfigReview(Some(it)) = self.ask(Claim::Owner, None, review) else {
+            panic!("there is nothing to look at");
         };
-        let mut changed = Vec::new();
-        for it in review.parts {
-            let part = it.part();
-            let counts = match part {
-                Part::Env => env,
-                Part::Id | Part::Mars => {
-                    changed.extend(it.open());
-                    Some(true)
-                }
-            };
-            let Some(counts) = counts else { continue };
-            let confirm = ClientRequest::ConfigConfirm {
-                place: it.place,
-                part,
-                seen: it.seen,
-                counts,
-            };
-            let answer = self.ask(Claim::Owner, None, confirm);
-            assert!(matches!(answer, ClientResponse::Done), "{answer:?}");
-        }
-        changed
+        let confirm = ClientRequest::ConfigConfirm {
+            place: it.place,
+            seen: it.seen,
+            counts,
+        };
+        let answer = self.ask(Claim::Owner, None, confirm);
+        assert!(matches!(answer, ClientResponse::Done), "{answer:?}");
     }
 
     pub fn daemon(&self) -> u32 {

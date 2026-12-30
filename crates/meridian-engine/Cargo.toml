@@ -13,14 +13,8 @@ path = "tests/support/fake_cli.rs"
 test = false
 
 [dependencies]
-# Claude takes its rules for files as patterns of `.gitignore`.
-ignore = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
-# Codex keeps in it whether the user trusts a project.
-toml = "0.8"
-# At the top of Claude's skills, agents and rules.
-yaml-rust2 = { version = "0.13", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

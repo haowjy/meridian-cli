@@ -6,36 +6,31 @@
 //! again. What it answers is kept in `inputs/` and stays the same until the model changes or `config reload --force`
 //! has asked for a new one, so that the prompt cache survives. The harness and the conversation never change with it.
 //!
-//! **A profile narrows what the caller gives, and a sandbox that can't be enforced is refused.** What else of its
-//! profile isn't applied yet is said in `Accepted::warnings`: take a name off that list once it is.
+//! **A profile narrows what the caller gives.** What of it isn't applied yet, its sandbox among that, is said in `Accepted::warnings`: take a name off that list once it is.
 
-use super::confirmed::mars_directory;
 use super::from::Chosen;
 use super::requests::{Asked, invalid};
 use super::settings::Project;
 use super::state::{CallerRecord, Recipe};
 use super::thread::Thread;
 use super::{Daemon, Shared};
+use crate::config::load::place_in_project;
 use crate::config::schema::MeridianConfig;
-use crate::limits::{Cap, Claim, Sandbox, as_it_was, is_meridians, refused};
+use crate::limits::{Cap, Claim, as_it_was, is_meridians, refused};
 use crate::mars::{
     Inherited, LaunchBundle, LaunchBundleArgs, MarsError, gives_spawns, harnesses_that,
     models_equivalent, run_launch_bundle,
 };
 use crate::places::Places;
 use crate::transport::{error, hash};
-use mars_schema::network::{self, NetworkHost};
-use meridian_engine::adapter::{HarnessKind, NetworkPolicy, tui_takes_instructions};
+use meridian_engine::adapter::{HarnessKind, tui_takes_instructions};
 use meridian_engine::{LaunchMode, plain_path};
 use serde_json::json;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use tokio::task::spawn_blocking;
 
 const LONGEST_NAME: usize = 200;
-/// Of asking Mars, when its files change meanwhile.
-const TRIES: usize = 3;
 
 /// An agent by its profile, or one that is nothing but some skills, as Mars resolved it for one launch.
 pub struct Profile {
@@ -81,58 +76,14 @@ fn name_of(agent: Option<&String>) -> &str {
     agent.map_or("the agent", String::as_str)
 }
 
-/// Of a profile's sandbox. Without a word of it there is none.
-fn network_of(bundle: &LaunchBundle, sandbox: Sandbox) -> NetworkPolicy {
-    let network = &bundle.execution_policy.network;
-    // The two that Mars writes as `**.x`.
-    let hosts = |all: &[NetworkHost]| {
-        let all = all.iter().map(NetworkHost::as_str);
-        let each = all.flat_map(|it| match it.strip_prefix("**.") {
-            Some(domain) => vec![domain.to_owned(), format!("*.{domain}")],
-            None => vec![it.to_owned()],
-        });
-        each.collect()
-    };
-    match network.mode {
-        Some(network::NetworkPolicy::Allow) => NetworkPolicy::Open,
-        Some(network::NetworkPolicy::Allowlist) => NetworkPolicy::Filtered {
-            allow_hosts: hosts(&network.allow),
-            deny_hosts: hosts(&network.deny),
-        },
-        Some(network::NetworkPolicy::Deny) => NetworkPolicy::Off,
-        None => sandbox.network(),
-    }
-}
-
 impl Profile {
-    /// Whether it says something of the network that nothing holds it to, as there is no sandbox.
-    fn has_loose_network(&self) -> bool {
-        self.bundle.execution_policy.network.mode.is_some() && !self.cap.sandbox.is_limited()
-    }
-
-    /// A sandbox opens everything or some hosts, but not all but some.
-    fn open_though_denied(&self) -> Option<String> {
-        let rules = &self.bundle.execution_policy.network;
-        let is_open = rules.mode == Some(network::NetworkPolicy::Allow);
-        if !is_open || rules.deny.is_empty() || !self.cap.sandbox.is_limited() {
-            return None;
-        }
-        let hosts: Vec<_> = rules.deny.iter().map(NetworkHost::as_str).collect();
-        Some(format!(
-            "{} can reach every host, also what its `network-deny` names ({}): beside `network: allow` that isn't held. Set \
-             `network: allowlist` and name the hosts that it needs in `network-allow`",
-            name_of(self.agent.as_ref()),
-            hosts.join(", ")
-        ))
-    }
-
     pub fn inherited(&self) -> Vec<String> {
         self.inherited.clone()
     }
 
     /// Into the recipe, whose cap it brings.
     pub fn apply(&self, recipe: &mut Recipe, texts: &mut Texts) {
-        recipe.cap = Some(self.cap.clone());
+        recipe.cap = Some(self.cap);
         let bundle = &self.bundle;
         let policy = json!({ "execution": bundle.execution_policy, "tools": bundle.tools });
         let name = |text: &String| Some(text.clone()).filter(|it| !it.is_empty());
@@ -158,11 +109,17 @@ impl Profile {
             || !tools.allowed.is_empty()
             || !tools.disallowed.is_empty()
             || !tools.mcp.is_empty();
+        // Any other name is of one that this build can't tell from a sandbox.
+        let is_open = |it: &str| matches!(it, "default" | "danger-full-access" | "full-access");
         let ignored = [
+            (
+                "sandbox",
+                policy.sandbox.as_deref().is_some_and(|it| !is_open(it)),
+            ),
             ("effort", is_set(&policy.effort)),
             ("approval mode", is_set(&policy.approval)),
             ("tool rules", has_tool_rules),
-            ("network rules", self.has_loose_network()),
+            ("network rules", policy.network.mode.is_some()),
             (
                 "compaction limit",
                 policy.autocompact.is_some() || policy.autocompact_pct.is_some(),
@@ -173,7 +130,6 @@ impl Profile {
         let mut warnings = self.bundle.warnings.clone();
         let notices = self.bundle.diagnostics.iter();
         warnings.extend(notices.map(|it| it.message.clone()));
-        warnings.extend(self.open_though_denied());
         let missing = &self.bundle.skills.missing;
         if !missing.is_empty() {
             warnings.push(format!(
@@ -281,6 +237,17 @@ fn mars_failed(problem: MarsError) -> io::Error {
     error(kind, format!("{problem}{hint}"))
 }
 
+/// Where Mars is asked about an agent whose start belongs to no project, by the directory it works in. For a linked worktree that is the
+/// main checkout, as for a project's own agents.
+fn mars_directory(directory: &Path) -> PathBuf {
+    let real = directory.canonicalize();
+    let directory = real.unwrap_or_else(|_| directory.to_owned());
+    match place_in_project(&directory) {
+        Some((root, below)) if root.join(&below) != directory => root,
+        _ => directory,
+    }
+}
+
 impl Daemon {
     /// Ask Mars, in the environment that the CLI gets, for an agent or skills of this project's. Its answer may take seconds, so
     /// whoever calls this has to look again at who asks and at what it acts on.
@@ -325,7 +292,9 @@ impl Daemon {
         env.push(("MERIDIAN_MANAGED".to_owned(), "1".to_owned()));
         let root = project.root.clone();
         let root = root.unwrap_or_else(|| mars_directory(directory));
-        let (bundle, may_spawn) = self.ask_mars(root, args, mode, env).await?;
+        let ask = move || run_launch_bundle(Path::new("mars"), &root, &args, &env);
+        let bundle = spawn_blocking(ask).await?.map_err(mars_failed)?;
+        let may_spawn = gives_spawns(&bundle, mode);
         let name = name_of(agent.as_ref());
         let routed = HarnessKind::named(&bundle.routing.harness);
         let routed = routed.ok_or_else(|| {
@@ -341,15 +310,6 @@ impl Daemon {
                 wanted.name()
             )));
         }
-        let sandbox = bundle
-            .execution_policy
-            .sandbox
-            .as_deref()
-            .unwrap_or("default");
-        let sandbox: Sandbox = serde_json::from_value(json!(sandbox)).map_err(|_| {
-            // Whatever it means, the agent couldn't be held to it.
-            refused(format!("{name}'s sandbox is {sandbox}, which is unknown"))
-        })?;
         let is_inherited = |what: &str| {
             let source = bundle.provenance.get(what);
             source.is_some_and(|it| it == "inherited")
@@ -365,45 +325,9 @@ impl Daemon {
             harness_chosen: harness_chosen || from_harness.is_some(),
             inherited: used.into_iter().flatten().collect(),
             model_override: model.or(from_model),
-            cap: Cap {
-                may_spawn,
-                sandbox,
-                network: network_of(&bundle, sandbox),
-            },
+            cap: Cap { may_spawn },
             bundle,
         })
-    }
-
-    /// With whether that gives the right to start spawns.
-    /// **What it goes by has to be what the owner has confirmed, also at the moment when it reads that** (`confirmed.rs`).
-    async fn ask_mars(
-        &self,
-        root: PathBuf,
-        args: LaunchBundleArgs,
-        mode: LaunchMode,
-        env: Vec<(String, String)>,
-    ) -> io::Result<(LaunchBundle, bool)> {
-        let mut before = self.confirmed_for_mars(&root)?;
-        let ask = Arc::new(move || {
-            let answer = run_launch_bundle(Path::new("mars"), &root, &args, &env);
-            let answer = answer.map(|it| {
-                let may_spawn = gives_spawns(&it, mode);
-                (it, may_spawn)
-            });
-            (answer, root.clone())
-        });
-        for _ in 0..TRIES {
-            let ask = ask.clone();
-            let (answer, root) = spawn_blocking(move || ask()).await?;
-            let after = self.confirmed_for_mars(&root)?;
-            if after == before {
-                return answer.map_err(mars_failed);
-            }
-            before = after;
-        }
-        Err(refused(
-            "the files that say what this agent is held to change while Mars reads them. Wait until whoever writes them is done",
-        ))
     }
 
     /// The profile that an ended thread's next process needs anew: after `config reload --force`, or for

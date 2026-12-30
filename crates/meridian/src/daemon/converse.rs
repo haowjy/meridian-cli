@@ -6,7 +6,7 @@
 //! the client asks the next one again, environment included, and nothing is lost. One whose client leaves first is
 //! dropped, with nothing journaled.
 
-use super::clearance::{Before, Cleared, Launching, Seen};
+use super::clearance::{Cleared, Launching, Seen};
 use super::deliver::{LONGEST, MOST_IN_CHAT};
 use super::environment::Environment;
 use super::held::HeldMessage;
@@ -164,13 +164,9 @@ impl Daemon {
                             let (project, profile) = (&ready.project, ready.profile.as_ref());
                             let (recipe, note) =
                                 self.woken(asked, &thread, takeover, project, profile)?;
-                            let before = Before::Thread {
-                                state: &thread.borrow().state,
-                                is_taken_over: takeover.is_some(),
-                            };
-                            let caller = &asked.caller;
+                            let held = thread.borrow().state.instructions_held.clone();
                             let launching =
-                                Launching::new(recipe, &before, project, caller, &ready.env);
+                                Launching::new(recipe, held.as_deref(), project, &ready.env);
                             return Ok(Seen::Launch(launching, (ready.clone(), note)));
                         }
                         // A login shell and Mars run only for what isn't refused already. A variable only ever narrows what it goes by.
@@ -255,15 +251,6 @@ impl Daemon {
         };
         if is_over {
             self.may_wake(asked, &borrowed, delivery)?;
-            if self.is_out_of_reach(&asked.caller, &borrowed)? {
-                return match &delivery.held {
-                    None => refuses(HeldBecause::WiderLimits),
-                    Some(id) => Err(refused(format!(
-                        "{handle} may do more than this session, which is held to a sandbox, so only its user can wake it. {id} \
-                         stays as it is"
-                    ))),
-                };
-            }
         }
         let opening = Opening::of_spawn(state).map(|it| it.kind);
         if !delivery.wake
@@ -379,13 +366,6 @@ impl Daemon {
             }
         }
         conversation(state).map(drop)
-    }
-
-    /// Whether what this caller sends to an ended thread is a note that may not wake it.
-    pub fn is_out_of_reach(&self, caller: &Caller, thread: &Thread) -> io::Result<bool> {
-        let next = thread.state.next_limits();
-        let is_too_wide = next.is_some_and(|it| !caller.may_rouse(&it));
-        Ok(is_too_wide && !self.is_own(caller, &thread.handle)?)
     }
 
     /// Whether what this caller sends to a running thread is only a note, for which no report is owed.
@@ -559,7 +539,7 @@ impl Daemon {
             let native_id = conversation(state)?.clone();
             let recipe = state.process.recipe().cloned();
             let mut recipe = recipe.ok_or_else(|| invalid("no recipe"))?;
-            let granted = state.granted.as_ref().ok_or_else(|| invalid("no limits"))?;
+            let granted = state.granted.ok_or_else(|| invalid("no limits"))?;
             check_headless(config, recipe.harness)?;
             recipe.given =
                 caller.waking_limits(granted, &recipe.places, note, config.spawn.max_depth)?;

@@ -5,16 +5,16 @@ use super::by_hand::{Here, Mine};
 use super::home::{Home, LIMIT, in_runtime, output_of, text};
 use super::machines::machine;
 use super::serving::Hub;
-use super::{AGENT, LONG, count, install_agent, start, until, zero};
+use super::{AGENT, LONG, count, install_agent_with, start, until, zero};
 use meridian::hub::keys::{Fingerprint, Kind};
 use meridian::hub::peer::{self, Trusted};
-use meridian::limits::{Claim, Origin, Sandbox, Who};
+use meridian::limits::{Claim, Limits, Origin, Who};
 use meridian::transport::{Connection, is_random_id};
 use meridian::wire::{
     Accepted, ClientHello, ClientRequest, ClientResponse, NEVER_STARTED, NewSpawn, Opening,
-    PortableGrant, PortableLimits, RemoteStart, Status, Task, ThreadList, ThreadState,
+    RemoteStart, Status, Task, ThreadList, ThreadState,
 };
-use meridian_engine::adapter::{HarnessKind, NetworkPolicy, RootMode};
+use meridian_engine::adapter::HarnessKind;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -636,24 +636,16 @@ fn a_spawn_whose_machine_loses_its_trust_never_begins() {
 fn what_an_agent_may_give_its_spawn_goes_along() {
     let hub = hub();
     let desk = real(&hub, "desk");
-    install_agent(&desk);
-    std::fs::create_dir(desk.work.path().join("part")).unwrap();
     let laptop = Hand::start(&hub, "laptop", &desk);
     let agent = || Who::Thread("p3".to_owned());
-    let limits = |change: &dyn Fn(&mut PortableLimits)| {
-        let mut limits = PortableLimits {
-            may_spawn: true,
-            remaining_depth: 2,
-            sandbox: Sandbox::DangerFullAccess,
-            grants: whole_project(),
-            network: NetworkPolicy::Open,
-        };
-        change(&mut limits);
-        limits
+    let all = Limits {
+        may_spawn: true,
+        remaining_depth: 2,
     };
-    let asked = |number: u32, limits: PortableLimits, change: &dyn Fn(&mut RemoteStart)| {
+    let asked = |number: u32, limits: Limits, change: &dyn Fn(&mut RemoteStart)| {
         let mut start = asks_for(&[]);
         start.spawn.program = None;
+        start.spawn.args.clear();
         start.limits = Some(limits);
         change(&mut start);
         let start = ClientRequest::RemoteStart(Box::new(start));
@@ -664,49 +656,31 @@ fn what_an_agent_may_give_its_spawn_goes_along() {
         other => panic!("{other:?}"),
     };
     let nothing = |_: &mut RemoteStart| {};
-    let no_argument = |it: &mut RemoteStart| it.spawn.args.clear();
-    let all = limits(&|_| {});
-    // Nothing holds the fake one to a sandbox.
-    for sandbox in [Sandbox::ReadOnly, Sandbox::WorkspaceWrite] {
-        let narrow = limits(&|it| it.sandbox = sandbox);
-        let answer = asked(sandbox as u32, narrow.clone(), &no_argument);
-        says(answer, "can't be held to this agent's limits");
-        let answer = asked(4 + sandbox as u32, narrow, &nothing);
-        says(answer, "no program and no arguments");
-    }
     says(
-        asked(10, all.clone(), &|it| it.spawn.program = Some(AGENT.into())),
+        asked(10, all, &|it| it.spawn.program = Some(AGENT.into())),
         "only a person",
     );
     says(
-        asked(11, all.clone(), &|it| it.project = None),
+        asked(14, all, &|it| it.spawn.args = vec!["--anything".to_owned()]),
+        "only a person",
+    );
+    says(
+        asked(11, all, &|it| it.project = None),
         "only in its own project",
     );
     says(
-        asked(12, all.clone(), &|it| it.limits = None),
+        asked(12, all, &|it| it.limits = None),
         "what whoever asks may give",
     );
     says(
-        asked(13, all.clone(), &|it| {
-            it.spawn.task_dir = Some("../x".into())
-        }),
+        asked(13, all, &|it| it.spawn.task_dir = Some("../x".into())),
         "isn't a place below",
-    );
-    let part = limits(&|it| {
-        it.sandbox = Sandbox::WorkspaceWrite;
-        it.grants[0].place = "part".to_owned();
-    });
-    says(
-        asked(14, part, &no_argument),
-        "outside of where this session may work",
     );
     assert_eq!(desk.spawns(), 1);
 
     // It holds desk's own spawn to them.
     let child = json!(["spawn", "--bg", "--harness", "fake", "--prompt", "two"]).to_string();
-    let with_child = |it: &mut RemoteStart| {
-        it.spawn.args = vec!["--run-meridian".to_owned(), child.clone()];
-    };
+    install_agent_with(&desk, &["--run-meridian", &child]);
     let report_of = |answer| {
         let there = handle_of(answer);
         let heard = laptop.next();
@@ -716,66 +690,29 @@ fn what_an_agent_may_give_its_spawn_goes_along() {
         assert_eq!(report.parent.unwrap(), format!("{}/p3", laptop.id));
         report.report
     };
-    let none = limits(&|it| it.may_spawn = false);
-    says(asked(20, none, &nothing), "may not spawn");
-    let last = limits(&|it| it.remaining_depth = 0);
-    let report = report_of(asked(21, last, &with_child));
-    assert!(report.contains("deepest level"), "{report}");
-    let report = report_of(asked(22, all.clone(), &with_child));
-    assert!(report.contains("## p4: ok"), "{report}");
-
-    // And an owner's to what this one's owner allows.
-    desk.configure("remote_sandbox_ceiling = \"workspace-write\"");
-    let names_a_program = laptop.ask(Some(K), started(&[]));
-    says(names_a_program, "`hub.remote_sandbox_ceiling` is");
-    let answer = asked(23, all, &no_argument);
-    says(answer, "can't be held to this agent's limits");
-}
-
-/// Only the agent's own limits are for the machine that it is on to know.
-#[test]
-fn a_ceiling_that_is_set_later_holds_for_an_agent_and_its_own_spawn_too() {
-    let hub = hub();
-    let desk = real(&hub, "desk");
-    let laptop = Hand::start(&hub, "laptop", &desk);
-    let (agent, start) = asked_by_agent(&LONG);
-    install_agent(&desk);
-    let handle = handle_of(laptop.ask_as(agent.clone(), Some(K), start));
-    desk.wait_until(&handle, |it| it.status == Status::Running);
-    let note = || {
-        let request = ClientRequest::Message {
-            handle: handle.clone(),
-            text: "more".to_owned(),
-            may_join: true,
-            wake: false,
-            held: None,
-            env: Vec::new(),
-        };
-        laptop.ask_as(agent.clone(), None, request)
+    let none = Limits {
+        may_spawn: false,
+        ..all
     };
-    assert_eq!(handle_of(note()), handle);
-    desk.configure("remote_sandbox_ceiling = \"read-only\"");
-    let refused = note();
-    assert_eq!(code_of(refused), "refused");
-}
-
-fn whole_project() -> Vec<PortableGrant> {
-    vec![PortableGrant {
-        place: String::new(),
-        mode: RootMode::Rw,
-    }]
+    says(asked(20, none, &nothing), "may not spawn");
+    let last = Limits {
+        remaining_depth: 0,
+        ..all
+    };
+    let report = report_of(asked(21, last, &nothing));
+    assert!(report.contains("deepest level"), "{report}");
+    let report = report_of(asked(22, all, &nothing));
+    assert!(report.contains("## p4: ok"), "{report}");
 }
 
 /// A start by an agent, and whom it is from.
-fn asked_by_agent(agent: &[&str]) -> (Who, ClientRequest) {
-    let mut start = asks_for(agent);
+fn asked_by_agent() -> (Who, ClientRequest) {
+    let mut start = asks_for(&[]);
     start.spawn.program = None;
-    start.limits = Some(PortableLimits {
+    start.spawn.args.clear();
+    start.limits = Some(Limits {
         may_spawn: true,
         remaining_depth: 2,
-        sandbox: Sandbox::DangerFullAccess,
-        grants: whole_project(),
-        network: NetworkPolicy::Open,
     });
     let who = Who::Thread("p3".to_owned());
     (who, ClientRequest::RemoteStart(Box::new(start)))
@@ -785,10 +722,10 @@ fn asked_by_agent(agent: &[&str]) -> (Who, ClientRequest) {
 fn an_agent_in_a_sandbox_makes_nothing_run_here_unless_the_owner_lets_it() {
     let hub = hub();
     let desk = real(&hub, "desk");
-    install_agent(&desk);
+    install_agent_with(&desk, &LONG);
     let sandbox = Hand::of_kind(&hub, "box", Kind::Sandbox, &desk);
-    let ask = |key: Option<&str>, request| sandbox.ask_as(asked_by_agent(&[]).0, key, request);
-    let start = |key: &str| ask(Some(key), asked_by_agent(&LONG).1);
+    let ask = |key: Option<&str>, request| sandbox.ask_as(asked_by_agent().0, key, request);
+    let start = |key: &str| ask(Some(key), asked_by_agent().1);
     let is_denied = |answer| match answer {
         ClientResponse::Error { code, message, .. } => {
             assert_eq!(code.as_deref(), Some("remote_policy_denied"), "{message}");

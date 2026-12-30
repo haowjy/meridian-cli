@@ -38,7 +38,6 @@ pub fn ask(
         cwd: Some(cwd.to_owned()),
         env: environment,
         mode: LaunchMode::Contained,
-        mount_points: None,
         own_files: None,
         stdin_piped: false,
         stdout_piped: true,

@@ -41,21 +41,11 @@ enum Calling {
 
 impl Copied {
     /// For a process of the fork's own, held to what its parent was given as well.
-    pub fn recipe_within(&self, given: Limits) -> io::Result<Recipe> {
-        let parent = self.recipe.limits();
-        if given.sandbox() < parent.sandbox() {
-            let (own, wanted) = (given.sandbox(), parent.sandbox());
-            let (own, wanted) = (serde_json::json!(own), serde_json::json!(wanted));
-            return Err(refused(format!(
-                "{} runs in the {wanted} sandbox, and what this session starts may only have {own}. A fork runs as its \
-                 parent does; a plain `spawn` starts a new agent",
-                self.parent
-            )));
-        }
-        Ok(Recipe {
-            given: self.recipe.given.and(&given),
+    pub fn recipe_within(&self, given: Limits) -> Recipe {
+        Recipe {
+            given: self.recipe.given.and(given),
             ..self.recipe.clone()
-        })
+        }
     }
 
     pub fn warning(&self) -> Option<String> {
@@ -115,8 +105,7 @@ impl Daemon {
         // First without an environment, which can take a login shell to read.
         let (copied, project, place) = self.to_copy(asked, parent)?;
         let harness = Some(copied.recipe.harness);
-        let (_, limits) = self.may_begin(&asked.caller, &project, &place, &task, harness)?;
-        copied.recipe_within(limits)?;
+        self.may_begin(&asked.caller, &project, &place, &task, harness)?;
         let env = env.read().await?;
         let task = &task;
         let look = async |asked: &mut Asked| {

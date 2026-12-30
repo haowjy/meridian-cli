@@ -1,17 +1,14 @@
 //! Keeps a reply within the longest line the wire carries, whatever an agent wrote.
 
-use super::state::{Debt, ProcessState};
 use crate::limits::Caller;
 use serde_json::Value;
 use std::path::Path;
 
-/// How a reader comes to what a reply leaves out. All of it is in files below `state/`, which is closed to a limited agent and to
-/// whoever reads on another machine.
+/// How a reader comes to what a reply leaves out. All of it is in files below `state/`, which somebody on another machine can't read, nor a session
+/// that is held to a sandbox.
 #[derive(Debug, Clone)]
 pub enum Rest {
     InFiles,
-    /// This command shows more.
-    By(String),
     /// This is all that the reader can have, so nothing is left out for being short.
     Nowhere,
 }
@@ -19,16 +16,8 @@ pub enum Rest {
 impl Rest {
     /// Who asks for it, perhaps by just that command.
     pub fn of(caller: &Caller) -> Self {
-        match caller.is_limited() || caller.machine.is_some() {
+        match caller.is_held() || caller.machine.is_some() {
             true => Self::Nowhere,
-            false => Self::InFiles,
-        }
-    }
-
-    /// An agent that is told something by itself, about this assignment.
-    pub fn told(agent: &ProcessState, about: &Debt) -> Self {
-        match agent.limits().is_some_and(|it| it.sandbox().is_limited()) {
-            true => Self::By(about.show_command()),
             false => Self::InFiles,
         }
     }
@@ -36,7 +25,6 @@ impl Rest {
 
 /// What is left for the texts of one reply, counted as the JSON they become.
 pub struct Room {
-    size: usize,
     left: usize,
     rest: Rest,
 }
@@ -50,11 +38,7 @@ impl Room {
     pub const NOTICE: usize = 64 << 10;
 
     pub fn new(bytes: usize, rest: Rest) -> Self {
-        Self {
-            size: bytes,
-            left: bytes,
-            rest,
-        }
+        Self { left: bytes, rest }
     }
 
     pub fn rest(&self) -> &Rest {
@@ -111,11 +95,7 @@ impl Room {
                 let whole = whole.display();
                 format!("[Cut here. All {length} bytes are in {whole}]")
             }
-            // Its own answer has no more room than a reply.
-            Rest::By(command) if self.size < Self::REPLY => {
-                format!("[Cut here, of {length} bytes. To read on: {command}]")
-            }
-            Rest::By(_) | Rest::Nowhere => format!(
+            Rest::Nowhere => format!(
                 "[Cut here, of {length} bytes. The rest is in a file that this session can't read]"
             ),
         }

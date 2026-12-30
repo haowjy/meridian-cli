@@ -9,8 +9,8 @@ use meridian::plain::aside;
 use meridian::registry::lookup;
 use meridian::transport::{ClientStream, Connection, Home, error, random_id};
 use meridian::wire::{
-    BUILD, ClientHello, ClientRequest, ClientResponse, Opening, Part, PartReview, Refusal,
-    SpawnFrom, ThreadState, refusal,
+    BUILD, ClientHello, ClientRequest, ClientResponse, EnvReview, Opening, Refusal, SpawnFrom,
+    ThreadState, refusal,
 };
 use std::io;
 use std::sync::Arc;
@@ -113,15 +113,8 @@ impl Client {
         loop {
             match self.ask_surely(request.clone()).await? {
                 ClientResponse::Unconfirmed(review) => {
-                    let counts = self.settle(&review).await?;
-                    // It goes without its `[env]`. For anything else there would be the same question again.
-                    if counts == Some(false) && review.part() != Part::Env {
-                        return Err(io::Error::other(format!(
-                            "nothing was started, as you didn't confirm what changed. Undo it, or run `meridian-next config confirm` in \
-                             {} once it is right",
-                            review::shown(&review.place)
-                        )));
-                    }
+                    // With a no it goes without them.
+                    self.settle(&review).await?;
                 }
                 answer => return Ok(answer),
             }
@@ -130,7 +123,7 @@ impl Client {
 
     /// Ask its person about this and have the answer kept, by this machine also where what starts is to run on another one. `None` when
     /// the files say something else by now: then there is no answer to that.
-    pub async fn settle(&self, shown: &PartReview) -> io::Result<Option<bool>> {
+    pub async fn settle(&self, shown: &EnvReview) -> io::Result<Option<bool>> {
         let counts = review::ask(shown)?;
         let here = Self {
             origin: self.origin.clone(),
@@ -139,7 +132,6 @@ impl Client {
         };
         let answer = ClientRequest::ConfigConfirm {
             place: shown.place.clone(),
-            part: shown.part(),
             seen: shown.seen.clone(),
             counts,
         };

@@ -1,12 +1,10 @@
 //! The directory that a CLI starts in and the one that its agent works in, by what the person's files say of the two. None of it
 //! does I/O.
 
-use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// The operating system that the CLI runs on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum System {
     Linux,
     MacOs,
@@ -23,11 +21,9 @@ impl System {
     };
 }
 
-/// The user's files, for a CLI that keeps settings there. Errors are for a person, and name the file.
+/// The files that a CLI's settings may be in. Errors are for a person, and name the file.
 pub struct UserFiles<'a> {
     pub home: &'a Path,
-    /// Of the environment that the CLI will have.
-    pub variable: &'a dyn Fn(&str) -> Option<PathBuf>,
     /// Of a file that anybody may have laid there, by where it really is: a link that takes its place meanwhile isn't followed.
     /// Empty where there is no such file.
     pub text: &'a dyn Fn(&Path) -> Result<String, String>,

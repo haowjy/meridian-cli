@@ -507,8 +507,8 @@ impl Daemon {
         let is_same = project.is_of(place, &state);
         let work = match state.work.clone() {
             None => None,
-            // A limited agent is told of its own project's only.
-            Some(name) if !is_same && asked.caller.is_limited() => Some(Work::Unknown(name)),
+            // An agent on another machine is told of its own project's only.
+            Some(name) if !is_same && asked.caller.is_held() => Some(Work::Unknown(name)),
             Some(name) => {
                 let of = self.project_of(&thread)?;
                 let found = self.work_item(asked, of, &name).await?;

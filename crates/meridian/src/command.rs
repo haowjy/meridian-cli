@@ -7,7 +7,6 @@ use crate::{listing, sent};
 use meridian::limits::Audience;
 use meridian::plain::{aside, plain};
 use meridian::registry::describe as describe_operations;
-use meridian::sandbox::read_for_agent;
 use meridian::transport::{ClientStream, Connection, random_id};
 use meridian::wire::{
     Accepted, Awaited, ChatReports, ClientRequest, ClientResponse, Continued, HELD_DAYS, HeldUp,
@@ -136,9 +135,8 @@ pub const USAGE: &str = "\
       Every setting here: its value, where that comes from, and when a change of it applies.
   meridian-next config get <key>
   meridian-next config confirm
-      Look at what this project's files say that counts only once its user has agreed: the variables in `[env]` of
-      its meridian.toml, and what changed in mars.toml and `project.id` since a sandboxed agent has worked there. It
-      shows them and asks, so it needs a terminal. For a person only. `docs/sandboxing.md` says why.
+      Look at the variables in `[env]` of this project's meridian.toml, which count only once its user has agreed. It
+      shows them and asks, so it needs a terminal. For a person only.
   meridian-next config reload [--dry-run] [--force]
       Read the files again, which otherwise happens within seconds. With a mistake in them the settings
       stay as they were. It confirms nothing. --dry-run only checks. --force has spawns whose prompt cache is
@@ -577,7 +575,7 @@ impl Command {
                 system_prompt_file,
                 background,
             } => {
-                // It is there for a person and for tests. The agent may be in a sandbox, and its tool isn't.
+                // It is there for a person and for tests. The agent's shell may be in a sandbox of its CLI's, and its tool isn't.
                 let program = match &request.from {
                     SpawnFrom::New(new) => new.program.as_ref(),
                     SpawnFrom::Continued(continued) => continued.program.as_ref(),
@@ -750,7 +748,7 @@ fn read_named(path: String, for_tool: bool) -> io::Result<String> {
     let text = match path.as_str() {
         "-" if for_tool => Err(io::Error::other("there is no stdin to read here")),
         "-" => io::read_to_string(io::stdin()),
-        path if for_tool => read_for_agent(Path::new(path)),
+        path if for_tool => meridian::files::read(Path::new(path)),
         path => std::fs::read_to_string(path),
     };
     text.map_err(|why| io::Error::new(why.kind(), format!("{path}: {why}")))

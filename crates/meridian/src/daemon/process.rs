@@ -21,12 +21,11 @@ use super::{Daemon, Shared};
 use crate::ShimLock;
 use crate::limits::{child_environment, refused};
 use crate::platform::{ServerStream, ShimProcess, running_image};
-use crate::sandbox::temporary;
 use crate::shim::fork_attempt;
 use crate::transport::{Connection, error};
 use crate::wire::{
-    BUILD, CONFINES, CommandKind, DaemonHello, LeftoverProcess, LogEvent, LogLine, LogNotice,
-    ShimHello, ShimLaunch, now_ms,
+    BUILD, CommandKind, DaemonHello, LeftoverProcess, LogEvent, LogLine, LogNotice, ShimHello,
+    ShimLaunch, now_ms,
 };
 use meridian_engine::adapter::cache_lifetime;
 use meridian_engine::events::HarnessEvent;
@@ -137,7 +136,6 @@ impl Daemon {
             attempt_id,
             recipe: Box::new(recipe),
             instructions_changed,
-            confinement: launch.confinement.clone(),
         });
         facts.push(Fact::Message(start.message));
         thread.borrow_mut().record_request(facts, start.request)?;
@@ -155,7 +153,7 @@ impl Daemon {
         launch: Launch,
     ) -> io::Result<(ShimLaunch, Recipe)> {
         let root = launch.root.clone();
-        let (recipe, env, confinement) = launch.into_parts(thread)?;
+        let (recipe, env) = launch.into_parts(thread)?;
         let token = self.key.token(&thread.handle, proc_num);
         let tui_server = recipe.mode == LaunchMode::NativeTui;
         let prompt = recipe.system_prompt_hash.as_ref();
@@ -194,7 +192,6 @@ impl Daemon {
             daemon_image: self.image.path.clone(),
             tui_server,
             proxy_secret: tui_server.then(|| self.key.proxy_secret(&thread.handle, proc_num)),
-            confinement: confinement.map(Box::new),
         };
         Ok((launch, recipe))
     }
@@ -218,18 +215,9 @@ impl Daemon {
             let process = process.filter(|_| !thread.given_up.contains_key(&proc_num));
             let process = process.ok_or_else(refused)?;
             if !process.authorized {
-                let confines = hello.commands.iter().any(|it| it == CONFINES);
-                if process.confinement.is_some() && !confines {
-                    let why = "another build of Meridian than the one that started it has answered, and doesn't hold an agent \
-                               to its limits. Ask again";
-                    thread.given_up.insert(proc_num, Some(why.to_owned()));
-                    thread.wake();
-                    return Err(crate::limits::refused(why));
-                }
                 // The owner here may have shut the machine out that it is for while its shim was starting.
-                if let (Some(started_for), Some(limits)) =
-                    (thread.state.runs_for(proc_num), process.limits())
-                    && let Err(why) = self.may_run_for(started_for, &limits)
+                if let Some(started_for) = thread.state.runs_for(proc_num)
+                    && let Err(why) = self.may_run_for(started_for)
                 {
                     thread.given_up.insert(proc_num, Some(why.to_string()));
                     thread.wake();
@@ -341,14 +329,13 @@ impl Daemon {
         if problem.is_none() {
             problem = self.watch(thread, proc_num, process.as_mut()).await;
         }
-        let (attempt_id, record_path, log_path, temp_dir) = {
+        let (attempt_id, record_path, log_path) = {
             let mut thread = thread.borrow_mut();
             thread.given_up.entry(proc_num).or_default();
             let process = thread.state.running_process(proc_num);
             let attempt_id = process.map(|it| it.attempt_id.clone()).unwrap_or_default();
             let file = |extension| thread.process_file(proc_num, extension);
-            let temp_dir = process.and_then(|it| self.temp_dir(&thread, it));
-            (attempt_id, file("pid"), file("log"), temp_dir)
+            (attempt_id, file("pid"), file("log"))
         };
         // By its handle, when this daemon started it; else as the engine ends what it finds recorded.
         if let Some(process) = process {
@@ -358,7 +345,6 @@ impl Daemon {
         loop {
             let (attempt_id, record, log) =
                 (attempt_id.clone(), record_path.clone(), log_path.clone());
-            let temp_dir = temp_dir.clone();
             let cleanup = move || {
                 end_shim(&attempt_id, &log)?;
                 // The shim is dead, so none comes any more where there is none.
@@ -366,14 +352,7 @@ impl Daemon {
                 if fork_record.exists() {
                     clean_up(&fork_id, &fork_record)?;
                 }
-                let end = clean_up(&attempt_id, &record)?;
-                if let Some(directory) = temp_dir
-                    && let Err(error) = temporary::remove(&directory)
-                {
-                    // The next daemon tries again.
-                    super::daemon_log!("can't delete {}: {error}", directory.display());
-                }
-                Ok::<_, io::Error>(end)
+                clean_up(&attempt_id, &record)
             };
             let cleaned = spawn_blocking(cleanup).await;
             match cleaned.unwrap_or_else(|error| Err(error.into())) {
@@ -391,13 +370,6 @@ impl Daemon {
                 }
             }
         }
-    }
-
-    /// Where a limited agent's process keeps its temporary files.
-    pub fn temp_dir(&self, thread: &Thread, process: &ProcessState) -> Option<PathBuf> {
-        process.confinement.as_ref()?;
-        let key = self.key.shim_key(&thread.handle, process.proc_num);
-        temporary::of_launch(&self.home, &key).ok()
     }
 
     /// Returns once the shim is dead, or is to be ended. A problem is one that came before its CLI
@@ -760,7 +732,6 @@ fn end_shim(attempt_id: &str, log: &Path) -> io::Result<()> {
         mode: LaunchMode::Contained,
         pid,
         birth,
-        ledger: None,
     };
     let ended = cleanup_record(&record, CLEANUP_WAIT).map_err(io::Error::other)?;
     process_end(ended).map(drop)

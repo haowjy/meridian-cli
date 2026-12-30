@@ -134,7 +134,7 @@ pub fn launch(spec: &AttemptSpec) -> Result<Launched, EngineError> {
     .create()
     .map_err(at("create the CLI's process"))?;
 
-    let (record, warning) = publish(spec, created.pid, birth(&created.process)?)?;
+    let record = publish(spec, created.pid, birth(&created.process)?)?;
     // SAFETY: the thread's handle is open.
     if unsafe { ResumeThread(created.thread.as_raw_handle()) } == u32::MAX {
         return Err(at("run the CLI")(io::Error::last_os_error()));
@@ -153,7 +153,6 @@ pub fn launch(spec: &AttemptSpec) -> Result<Launched, EngineError> {
         record,
         process: Process { process, job },
         streams: ours,
-        warning,
     })
 }
 

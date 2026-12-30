@@ -13,8 +13,8 @@ use crate::limits::{Caller, Limits, is_variable};
 use crate::places::Place;
 use crate::transport::error;
 use crate::wire::{
-    ClientResponse, ConfigNotice, ConfigReloaded, ConfigSetting, ConfigShown, ForcedRebuild,
-    PartReview, ProjectReview, ThreadState, now_ms,
+    ClientResponse, ConfigNotice, ConfigReloaded, ConfigSetting, ConfigShown, EnvReview,
+    ForcedRebuild, ThreadState, now_ms,
 };
 use meridian_engine::adapter::{HarnessKind, capabilities};
 use std::io;
@@ -58,11 +58,6 @@ impl Project {
         let config = config.with_variables(ReadBy::Launch, caller.is_owner(), variable);
         let config = config.map_err(|problem| invalid(problem.to_string()))?;
         Ok(Self { config, ..self })
-    }
-
-    /// The one that it has on every machine.
-    pub fn shared_id(&self) -> Option<&str> {
-        self.shared.then_some(&self.id)
     }
 
     /// Whether this thread belongs to the same project as what works in `place` of this one. **Having no project is nothing that
@@ -251,10 +246,7 @@ impl Daemon {
             })?;
             (report.generation, report.diff, report.warnings)
         };
-        let unconfirmed = match directory.and_then(|it| it.canonicalize().ok()) {
-            Some(it) => self.review(&self.project_at(&it)?, &it)?.parts,
-            None => Vec::new(),
-        };
+        let unconfirmed = root.map(|it| self.review(it)).transpose()?.flatten();
         let forced = match force {
             true => Some(self.rebuild_warm(user_before, dry_run).await?),
             false => None,
@@ -274,7 +266,7 @@ impl Daemon {
                 .map(|it| notice(it, &asked.caller))
                 .collect(),
             forced,
-            unconfirmed: unconfirmed.iter().flat_map(PartReview::open).collect(),
+            unconfirmed: unconfirmed.map_or(Vec::new(), |it| it.open()),
         }))
     }
 
@@ -284,11 +276,14 @@ impl Daemon {
         read.map_err(|problem| unusable(&problem)).map(drop)
     }
 
-    pub fn review_project(&self, directory: Option<PathBuf>) -> io::Result<ProjectReview> {
+    pub fn review_project(&self, directory: Option<PathBuf>) -> io::Result<Option<EnvReview>> {
         let directory = directory.ok_or_else(|| invalid("no directory says which project"))?;
         let directory = directory.canonicalize()?;
-        self.reread(resolve_project_root(&directory).as_deref())?;
-        self.review(&self.project_at(&directory)?, &directory)
+        let Some(root) = resolve_project_root(&directory) else {
+            return Ok(None);
+        };
+        self.reread(Some(&root))?;
+        self.review(&root)
     }
 
     /// Have each spawn whose process runs or whose cache may be warm start by the new configuration next

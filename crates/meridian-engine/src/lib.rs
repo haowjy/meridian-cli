@@ -24,7 +24,6 @@ mod pi;
 mod platform;
 mod record;
 mod resolve;
-mod sandbox;
 pub mod setup;
 mod tui;
 #[cfg(windows)]
@@ -35,7 +34,6 @@ pub use resolve::{ResolvedCommand, plain_path, resolve_executable};
 
 use own_files::OwnFiles;
 use record::{ClaimRecord, PublishResult, publish_once};
-use sandbox::MountPoints;
 use serde::{Deserialize, Serialize};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -73,8 +71,6 @@ pub struct AttemptSpec {
     /// The CLI's whole environment, to which only [`ATTEMPT_VARIABLE`] is added.
     pub env: Vec<(OsString, OsString)>,
     pub mode: LaunchMode,
-    /// Of [`adapter::LaunchPlan`]. Only for a contained CLI: they last until it ends.
-    pub mount_points: Option<MountPoints>,
     /// Of [`adapter::LaunchPlan`]. They stay when the CLI ends.
     pub own_files: Option<OwnFiles>,
     /// A stream that isn't piped is the terminal's for a native TUI, and empty for a contained CLI.
@@ -154,7 +150,6 @@ pub struct RunningCli {
     record: AttemptRecord,
     process: platform::Process,
     ended: Option<ExitOutcome>,
-    warning: Option<Box<str>>,
 }
 
 /// This program's ends of the streams that are piped.
@@ -189,7 +184,6 @@ pub fn start_cli(mut spec: AttemptSpec) -> Result<(RunningCli, CliStdio), Engine
         record: launched.record,
         process: launched.process,
         ended: None,
-        warning: launched.warning.map(String::into_boxed_str),
     };
     let [stdin, stdout, stderr] = launched.streams;
     let stdio = CliStdio {
@@ -203,11 +197,6 @@ pub fn start_cli(mut spec: AttemptSpec) -> Result<(RunningCli, CliStdio), Engine
 impl RunningCli {
     pub fn record(&self) -> &AttemptRecord {
         &self.record
-    }
-
-    /// For the user: how the protection is weaker than the launch's report says.
-    pub fn warning(&self) -> Option<&str> {
-        self.warning.as_deref()
     }
 
     /// Interrupt the execution of a CLI that has no message for it: a signal on Unix, which it may
@@ -234,7 +223,6 @@ impl RunningCli {
         let outcome = outcome.ok_or(EngineError::StillRunning {
             pid: self.record.pid,
         })?;
-        platform::sweep(&self.record);
         self.ended = Some(outcome.clone());
         Ok(outcome)
     }
@@ -345,11 +333,7 @@ pub fn cleanup_record(
     record: &AttemptRecord,
     wait_timeout: Duration,
 ) -> Result<CleanupOutcome, EngineError> {
-    let outcome = platform::cleanup(record, wait_timeout)?;
-    if matches!(outcome, CleanupOutcome::Clean { .. }) {
-        platform::sweep(record);
-    }
-    Ok(outcome)
+    Ok(platform::cleanup(record, wait_timeout)?)
 }
 
 /// Block, without polling, until the recorded process has exited: at once if it is gone already. It

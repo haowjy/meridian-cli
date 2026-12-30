@@ -51,7 +51,6 @@ use crate::config::snapshot::ConfigStore;
 use crate::image::Image;
 use crate::limits::Origin;
 use crate::platform::{self, ServerStream, client_pid, private_directory};
-use crate::sandbox::{ledger, temporary};
 use crate::service;
 use crate::transport::{
     Connection, DaemonKey, HOME_VARIABLE, Home, Listener, error, replace_private,
@@ -69,7 +68,7 @@ use remote::Via;
 use silence::Unmet;
 use state::ProcessState;
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -90,8 +89,9 @@ type Shared = Rc<RefCell<Thread>>;
 /// build of then knows nothing of a task directory. In 4 no chat was offered anything, and a build of then would never
 /// settle an offer. In 5 a process had one `workspace` and no grants, and a build of then takes these for damaged.
 /// In 6 no limited agent was started, and a build of then would skip its policy. In 7 a thread's limits said what its profile
-/// allows too, and a build of then would start an agent without the sandbox of its profile, or without its skills.
-const STATE_VERSION: u32 = 8;
+/// allows too, and a build of then would start an agent without the sandbox of its profile, or without its skills. In 8 an agent
+/// could have a sandbox, which this build would drop, so it takes no earlier home.
+const STATE_VERSION: u32 = 9;
 
 /// Of a thread outside of any project.
 const PROJECT: &str = "default";
@@ -259,8 +259,7 @@ fn hold(home: Home, _lock: ShimLock, supervised: bool) -> io::Result<Left> {
     Ok(left)
 }
 
-/// Raises an earlier one before anything else in the home changes: from then on no earlier build starts here, wherever
-/// this one is killed.
+/// Written before anything else in a new home. An earlier one is refused, as this build doesn't know all that is in it.
 fn check_version(state: &Path) -> io::Result<()> {
     let path = state.join("state-version");
     let found = match fs::read_to_string(&path) {
@@ -269,8 +268,14 @@ fn check_version(state: &Path) -> io::Result<()> {
     };
     match found {
         Some(Ok(STATE_VERSION)) => Ok(()),
-        None | Some(Ok(..STATE_VERSION)) => {
-            replace_private(&path, STATE_VERSION.to_string().as_bytes())
+        None => replace_private(&path, STATE_VERSION.to_string().as_bytes()),
+        Some(Ok(..STATE_VERSION)) => {
+            let problem = format!(
+                "{} was written by an earlier build of meridian-next, which this one can't read. Set {HOME_VARIABLE} to a new directory, or move \
+                 this one away",
+                state.display()
+            );
+            Err(error(io::ErrorKind::Unsupported, problem))
         }
         Some(_) => {
             let problem = format!("{} was written by a newer Meridian", state.display());
@@ -524,35 +529,14 @@ impl Daemon {
         {
             daemon_log!("can't delete the plugins of chats that have ended: {error}");
         }
-        if all_are_read && let Err(error) = self.clean_up_sandboxes() {
-            daemon_log!("can't look for what killed programs have left: {error}");
-        }
-        self.follow_up();
-        self.forget_closed();
-        Ok(())
-    }
-
-    /// Before anything is started, whose directories would be taken for left ones.
-    fn clean_up_sandboxes(&self) -> io::Result<()> {
-        let mut running = HashSet::new();
-        for thread in self.in_memory() {
-            let thread = thread.borrow();
-            let processes = thread.state.running();
-            running.extend(processes.filter_map(|it| self.temp_dir(&thread, it)));
-        }
-        let directories = temporary::left_over(&self.home, &running)?;
-        let records = [self.home.root.join("run"), ledger(&self.home)];
+        let records = self.home.root.join("run");
         spawn_blocking(move || {
-            for directory in directories {
-                // Another user's can have such a name.
-                let _ = temporary::remove(&directory);
-            }
-            for records in records.iter().filter(|it| it.exists()) {
-                if let Err(error) = version::clean_up(records) {
-                    daemon_log!("can't clean up in {}: {error}", records.display());
-                }
+            if let Err(error) = version::clean_up(&records) {
+                daemon_log!("can't clean up in {}: {error}", records.display());
             }
         });
+        self.follow_up();
+        self.forget_closed();
         Ok(())
     }
 

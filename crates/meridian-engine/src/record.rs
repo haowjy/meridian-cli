@@ -24,9 +24,6 @@ pub struct AttemptRecord {
     /// When the process was born, in the system's own terms. With the PID it names one process,
     /// across reboots too.
     pub birth: String,
-    /// The directory that says what was laid for it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ledger: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

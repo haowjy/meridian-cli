@@ -122,7 +122,7 @@ What `clients/claude/register.ts` rests on, 2.1.358:
   warning, though that may be one of OpenAI's: only `get_state` names it.
 - **A replaced `bash` tool drops `PI_SESSION_ID`.** Pi sets it in its own tool alone, so Meridian's extension puts it into
   Pi's environment, where every shell finds it.
-- **Pi has no permissions of its own**, so a policy that asks needs an extension that does. It runs with `--no-extensions`
+- **Pi has no permissions of its own**, so it runs every tool unasked. It gets `--no-extensions`
   beside those that the launch names: one of the user's could start an execution after the last has ended.
 
 ### An extension in a person's Pi
@@ -173,7 +173,7 @@ What `clients/pi/meridian-next.ts` rests on, 1.12.0:
 
 - **`agy` forks only as `agy acp`** (`session/fork`), which saves the fork without a message or a model call. A plain
   `agy --conversation` then resumes it. Nothing of the conversation is cached.
-- **`agy acp` runs in no sandbox while it makes a fork**, whatever the policy says: it takes no `--settings`. As traced on Linux
+- **`agy acp` runs without our `--settings` while it makes a fork**: it takes none. As traced on Linux
   (1.6.4) it runs no tool and no hook, and of the project it reads git's configuration and what its plugins in `.agents` declare. It
   starts the user's own MCP servers (`~/.gemini/config/mcp_config.json`), as the `agy` that goes on with the fork does again.
 - **A plain `agy` starts the MCP servers and hooks in a project's `.agents` without asking whether the user trusts it**, and
@@ -200,12 +200,8 @@ rules in `LaunchRequest::own_dir`, and `start_cli` writes them before `agy` star
 - **All rules together have about 60,000 bytes, and each file 24,000.** What is over the first is only named in the prompt, and the
   person's rules went before ours. So ours take at most 28,000: the beginning, and the end, where the host says where the agent
   works. The lines between are in `whole.md` beside them, and the prompt says so.
-- **Under a policy `whole.md` is in the launch's own directory for temporary files**, since a host closes the place of the rules, and a
-  rule that opens one file inside a closed directory does nothing: in `agy` a denial wins at any depth. `agy` itself reads the
-  rules outside of its sandbox. Without such a directory, and in strict mode (`Confirm`), in which `agy` reads no file, the prompt
-  says that those lines are nowhere, and the report's `notes` say it to the person.
-- **The directory counts as a workspace**: the prompt lists it, and `agy` may write there without asking. A policy denies that,
-  because `agy` runs the hooks of such a directory outside of its sandbox.
+- **The directory counts as a workspace**: the prompt lists it, and `agy` may write there without asking. It also runs
+  the hooks of such a directory.
 - **`agy acp` takes a text for the system prompt** (`_meta.antigravity.systemPrompt.append` in `session/new`), which the
   conversation keeps, also in a plain `agy`. We don't use it: `session/resume` and `session/fork` with another text changed nothing for
   the `agy` that went on, so an agent whose task directory changed would go by the old one.
@@ -281,7 +277,7 @@ worktree of it (Claude 2.1.358, Codex 0.180.0, `agy` 1.6.5, OpenCode 2.6.7, Pi 1
 - **A relative path means the start directory**, in a command and in a file tool, with every CLI. Only `agy`'s file tool
   refuses one. Each command begins there again, whatever the one before did with `cd`. With `cd <worktree> && …` and full
   paths, files and commits land in the worktree, also after a resume and in a fork.
-- **Claude asks before each edit outside its start directory, also in the mode `acceptEdits`.** So a launch without a policy names the
+- **Claude asks before each edit outside its start directory, also in the mode `acceptEdits`.** So a launch names the
   worktree in `permissions.additionalDirectories` (`LaunchRequest::task_dir`). In `acceptEdits` it then edits there unasked, except in
   `.claude`, `.git` and `.mcp.json`, and in the default mode it still asks. An allow rule for `Edit` would have it ask in no mode. The
   setting loads nothing of the worktree's: no `CLAUDE.md`, rules, skills, agents, hooks or servers. A chat's TUI doesn't get it yet.
@@ -291,8 +287,8 @@ worktree of it (Claude 2.1.358, Codex 0.180.0, `agy` 1.6.5, OpenCode 2.6.7, Pi 1
   `live_a_worktree_lets_nothing_through_*` make the same calls in both and look at the files, not at what a CLI says.
 - **Claude's rules that begin with one `/`, and its sandbox's relative paths, count from the main checkout only**, and in the worktree
   Claude would open what they close. So the launch repeats the project's and the managed ones for the worktree in the same
-  `--settings` (`settings` in `claude/task_dir.rs`). `sources` lists every file that Claude takes settings from, for this and for a
-  launch with a policy: a new kind goes in there. Only what counts by its place is repeated, from `deny`, `ask`, and the sandbox's
+  `--settings` (`settings` in `claude/task_dir.rs`). `sources` lists every file that Claude takes settings from, so a
+  new kind goes in there. Only what counts by its place is repeated, from `deny`, `ask`, and the sandbox's
   `denyRead`, `denyWrite` and `credentials.files`. **A relative rule with a `/` in it, also `./x` and `**/x/y`, is repeated too**: Claude counts it from the start directory and from
   `task_dir`, which may be `wt/crates` for a start in `main`. A name alone, such as `Read(.env)`, a variable and a host hold in both by themselves.
 - **In doubt the worktree isn't opened**, and Claude asks there as before. The shim writes why to `daemon.log`. It is doubt when
@@ -307,11 +303,11 @@ worktree of it (Claude 2.1.358, Codex 0.180.0, `agy` 1.6.5, OpenCode 2.6.7, Pi 1
 - **What isn't seen in Claude:** a rule in the *user's* settings with the main checkout's whole path. It doesn't count in the worktree, as
   in a Claude that they start there by hand, but before this Claude asked there, and in `acceptEdits` it no longer does. Nor managed
   settings that come from a server or, on macOS, from a profile. Nor a hook whose script compares paths by itself: one that refuses
-  the main checkout's `.env` by its whole path refuses nothing in the worktree. And with `autoAllowBashIfSandboxed`, Claude's own sandbox lets a
+  the main checkout's `.env` by its whole path refuses nothing in the worktree. And where the person has Claude's own sandbox allow every command, that lets a
   command read `.env` in a worktree that we didn't open, though the project's `denyRead: ["./.env"]` closes the main checkout's.
 - **`agy`'s own terminal sandbox hides the worktree**, if the person has turned it on (`enableTerminalSandbox`, or
   `toolPermission: proceed-in-sandbox` with `--sandbox`) and the worktree is in their home: `No such file or directory`. In the main
-  checkout a command reads and can't write, on Linux and on macOS, unless their own allow list has a `write_file` rule for it. So a launch without a policy gives `read_file(<worktree>)`
+  checkout a command reads and can't write, on Linux and on macOS, unless their own allow list has a `write_file` rule for it. So a launch gives `read_file(<worktree>)`
   and never a write rule, with `enableTerminalSandbox` and `toolPermission: proceed-in-sandbox`. The file tool then reads `.env` in the
   worktree without asking, which it asks about in the main checkout, but there `cat .env` doesn't ask either. In another mode it does, so
   nothing is given. **To see whether a command wrote, look for the file**: `Read-only file system` was once taken for a success.
@@ -471,8 +467,7 @@ What each CLI does with another text for a conversation that is there, by `crate
 - **Limit: a service that starts while a turn of ours runs takes that up as well.** Both then ask the model, and OpenCode marks our
   running tool call as aborted while its command goes on.
 - **What the service runs on isn't held to what we set.** It keeps the session's directory, model, system prompt and history. It
-  doesn't have our environment, so not the policy in `OPENCODE_CONFIG_CONTENT` either: a command that waited for a permission in ours ran
-  there unasked, and the project's config, MCP servers and plugins are back.
+  doesn't have our environment: a command that waited for a permission in ours ran there unasked.
 - **The person can turn the service off**: `opencode service set disabled true`, for all of their OpenCode. Each `opencode` then
   has a server of its own, and neither limit applies. The marks stay, so what was cut off runs once the service is started again.
 - **OpenCode's system prompt is an instruction entry of the session** (`…/instructions/entries/meridian`), so the
@@ -508,7 +503,7 @@ What each CLI does with another text for a conversation that is there, by `crate
 - **An MCP server in `OPENCODE_CONFIG_CONTENT` is there for one process**, in every directory, beside those of the person's files. One of the same name
   replaces theirs. The variable may mix OpenCode's old and new forms, so ours goes under `mcp.servers` whatever else is in it. What
   the agent's shell runs gets the variable too.
-- **OpenCode's rules can't say "allow, unless the person denies it"**: the last one that matches counts, an agent's own come after all others, and a policy can
+- **OpenCode's rules can't say "allow, unless the person denies it"**: the last one that matches counts, an agent's own come after all others, and a `policy` can
   only forbid. So there is no rule for our tool, and the shim answers `permission.asked` for it. In 1,370 looks at the TUI
   the question never showed. A tool that is denied isn't offered to the model at all.
 - **OpenCode gives a tool call twelve hours**, and `mcp.*.timeout.execution` changes that. A server that isn't there within two seconds of the first prompt is
@@ -519,375 +514,3 @@ What each CLI does with another text for a conversation that is there, by `crate
   each start leaves two small files in OpenCode's state directory.
 - **A fork takes the instruction entry with it**, so only one that began elsewhere is given a new one. OpenCode then says in the
   conversation that its instructions were updated.
-- **OpenCode is made to ask by a policy in `OPENCODE_CONFIG_CONTENT`**: it lasts as long as the process and leaves the
-  user's `deny` rules. A session's own `permissions` would override those, and stay. Then the project's
-  config is left out, with its `deny` rules, MCP servers and plugins, as Claude's is: a policy in it would come first
-  and could allow everything. The user's own config could still lift it, so the adapter
-  reads that first. What the variable held in the host's environment is replaced.
-
-## What a sandbox policy holds
-
-A launch with a `SandboxPolicy` reports for each axis what holds (`EnforcementReport`). `tests/live_sandbox.rs` is what
-`Native` rests on: it runs the real Claude and Codex with a scripted model on Linux and macOS, each denial with a
-control.
-
-The words that the code and this page use:
-
-- **Reopened** is an axis that holds, less what the user's own settings open again, such as a directory that they let
-  Codex write in, or a command that signs them in to Claude. They know of it, so it is to be told and no reason to refuse. What an administrator's settings open is
-  `Partial`, and an axis whose protection is switched off is `Unsupported`. The report keeps every cause, and the worst counts.
-- **A weakness** is one cause with all the axes that it weakens, and what a person can do about it. Printed, it is a whole line for
-  them. One command that signs in weakens every axis, and is still said once.
-- **A stand-in** is an empty file or directory that the engine lays where a protected one is missing, so that nobody can create it.
-- **Litter** is what a CLI lays for the same purpose, and leaves behind if it is killed.
-- **The ledger** is a directory of the host's, closed to every CLI. In it a file, `stand-ins.json`, says which stand-ins and litter
-  there are and which CLIs need them.
-
-| | Linux, macOS | Windows |
-|---|---|---|
-| Claude 2.1.358, `Deny` | all native, but `ExtraRoots` where the task is a linked worktree of the start directory, and all `Reopened` where a command signs the user in | nothing |
-| Codex 0.180.0, `Deny` | all native, but the sockets where the network is open | nothing |
-| Claude, `Confirm` | it asks (`Approvals`), without a sandbox | the same, not tried |
-| Codex, `Confirm` | as with `Deny`, and it asks for the rest | it asks, not tried |
-| Antigravity | in part | nothing |
-| OpenCode, Pi | with `Confirm` they ask, in part. No sandbox | the same |
-| ACP | refused with `Confirm`, else nothing | the same |
-
-**After an update of Claude or Codex, run that test on both systems, and only then raise `SHOWN` in its `sandbox.rs`.** An
-older version than that is never native.
-
-**On Windows a policy with `Deny` sets nothing**, whatever the CLI, and the report says `Unsupported` (`is_given_up` in `adapter.rs`):
-no CLI has a sandbox there that holds. One with `Confirm` needs none to ask, so its settings are given there too.
-
-**In Claude a root inside a directory that `deny_read` closes can't be used as its mode says.** In Codex it can, since of two entries
-the longer path counts, but on Linux one for reading stays closed. Where a root can't be used, `ExtraRoots` is `Partial`.
-
-**A CLI starts in the directory that the host checked, or not at all**: on Linux and macOS `start_cli` opens it without following a link,
-and the CLI starts from that. So a host gives its canonical path.
-
-What no policy promises, whatever the report says: a protected name deeper down (`sub/.claude/`), a script in a writable
-directory that a committed hook runs, a hard link into a denied directory from before the launch, the MCP
-servers that the host gives a CLI, and with every CLI but Claude the hooks and MCP servers of the user or of a project that they
-trust. All of these run outside of the sandbox. **Nor a repository that the agent makes
-further in and adds with `git add`:** their owner's next `git status` in the checkout around it goes into it, and obeys its
-`config`, so a program named in `core.fsmonitor` runs (git 2.43.0).
-
-**A path that is itself a link isn't held**, so a host refuses one: in Claude's sandbox on Linux an agent can put a directory in the
-place of a protected link, and Codex on Linux runs no command at all then. On macOS both hold it.
-
-**On Linux a closed file that is replaced is open to a command that runs then**, with either CLI, and so is one that is made
-meanwhile: the sandbox lies over the file that was there when the command began. The next command finds it closed. A closed
-directory stays closed whatever is replaced in it, and on macOS a file does too. `tests/live_confinement.rs` in
-`crates/meridian` shows it.
-
-**Git takes a directory for a repository if it has `HEAD`, `objects` and `refs`**, and obeys the `config` in it, wherever its `.git` holds
-none. An agent can bring that about by renaming `.git/HEAD`. With a file `commondir` git looks for all but `HEAD` where that leads. So a host
-has to keep `commondir` and one of the others missing at each root, whatever several agents do together: the rule is with
-`Signs` in `crates/meridian/src/git.rs`, and what follows from it in `sandbox.rs` there. A stand-in for `objects` or `refs` is a file
-that nobody can run, which git doesn't take for them. Never keep `HEAD` while another will do: whatever lies there makes `git diff HEAD`,
-`git reset HEAD` and `git show HEAD` fail as ambiguous, for the person too.
-
-### How an agent under a policy reaches its host
-
-Its shell reaches no socket. So the host names an MCP server (`Sandbox::server`), which the CLI starts outside of the sandbox. It is
-approved without asking, under `Confirm` too: the host decides in it what a call may do. Nothing is written into the user's or the
-project's files, and it is there in a new, a resumed and a forked conversation (`live_sandbox_reaches_the_host_through_its_server`).
-
-| | How it is given | A call without a limit of ours | Our limit | What the agent sees at the limit |
-|---|---|---|---|---|
-| Claude 2.1.358 | `--mcp-config`, with an allow rule `mcp__<name>` | ends after 30 minutes without a word of progress | `timeout`, in ms | `MCP server "…" tool "…" timed out after 5s` |
-| Codex 0.180.0 | `mcp_servers` in the thread's `config` | ends after 5 minutes | `tool_timeout_sec` | `timed out awaiting tools/call after 300s` |
-| Antigravity 1.6.5 | a plugin in the conversation's own directory, with an allow rule `mcp(<name>_<name>/*)` | ends after 3 minutes | `timeoutSeconds` | `timed out after 3m0s: context deadline exceeded` |
-
-- **Each gets a limit of a day** (`CALL_LIMIT_SECS`), since a call may wait for another agent. One of 45 minutes was seen to come back in each.
-  Claude's own `timeout` is hard: progress doesn't move it.
-- **The server has to answer every request, also with an error.** With so long a limit `agy` waits for ever on one that leaves
-  `server/discover` open, before it takes the first message.
-- **A launch whose server doesn't start ends with the reason, before the agent does anything**, with Claude and Codex. Codex does that itself, since
-  the server is `required`; without that the first request goes to the model without its tools. Claude would go on without it, so the adapter asks (`mcp_status`)
-  after the settings and before the first message, until it is `connected`: Claude itself gives up after 30 seconds, and says why
-  (`failed`, with `error`). **`agy` goes on without the server and says nothing of it**: nobody found a line of its that does.
-- **The server's name has to be one that nobody else has**, and `meridian` isn't: Python's Meridian tells people to add a server of that
-  name to Codex. A server of the same name changes ours or takes its place, so the launch is refused, with the file to look in. Codex joins
-  the two key by key, and says in `config/read` which file has one. `agy` starts the other in place of ours, and our allow rule
-  approves it: a plugin in a directory of that name or with it in `plugin.json`, or the key `<name>_<name>` in `mcp_config.json`, in
-  `~/.gemini/config`, `~/.gemini/antigravity-cli` or in the project's `.agents`, `.agent`, `_agents` and `_agent`, also in the directories above. **It isn't seen
-  if a plugin of Codex's brings it**, which nobody tried. In Claude ours wins and theirs doesn't start, so nothing is refused.
-- **A `plugins.json` or `plugins.txt` in one of those places leads `agy` to plugins anywhere**, so a sandboxed launch with our server is
-  refused where one is, whatever it names. `agy plugin install` writes none. **An agent can plant one**: a sandboxed command may create
-  `.agents` in a project that has none. That closes only the way to our name. A planted server of another name still runs beside ours,
-  outside of the sandbox, which the report says as `Partial`.
-- **Its program has to be named by its whole path.** A CLI looks a bare name up on `PATH`, at each start, and starts it outside of the
-  sandbox: an agent that can write in one of those directories would put its own there.
-- **Codex's thread takes its table of servers in place of the launch flags'**, so ours is in the thread's. It hands the server only
-  a few variables and those in `McpServer::variables`. Claude and `agy` hand on all of theirs.
-- **Codex in its code mode lets a call go after 30 seconds**, and the agent asks for it again with its `wait` tool.
-- **`agy` in strict mode (`Confirm`) refuses every call, whatever is allowed.** So the server isn't there, and the report's `notes` say so.
-- **OpenCode, Pi and an ACP agent get none** (`takes_server`): they have no sandbox, so their shell reaches the host. Pi has no MCP.
-  A person's OpenCode chat gets one ([OpenCode](#opencode)).
-
-### Temporary files
-
-`Sandbox::temp_dir` can be written like a root of the policy, and is `TMPDIR` for Claude's and Codex's commands. `/tmp` is closed to a Codex with our
-profile: without the directory `mktemp` fails, and Python finds no place. So every launch with a policy needs one. The report doesn't count
-it among what was granted, and the policy may not close it.
-
-- **Claude has a directory for each user, `/tmp/claude-<uid>`, open to every sandboxed command of all their sessions.** With
-  `CLAUDE_CODE_TMPDIR` it uses a `claude-<uid>` in ours, and that one is closed.
-- **Claude ignores a longer path without a word**: with `/claude-<uid>` it may have 44 bytes, on both systems. So the engine refuses a
-  directory of more than 30 (`TEMP_DIR_BYTES`). A place in `/tmp`, which is `/private/tmp` on macOS, is short enough; one in a home may not be.
-- **Codex gets it as `shell_environment_policy.set.TMPDIR`**, which reaches its commands and neither Codex nor the servers: an agent writes
-  in there, and those have no sandbox. A person's `include_only` in that table that leaves out `TMPDIR` drops it.
-- **`agy` keeps `/tmp`**, which its sandbox leaves open.
-- **On macOS `mktemp` without a template fails all the same**: it goes by the system's directory for the user (`/var/folders/…`) and not by
-  `TMPDIR`, and that one is closed. `mktemp "$TMPDIR/x.XXXXXX"` works, and so does Python.
-
-### What each CLI runs or obeys in a project
-
-Traced in a scratch home without a network, and tried where it says so. `project_files` has these names. `AGENTS.md`, `CLAUDE.md` and such are left
-out: they only go to the model.
-
-| | |
-|---|---|
-| Claude 2.1.358 | `.claude`, `.mcp.json` |
-| Codex 0.180.0 | `.codex`, `.agents` (skills, plugins) |
-| OpenCode 2.6.7 | `.opencode`, `opencode.json`, `opencode.jsonc` (an MCP server in it was started), and the skills in `.agents` and `.claude`. It doesn't look for a `tui.json` |
-| Pi 1.12.0 | `.pi`, `.agents` |
-| Antigravity 1.6.4 | `.agents`, `.agent`, `_agents` and `_agent`, each with its `hooks.json` and `plugins`, and `.gemini/config.json`. Before a sign-in it runs nothing, so only the reading was seen. It also looks for `.codeium.yaml`, whose use nobody knows. It doesn't look for `.agy` |
-
-### The version that runs
-
-`--version` is asked before the start, and a launcher could start another one then. **Both say it once they run and before the first
-message:** Claude in its answer to `initialize` (`claude_code_version`), Codex in its answer to `initialize` (`userAgent`,
-`<client>/<version> (…)`). Under a policy the adapter compares it (`LaunchRequest::check_version`): another version, or none, ends the
-launch with `sandbox_unsafe` before any message. A launch whose version nobody knew is let through, since its report promised nothing.
-
-The others can't be compared, and no axis of theirs is native: `agy`'s first line and Pi's `get_state` name no version. An ACP agent may
-say its own (`agentInfo.version`), which nothing reads.
-
-### Claude's sandbox
-
-- **Claude's sandbox confines the shell alone, and its rules the other tools alone**, so every path and host is in both. A
-  `Write` rule does nothing: `Edit` stands for all tools that write.
-- **In Claude a denial wins at any depth.** What a policy grants inside something closed can't be written, and is reported. So the
-  start directory has to be writable as a whole for a task in `crates/foo`.
-- **Claude's sandbox keeps `<start>/.git/worktrees` read-only by itself**, so an agent that starts in the main checkout can't commit in a
-  linked worktree. `additionalDirectories` would open that, and with it the whole main checkout.
-- **Claude joins the lists of all settings, and a single value is the strongest source's**: managed, ours, the project's, the user's.
-  So nothing that we pass takes back what a list opens, and that is why it loads none but ours and the managed ones: "What Claude
-  leaves out, and gets from us".
-- **Claude writes its memory without asking, under any mode**, in the account directory, and later sessions read it. So our settings
-  turn memory off (`autoMemoryEnabled`). The file tools can't write in the account directory at all: agents, skills and settings
-  there would open the next session. A root inside it can't be written then.
-- **`WebFetch` reaches hosts of Claude's own choice, such as `docs.python.org`, whatever the lists say.** So with a list of hosts `WebFetch` is
-  denied: an agent gets less than the policy allows, and the shell reaches the allowed ones.
-- **`EnterWorktree` makes a worktree in a protected `.claude`**, so it is denied. A subagent with `isolation: worktree` still makes
-  one, and can't write in it.
-- **`git add -A` fails on Linux in the directory that Claude starts in**, with or without a policy of ours: Claude lays devices over
-  `.bashrc`, `.mcp.json` and others, and git adds none. Adding files by name works.
-- **On macOS a program that asks the system about certificates, such as curl, fails inside the sandbox** at hosts that are
-  allowed. `enableWeakerNetworkIsolation` would mend that and open a way out, so it stays off.
-- **`/tmp/claude-<uid>` is always writable**, and it is the shell's `TMPDIR`, unless the launch has [a place for temporary
-  files](#temporary-files).
-- **On macOS a bash of a policy may miss what `.bashrc` exports**, if the host has no `SHLVL`, as a daemon that launchd or ssh started. A
-  bash reads that file for a plain command when its input is a socket and no other shell is around it, by `SHLVL`. The sandbox puts two
-  shells around it on macOS, and no `SHLVL` that we could set makes up for them: bash never counts below 0. Its functions,
-  aliases and `PATH` are there all the same. A host that gives its CLIs `SHLVL=1`, as a terminal does, has the same shell with a
-  policy and without: neither reads the file.
-
-#### What Claude leaves out, and gets from us
-
-A Claude with a policy gets `--setting-sources ""`: no settings but ours and the managed ones, so what holds doesn't depend on
-anybody's file, also not on one that is written while it runs. Without a screen it would take the settings even of a project that nobody
-trusts. The other ways were tried with 2.1.358. `--setting-sources user` or `project` loads the hooks and allow rules of that
-source. `--bare` takes no sign-in from the account. `--plugin-dir` on the project's `.claude` finds its skills, but renames its agents, runs its hooks
-and servers, and lets a skill's `allowed-tools` write outside.
-
-With the settings goes much that nobody would look for there, all `CLAUDE.md` files among it. `users.rs` and `carried.rs` read what an agent has to keep
-and hand it over (`Carried`):
-
-- **What the user and the project forbid** goes into our settings: `deny` and `ask` rules, `denyRead`, `denyWrite`, `deniedDomains`,
-  and `credentials`, which only ever deny in ours. Under `Deny` an `ask` is a no. It is taken from a project that nobody trusts too, since it only closes. A rule's
-  `/path` begins at the place of its own file, so it is written out as a whole path. **In `sources` the user's file comes last**: a rule with
-  `!` takes back what stands before it. `sandbox.filesystem.ask` is left out, since Claude may let it write.
-- **What signs the user in** stands in their settings for some: a variable in `env` (`SIGN_IN`), or a command such as `apiKeyHelper`
-  (`HELPERS`). Without it Claude says only "Not logged in". A variable goes into the CLI's environment, where the host's own wins. A
-  project's sign the user in only if they trust it.
-- **A command that signs in runs outside of the sandbox**, and reads files that an agent may have written. So the report says `Reopened` for every
-  axis, and names it. Besides the helpers any provider but Anthropic counts (`PROVIDERS`), whoever turns it on: it may sign in by a
-  command that its own files name, such as `credential_process` in `~/.aws/config`, and nobody reads those files.
-- **A helper gets nothing else of `env`**, and may then sign in as somebody else without a word. Nobody can know what a command
-  needs, so `EnforcementReport::notes` names the variables, never what is in them. A host shows the notes before the launch.
-- **`env` in Claude's state is applied all the same**: in `.config.json` in the account directory if that is there and not empty, else in
-  `.claude.json`. Ours wins, so our `env` gives each of those variables the value that it would have without, but for those that sign
-  in.
-- **Two variables open the sandbox of a Claude that loads no settings** (`OPENERS`): `CLAUDE_CODE_PLUGIN_DIRS` loads plugins, whose hooks run
-  outside and approve anything, and with `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` a command writes wherever the user may. They are
-  taken out of the environment, and our `env` empties them. They were found by giving Claude 2.1.358 every name in its binary that looked like a
-  variable of its own, with a directory, a program, a file of settings and `1`. A new version may have more, so do that again.
-- **Some variables run a file before the sandbox is there**: `BASH_ENV`, `ZDOTDIR`, `HOME`, `CLAUDE_CODE_SHELL`, `SHELL`, `PATH`, `SHELLOPTS` with `PS4`,
-  `LD_PRELOAD`, `LD_AUDIT`, and `GCONV_PATH` with `LOCPATH` all did. So `RUNNERS`, `SHELL_FILES` and those two directories are in our `env` whatever was
-  found, with what the host gives, and a later change to Claude's state doesn't matter.
-- **Empty isn't always the same as none**, and an ordinary shell has to stay as it is (`live_sandbox_leaves_the_shell_as_it_is`). With an empty
-  `ZDOTDIR` zsh looks for its files in `/`, so it is the home directory. A bash that is given any `SHELLOPTS` hands its own `set -e` and `-u`
-  on to every script that it calls, so that one is set only where Claude's state has it, and `PS4`, which holds what would run, always. What
-  still differs: zsh's `set -x` begins its lines with bash's `+ `.
-- **`BASH_ENV` and `ENV` are lost to a person who has them**, and so is a `ZDOTDIR` where an agent may write. What Bash reads from
-  `~/.bashrc` and the like stays.
-- **What still gets through** is an exported function of bash (`BASH_FUNC_name%%`) that is added to Claude's state between our reading and the start: its
-  name can be any. So a host never gives an agent write access to that file.
-- **A `CLAUDE_CODE_SHELL_PREFIX` in the user's settings isn't used**, and the notes say so. The host's own is.
-- **The instructions** go into the system prompt through `initialize`, on standard input: an argument is too short for some, and
-  everybody on the machine can read it. `appendSystemPrompt` there replaces the flag of that name, so the host's own text goes the same way.
-  Claude records the prompt with the conversation, and a resume or a fork keeps the first word for word, unless
-  [the instructions changed](#a-system-prompt-that-changed): the provider's cache holds. A conversation that began without a policy keeps the instructions and the skill list that it was shown then.
-- **Subagents aren't shown that prompt.** They get the same text by `--append-subagent-system-prompt`. Where it is too long for an
-  argument, the instructions are only named there, and the lists stay.
-- **After a resume the conversation has the project's instructions that it began with, and its subagents have today's**, until the
-  host's own text changes, with which both have today's. Without a policy a
-  conversation is shown the new ones beside the old.
-- **`AGENTS.md` counts where neither the project nor a directory above has a `CLAUDE.md` or `CLAUDE.local.md`**, also in `.claude/` and also from above. That is what
-  Claude does (`live_sandbox_takes_agents_md_as_claude_does`). Whoever tries it needs a directory with none above: a home often has one.
-- **Rules for some files, and the `CLAUDE.md` of a directory further in, are only pointed to**: Claude loads them when it reads a file
-  there, and nothing outside of it can do that.
-- **No file that the policy closes is handed over, whatever link or import names it**, and none of the project's instructions from outside of it
-  unless the user let Claude include those (`hasClaudeMdExternalIncludesApproved`). Every file is opened by its real path, and
-  not if a link has taken a place in that by then.
-- **A file that a `deny` rule for Read covers is named in the prompt and not shown, and so is all that it imports.** Claude's own Read
-  decides, and the notes tell the person. Claude takes a rule as a pattern of `.gitignore`, so `Forbidden` uses the `ignore` crate. What Claude does beyond that,
-  tried with 125 rules: capitals don't matter, braces are plain characters, `[!a]` covers an `a` (so any brackets count as `?` here), `.` or `..` inside a pattern makes it find nothing, and links are
-  followed in the part before the first wildcard. A rule that can't be read covers everything. The files in the account directory that the user's own
-  `CLAUDE.md` consists of are shown all the same, as Claude does.
-- **The project's skills, commands and agents are lists: a name, a description and the file**, which the model reads. So nothing in one takes effect, neither
-  `allowed-tools` nor hooks, a `permissionMode` or a command in its text. The Skill tool doesn't know them, and `/name` arrives as text. For an
-  agent the model starts `general-purpose` and has it read the file. **An agent so loses its own model, effort, tools and
-  limit of turns, and has to read the skills that it names.** Handing agents over by `initialize` would keep those, and Claude drops one
-  with a field that it doesn't like without a word, or all of them.
-- **What stands at the top of a file is read as YAML, and Claude takes more than that**, such as `description: Use when: it rains`. A skill or agent
-  that can't be read so is still in its list, by the name of its file and its first line, and the notes name it.
-
-Everything else that stands in the user's files is gone for a sandboxed agent: their skills, commands and agents, plugins, MCP servers of theirs and of
-the project, hooks, memory, model, language, output style and status line. The host passes MCP servers with `--mcp-config`, and those are found.
-
-**The adapter checks it** (`check_loaded`): `get_settings` names each source that Claude loaded, and one that is neither ours nor managed
-ends the launch with `sandbox_unsafe`.
-
-#### What else a setting opens
-
-- **Managed settings, an administrator's, are above ours, so what they open is reported**: a list as above, a `sandbox` value that isn't ours, one that we
-  don't know, an approving hook, memory, `BASH_ENV`, one of `OPENERS`, and an allow rule for a tool that the policy doesn't settle. Under `Confirm`
-  the same for `Approvals`, where every allow rule but one for reading counts. `managed-settings.json` and the files in
-  `managed-settings.d` were tried on Linux.
-- **The adapter asks the running Claude for them again** (`get_settings`, whose `policySettings` is all of them together) before the
-  first message, and gives up with `sandbox_unsafe` if they open anything that they didn't when the report was made, however weak
-  the report was: the host decided by all that it said. Claude joins the managed files before anything counts, and so does `read_setup`, or
-  two that open something only together would end every launch. macOS preferences and the
-  server's settings should be in there, and nobody has seen that. **It holds for the moment of the start:** the server's may
-  come later, and Claude takes up any changed settings while it runs. So override what can be overridden.
-- **`BASH_ENV`, `ENV` and `ZDOTDIR` don't reach a launch with a policy**, neither from the host's environment nor from `extra_env`, whatever
-  the CLI. The file that they name would run outside of the sandbox. Claude gets a `ZDOTDIR` back by our `env` if no agent may write there.
-- **Nobody looked at** plugins that managed settings turn on, Windows' registry, `policyHelper`, or whether `SendMessage` reaches the user's other sessions.
-
-### Codex's sandbox
-
-- **Our permission profile is in the thread's `config`, never beside `sandbox`**, which would take its place. The process gets
-  `default_permissions` too, or `config/read` fails for a user who has profiles and no default.
-- **Codex merges a second `permissions.meridian` with ours, key by key**, and so could open anything. The adapter asks for all
-  layers of the configuration before the thread, and gives up with `sandbox_unsafe` if one of the user's or the project's has that
-  name. It also compares the profile that the thread says it runs under.
-- **A saved thread names its profile, and a bare `codex resume ID` fails without one of that name**, as `codex exec resume ID` does:
-  "Could not load saved permission profile". So before the end the adapter hands the thread back (`on_close`): it gives it `:read-only`
-  and `on-request`, which every Codex has.
-  - **It interrupts a turn that runs, and waits for its end**, since a turn saves its own profile. It also waits for a thread that
-    is still opening: `thread/resume` and `thread/fork` save the profile already.
-  - **A thread that isn't asked for yet stays unopened**, as when a fork still asks for its parent. A fork would be left
-    behind in the user's sessions.
-  - **It waits for the answer**: a Codex that ends before it answers saves nothing.
-  - **It gives up after 10 seconds without the turn's end, or 2 without the answer**, and reports that. With the 5 that a CLI gets to
-    exit, that has to stay within the 30 that the daemon waits for a shim (`CLOSE_LIMIT`).
-- **A thread that wasn't handed back**, since Codex hung or was killed, still names our profile. A person goes on with it by
-  `codex resume --sandbox workspace-write -a on-request ID`, or `codex exec resume -c 'default_permissions=":workspace"' ID`,
-  and from then on without the flags. Without `-a` it keeps the `never` of a `Deny` launch.
-- **An `allow` rule in the user's `rules/` runs a command outside of the sandbox, unless the profile denies reading something.**
-  Every policy denies the ledger, so there is no launch without that. It is also why none runs under Codex's own `:read-only`.
-- **`thread/start` writes into the user's configuration that they trust a directory that it may write in**, and loads that
-  project's settings at once. A project that they haven't trusted is `untrusted` for the launch.
-- **Codex keeps `.git` closed in every root**, so a git directory that is to be written is a root of its own.
-- **Codex filters hosts only with `--enable network_proxy`**, and a command that asks for another host is ended whole.
-- **`features.network_proxy` of every configuration is joined with our list of hosts.** Its two switches for sockets and for this
-  machine's services are overridden. `managed_config.toml` is above our flags, and a host or a socket can't be taken back, so
-  the adapter reads what is in force and gives up with `sandbox_unsafe` if that has more than ours. A name in that table that
-  `HARMLESS` in `codex/sandbox.rs` doesn't have counts as more. Without a network the table opens nothing.
-- **An administrator's requirements open their hosts and sockets even where the policy has no network.** No layer of
-  `config/read` shows them, so the adapter asks for them too (`configRequirements/read`). `requirements.toml` was tried;
-  those of the cloud and of macOS should come the same way, and nobody has seen that.
-- **A `network_rule` in a rules file opens its host**, and only the files say so: the user's, `/etc/codex`'s and a trusted
-  project's. Where hosts are filtered, the report says `Partial` for `/etc/codex` and `Reopened` for the others. Without a network it opens nothing, unless the requirements
-  turn the filter on: then the launch is given up.
-- **On Linux Codex follows a link in a writable root's path, at each command**, and then everything can be written that the link leads to. So an
-  agent that may write in a directory above another agent's root can put a link there, and gains whatever it gets that agent to
-  write: any file of the person's. A host mustn't grant a Codex agent a root of which a directory above, or the root itself, can
-  be renamed by another agent. In a sandbox on Linux what is itself a root can't be renamed, so it helps to name the path in the
-  other agent's policy too: `.git/objects`, `.git/refs` and `.git/logs` for one that may write in the main checkout's `.git` while
-  others work in its worktrees. What is protected or denied can't be renamed either. Within one policy the report looks for a
-  directory that can (`replaceable_above`). Claude, and Codex on macOS,
-  refuse to write through such a link.
-- **Codex takes up neither the network's settings nor rules while it runs.** Nobody looked at a remote exec server, or at what further
-  tools a user's features add.
-- **With an open network Codex leaves local sockets open too.**
-- Under `Confirm` Codex's hooks are off, since one of the user's can approve, and so are the user's MCP servers, of which one may
-  be set to approve its own tools.
-- On Windows Codex gets its own `:read-only`: a profile with paths would change the permissions of the directories themselves, for good.
-
-### Protected files that aren't there
-
-On Linux a missing path can only be protected by something that lies in its place, so the CLIs put an empty file there while a
-command runs, and remove it after. That removal also ends the protection of any other sandbox that uses the
-place. As tried with Codex 0.180.0 and Claude 2.1.358:
-
-- **Two CLIs of one vendor know of each other**, through a registry in `/tmp` (`codex-bwrap-synthetic-mount-targets-<uid>`,
-  `cc-daemon-<uid>/sandbox-mounts`). Whichever ends first, the other stays protected, also with another account or start directory.
-- **A Claude and a Codex don't.** Once the one that made the places ends its command, the other can write `.claude`, `.git`,
-  `.mcp.json` and all the rest, whichever of the two came first. `live_sandbox_holds_beside_another_vendors_cli` shows it.
-- **A CLI that is killed during a command leaves its places**, and its next run doesn't clear them. Git takes them for work, and
-  stops at an empty `.git/commondir`.
-
-So `start_cli` lays stand-ins of its own before the CLI runs (`MountPoints`), and a CLI that finds something there leaves it alone:
-empty directories, which git doesn't see, an empty `config.worktree`, a `commondir` that says `.`, an empty file for a `.toml`, since
-Mars fails over a directory (`mars.local.toml`), and one for `refs` or `objects`. A CLI that starts there
-meanwhile reads its own project file, so that one is a file which sets nothing (`project_files`): over a directory
-OpenCode answers every request for the project with a 500 (`EISDIR`), and Claude complains of one, and of `{}` too.
-
-- **The ledger says what is laid and which CLIs need it**, by PID and birth: `stand-ins.json` in `Sandbox::ledger`, which `for_cli`
-  closes to every CLI, for reading too. Every build has to read it, so a field that comes later needs a default. Whatever lay beside the agents' work they could change, lock or
-  lead elsewhere. A launch whose ledger can't be written is refused.
-- **A path is in the ledger before anything is laid there, and until that is gone.** The end of an attempt settles its own paths, and a
-  launch those in the directories that it needs: the CLIs that are dead are struck off, and what nobody needs is removed. So
-  a program that is killed leaves only what its cleanup or the next launch there puts right, and takes nothing from a CLI
-  that lives.
-- **One lock is for all launches**, so a disk that doesn't answer holds the others up while a launch or an end works on it.
-- **A path that leads through a link by then is forgotten**: what was laid is no longer there.
-- **The CLIs' own litter is in the ledger too**, if it was missing at the launch, and goes the same way.
-- **A stand-in that has something in it by then is somebody's**, and stays. So does whatever has a mode that neither Meridian nor a CLI gives.
-- **Git sees the project files**, so a block at the top of the `info/exclude` that all worktrees share names them. While it is
-  there, git doesn't show a new `.mcp.json` of the person's either, in any of them. A tracked file gets neither.
-- **What a killed Claude left stays, and git sees it, while another Claude runs in that directory**, since that one may use it.
-- **No link is followed**, since this runs outside of every sandbox and an agent can make one at any time: `openat2` opens each
-  directory without any, and the rest goes by its descriptor. Where one is in the way, nothing is laid, and `RunningCli::warning`
-  says so.
-- **Two Meridian homes have two ledgers.** With agents of both in one checkout, the stand-ins go with the CLIs
-  of the one that laid them, also while the other's still run.
-
-Claude leaves some empty directories in `.git` and `.claude/.cc-writes/` in any case. A new version may leave a name that `LEFT`
-in `claude/sandbox.rs` or `HELD` in `codex/sandbox.rs` doesn't have: `live_sandbox_leaves_nothing` finds it.
-
-### The others
-
-- **Antigravity** has a sandbox with these holes. On Linux its shell creates protected files that aren't there, and reaches
-  sockets in `/tmp`. On macOS its file tools take `.CLAUDE` for another directory than `.claude`. It can't commit in a linked
-  worktree while the main checkout is closed, and has no network whatever the policy says. Under `Confirm` it asks nobody: it
-  denies what its strict mode doesn't allow.
-- **OpenCode** asks first under `Confirm`, unless the user's configuration has an `experimental.tool.auto` policy. The adapter
-  looks for one before it opens a session. One that is added later lifts it within a second.
-- **Pi** has only the extension that the launch names, and nothing checks that it asks before every tool.
-- **An ACP agent** asks only for what its own configuration says.

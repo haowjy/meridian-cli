@@ -38,16 +38,6 @@ pub struct DrivenCli {
     may_end: bool,
 }
 
-/// For a sandbox's `temp_dir`, whose path has to be short.
-pub fn temp_place() -> TempDir {
-    let directory = match cfg!(windows) {
-        true => std::env::temp_dir(),
-        false => "/tmp".into(),
-    };
-    let place = tempfile::Builder::new().prefix("mlt").tempdir_in(directory);
-    place.unwrap()
-}
-
 pub fn real(directory: &TempDir) -> PathBuf {
     directory.path().canonicalize().unwrap()
 }
@@ -94,14 +84,12 @@ impl DrivenCli {
             cwd: Some(request.cwd.clone()),
             env,
             mode: LaunchMode::Contained,
-            mount_points: plan.mount_points,
             own_files: plan.own_files,
             stdin_piped: true,
             stdout_piped: true,
             stderr_piped: true,
         })
         .unwrap();
-        assert_eq!(cli.warning(), None);
         let CliStdio {
             stdin,
             stdout,

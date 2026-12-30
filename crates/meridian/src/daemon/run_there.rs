@@ -16,23 +16,22 @@ use super::converse::first_message;
 use super::courier::{Turns, until};
 use super::forward::{answered, not_trusted, with_names};
 use super::from::NOTHING_TO_RUN;
-use super::place::{place_of, places_of};
+use super::place::place_of;
 use super::requests::{Asked, invalid};
 use super::run_for::is_final;
 use super::state::{Created, Fact, Outcome, ProcessEnd, ProcessState, There};
 use super::thread::Thread;
 use super::{Daemon, Shared};
-use crate::limits::{Audience, Limits, is_handle, refused};
+use crate::limits::{Audience, is_handle, refused};
 use crate::machine::{self, is_machine_id};
 use crate::transport::random_id;
 use crate::wire::{
-    Accepted, ClientRequest, ClientResponse, NEVER_STARTED, NewSpawn, PortableLimits, RemoteStart,
-    RunsOn, Task, ThreadState, refusal, why_and_how,
+    Accepted, ClientRequest, ClientResponse, NEVER_STARTED, NewSpawn, RemoteStart, RunsOn, Task,
+    ThreadState, refusal, why_and_how,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io;
-use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 use tokio::task::spawn_local;
@@ -119,17 +118,6 @@ enum Told {
     Dropped,
 }
 
-/// What an agent may give a spawn of its, for a machine where the project's root is somewhere else.
-fn portable_limits(limits: &Limits, root: &Path) -> io::Result<PortableLimits> {
-    Ok(PortableLimits {
-        may_spawn: limits.may_spawn,
-        remaining_depth: limits.remaining_depth,
-        sandbox: limits.sandbox(),
-        grants: places_of(limits.grants(), root)?,
-        network: limits.network.clone(),
-    })
-}
-
 impl Daemon {
     /// What this one or a trusted machine is called here, or its ID once it isn't trusted.
     pub fn machine_name(&self, machine_id: &str) -> String {
@@ -156,9 +144,10 @@ impl Daemon {
         }
         let caller = &asked.caller;
         let is_owner = caller.is_owner();
-        if !is_owner && (new.program.is_some() || new.task_dir_there.is_some()) {
+        let says_how = new.program.is_some() || !new.args.is_empty();
+        if !is_owner && (says_how || new.task_dir_there.is_some()) {
             return Err(refused(
-                "only a person names a program or a directory on another machine",
+                "only a person names a program, arguments for it or a directory on another machine",
             ));
         }
         if new.agent.is_none() && new.skills.is_empty() && new.harness.is_none() {
@@ -185,10 +174,6 @@ impl Daemon {
                 )));
             }
         };
-        let mut warnings = Vec::new();
-        if project_id.is_some() {
-            warnings.extend(self.check_project(&project, asked)?);
-        }
         let thread = self.next_thread(&project.id, 'p')?;
         let handle = thread.handle.clone();
         let prompt = std::mem::take(&mut task.prompt);
@@ -198,16 +183,12 @@ impl Daemon {
             (None, None) => unreachable!("one of the two says where"),
         };
         new.task_dir = Some(there.into());
-        let portable = root.filter(|_| !is_owner);
-        let portable = portable
-            .map(|root| portable_limits(&limits, root))
-            .transpose()?;
         let start = RemoteStart {
             handle: handle.clone(),
             task,
             spawn: new,
             project: project_id,
-            limits: portable,
+            limits: (!is_owner).then_some(limits),
             asked_in,
         };
         if serde_json::to_vec(&start)?.len() + serde_json::to_vec(&prompt)?.len() > LONGEST_START {
@@ -221,7 +202,7 @@ impl Daemon {
             work: start.task.work.clone(),
             description: start.task.description.clone().filter(|it| !it.is_empty()),
             asked_by: Some(self.caller_record(asked)),
-            ..project.created(handle.clone(), limits.clone())
+            ..project.created(handle.clone(), limits)
         };
         let thread = Rc::new(RefCell::new(thread));
         let (proc_num, attempt_id, message_id) = self.next_attempt(&thread);
@@ -232,7 +213,7 @@ impl Daemon {
             assignment: message_id.clone(),
             joined: false,
             note: false,
-            warnings,
+            warnings: Vec::new(),
         };
         let there = There {
             machine: machine.to_owned(),

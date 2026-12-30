@@ -1,8 +1,8 @@
 //! `meridian-next mars …`: `mars` in the place of this program, with the caller's arguments, terminal and environment. A hook of
 //! `agy`'s waits for it before every call of a tool, so it asks no daemon and reads no settings.
 //!
-//! **An agent has it in its shell alone, never through its `meridian` tool**: that runs outside of the agent's sandbox, and Mars
-//! writes files and runs programs.
+//! **An agent has it in its shell alone, never through its `meridian` tool**: Mars writes files and runs programs, and a CLI's own
+//! permissions and sandbox apply to the shell and not to that tool.
 
 use crate::client::program;
 use meridian::limits::PROJECT_VARIABLE;

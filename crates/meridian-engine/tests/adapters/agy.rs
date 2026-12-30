@@ -1,14 +1,12 @@
 use crate::replay::*;
-use meridian_engine::adapter::{
-    Approvals, HarnessKind, LaunchRequest, SessionMode, System, plan_launch,
-};
+use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode, System, plan_launch};
 use meridian_engine::core::{Engine, Input};
 use meridian_engine::events::HarnessEvent as Event;
 use serde_json::{Value, json};
 use std::path::Path;
 
 fn agy(recording: &str) -> Run {
-    Run::new(HarnessKind::Agy, SessionMode::Fresh, false, recording)
+    Run::new(HarnessKind::Agy, SessionMode::Fresh, recording)
 }
 
 fn init() -> Value {
@@ -44,7 +42,6 @@ fn agy_is_launched_so_that_it_alone_writes_and_reads_no_commands() {
     let mode = SessionMode::Resume("native".into());
     let mut request = LaunchRequest::new(HarnessKind::Agy, mode, "/work".into());
     request.model = Some("gemini-4-hydrogen-low".into());
-    ask_first(&mut request);
     request.cli_version = Some("1.6.5".into());
     let plan = plan_launch(&request).unwrap();
     let args: Vec<_> = plan.args.iter().map(|arg| arg.to_str().unwrap()).collect();
@@ -52,26 +49,20 @@ fn agy_is_launched_so_that_it_alone_writes_and_reads_no_commands() {
     assert_eq!(
         args[2..].join(" "),
         "--input-format stream-json --output-format stream-json --no-server \
-         --disable-slash-commands --conversation native --model gemini-4-hydrogen-low \
-         --settings {\"toolPermission\":\"strict\"}"
+         --disable-slash-commands --conversation native --model gemini-4-hydrogen-low"
     );
     request.account_dir = Some("/accounts/work".into());
     let refusal = plan_launch(&request).unwrap_err().to_string();
     assert_eq!(refusal, "agy can't take an account directory");
 
-    // What makes a fork is given nothing that is for the one that goes on with it. What holds is said of that one.
+    // What makes a fork is given nothing that is for the one that goes on with it.
     request.account_dir = None;
-    request
-        .extra_env
-        .push(("BASH_ENV".into(), "/work/env".into()));
     for system in [System::Linux, System::MacOs, System::Windows] {
         request.system = system;
         request.mode = SessionMode::Resume("native".into());
         let goes_on = plan_launch(&request).unwrap();
         request.mode = SessionMode::Fork("native".into());
         let plan = plan_launch(&request).unwrap();
-        assert!(plan.enforcement.is_some());
-        assert_eq!(plan.enforcement, goes_on.enforcement);
         assert_eq!(plan.env_remove, goes_on.env_remove);
         assert_eq!(plan.program, Path::new("agy"));
         assert_eq!(plan.args, ["acp"]);
@@ -83,8 +74,7 @@ fn agy_is_launched_so_that_it_alone_writes_and_reads_no_commands() {
 fn agy_forks_through_its_server_without_a_message() {
     let parent = "ad525944-67df-48e6-9a0e-74ac34a853d5";
     let mode = SessionMode::Fork(parent.into());
-    let mut request = LaunchRequest::new(HarnessKind::Agy, mode, "/work".into());
-    ask_first(&mut request);
+    let request = LaunchRequest::new(HarnessKind::Agy, mode, "/work".into());
     let mut engine = Engine::new(&request, None);
     let mut written = engine.open_conversation().lines_to_write;
     let mut events = Vec::new();
@@ -100,23 +90,6 @@ fn agy_forks_through_its_server_without_a_message() {
     let fork: Value = serde_json::from_str(&written[1]).unwrap();
     assert_eq!(fork["method"], "session/fork");
     assert_eq!(fork["params"]["sessionId"], parent);
-
-    // Nobody is there to be asked meanwhile, also under a policy that asks.
-    let options = json!([{ "optionId": "yes", "name": "Yes", "kind": "allow_once" },
-        { "optionId": "no", "name": "No", "kind": "reject_once" }]);
-    let params = json!({ "sessionId": "c9b99a22-7860-47f7-97cc-140aee00fc9a",
-        "toolCall": { "toolCallId": "1", "title": "write" }, "options": options });
-    let asked = json!({ "jsonrpc": "2.0", "id": 7, "method": "session/request_permission",
-        "params": params });
-    let step = engine.stdout_line(&asked.to_string());
-    let answer: Value = serde_json::from_str(&step.lines_to_write[0]).unwrap();
-    assert_eq!(answer["result"]["outcome"]["optionId"], "no");
-    assert!(
-        !step
-            .events
-            .iter()
-            .any(|it| matches!(it, Event::PermissionOpened { .. }))
-    );
 }
 
 #[test]
@@ -174,14 +147,14 @@ fn agy_background_work_is_inside_the_execution() {
 fn agy_resumes_and_counts_only_its_own_calls() {
     let id = "2adbdcc2-bb41-4fb6-8fbb-56cbdf53987a";
     let mode = SessionMode::Resume(id.into());
-    let mut run = Run::new(HarnessKind::Agy, mode, false, "agy/resume.txt");
+    let mut run = Run::new(HarnessKind::Agy, mode, "agy/resume.txt");
     run.input(message("a", true));
     run.rest();
     assert_eq!(run.usage(), [(2452, 23)]);
     run.expect(&["bound", "sending a", "started a", "completed ZEBRA-41\n"]);
 
     let mode = SessionMode::Resume("another".into());
-    let mut run = Run::new(HarnessKind::Agy, mode, false, "agy/resume.txt");
+    let mut run = Run::new(HarnessKind::Agy, mode, "agy/resume.txt");
     run.input(message("a", true));
     run.rest();
     assert_eq!(run.written(), [] as [Value; 0]);
@@ -235,25 +208,6 @@ fn agy_gets_the_system_prompt_from_a_directory_and_not_in_a_message() {
         last.1
             .contains(Path::new("/own").join("whole.md").to_str().unwrap())
     );
-
-    // Under a policy it lies where the agent can read it, and else both are told that it is nowhere.
-    let (mut request, ..) = planned(SessionMode::Fresh, Some(long));
-    request.system = System::Linux;
-    ask_first(&mut request);
-    for (approvals, is_there) in [(Approvals::Deny, true), (Approvals::Confirm, false)] {
-        let sandbox = request.sandbox.as_mut().unwrap();
-        sandbox.policy.approvals = approvals;
-        let place = sandbox.temp_dir.clone();
-        let plan = plan_launch(&request).unwrap();
-        let files = plan.own_files.unwrap().files;
-        let whole = place.join("whole.md");
-        assert_eq!(files.iter().any(|(path, _)| *path == whole), is_there);
-        assert_eq!(files.len(), 2 + usize::from(is_there));
-        let last = &files.last().unwrap().1;
-        assert_eq!(last.contains("are left out"), !is_there, "{last}");
-        let notes = plan.enforcement.unwrap().notes;
-        assert_eq!(notes.is_empty(), is_there, "{notes:?}");
-    }
 
     let mut request = LaunchRequest::new(HarnessKind::Agy, SessionMode::Fresh, "/work".into());
     request.system_prompt = Some("Be brief.".into());

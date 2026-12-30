@@ -91,16 +91,24 @@ impl Daemon {
         if let Via::Machine { trusted, kind } = via {
             return self.identify_elsewhere(trusted, *kind, origin, operation);
         }
+        let caller = self.identify_here(origin)?;
+        if !operation.only_looks {
+            caller.may_act()?;
+        }
+        Ok(caller)
+    }
+
+    fn identify_here(&self, origin: &Origin) -> io::Result<Caller> {
         match &origin.claim {
             Claim::Elsewhere(_) => Err(refused("only another machine asks for its callers")),
             Claim::Owner if origin.from_mcp => Err(refused(
                 "the meridian tool works only in a session that Meridian started",
             )),
             Claim::Owner => Ok(Caller::owner()),
-            Claim::Python(session) => Ok(Caller::python(session.clone())),
+            Claim::Python(session) => Ok(Caller::python(session)),
             Claim::Token(token) => self.holder(token, Some(origin)),
             // What names a conversation there names the Python session's own.
-            Claim::PythonWithin { token, session } => self.holder(token, None)?.within(session),
+            Claim::PythonWithin { token, session } => Ok(self.holder(token, None)?.within(session)),
         }
     }
 
@@ -641,7 +649,7 @@ impl Daemon {
         let handle = thread.handle.clone();
         recipe.resume = Some(native_id.clone());
         let project = beside.project.clone();
-        let created = Created::new(handle.clone(), project, recipe.given.clone());
+        let created = Created::new(handle.clone(), project, recipe.given);
         let created = Fact::ThreadCreated(Box::new(Created {
             task_dir: Some(recipe.places.task_dir.clone()),
             cwd: Some(recipe.places.cwd.clone()),

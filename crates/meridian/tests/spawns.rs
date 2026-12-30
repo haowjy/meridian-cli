@@ -6,10 +6,8 @@ mod home;
 mod spawning;
 
 use home::{Home, LIMIT, end_of, kill, kill_all, output_of, said_by, text};
-use meridian::ShimLock;
 use meridian::config::load::resolve_project_identity;
 use meridian::limits::Claim;
-use meridian::transport;
 
 use meridian::wire::{
     Accepted, ClientRequest, ClientResponse, LogEvent, LogLine, NewSpawn, SpawnFrom, SpawnRequest,
@@ -826,69 +824,32 @@ fn without_its_key_no_daemon_starts_while_a_thread_is_open() {
     assert_eq!(state.report, "echo: one + more");
 }
 
-/// Wherever the daemon that moves it is killed: each round begins with what such a kill leaves.
+/// What runs in it goes on, for the build that knows it.
 #[test]
-fn a_home_of_an_earlier_build_keeps_its_key_and_what_runs() {
+fn a_home_of_an_earlier_build_is_refused_and_left_as_it_is() {
     let home = Home::new();
     let (handle, _) = home.start_execution("one", "600000", &[]);
-    let at = |path: &str| home.root.path().join(path);
-    let (before, now) = (at("run/key"), at("secrets/daemon.key"));
-    let key = std::fs::read(&now).unwrap();
-    for step in ["nothing", "the version", "the directory", "the move"] {
-        home.kill_daemon();
-        // The running shim soon starts a daemon, which waits for this.
-        let lock = loop {
-            if let Some(lock) = ShimLock::try_acquire(&at("run/daemon.lock")).unwrap() {
-                break lock;
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        };
-        if step != "the move" {
-            std::fs::rename(&now, &before).unwrap();
-        }
-        if matches!(step, "nothing" | "the version") {
-            std::fs::remove_dir(at("secrets")).unwrap();
-        }
-        if step == "nothing" {
-            std::fs::write(at("state/state-version"), "1").unwrap();
-        }
-        drop(lock);
-        let state = home.show(&handle);
-        assert_eq!(state.status, Status::Running, "after {step}: {state:?}");
-        assert!(std::fs::read(&now).unwrap() == key, "after {step}");
-        assert!(!before.exists(), "after {step}");
-        // An earlier build starts on nothing above its own, or it would make a second key.
-        let version = std::fs::read_to_string(at("state/state-version")).unwrap();
-        assert!(version.parse::<u32>().unwrap() > 1, "after {step}");
-        // Only its shim can take this, once it is let in.
-        let taken = || {
-            let log = std::fs::read_to_string(home.log(&handle)).unwrap();
-            log.matches(r#""command.taken""#).count()
-        };
-        let taken_before = taken();
-        assert!(home.message(&handle, step).joined, "after {step}");
-        wait_for(|| taken() > taken_before);
-    }
-    home.run(&["spawn", "cancel", &handle]);
-    assert_eq!(home.end(&handle).status, Status::Cancelled);
-}
-
-#[test]
-fn of_two_keys_that_differ_neither_is_lost() {
-    let root = tempfile::tempdir().unwrap();
-    let home = transport::Home::open(root.path()).unwrap();
-    let load = || transport::DaemonKey::load(&home, &[]).map(|it| it.token("p1", 1));
-    let token = load().unwrap();
-    let (before, now) = (home.run("key"), home.root.join("secrets/daemon.key"));
-    std::fs::copy(&now, &before).unwrap();
-    assert_eq!(load().unwrap(), token);
-    assert!(!before.exists(), "a copy stays where agents read it");
-    std::fs::write(&before, [7; 32]).unwrap();
-    let refusal = load().unwrap_err().to_string();
-    assert!(refusal.contains("isn't the key in"), "{refusal}");
-    assert_eq!(std::fs::read(&before).unwrap(), [7; 32]);
-    std::fs::remove_file(&before).unwrap();
-    assert_eq!(load().unwrap(), token);
+    let version = home.root.path().join("state/state-version");
+    let now = std::fs::read_to_string(&version).unwrap();
+    let journal = || std::fs::read(home.journal(&handle)).unwrap();
+    let earlier = now.trim().parse::<u32>().unwrap() - 1;
+    std::fs::write(&version, earlier.to_string()).unwrap();
+    // Each daemon looks at that as it starts.
+    home.kill_daemon();
+    let before = journal();
+    let refused = home.refusal(&["spawn", "list"]);
+    assert!(
+        refused.contains("written by an earlier build") && refused.contains("MERIDIAN_NEXT_HOME"),
+        "{refused}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&version).unwrap(),
+        earlier.to_string()
+    );
+    assert!(journal() == before);
+    std::fs::write(&version, now).unwrap();
+    assert_eq!(home.show(&handle).status, Status::Running);
+    home.cancel(&handle);
 }
 
 #[test]
@@ -1078,8 +1039,10 @@ fn a_session_of_python_meridian_is_held_to_its_limits() {
     assert_eq!(home.show("p1").parent.as_deref(), Some("python/p7"));
     assert!(run(&free, "3").contains("deepest level"));
     assert!(with("spawn", false.into()).contains("may not spawn"));
-    let read_only = with("sandbox", "read-only".into());
-    assert!(read_only.contains("names no program"), "{read_only}");
+    for sandbox in ["read-only", "workspace-write", "of-a-later-one"] {
+        let looks = with("sandbox", sandbox.into());
+        assert!(looks.contains("it can only look"), "{looks}");
+    }
     assert!(run("{}", "1").contains("can't be read"));
     assert!(run("", "1").contains("can't be read"));
     assert!(run(&free, "deep").contains("can't be read"));
@@ -1144,7 +1107,7 @@ fn a_session_of_python_meridian_inside_a_spawn_is_held_to_both_limits() {
     let refused = inside("danger-full-access", false);
     assert!(refused.contains("may not spawn"), "{refused}");
     let refused = inside("read-only", true);
-    assert!(refused.contains("names no program"), "{refused}");
+    assert!(refused.contains("it can only look"), "{refused}");
     inside("danger-full-access", true);
     assert_eq!(home.end("p4").parent.as_deref(), Some("p3"));
 }
@@ -1184,20 +1147,6 @@ fn a_link_leads_no_spawn_out_of_where_it_may_work() {
     let again = ["spawn", "--bg", "--continue", "p1", "--prompt", "two"];
     let answer = home.report("two", &["--run-meridian", &json(&again)]);
     assert!(answer.contains("leads somewhere else"), "{answer}");
-    let new = [
-        "spawn",
-        "--harness",
-        "fake",
-        "--prompt",
-        "x",
-        "--task-dir",
-        "sub",
-    ];
-    let answer = home.as_limited(&new, &[]);
-    assert!(
-        answer.contains("outside of where this session may work"),
-        "{answer}"
-    );
     assert_eq!(home.count("p1", "process.started"), 1);
 }
 

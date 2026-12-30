@@ -265,8 +265,26 @@ meridian-next config confirm
 ```
 
 Your answer, yes or no, holds until one of them changes. Until you have answered, agents start without them and say so.
-[Variables that a project sets](../sandboxing.md#variables-that-a-project-sets) has the details, also for scripts and
-other machines.
+
+- **You are asked when you start an agent or a chat from a terminal**, or continue or message one that has ended.
+- **Without a terminal, or with `--json`, nothing waits for you.** The agent starts without the variables, and a warning names them
+  and `meridian-next config confirm`. The same goes for a start on another machine: each asks its own user, so run the command there.
+- **A no is to the project's values.** A variable of the same name in your own `config.toml` or `meridian.local.toml` still counts.
+- **After a yes, every agent that starts there gets them**, also one that another agent starts. A variable that is set in the shell
+  you start from goes before the project's.
+- **In a linked worktree the main checkout's `meridian.toml` counts**, and so does the answer you gave there.
+- **Only you are shown the values**, when you are asked and by `config show` and `config get`. An agent that runs those gets the
+  names alone, and so do warnings and logs. The agents that get the variables can print their values.
+
+What only you need goes in `meridian.local.toml` or in your own `config.toml`: nobody is asked about those. `meridian-next` ignores
+a `meridian.local.toml` that git tracks, since whoever writes the repository would then decide what is in it. If you wrote it
+yourself, take it out of git:
+
+```bash
+git rm --cached meridian.local.toml
+echo meridian.local.toml >> .gitignore
+meridian-next config reload
+```
 
 ### OpenCode versions
 

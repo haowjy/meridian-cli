@@ -4,7 +4,6 @@
 use crate::checkouts::{System, UserFiles};
 use crate::events::HarnessEvent;
 use crate::own_files::OwnFiles;
-use crate::sandbox::{Enforcement, EnforcementReport, MountPoints, Sandbox, UserSetup};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -28,12 +27,6 @@ pub enum HarnessKind {
     Fake,
 }
 
-/// Its name, and the text of one that sets nothing. Without a text it is a directory.
-pub type ProjectFile = (&'static str, Option<&'static str>);
-
-/// Where it is below the user's home, and what moves it: a variable, and where it then is below that.
-pub type UsersPlace = (&'static str, Option<(&'static str, &'static str)>);
-
 /// One coding CLI, run without a screen.
 pub trait Harness: Sync {
     /// What a person calls it by.
@@ -49,26 +42,12 @@ pub trait Harness: Sync {
     fn cache_lifetime(&self, _env: &[(OsString, OsString)]) -> Option<u64> {
         None
     }
-    /// What the user's files say of the directory of this launch, and what they let the CLI do.
-    fn read_setup(&self, _: &LaunchRequest, _: &UserFiles) -> Result<UserSetup, String> {
-        Ok(UserSetup::default())
+    /// The settings that let its agent work in [`LaunchRequest::task_dir`], where it needs any. An error where the person's files
+    /// don't tell whether that would open what they close.
+    fn task_dir_settings(&self, _: &LaunchRequest, _: &UserFiles) -> Result<Option<Value>, String> {
+        Ok(None)
     }
-    /// What it runs, or reads as settings, of the directory that it starts in, and of a file one that sets nothing and that
-    /// it takes without a complaint. Not what it only gives its model to read, such as `AGENTS.md`.
-    fn project_files(&self) -> &'static [ProjectFile] {
-        &[]
-    }
-    /// Where it keeps the user's settings and sign-in. Whoever writes there decides what it does everywhere.
-    fn users_places(&self) -> &'static [UsersPlace] {
-        &[]
-    }
-    /// Whether what it writes goes wherever a link leads that took the place of one of its roots, or of a directory above.
-    /// Of a CLI that nobody tried, yes.
-    fn follows_replaced_roots(&self, _: System) -> bool {
-        true
-    }
-    /// What is launched in this one's place to make a fork, where [`HarnessCapabilities::forks_apart`]. It keeps the policy as
-    /// far as that process can be held to it, and the report is of the CLI that goes on with the fork.
+    /// What is launched in this one's place to make a fork, where [`HarnessCapabilities::forks_apart`].
     fn fork_launch(&self, _request: &LaunchRequest) -> Option<LaunchRequest> {
         None
     }
@@ -95,8 +74,6 @@ pub struct HarnessCapabilities {
     pub reports_background: bool,
     pub takes_skills: bool,
     pub takes_extensions: bool,
-    /// [`Sandbox::server`].
-    pub takes_server: bool,
     /// Whether it is a protocol that many programs speak, so that a launch has to name one and may describe
     /// it with [`AcpProgram`].
     pub needs_program: bool,
@@ -189,10 +166,6 @@ pub struct AcpProgram {
     pub account_variable: Option<String>,
 }
 
-/// How long a call of the host's server may take, where the CLI has to be told. Such a call may wait for other agents, and a CLI's
-/// own limit is a few minutes.
-pub(crate) const CALL_LIMIT_SECS: u64 = 24 * 60 * 60;
-
 #[derive(Debug, Clone)]
 pub struct LaunchRequest {
     pub kind: HarnessKind,
@@ -200,10 +173,11 @@ pub struct LaunchRequest {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub cwd: PathBuf,
-    /// Where the agent works, if not in `cwd`. Without limits, and with [`Self::user`], Claude and Antigravity then get what their
-    /// person's settings need to let it work there; `.context/clis.md` says what that opens. A policy says by its roots what may be
-    /// done there.
+    /// Where the agent works, if not in `cwd`.
     pub task_dir: Option<PathBuf>,
+    /// From [`crate::setup::task_dir_settings`]. Without them Claude and Antigravity do in `task_dir` what the person's settings let
+    /// them do anywhere outside of `cwd`; `.context/clis.md` says what these open.
+    pub task_dir_settings: Option<Value>,
     /// Added to the CLI's own. With a resume or a fork, a CLI may take no notice of this one
     /// ([`HarnessCapabilities::new_instructions`]).
     pub system_prompt: Option<String>,
@@ -219,12 +193,6 @@ pub struct LaunchRequest {
     /// The engine decides all that is in it, and deletes the rest. For a CLI that takes a system prompt only from a
     /// directory.
     pub own_dir: Option<PathBuf>,
-    /// Absent, the CLI does what the user's own settings let it. How much of it holds is in
-    /// [`LaunchPlan::enforcement`].
-    pub sandbox: Option<Sandbox>,
-    /// From [`crate::setup::read_user_setup`]. Without it a policy takes the directory for one that the user doesn't trust,
-    /// and nothing counts as enforced.
-    pub user: Option<UserSetup>,
     pub system: System,
     pub account_dir: Option<PathBuf>,
     pub skills: Vec<PathBuf>,
@@ -247,13 +215,12 @@ impl LaunchRequest {
             effort: None,
             cwd,
             task_dir: None,
+            task_dir_settings: None,
             system_prompt: None,
             system_prompt_file: None,
             instructions_name: String::new(),
             instructions_changed: false,
             own_dir: None,
-            sandbox: None,
-            user: None,
             system: System::CURRENT,
             account_dir: None,
             skills: Vec::new(),
@@ -262,48 +229,6 @@ impl LaunchRequest {
             cli_path: None,
             acp: None,
             cli_version: None,
-        }
-    }
-
-    /// A report to begin with: all is native on Linux and macOS from this version of the CLI on, which is the one
-    /// that the live tests ran.
-    pub(crate) fn report_from(&self, cli: &str, shown: &str) -> EnforcementReport {
-        let mut report = EnforcementReport::default();
-        let found = self.cli_version.as_deref().and_then(version);
-        if self.system == System::Windows {
-            let why = format!("{cli} has no sandbox that holds on Windows");
-            report.limit_all(
-                Enforcement::Unsupported,
-                &why,
-                Some("They hold on Linux and on macOS."),
-            );
-        } else if found.is_none() {
-            let why = format!("the version of {cli} isn't known");
-            let remedy = "See that it prints its version with `--version`.";
-            report.limit_all(Enforcement::Partial, &why, Some(remedy));
-        } else if found < version(shown) {
-            let why = format!("Meridian has confirmed it only for {cli} {shown} and later");
-            let remedy = format!("Update {cli}.");
-            report.limit_all(Enforcement::Partial, &why, Some(&remedy));
-        }
-        report
-    }
-
-    /// That the CLI which runs, by what it says itself, is the version that its report was made for: a launcher may have
-    /// started another one by then. Where the report knew of none, it promised nothing.
-    pub(crate) fn check_version(&self, says: Option<&str>) -> Result<(), String> {
-        let Some(planned) = self.cli_version.as_deref().and_then(version_word) else {
-            return Ok(());
-        };
-        match says.and_then(version_word) {
-            Some(runs) if runs == planned => Ok(()),
-            Some(runs) => Err(format!(
-                "this launch was planned for version {planned}, and version {runs} started. If it was just updated, start it \
-                 again"
-            )),
-            None => Err(format!(
-                "this launch was planned for version {planned}, and the CLI didn't say which one runs"
-            )),
         }
     }
 }
@@ -318,11 +243,6 @@ pub struct LaunchPlan {
     pub cache_lifetime_secs: Option<u64>,
     /// What carries the engine's lines.
     pub connection: Connection,
-    /// Of a launch with a policy, how much of it holds. Of one that only makes a fork, it is about the CLI that goes on with
-    /// that fork, in which every turn and tool runs.
-    pub enforcement: Option<EnforcementReport>,
-    /// For [`crate::AttemptSpec`].
-    pub mount_points: Option<MountPoints>,
     /// For [`crate::AttemptSpec`].
     pub own_files: Option<OwnFiles>,
 }
@@ -405,10 +325,6 @@ pub enum HttpFailure {
 /// inside Claude and start one itself, so it is removed for all of them.
 pub(crate) const NESTED_VARIABLE: &str = "CLAUDECODE";
 
-/// Each names a file that a shell runs when it starts. A CLI starts one around its sandbox, and the file may lie where an
-/// agent writes.
-pub(crate) const SHELL_FILES: [&str; 3] = ["BASH_ENV", "ENV", "ZDOTDIR"];
-
 impl LaunchPlan {
     /// What the launches of all CLIs have in common, with the refusals that follow from what this one can do.
     /// `program` is the CLI's usual name, and `account_variable` holds its account directory.
@@ -433,7 +349,6 @@ impl LaunchPlan {
             SessionMode::Fresh => None,
             SessionMode::Resume(id) | SessionMode::Fork(id) => Some(id),
         };
-        let server = request.sandbox.as_ref().and_then(|it| it.server.as_ref());
         for (setting, refused) in [
             (
                 "a session without its whole ID",
@@ -444,7 +359,6 @@ impl LaunchPlan {
                 "extensions",
                 !request.extensions.is_empty() && !can.takes_extensions,
             ),
-            ("an MCP server", server.is_some() && !can.takes_server),
             ("ACP settings", request.acp.is_some() && !can.needs_program),
             (
                 "an account directory",
@@ -455,20 +369,12 @@ impl LaunchPlan {
                 return Err(LaunchError::SettingUnsupported { cli, setting });
             }
         }
-        if let Some(sandbox) = &request.sandbox {
-            sandbox
-                .check(request.system)
-                .map_err(|reason| LaunchError::SandboxInvalid { reason })?;
-        }
         let program = match &request.cli_path {
             Some(given) => given.clone(),
             None if can.needs_program => return Err(LaunchError::ProgramNotGiven { cli }),
             None => program.into(),
         };
-        let mut env_remove = vec![NESTED_VARIABLE.into()];
-        if request.sandbox.is_some() {
-            env_remove.extend(SHELL_FILES.map(OsString::from));
-        }
+        let env_remove = vec![NESTED_VARIABLE.into()];
         let account = account_variable.zip(request.account_dir.as_ref());
         let mut env = request.extra_env.clone();
         env.retain(|(name, _)| !env_remove.contains(name));
@@ -480,11 +386,6 @@ impl LaunchPlan {
             env_remove,
             cache_lifetime_secs: can.default_cache_lifetime_secs,
             connection: Connection::Stdio,
-            // For a CLI whose module says nothing.
-            enforcement: request.sandbox.as_ref().map(|_| {
-                EnforcementReport::unsupported(&format!("{cli} has nothing that confines it"))
-            }),
-            mount_points: None,
             own_files: None,
         })
     }
@@ -512,9 +413,6 @@ pub enum LaunchError {
         cli: &'static str,
         setting: &'static str,
     },
-    SandboxInvalid {
-        reason: String,
-    },
 }
 
 impl fmt::Display for LaunchError {
@@ -530,7 +428,6 @@ impl fmt::Display for LaunchError {
                 )
             }
             Self::SettingUnsupported { cli, setting } => write!(f, "{cli} can't take {setting}"),
-            Self::SandboxInvalid { reason } => write!(f, "the sandbox is invalid: {reason}"),
         }
     }
 }

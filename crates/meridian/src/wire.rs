@@ -9,9 +9,8 @@ mod listed;
 pub use hub::*;
 pub use listed::*;
 
-use crate::limits::{Origin, Sandbox};
-use crate::sandbox::Confinement;
-use meridian_engine::adapter::{HarnessKind, HookedInstructions, NetworkPolicy, RootMode};
+use crate::limits::{Limits, Origin};
+use meridian_engine::adapter::{HarnessKind, HookedInstructions};
 use meridian_engine::events::HarnessEvent;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -128,9 +127,6 @@ pub struct ShimLaunch {
     /// Of such a server: what lets a TUI in. Never in `env`, which everything the agent runs gets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_secret: Option<String>,
-    /// Of a limited agent: its CLI starts with this policy, or not at all.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub confinement: Option<Box<Confinement>>,
 }
 
 /// The first line of every connection to the daemon.
@@ -190,10 +186,7 @@ pub struct ShimCommand {
 }
 
 /// The names in [`CommandKind`], for a shim's greeting.
-pub const COMMANDS: &[&str] = &["start", "message", "answer", "interrupt", "close", CONFINES];
-/// Not a command: the shim holds its CLI to [`ShimLaunch::confinement`]. One that doesn't say so has skipped that, and its
-/// CLI isn't let start.
-pub const CONFINES: &str = "confine";
+pub const COMMANDS: &[&str] = &["start", "message", "answer", "interrupt", "close"];
 pub const SERVER_COMMANDS: &[&str] = &["start", "close"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -470,7 +463,7 @@ pub enum ClientRequest {
         #[serde(default)]
         dry_run: bool,
     },
-    /// What of this project counts only once its owner has confirmed it, and what they have said of its `[env]`.
+    /// The `[env]` of this project, which counts only once its owner has said yes to it.
     #[serde(rename = "config.review")]
     ConfigReview {
         #[serde(default)]
@@ -479,11 +472,10 @@ pub enum ClientRequest {
     /// The owner's answer to what they were shown. Refused when the files say something else by now.
     #[serde(rename = "config.confirm")]
     ConfigConfirm {
-        /// See [`PartReview`].
+        /// See [`EnvReview`].
         place: PathBuf,
-        part: Part,
         seen: String,
-        /// It is to count. A no is kept only of its `[env]`: the rest is asked about again at the next start that needs it.
+        /// The variables are to count.
         counts: bool,
     },
     #[serde(rename = "config.show")]
@@ -611,33 +603,11 @@ pub struct RemoteStart {
     /// The ID of the project, which is the same on both machines. Absent when the directory alone says where.
     pub project: Option<String>,
     /// What an agent may give it. A person has no limits.
-    pub limits: Option<PortableLimits>,
+    pub limits: Option<Limits>,
     /// The ID of the project that it was asked for in, when its directory was named instead of that. Only to say so if
     /// that directory is in another.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked_in: Option<String>,
-}
-
-/// What an agent was given, for another machine to hold a spawn of the agent's to.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct PortableLimits {
-    pub may_spawn: bool,
-    pub remaining_depth: u32,
-    #[schemars(with = "String")]
-    pub sandbox: Sandbox,
-    pub grants: Vec<PortableGrant>,
-    #[schemars(with = "serde_json::Value")]
-    pub network: NetworkPolicy,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct PortableGrant {
-    /// Below the project's root, as [`RemoteStart`]'s directory is.
-    pub place: String,
-    #[schemars(with = "String")]
-    pub mode: RootMode,
 }
 
 impl ClientRequest {
@@ -1097,9 +1067,9 @@ pub enum ClientResponse {
     Work(WorkList),
     Standing(StandingOrders),
     ConfigReloaded(ConfigReloaded),
-    ConfigReview(ProjectReview),
+    ConfigReview(Option<EnvReview>),
     /// Nothing was started: whoever asked has a person to ask first ([`ClientHello::asks_person`]). Then it asks for the same again.
-    Unconfirmed(PartReview),
+    Unconfirmed(EnvReview),
     ConfigShown(ConfigShown),
     ConfigSetting(ConfigSetting),
     Schemas(OperationSchemas),
@@ -1308,8 +1278,6 @@ pub enum HeldBecause {
     NoClient,
     /// It is on a chat's screen, and only the person's next prompt brings it, however the message was sent.
     WaitsForPerson,
-    /// It has ended, and may do more than its sender, who is held to a sandbox. No message of theirs wakes it.
-    WiderLimits,
 }
 
 /// One assignment of a spawn, whose report somebody waits for.
@@ -1632,8 +1600,8 @@ pub struct Refusal {
     /// See [`ClientResponse::Error`].
     pub how: Option<String>,
     pub successors: Vec<Successor>,
-    /// Within the daemon: the part of which place its owner could answer for, and it wouldn't be said.
-    pub unanswered: Option<(PathBuf, Part)>,
+    /// Within the daemon: the project whose owner could say whether its `[env]` counts, and it wouldn't be said.
+    pub unanswered: Option<PathBuf>,
 }
 
 impl std::fmt::Display for Refusal {

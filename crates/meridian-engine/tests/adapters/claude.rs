@@ -339,7 +339,7 @@ fn an_interrupt_claude_never_answers_fails_the_execution() {
 fn claude_fork_is_a_session_of_its_own() {
     let message_id = "a1432e5e-307c-48e6-8c8c-e48d1c07b9a3";
     let mode = SessionMode::Fork("the-parent".into());
-    let mut run = Run::new(HarnessKind::Claude, mode, false, "claude/fork.txt");
+    let mut run = Run::new(HarnessKind::Claude, mode, "claude/fork.txt");
     run.input(message(message_id, true));
     run.rest();
     let native_id = "4857e4b0-bf4c-47c8-8649-639b3336da0e".to_owned();

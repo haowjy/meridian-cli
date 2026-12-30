@@ -2,16 +2,15 @@
 
 use crate::checkouts::{Checkouts, System, UserFiles, check_path};
 use crate::contract::LaunchRequest;
-use crate::sandbox::{Carried, UserSetup};
 use serde_json::{Value, json};
 use std::path::Path;
 
 /// Where agy keeps the user's settings, below the home. The second is where it keeps its own, with plugins too.
-pub(super) const CONFIG: &str = ".gemini/config";
-pub(super) const OWN: &str = ".gemini/antigravity-cli";
+const CONFIG: &str = ".gemini/config";
+const OWN: &str = ".gemini/antigravity-cli";
 
 /// Empty is nothing.
-pub(super) fn read_json(files: &UserFiles, path: &Path) -> Result<Value, String> {
+fn read_json(files: &UserFiles, path: &Path) -> Result<Value, String> {
     let text = files.read(path)?;
     let text = match text.trim() {
         "" => "null",
@@ -20,32 +19,31 @@ pub(super) fn read_json(files: &UserFiles, path: &Path) -> Result<Value, String>
     serde_json::from_str(text).map_err(|error| format!("can't read {}: {error}", path.display()))
 }
 
-/// Without a policy: the settings that let a command read in the directory that the agent works in, where the user has turned on
+/// The settings that let a command read in the directory that the agent works in, where the user has turned on
 /// the sandbox that hides it. In the main checkout a command reads everything unasked in that mode, and writes nothing. In
 /// another mode the file tools would read there what they ask about in the main checkout. The list that a launch gives takes the
 /// place of theirs, so theirs is in it.
-pub(super) fn read_setup(request: &LaunchRequest, files: &UserFiles) -> Result<UserSetup, String> {
-    let mut setup = UserSetup::default();
+pub(super) fn settings(
+    request: &LaunchRequest,
+    files: &UserFiles,
+) -> Result<Option<Value>, String> {
     // Nobody tried it on Windows.
     let is_known = request.system != System::Windows;
     let Some(directory) = request.task_dir.as_ref().filter(|_| is_known) else {
-        return Ok(setup);
+        return Ok(None);
     };
     let path = files.home.join(OWN).join("settings.json");
     // One that isn't JSON agy ignores too.
     let settings: Value = serde_json::from_str(&files.read(&path)?).unwrap_or_default();
     let is_unasked = settings["toolPermission"] == "proceed-in-sandbox";
-    if settings["enableTerminalSandbox"] == true && is_unasked {
-        check_closed(request, files, directory, (&path, &settings))?;
-        let allowed = settings["permissions"]["allow"].as_array();
-        let mut allowed = allowed.cloned().unwrap_or_default();
-        allowed.push(json!(format!("read_file({})", directory.display())));
-        setup.carried = Some(Carried {
-            settings: json!({ "permissions": { "allow": allowed } }),
-            ..Carried::default()
-        });
+    if settings["enableTerminalSandbox"] != true || !is_unasked {
+        return Ok(None);
     }
-    Ok(setup)
+    check_closed(request, files, directory, (&path, &settings))?;
+    let allowed = settings["permissions"]["allow"].as_array();
+    let mut allowed = allowed.cloned().unwrap_or_default();
+    allowed.push(json!(format!("read_file({})", directory.display())));
+    Ok(Some(json!({ "permissions": { "allow": allowed } })))
 }
 
 /// That nothing which the person closed, or is asked about, may be in the main checkout. `agy` takes a relative path from there,

@@ -12,9 +12,7 @@ use crate::config::schema::{HubConfig, RemoteAccess};
 use crate::hub::keys::{Device, Kind};
 use crate::hub::peer::{self, Trusted};
 use crate::hub::stream::{Circuits, Incoming};
-use crate::limits::{
-    Authority, Caller, Claim, Elsewhere, Limits, Origin, Sandbox, Who, is_handle, refused,
-};
+use crate::limits::{Authority, Caller, Claim, Elsewhere, Origin, Who, is_handle, refused};
 use crate::registry::{OperationSpec, lookup};
 use crate::transport::{Connection, is_random_id};
 use crate::wire::{ClientHello, ClientRequest, Opening, RemoteScope, refused_as};
@@ -143,7 +141,7 @@ impl Daemon {
             authority: match operation.remote_scope {
                 // Whatever the settings say, or neither machine could ever be done with the other. A start may be one that
                 // was asked for before, and goes by them once it is known to be new.
-                RemoteScope::Agreed | RemoteScope::Spawn => Authority::Stranger { ceiling: None },
+                RemoteScope::Agreed | RemoteScope::Spawn => Authority::Stranger,
                 scope => self.remote_policy()?.authority(scope, kind, &who)?,
             },
             who,
@@ -171,7 +169,6 @@ impl Daemon {
 /// look or to change something, a start, and what was accepted, right before its CLI begins.
 pub struct Policy {
     access: RemoteAccess,
-    ceiling: Option<Sandbox>,
     sandbox_may_spawn: bool,
 }
 
@@ -181,11 +178,8 @@ fn denied(why: &str) -> io::Error {
 
 impl Policy {
     fn new(hub: &HubConfig) -> Self {
-        let ceiling = hub.remote_sandbox_ceiling;
         Self {
             access: hub.remote_access,
-            // What a harness does by default counts as the widest, too.
-            ceiling: ceiling.filter(|it| *it < Sandbox::DangerFullAccess),
             sandbox_may_spawn: hub.sandbox_may_spawn,
         }
     }
@@ -223,22 +217,15 @@ impl Policy {
             ));
         }
         self.lets(scope, kind)?;
-        let ceiling = self.ceiling;
         Ok(match who {
-            Who::Owner => Authority::Owner { ceiling },
-            Who::Thread(_) | Who::Python(_) => Authority::Stranger { ceiling },
+            Who::Owner => Authority::Owner,
+            Who::Thread(_) | Who::Python(_) => Authority::Stranger,
         })
     }
 
-    /// Whether what was accepted from such a machine, with these limits, may still begin.
-    pub fn may_begin(&self, kind: Kind, limits: &Limits) -> io::Result<()> {
-        self.lets(RemoteScope::Spawn, kind)?;
-        if self.ceiling.is_some_and(|it| it < limits.sandbox()) {
-            return Err(denied(
-                "this machine holds what others start to a narrower sandbox by now (`hub.remote_sandbox_ceiling`)",
-            ));
-        }
-        Ok(())
+    /// Whether what was accepted from such a machine may still begin.
+    pub fn may_begin(&self, kind: Kind) -> io::Result<()> {
+        self.lets(RemoteScope::Spawn, kind)
     }
 }
 
@@ -285,12 +272,11 @@ fn readable(asked: Value) -> io::Result<ClientHello> {
 mod tests {
     use super::Policy;
     use crate::config::schema::{HubConfig, HubKind, RemoteAccess};
-    use crate::grants::Grants;
     use crate::hub::keys::Kind;
-    use crate::limits::{Authority, Limits, Sandbox, Who};
+    use crate::limits::{Authority, Who};
     use crate::registry::lookup;
 
-    fn policy(access: RemoteAccess, ceiling: Option<Sandbox>, sandbox_may_spawn: bool) -> Policy {
+    fn policy(access: RemoteAccess, sandbox_may_spawn: bool) -> Policy {
         Policy::new(&HubConfig {
             url: None,
             hub_id: None,
@@ -298,13 +284,12 @@ mod tests {
             kind: HubKind::Machine,
             tags: Vec::new(),
             remote_access: access,
-            remote_sandbox_ceiling: ceiling,
             sandbox_may_spawn,
         })
     }
 
     /// What each of an operation's callers gets: the owner of a machine, its agent, and a sandbox's two.
-    fn of(op: &str, policy: &Policy) -> [String; 4] {
+    fn of(op: &str, policy: &Policy) -> [&'static str; 4] {
         let agent = Who::Thread("p1".to_owned());
         let callers = [
             (Kind::Machine, Who::Owner),
@@ -314,12 +299,10 @@ mod tests {
         ];
         callers.map(|(kind, who)| {
             match policy.authority(lookup(op).unwrap().remote_scope, kind, &who) {
-                Ok(Authority::Owner { ceiling: None }) => "owner".to_owned(),
-                Ok(Authority::Owner { ceiling: Some(it) }) => format!("owner to {it:?}"),
-                Ok(Authority::Stranger { ceiling: None }) => "agent".to_owned(),
-                Ok(Authority::Stranger { ceiling: Some(it) }) => format!("agent to {it:?}"),
-                Ok(Authority::Agent(_)) => "agent of here".to_owned(),
-                Err(_) => "-".to_owned(),
+                Ok(Authority::Owner) => "owner",
+                Ok(Authority::Stranger) => "agent",
+                Ok(Authority::Agent(_) | Authority::Onlooker) => "agent of here",
+                Err(_) => "-",
             }
         })
     }
@@ -327,127 +310,43 @@ mod tests {
     #[test]
     fn what_another_machine_may_do_follows_from_its_kind_the_operation_and_the_settings() {
         use RemoteAccess::{Full, Off, ReadOnly};
-        let writes = Some(Sandbox::WorkspaceWrite);
-        for (op, access, ceiling, sandbox_may_spawn, expected) in [
-            (
-                "spawn.show",
-                Full,
-                None,
-                false,
-                ["owner", "agent", "-", "agent"],
-            ),
-            (
-                "spawn.show",
-                ReadOnly,
-                None,
-                false,
-                ["owner", "agent", "-", "agent"],
-            ),
-            ("spawn.show", Off, None, false, ["-"; 4]),
-            (
-                "thread.message",
-                Full,
-                None,
-                false,
-                ["owner", "agent", "-", "agent"],
-            ),
-            ("thread.message", ReadOnly, None, false, ["-"; 4]),
-            (
-                "spawn.cancel",
-                Full,
-                None,
-                false,
-                ["owner", "agent", "-", "agent"],
-            ),
-            (
-                "spawn.cancel",
-                Full,
-                writes,
-                false,
-                [
-                    "owner to WorkspaceWrite",
-                    "agent to WorkspaceWrite",
-                    "-",
-                    "agent to WorkspaceWrite",
-                ],
-            ),
-            (
-                "spawn.cancel",
-                Full,
-                Some(Sandbox::DangerFullAccess),
-                false,
-                ["owner", "agent", "-", "agent"],
-            ),
-            (
-                "spawn.cancel",
-                Full,
-                Some(Sandbox::Default),
-                false,
-                ["owner", "agent", "-", "agent"],
-            ),
-            ("spawn.cancel", ReadOnly, None, false, ["-"; 4]),
-            ("spawn.create", Full, None, false, ["-"; 4]),
-            (
-                "remote.start",
-                Full,
-                None,
-                false,
-                ["owner", "agent", "-", "-"],
-            ),
-            (
-                "remote.start",
-                Full,
-                None,
-                true,
-                ["owner", "agent", "-", "agent"],
-            ),
-            (
-                "remote.start",
-                Full,
-                writes,
-                true,
-                [
-                    "owner to WorkspaceWrite",
-                    "agent to WorkspaceWrite",
-                    "-",
-                    "agent to WorkspaceWrite",
-                ],
-            ),
-            ("remote.start", ReadOnly, None, true, ["-"; 4]),
-            ("remote.start", Off, None, true, ["-"; 4]),
-            ("remote.start", ReadOnly, None, false, ["-"; 4]),
-            ("remote.start", Off, None, false, ["-"; 4]),
-            ("daemon.stop", Full, None, false, ["-"; 4]),
-            ("config.show", Full, None, false, ["-"; 4]),
-            ("hub.trust", Full, None, false, ["-"; 4]),
+        let both = ["owner", "agent", "-", "agent"];
+        let machine = ["owner", "agent", "-", "-"];
+        let nobody = ["-"; 4];
+        for (op, access, sandbox_may_spawn, expected) in [
+            ("spawn.show", Full, false, both),
+            ("spawn.show", ReadOnly, false, both),
+            ("spawn.show", Off, false, nobody),
+            ("thread.message", Full, false, both),
+            ("thread.message", ReadOnly, false, nobody),
+            ("spawn.cancel", Full, false, both),
+            ("spawn.cancel", ReadOnly, false, nobody),
+            ("spawn.create", Full, false, nobody),
+            ("remote.start", Full, false, machine),
+            ("remote.start", Full, true, both),
+            ("remote.start", ReadOnly, true, nobody),
+            ("remote.start", Off, true, nobody),
+            ("remote.start", ReadOnly, false, nobody),
+            ("remote.start", Off, false, nobody),
+            ("daemon.stop", Full, false, nobody),
+            ("config.show", Full, false, nobody),
+            ("hub.trust", Full, false, nobody),
         ] {
             assert_eq!(
-                of(op, &policy(access, ceiling, sandbox_may_spawn)),
+                of(op, &policy(access, sandbox_may_spawn)),
                 expected,
-                "{op} {access:?} {ceiling:?} {sandbox_may_spawn}"
+                "{op} {access:?} {sandbox_may_spawn}"
             );
         }
         // And again right before what was accepted begins.
-        let limits = Limits::new(
-            true,
-            1,
-            Sandbox::WorkspaceWrite,
-            Grants::to_write_in("/".into()).unwrap(),
-            Sandbox::WorkspaceWrite.network(),
-        );
-        for (access, ceiling, sandbox_may_spawn, expected) in [
-            (Full, None, false, [true, false]),
-            (Full, writes, true, [true, true]),
-            (Full, Some(Sandbox::ReadOnly), true, [false, false]),
-            (ReadOnly, None, true, [false, false]),
+        for (access, sandbox_may_spawn, expected) in [
+            (Full, false, [true, false]),
+            (Full, true, [true, true]),
+            (ReadOnly, true, [false, false]),
         ] {
-            let policy = policy(access, ceiling, sandbox_may_spawn);
-            let may_begin = [Kind::Machine, Kind::Sandbox];
-            let may_begin = may_begin.map(|it| policy.may_begin(it, &limits).is_ok());
-            assert_eq!(
-                may_begin, expected,
-                "{access:?} {ceiling:?} {sandbox_may_spawn}"
-            );
+            let policy = policy(access, sandbox_may_spawn);
+            let may_begin = [Kind::Machine, Kind::Sandbox].map(|it| policy.may_begin(it).is_ok());
+            assert_eq!(may_begin, expected, "{access:?} {sandbox_may_spawn}");
         }
     }
 }

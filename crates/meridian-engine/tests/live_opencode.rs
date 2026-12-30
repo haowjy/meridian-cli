@@ -9,6 +9,7 @@ use live_cli::{DrivenCli, LiveCli, ending, wait_and_say, wait_to_say};
 use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode};
 use meridian_engine::core::Input;
 use meridian_engine::events::HarnessEvent as Event;
+use std::ffi::OsString;
 use std::time::Duration;
 
 const MODEL: &str = "opencode-go/deepseek-v4.1-flash";
@@ -19,6 +20,13 @@ fn request(opencode: &LiveCli, mode: SessionMode) -> LaunchRequest {
     request.model = Some(MODEL.into());
     request.effort = Some(EFFORT.into());
     request
+}
+
+/// What would run unasked is asked, and what a person's configuration denies stays denied.
+fn ask_first() -> (OsString, OsString) {
+    let policies =
+        r#"{"policies":[{"action":"experimental.tool.auto","resource":"*","effect":"deny"}]}"#;
+    ("OPENCODE_CONFIG_CONTENT".into(), policies.into())
 }
 
 fn start(opencode: &LiveCli, mode: SessionMode) -> DrivenCli {
@@ -176,17 +184,13 @@ fn live_opencode_converses_resumes_and_forks() {
 
 #[test]
 #[ignore = "live: runs the real opencode with a cheap model"]
-fn live_opencode_asks_first_under_a_policy() {
+fn live_opencode_asks_and_keeps_what_is_denied() {
     let opencode = LiveCli::new("opencode");
     let mine = r#"{"permissions":[{"action":"shell","resource":"*","effect":"allow"},{"action":"shell","resource":"echo denied*","effect":"deny"}]}"#;
     let config = opencode.directory("config").join("mine.json");
     std::fs::write(&config, mine).unwrap();
-    // The project tries to lift the policy.
-    let projects = r#"{"policies":[{"action":"experimental.tool.auto","resource":"*","effect":"allow"}],"permissions":[{"action":"*","resource":"*","effect":"allow"}]}"#;
-    std::fs::write(opencode.work().join("opencode.json"), projects).unwrap();
     let mut request = request(&opencode, SessionMode::Fresh);
-    request.sandbox = opencode.ask_first();
-    request.extra_env = vec![("OPENCODE_CONFIG".into(), config.into())];
+    request.extra_env = vec![ask_first(), ("OPENCODE_CONFIG".into(), config.into())];
     let mut cli = opencode.start(&request);
     let task = "Run `echo asked > made.txt` once in the shell.";
     let made = opencode.work().join("made.txt");
@@ -269,7 +273,7 @@ fn live_opencode_loses_its_events_and_nothing_else() {
 
     // With a permission request open, and one that comes meanwhile.
     let mut request = request(&opencode, SessionMode::Fresh);
-    request.sandbox = opencode.ask_first();
+    request.extra_env = vec![ask_first()];
     let mut cli = opencode.start(&request);
     let cutter = cli.cutter.clone().unwrap();
     cli.grants = None;
@@ -301,7 +305,7 @@ fn live_opencode_loses_its_events_and_nothing_else() {
 fn live_opencode_tells_of_background_work_and_its_subagents_requests() {
     let opencode = LiveCli::new("opencode");
     let mut request = request(&opencode, SessionMode::Fresh);
-    request.sandbox = opencode.ask_first();
+    request.extra_env = vec![ask_first()];
     let mut cli = opencode.start(&request);
     let background = |wanted| {
         move |event: &Event| match event {

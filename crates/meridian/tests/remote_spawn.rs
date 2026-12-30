@@ -112,84 +112,12 @@ fn install_agent(home: &Home) {
     home::put_program(AGENT.as_ref(), &home.file("bin").join(name));
 }
 
-#[test]
-fn a_limited_session_names_no_program_for_another_machine() {
-    let hub = Hub::start();
-    let [laptop, desk] = two(&hub);
-    let answer = laptop.as_limited(&start("one", &[]), &[]);
-    assert!(answer.contains("no program and no arguments"), "{answer}");
-    assert_eq!((laptop.spawns(), desk.spawns()), (0, 1));
-}
-
-/// Held to where it works, and able to write there.
-fn limited_one(home: &Home) {
-    let project = home.work.path();
-    home.define_agent(project, "Help.");
-    home.hold_agent(project, Some("workspace-write"));
-    let args = ["spawn", "--agent", "helper", "--harness", "fake"];
-    home.run(&[&args[..], &["--prompt", "limited"]].concat());
-    home.hold_agent(project, None);
-}
-
-/// An agent can write its project's file, and with another project's ID there it would be given that one's directory.
-#[test]
-fn a_project_with_another_id_is_what_its_owner_says_it_is() {
-    let hub = Hub::start();
-    let [laptop, desk] = two(&hub);
-    desk.project_of("aaa");
-    install_agent(&desk);
-    let limited = || {
-        let start = ["spawn", "--harness", "fake", "--prompt", "one"];
-        laptop.as_limited(&[&start[..], &DESK].concat(), &[])
-    };
-    // It is of the released Meridian, and may have written the ID itself.
-    let unknown = limited();
-    assert!(
-        unknown.contains("isn't one that the user has confirmed"),
-        "{unknown}"
-    );
-    laptop.confirm(laptop.work.path(), None);
-    // It gets that far.
-    let known = limited();
-    assert!(known.contains("desk answers: "), "{known}");
-    let rename = |home: &Home, id: &str| {
-        let file = home.work.path().join("meridian.toml");
-        std::fs::write(file, format!("[project]\nid = \"{id}\"\n")).unwrap();
-        std::thread::sleep(Duration::from_secs(1));
-    };
-    rename(&laptop, "aaa");
-    laptop.as_limited(&["config", "reload", "--force"], &[]);
-    let renamed = limited();
-    assert!(
-        renamed.contains("An agent may have written that"),
-        "{renamed}"
-    );
-    let by_owner = laptop.output(&start("one", &[]));
-    let warned = text(&by_owner.stderr);
-    assert!(
-        by_owner.status.success() && warned.contains("has changed: it is `aaa` now"),
-        "{by_owner:?}"
-    );
-    laptop.confirm(laptop.work.path(), None);
-    let known = limited();
-    assert!(known.contains("desk answers: "), "{known}");
-
-    // And over there, where another machine asks for a project by its ID.
-    rename(&laptop, "bbb");
-    rename(&desk, "bbb");
-    limited_one(&desk);
-    rename(&laptop, "ccc");
-    rename(&desk, "ccc");
-    zero(&desk);
-    let answer = || text(&laptop.output(&start("one", &[])).stderr);
-    let nowhere = answer();
-    assert!(
-        nowhere.contains("`meridian-next config confirm` in it"),
-        "{nowhere}"
-    );
-    desk.confirm(desk.work.path(), None);
-    let found = laptop.output(&start("one", &[]));
-    assert!(found.status.success(), "{found:?}");
+/// Without arguments, as no agent names one for another machine: it always gets these.
+fn install_agent_with(home: &Home, args: &[&str]) {
+    let name = std::path::Path::new(AGENT).file_name().unwrap();
+    let args: Vec<_> = args.iter().map(|it| format!("'{it}'")).collect();
+    let script = format!("#!/bin/sh\nexec '{AGENT}' \"$@\" {}\n", args.join(" "));
+    home::put_script(&home.file("bin").join(name), &script);
 }
 
 /// Its files are its owner's to look at, and there is where that is done.
@@ -231,61 +159,17 @@ fn a_machine_starts_without_the_variables_that_its_own_user_has_not_seen() {
         let (done, shown) = terminal::Terminal::run(laptop.command(&start)).end();
         assert!(done && !shown.contains("Type yes or no"), "{shown}");
     }
-    desk.confirm(desk.work.path(), Some(true));
+    desk.confirm(desk.work.path(), true);
     let there = laptop.output(&start);
     assert!(text(&there.stdout).contains("api=of-desk."), "{there:?}");
     assert!(!text(&there.stderr).contains("config confirm"), "{there:?}");
 }
 
-/// The ID says which project it is there.
-#[cfg(unix)]
 #[test]
-fn a_person_is_asked_about_a_changed_id_before_it_goes_to_another_machine() {
-    let hub = Hub::start();
-    let [laptop, desk] = two(&hub);
-    limited_one(&laptop);
-    desk.project_of("aaa");
-    let file = laptop.work.path().join("meridian.toml");
-    std::fs::write(file, "[project]\nid = \"aaa\"\n").unwrap();
-    std::thread::sleep(Duration::from_secs(1));
-    // The directory there says all, so the ID isn't sent.
-    let place = desk.work.path().canonicalize().unwrap();
-    let start = start("one", &[]);
-    let there = [&start[..], &["--task-dir", place.to_str().unwrap()]].concat();
-    let (done, shown) = terminal::Terminal::run(laptop.command(&there)).end();
-    assert!(done && !shown.contains("Type yes or no"), "{shown}");
-    let mut at = terminal::Terminal::run(laptop.command(&["config", "confirm"]));
-    at.sees("", "Type yes or no");
-    at.enter("no");
-    let (done, shown) = at.end();
-    assert!(
-        done && shown.contains("no other machine starts anything here by it"),
-        "{shown}"
-    );
-    assert!(!shown.contains("profile"), "{shown}");
-    let started = laptop.spawns();
-    for (answer, goes) in [("no", false), ("yes", true)] {
-        let mut at = terminal::Terminal::run(laptop.command(&start));
-        let shown = at.sees("", "Type yes or no");
-        assert!(
-            shown.contains("`[project] id` in meridian.toml: \"aaa\", was \"both\""),
-            "{shown}"
-        );
-        at.enter(answer);
-        let (done, shown) = at.end();
-        assert!(done == goes, "{shown}");
-        assert_eq!(laptop.spawns(), started + usize::from(goes));
-    }
-    let (done, shown) = terminal::Terminal::run(laptop.command(&start)).end();
-    assert!(done && !shown.contains("Type yes or no"), "{shown}");
-}
-
-/// None but the owner's own could have written it.
-#[test]
-fn an_id_asks_nothing_where_no_limited_agent_has_worked() {
+fn a_project_is_found_there_by_an_id_that_was_changed_on_both() {
     let hub = Hub::start();
     let both = trusting(&hub);
-    let [laptop, desk] = &both;
+    let laptop = &both[0];
     for id in ["aaa", "bbb"] {
         for home in &both {
             let file = home.work.path().join("meridian.toml");
@@ -300,88 +184,6 @@ fn an_id_asks_nothing_where_no_limited_agent_has_worked() {
             "{said}"
         );
     }
-    for home in [laptop, desk] {
-        assert!(!home.state().join("confirmed.json").exists());
-    }
-}
-
-/// So can one that works where there was none, or below that.
-#[test]
-fn an_id_that_comes_after_a_limited_agent_has_worked_there_is_its_owners_to_confirm() {
-    let hub = Hub::start();
-    let [laptop, desk] = trusting(&hub);
-    install_agent(&desk);
-    for home in [&laptop, &desk] {
-        std::fs::write(home.work.path().join("meridian.toml"), "").unwrap();
-        limited_one(home);
-        home.share();
-        std::thread::sleep(Duration::from_secs(1));
-        // The owner may not have seen it.
-        zero(home);
-    }
-    let limited = || {
-        let start = ["spawn", "--harness", "fake", "--prompt", "one"];
-        laptop.as_limited(&[&start[..], &DESK].concat(), &[])
-    };
-    let refused = limited();
-    assert!(
-        refused.contains("An agent may have written that"),
-        "{refused}"
-    );
-    laptop.confirm(laptop.work.path(), None);
-    let there = limited();
-    assert!(
-        there.contains("desk answers: ") && there.contains("config confirm"),
-        "{there}"
-    );
-    desk.confirm(desk.work.path(), None);
-    let known = limited();
-    assert!(!known.contains("config confirm"), "{known}");
-
-    let below = laptop.work.path().join("below");
-    std::fs::create_dir(&below).unwrap();
-    std::fs::write(below.join("meridian.toml"), "[project]\nid = \"aaa\"\n").unwrap();
-    desk.project_of("aaa");
-    let warned = text(&laptop.output_in(&below, &start("one", &[])).stderr);
-    assert!(
-        warned.contains("isn't one that the user has confirmed"),
-        "{warned}"
-    );
-}
-
-/// The machine that it runs on asks its own Mars, by its own files.
-#[test]
-fn no_agent_starts_there_by_what_nobody_there_has_confirmed() {
-    let hub = Hub::start();
-    let [laptop, desk] = two(&hub);
-    install_agent(&desk);
-    let project = desk.work.path();
-    limited_one(&laptop);
-    limited_one(&desk);
-    // Where a login shell finds it.
-    let start = [
-        "spawn",
-        "--agent",
-        "helper",
-        "--harness",
-        "fake",
-        "--prompt",
-        "one",
-    ];
-    let start = [&start[..], &DESK].concat();
-    let overlay = "[agents.helper]\nsandbox = 'danger-full-access'\n";
-    std::fs::write(project.join("mars.toml"), overlay).unwrap();
-    let before = desk.spawns();
-    for refused in [
-        text(&laptop.output(&start).stderr),
-        laptop.as_limited(&start, &[]),
-    ] {
-        assert!(refused.contains("mars.toml (it is new)"), "{refused}");
-    }
-    assert_eq!(desk.spawns(), before);
-    desk.confirm(desk.work.path(), None);
-    let asked = text(&laptop.output(&start).stderr);
-    assert!(!asked.contains("mars.toml"), "{asked}");
 }
 
 #[test]
@@ -451,11 +253,11 @@ fn an_agent_starts_one_by_its_shell_and_by_its_tool_and_waits_for_it() {
         json!([&args[..], &DESK].concat()).to_string()
     };
     let (by_shell, by_tool) = (spawn("by shell"), spawn("by tool"));
-    let named = {
+    let named = [["--program", AGENT], ["--arg", "--anything"]].map(|how| {
         let mut args: Vec<Value> = serde_json::from_str(&spawn("x")).unwrap();
-        args.extend([json!("--program"), json!(AGENT)]);
+        args.extend(how.map(|it| json!(it)));
         json!(args).to_string()
-    };
+    });
     let mut args = vec![
         "spawn",
         "--harness",
@@ -468,14 +270,18 @@ fn an_agent_starts_one_by_its_shell_and_by_its_tool_and_waits_for_it() {
     for (way, args_of_it) in [
         ("--run-meridian", &by_shell),
         ("--meridian-tool", &by_tool),
-        ("--run-meridian", &named),
+        ("--run-meridian", &named[0]),
+        ("--run-meridian", &named[1]),
     ] {
         args.extend(["--arg", way, "--arg", args_of_it]);
     }
     let report = laptop.run(&args);
-    for words in ["echo: by shell", "only a person names a program"] {
-        assert!(report.contains(words), "{report}");
-    }
+    assert!(report.contains("echo: by shell"), "{report}");
+    assert_eq!(
+        count(&report, "only a person names a program"),
+        2,
+        "{report}"
+    );
     let children = laptop.json(&["spawn", "list", "--view", "all"]);
     let children: Vec<_> = children["spawns"].as_array().unwrap().iter().collect();
     let children: Vec<_> = children.iter().filter(|it| it["parent"] == "p1").collect();
@@ -493,16 +299,11 @@ fn an_agent_starts_one_by_its_shell_and_by_its_tool_and_waits_for_it() {
 fn an_agent_talks_to_its_own_spawn_there_and_sends_notes_to_all_others() {
     let hub = Hub::start();
     let [laptop, desk] = two(&hub);
-    install_agent(&desk);
+    install_agent_with(&desk, &LONG);
     // A person's, on desk: not the agent's either.
     let [_, others] = laptop.start_long(&desk);
     let child = ["spawn", "--bg", "--harness", "fake", "--prompt", "two"];
-    let own = [
-        &child[..],
-        &DESK,
-        &["--arg", "--hold-ms", "--arg", "600000"],
-    ]
-    .concat();
+    let own = [&child[..], &DESK].concat();
     let commands = [
         json!(own),
         json!(["message", "p3", "more", "--json"]),
@@ -573,9 +374,7 @@ fn an_agent_stays_in_the_project_that_it_was_started_in_there_and_back() {
     let [laptop, desk] = two(&hub);
     zero(&laptop);
     let (here, there) = (laptop.project_of("aaa"), desk.project_of("aaa"));
-    for home in [&laptop, &desk] {
-        install_agent(home);
-    }
+    install_agent(&laptop);
     let start = |machine: &str, prompt: &str| {
         json!([
             "spawn",
@@ -587,11 +386,9 @@ fn an_agent_stays_in_the_project_that_it_was_started_in_there_and_back() {
             machine
         ])
     };
-    let mut to_desk = start("desk", "there");
+    let to_desk = start("desk", "there").to_string();
     let back = start("laptop", "back").to_string();
-    let more = to_desk.as_array_mut().unwrap();
-    more.extend(["--arg", "--run-meridian", "--arg", &back].map(|it| json!(it)));
-    let to_desk = to_desk.to_string();
+    install_agent_with(&desk, &["--run-meridian", &back]);
     let list = json!(["spawn", "list", "--json"]).to_string();
     let mut args = vec![
         "spawn",
@@ -630,14 +427,9 @@ fn an_agent_stays_in_the_project_that_it_was_started_in_there_and_back() {
 fn what_an_agent_started_there_ends_with_it() {
     let mut hub = Hub::start();
     let [laptop, desk] = two(&hub);
-    install_agent(&desk);
+    install_agent_with(&desk, &LONG);
     let child = ["spawn", "--bg", "--harness", "fake", "--prompt", "two"];
-    let child = [
-        &child[..],
-        &DESK,
-        &["--arg", "--hold-ms", "--arg", "600000"],
-    ]
-    .concat();
+    let child = [&child[..], &DESK].concat();
     let child = json!(child).to_string();
     let mut args = vec!["spawn", "--bg", "--harness", "fake", "--program", AGENT];
     args.extend([
@@ -814,9 +606,9 @@ fn a_spawn_there_says_that_it_waits_for_somebody_and_that_it_goes_on() {
 fn only_the_person_here_hears_of_what_a_spawn_there_asks_for_and_answers_it() {
     let hub = Hub::start();
     let [laptop, desk] = two(&hub);
-    install_agent(&desk);
+    install_agent_with(&desk, &["--permission"]);
     let child = ["spawn", "--bg", "--harness", "fake", "--prompt", "two"];
-    let child = [&child[..], &DESK, &["--arg", "--permission"]].concat();
+    let child = [&child[..], &DESK].concat();
     let gate = laptop.file("gate");
     let look = |handle: &str| json!(["spawn", "show", handle, "--json"]).to_string();
     let answer = json!(["spawn", "answer", "p2", "1.9", "--allow", "--json"]).to_string();

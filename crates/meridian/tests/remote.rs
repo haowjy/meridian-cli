@@ -479,17 +479,6 @@ fn what_others_may_do_is_as_the_owner_has_it_now() {
     desk.output(&["spawn", "cancel", "p1"]);
     let waited = error_of(&output_of(waiting));
     assert_eq!(waited.0, "remote_policy_denied");
-
-    // What a fake agent runs in counts as the widest.
-    desk.start_long();
-    desk.configure("remote_sandbox_ceiling = \"workspace-write\"");
-    let (code, message) = laptop.error(&["message", "desk/p2", "x"]);
-    assert_eq!(code, "refused");
-    assert!(message.contains("hub.remote_sandbox_ceiling"), "{message}");
-    laptop.run(&["spawn", "show", "desk/p2"]);
-    // Ending one gives nobody anything.
-    let ended = laptop.json(&["spawn", "cancel", "desk/p2"]);
-    assert_eq!(ended["status"], "cancelled");
 }
 
 #[test]
