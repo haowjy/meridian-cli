@@ -241,6 +241,7 @@ fn only_the_tui_itself_says_where_it_is() {
         shown: true,
         tool_use_id: None,
         instructions: None,
+        begins: false,
         chat: None,
     };
     let ask = |request: &ClientRequest, from_mcp| {
@@ -273,6 +274,7 @@ fn only_the_tui_itself_says_where_it_is() {
         shown: true,
         tool_use_id: None,
         instructions: None,
+        begins: false,
         chat: Some(chat_of.clone()),
     };
     assert!(ask(&shows, false).contains("not the shim of a chat"));
@@ -301,7 +303,7 @@ fn only_the_tui_itself_says_where_it_is() {
     nested.stdin(Stdio::piped()).stdout(Stdio::null());
     let mut nested = nested.stderr(Stdio::piped()).spawn().unwrap();
     let mut stdin = nested.stdin.take().unwrap();
-    writeln!(stdin, "move session-x").unwrap();
+    writeln!(stdin, "move session-x resume").unwrap();
     drop(stdin);
     let refused = text(&output_of(nested).stderr);
     assert!(refused.contains("from a program inside it"), "{refused}");

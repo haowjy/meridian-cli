@@ -3,7 +3,7 @@
 - View: where it runs
 
 Mars is the package manager for agent profiles and skills, a separate Rust binary (repository
-`mars-agents`, requires >= 0.56.0). It resolves the packages a project names into one store,
+`mars-agents`, requires >= 0.56.2). It resolves the packages a project names into one store,
 `.mars/`, and copies them into each harness's own directory, so a harness finds them as if
 installed by hand. Packages stay harness-agnostic and work without Meridian. Meridian uses Mars
 at every launch to learn what an agent is and how to route it. The numbered path is a
@@ -22,7 +22,7 @@ flowchart LR
     bundlecmd["build launch-bundle<br/><small>one agent's routing and policy</small>"]:::service
   end
   store[".mars/<br/><small>agents, skills, models-merged.json</small>"]:::store
-  lock["mars.lock<br/><small>what was installed, with checksums</small>"]:::files
+  lock["mars.lock<br/><small>which version of each package</small>"]:::files
   targets["harness dirs<br/><small>.claude/ .codex/ .opencode/ .pi/ .agy</small>"]:::files
   meridian["Meridian<br/><small>runs mars for every launch</small>"]:::service
   person -->|"1. mars sync"| sync
@@ -30,7 +30,7 @@ flowchart LR
   sync -->|"3. fetches and prepares"| sources
   sync -->|"4. writes the canonical store"| store
   sync -->|"5. copies into"| targets
-  sync -->|"6. records ownership in"| lock
+  sync -->|"6. records versions in"| lock
   meridian -->|"names it as --provided-root"| provided
   sync -->|"reads it in place"| provided
   meridian -->|"mars build launch-bundle --json"| bundlecmd
@@ -50,14 +50,25 @@ flowchart LR
 ## person
 
 Whoever changes the project's packages, usually through `meridian mars sync`, `add` or
-`upgrade`. In a project, a launch a person makes at a terminal first asks Mars what an upgrade would
-change, then runs `meridian mars upgrade` if they agree to the newer versions it lists,
-`meridian mars sync` if there is anything else to install, or neither (`primary.auto_update` sets how
-far this goes). Any other launch reads what the last sync left, and runs `meridian mars sync` once
+`upgrade`. Explicit commands run without asking; a launch a person makes at a terminal uses
+`primary.auto_update = "sync"` by default, running `mars sync --json` directly when no other
+session is open or every open session is estimated cold, and previewing with
+`mars sync --diff --json` before asking whenever any other live session in the project is estimated
+warm (using the same warm/cold estimate `meridian live` shows, whatever its app), while reporting
+newer versions from an hourly background `mars outdated --json` cache. When set to `upgrade`, it
+reads the same hourly background cache without waiting on the network (starting a background
+refresh and skipping the upgrade prompt when missing or stale), asks before running
+`meridian mars upgrade` when a fresh record lists non-declined newer versions (remembering a
+declined version for 24 hours per `mars.lock`), and follows the warm-session rule for pinned
+changes; when set to `off`, it does neither (see
+`docs/reference/configuration.md#package-updates-at-launch` for prompt options).
+
+Every launch except `--dry-run` reads what the last sync left, and runs `meridian mars sync` once
 before reading Mars only when `<project>/.mars/machine.lock` is missing or its
-`[dependencies._provided-meridian]` row disagrees with the current bundle path, version, or
-exclusions. A primary launch that no flag, setting or source session gives an agent then asks
-`mars list --json` for `primary`, the default agent the last sync worked out from the packages.
+`[dependencies._provided-meridian]` row disagrees with the current bundle path, Meridian version, or
+`spawn.builtin_agents` exclusions. A primary launch that no flag, setting or source session gives an
+agent then asks `mars list --json` for `primary`, the default agent the last sync worked out from
+the packages.
 
 - Kind: person
 
@@ -106,8 +117,8 @@ plain `mars sync` leaves it out too. `meridian skills` reads the skills from the
 One `mars sync` is one durable transaction under `.mars/sync.lock`. It loads the config and the
 lock, resolves and prepares every package, builds the target tree, plans installs, updates and
 conflicts against the lock and the disk, writes the canonical store, copies it to the targets,
-and writes `mars.lock`. Every phase before the apply is read-only. A kill mid-write leaves
-`.mars/pending-canonical.json` or `.mars/pending-targets.json`, which the next sync checks and finishes.
+and writes `mars.lock` and `.mars/machine.lock`. Every phase before the apply is read-only. A kill
+mid-write leaves `.mars/pending-canonical.json` or `.mars/pending-targets.json`, which the next sync checks and finishes.
 
 - Kind: service
 
@@ -121,7 +132,7 @@ Code (mars-agents): `src/sync/`, `src/resolve/`, `src/lock/`, `src/target/`.
 
 `mars build launch-bundle --json`: for one agent, the routed model and harness, the effort,
 approval, sandbox and network policy, typed tool rules, the loaded and missing skills, where each
-came from, and the agents it is offered to start. Meridian requires at least Mars 0.56.0 and
+came from, and the agents it is offered to start. Meridian requires at least Mars 0.56.2 and
 bundle schema 5.
 
 - Kind: service
@@ -142,9 +153,12 @@ Agents, skills and models come from Mars commands.
 
 ## lock
 
-`mars.lock`, committed: each dependency's resolved version or commit, each installed item with
-its source checksum and its outputs, the target config entries, and the model-alias winners.
-Written sorted and atomically, so it reads the same on every machine.
+`mars.lock`, committed: each dependency's resolved version or commit. In a project whose
+`mars.toml` sets `min_mars_version` to 0.57.0 or newer (lock version 4), it holds nothing else, so
+it is the same on every machine. In any other project it also records what the last machine to sync
+installed: each item with its source checksum and outputs, the target config entries, and the
+model-alias winners. Each machine keeps its own complete record of that in `.mars/machine.lock`.
+Both are written sorted and atomically.
 
 - Kind: files
 
@@ -154,7 +168,7 @@ Each harness's own directory in the project. Mars writes and removes only the fi
 ships, leaving files a user adds inside an installed skill directory alone. An installed file
 someone edited by hand is kept with a `target-divergent` warning until its package changes it
 (or sync runs with `--force` or `mars repair`), when sync warns and saves the edited copy under
-`.mars/conflicts/` before replacing it; the lock records which files are Mars's.
+`.mars/conflicts/` before replacing it; `.mars/machine.lock` records which files are Mars's.
 
 - Kind: files
 

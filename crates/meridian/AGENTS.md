@@ -65,11 +65,23 @@ is said at its head: read that before you change it.
   message is in the file of its `Purpose`: `permissions.rs`, `held.rs`, `deliver.rs`. Only `converse.rs`, for what
   somebody says to it, sends anything else. A new kind goes into `Given`.
   `State::ending` says for each purpose whether one that was lost fails the assignment.
+- **`Daemon::receives` is the one place that decides what becomes of a message** (`converse.rs`): held for the chat that shows the
+  thread, refused with its text kept, into the open assignment, or it starts the CLI again. All that keeps a message from a
+  session is decided there or in what it calls, and nothing is journaled before it has answered.
 - **One function decides whether a thread is too cold to be woken** (`Daemon::holds_back`). A spawn then refuses the
   message, also while its assignment is open, and keeps only the text: nothing but `--wake --held` sends that. Only a chat
   has messages held for it that go by themselves, for `HELD_DAYS`: that they have expired follows from when they were
   journaled, and isn't journaled itself. A cold spawn isn't ended for that: it would lose the reports that it
   waits for.
+- **Who carries a session's work on is told to whoever sends it a message that it doesn't take** (`daemon/successors.rs`), and written
+  nowhere. While one of them is open, a cold chat refuses too: its person may have left it for good. A fork doesn't count for
+  that, as it was told that the work stays with its parent. `--wake` means this very session, so nobody else's work keeps it from that.
+  To name them never fails a message or loses its answer, whatever is wrong with their projects or journals: that is logged.
+- **Never offer a command that has two sessions do the same work** (`sent.rs`). While a successor is open, nothing says how the addressed
+  one is continued, and with several no `command` in the JSON picks one. The sender's machine may be the one that knows of a successor, so
+  a refusal has that advice in its field `how`, apart from the `message`, and whoever shows it leaves it out. A message that is held or
+  sent is on its way: then successors are only named, with no command. A spawn below any session of the chain only helped it, so it is
+  never named.
 - **A state is made for a reader** (`requests::Reader`), and `Daemon::describe` is the only way to one that is shown.
   Text that hasn't arrived, held or sent, is in it only for those who may read it (`withhold`). `stands` has all of it.
   For another reader, make the state again.
@@ -219,8 +231,12 @@ does that.
   `HELD_DAYS`: a later one would be misled by it. A spawn gets it ahead of its task.
 - **Every directory outside of a project has the same project ID, so equal IDs don't mean one project.** Ask `Project::is_of`
   whether a thread belongs to it, or `Project::shared_id` for one on another machine.
-- **Which sources it had is written on the new thread alone**: `from_threads`. The other way round is the index's table
-  `successors`. A chat that shows a spawn's conversation isn't its successor.
+- **What a session came from is written on it alone**: `from_threads`, `forked_from`, and `moved_from` for one that its person went on
+  in, as with `/clear`. The other way round is the index's table `successors`. A chat that shows a spawn's conversation isn't its
+  successor.
+- **`moved_from` needs the CLI's word that the conversation begins** (`ReportConversation::begins`). A person who goes to an older one with
+  `/resume` does other work there, also when Meridian has never seen it. So whatever tells of a new CLI's conversations has
+  to tell the two apart, and says nothing where it can't.
 
 ## Who may do what
 

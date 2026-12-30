@@ -163,6 +163,7 @@ impl Talk {
     ) -> Vec<HarnessEvent> {
         let Asked {
             is_shown,
+            begins,
             telling,
             longest_part,
         } = how;
@@ -184,10 +185,18 @@ impl Talk {
         let mut events = Vec::new();
         if is_shown && !was_shown {
             let native_id = native_id.clone();
-            events.push(HarnessEvent::ConversationShown { native_id, told_by });
+            events.push(HarnessEvent::ConversationShown {
+                native_id,
+                told_by,
+                begins,
+            });
         } else if is_new {
             let native_id = native_id.clone();
-            events.push(HarnessEvent::ConversationHeld { native_id, told_by });
+            events.push(HarnessEvent::ConversationHeld {
+                native_id,
+                told_by,
+                begins,
+            });
         }
         events.extend(held);
         // While the TUI wasn't connected nobody was told how its executions went.

@@ -79,6 +79,16 @@ pub struct Link {
     is_ending: Cell<bool>,
 }
 
+/// How a conversation comes to be here.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Comes {
+    /// The person begins it, and is in it.
+    New,
+    /// The person copied another, and isn't in it yet.
+    Copied,
+    Older,
+}
+
 impl Link {
     pub fn new(
         server: Rc<Server>,
@@ -114,7 +124,7 @@ impl Link {
                 format!("OpenCode has no session {native_id} any more"),
             ));
         }
-        self.show(native_id, None);
+        self.show(native_id, None, false);
         match model.and_then(|model| choose_model(native_id, model)) {
             Some(ask) => self.server.must(ask, "take the model").await,
             None => Ok(()),
@@ -177,7 +187,10 @@ impl Link {
             // Asked before it is made, or one would be left behind that nobody was told of.
             FromTui::Copy(of) => self.daemon.telling(of).await?,
         };
-        let is_new = !path.ends_with("/fork");
+        let comes = match path.ends_with("/fork") {
+            true => Comes::Copied,
+            false => Comes::New,
+        };
         let response = self.pass(to, request).await?;
         if response.status() != StatusCode::OK {
             return Ok(response);
@@ -193,7 +206,7 @@ impl Link {
         let add = || async {
             match &session.parent {
                 Some(parent) => self.hold_subagent(native_id, parent).await,
-                None => self.add(native_id, telling, is_new).await?,
+                None => self.add(native_id, telling, comes).await?,
             }
             Ok::<_, io::Error>(session.parent.is_some())
         };
@@ -229,7 +242,7 @@ impl Link {
         let is_there = self.enter(native_id).await?;
         let theirs = self.client.let_in(native_id, asks.is_for_a_turn()).await;
         if is_there && asks.is_for_a_turn() {
-            self.show(native_id, None);
+            self.show(native_id, None, false);
         }
         theirs.hold(asks, &says.unwrap_or_default()).await;
         theirs.send(self.forward(request.map(Full::new))).await
@@ -254,7 +267,7 @@ impl Link {
                 Some(parent) => self.hold_subagent(native_id, parent).await,
                 None => {
                     let telling = self.daemon.telling(native_id).await?;
-                    self.add(native_id, telling, false).await?;
+                    self.add(native_id, telling, Comes::Older).await?;
                 }
             }
             Ok(session.parent.is_some())
@@ -267,16 +280,17 @@ impl Link {
     }
 
     /// It has its instructions and is in the log once this returns.
-    async fn add(&self, native_id: &str, telling: Telling, is_shown: bool) -> io::Result<()> {
+    async fn add(&self, native_id: &str, telling: Telling, comes: Comes) -> io::Result<()> {
         if let Some(ask) = instruct(native_id, &telling) {
             self.server.must(ask, "take its instructions").await?;
         }
         let Telling { name, told_by, .. } = telling;
-        match is_shown {
-            true => self.show(native_id, told_by.clone()),
-            false => self.log(HarnessEvent::ConversationHeld {
+        match comes {
+            Comes::New => self.show(native_id, told_by.clone(), true),
+            Comes::Copied | Comes::Older => self.log(HarnessEvent::ConversationHeld {
                 native_id: native_id.to_owned(),
                 told_by: told_by.clone(),
+                begins: comes == Comes::Copied,
             }),
         }
         self.log(HarnessEvent::InstructionsHeld {
@@ -288,11 +302,12 @@ impl Link {
     }
 
     /// The person is in this one now.
-    fn show(&self, native_id: &str, told_by: Option<String>) {
+    fn show(&self, native_id: &str, told_by: Option<String>, begins: bool) {
         if self.session(native_id).get() != Some(&true) && self.client.show(native_id) {
             self.log(HarnessEvent::ConversationShown {
                 native_id: native_id.to_owned(),
                 told_by,
+                begins,
             });
         }
     }

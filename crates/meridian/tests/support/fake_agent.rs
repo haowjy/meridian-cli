@@ -142,9 +142,11 @@ impl Agent {
             Some(message) => format!("echo: {}", message.text),
             None => "the background work is done".to_owned(),
         };
-        let is_told = message
-            .as_ref()
-            .is_some_and(|it| it.text.starts_with("[Meridian] "));
+        // With `--from` it has a task all the same.
+        let is_told = message.as_ref().is_some_and(|it| {
+            let told = it.text.strip_prefix("[Meridian] ");
+            told.is_some_and(|it| !it.starts_with("This session was started from "))
+        });
         let ids = message.into_iter().map(|message| message.id).collect();
         carry(&self.options, ids, false);
         say(&text);
@@ -401,8 +403,9 @@ impl Claude {
         let (name, rest) = line.split_once(' ').unwrap_or((line, ""));
         match name {
             "move" => {
-                self.session = rest.to_owned();
-                let answer = self.hook("SessionStart", json!({}));
+                let (session, source) = rest.split_once(' ').expect("a session and a source");
+                self.session = session.to_owned();
+                let answer = self.hook("SessionStart", json!({ "source": source }));
                 show(&json!({ "moved": answer }).to_string());
             }
             "cli" => self.run(&self.session, rest),

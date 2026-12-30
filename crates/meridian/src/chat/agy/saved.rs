@@ -46,6 +46,14 @@ pub fn find(path: &Path, offer: &str) -> io::Result<Saved> {
     of_offer(&open(path)?, -1, offer).map_err(io::Error::other)
 }
 
+/// No turn in it has ended yet. A new one may not even have its file.
+pub fn has_just_begun(path: &Path) -> io::Result<bool> {
+    if !path.try_exists()? {
+        return Ok(true);
+    }
+    Ok(ended(&open(path)?, None)?.is_empty())
+}
+
 /// From the last one back, as [`Seen::ended`] says.
 fn ended(saved: &Connection, since: Option<Mark>) -> io::Result<Vec<(Mark, End)>> {
     let ask = "SELECT idx, data FROM executor_metadata ORDER BY idx DESC";

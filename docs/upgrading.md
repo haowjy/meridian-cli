@@ -2,6 +2,111 @@
 
 One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one.
 
+## 0.46.2
+
+### `upgrade` mode reads the hourly background check instead of waiting on remotes
+
+- **What changed.** With `primary.auto_update = "upgrade"`, a launch by hand now learns about newer
+  compatible package versions from the same hourly per-project background record that `sync` mode
+  uses (`~/.meridian/projects/<id>/mars-outdated-cache.json`) instead of running a live
+  `mars upgrade --diff` before asking.
+  - When the record is missing, stale (older than an hour), or for an older `mars.lock`, the launch
+    starts the background refresh and does not ask about upgrades on that launch; pinned changes
+    still follow the warm-session rule.
+  - When the record is fresh and lists newer versions not declined within 24 hours, Meridian asks
+    as before (`[Y/n]` or `[Y/s/n]`) and runs `meridian mars upgrade` (which contacts remotes) only
+    when you agree.
+  - `meridian mars upgrade` and `meridian mars outdated` run by hand still check remotes live.
+- **What to do.** Nothing is required. To check for or apply newer releases immediately without
+  waiting for the background refresh, run `meridian mars outdated` or `meridian mars upgrade`.
+- **Going back.** Downgrading to 0.46.0 or 0.46.1 restores live `mars upgrade --diff` checks at
+  launch; no config or state changes are needed.
+
+See [Keep packages up to date](getting-started.md#keep-packages-up-to-date) and
+[Package updates at launch](reference/configuration.md#package-updates-at-launch).
+
+## 0.46.0
+
+### Launching a session asks before changing packages when something is at stake
+
+- **What changed.** `primary.auto_update` now defaults to `"sync"` instead of `"upgrade"`, and a
+  launch by hand asks before changing packages only when something is at stake (explicit commands
+  like `meridian mars sync`, `meridian mars upgrade`, `meridian init`, and upgrading Meridian still
+  run without asking).
+  - Rewriting skill or agent files invalidates the prompt cache of already-open Antigravity
+    sessions (forcing each to re-send its whole conversation once) and affects OpenCode on some
+    agent changes; Claude Code and Pi keep their cache. Using the same warm/cold estimate
+    `meridian live` shows (treating unreadable estimates as warm), `sync` asks `[Y/n]` (15-second
+    timeout) whenever any other live session in the same project is estimated warm, whatever its
+    app, and says which apps lose their cache and which keep it. When no other session is open, or
+    every open session is estimated cold, `sync` installs pinned changes without asking.
+  - In `sync` mode, a launch does not offer to upgrade to newer versions; once an hourly background
+    check has finished (so launch speed is unaffected), it reports newer versions and points to
+    `meridian mars upgrade`. Until the first check finishes, that line is omitted.
+  - In `upgrade` mode, declining (`n` or 15-second timeout) no longer runs `meridian mars sync`.
+    When both pinned changes and newer versions are waiting, the prompt offers `[Y/s/n]` (`Enter`
+    upgrades and syncs, `s` installs only pinned changes, `n` or timeout changes nothing). A
+    declined version (`n`, `s`, or timeout) is remembered for 24 hours so later launches don't ask
+    about that same version again; a newer release asks right away, and any upgrade that changes
+    `mars.lock` clears it.
+- **What to do.**
+  - Run `meridian mars upgrade` when you want newer package releases.
+  - To opt a project back into upgrade checks at launch, run
+    `meridian config set primary.auto_update upgrade`. To skip launch-time checks and syncs
+    entirely, run `meridian config set primary.auto_update off`. To set either for all projects,
+    put `auto_update = "upgrade"` (or `"off"`) under `[primary]` in `~/.meridian/config.toml`.
+  - Even with `off`, any launch except `--dry-run`, including spawns, still runs
+    `meridian mars sync` once without asking on a fresh clone, after a Meridian upgrade, or after a
+    change to `spawn.builtin_agents` (when `.mars/machine.lock` is missing or its host row
+    disagrees).
+- **If you already set `primary.auto_update` explicitly.** Your configured mode stays as set, with
+  the updated prompt rules above: `sync` now asks when another warm session is open in the same
+  project, and `upgrade` adds the `s` answer, leaves files untouched on `n` or timeout, and
+  remembers declined versions for 24 hours.
+- **Going back.** Builds from 0.43.12 through 0.45.x accept `"sync"`, `"upgrade"`, and `"off"` and
+  default to `"upgrade"` when unset, so downgrading restores the previous `0.45.x` behavior for
+  that mode without a config change.
+
+See [Keep packages up to date](getting-started.md#keep-packages-up-to-date).
+
+### Mars 0.57: `mars.lock` can be the same on every machine
+
+Meridian requires `mars-agents==0.57.0`, installed automatically with Meridian.
+
+- **What changed.** `mars.lock` used to record each package's version and also the files the last
+  machine to sync had installed, so teammates kept changing it and got merge conflicts. A project
+  can now switch to a `mars.lock` that holds only versions. The switch also makes the hook and MCP
+  server entries Mars writes for Codex, OpenCode and Pi, and in `.mcp.json`, the same on every
+  machine (not on Windows), so a team can commit them.
+- **Who is affected.** A project that has a `mars.toml` stays as it is until someone writes
+  `min_mars_version = "0.57.0"` in it. A project that `meridian init` creates a `mars.toml` for
+  starts switched.
+- **This breaks older versions.** In a switched project, everyone who shares it needs Meridian
+  0.46.0 or newer, and Mars 0.57.0 or newer if they run `mars` on its own. An older Meridian can't
+  sync the project or start a session in it, and changes nothing. The error is one of these, and the
+  fix for each is to update Meridian:
+  - `this project requires mars >=0.57.0`, on a launch without an agent name.
+  - `mars.lock is lock version 4, written by a newer Mars`, on `meridian mars sync`.
+  - ``agent `<name>` not found``, on a launch or spawn that names an agent the project has.
+- **To switch a project.**
+  1. Everyone updates to Meridian 0.46.0.
+  2. Everyone runs `meridian mars sync` once in the project, before pulling the switch. It is needed
+     only by people whose last sync was with a Mars older than 0.56.12, and does no harm otherwise.
+  3. One person sets the line in `mars.toml`, runs `meridian mars sync`, and commits `mars.toml` and
+     `mars.lock`:
+
+     ```toml
+     [settings]
+     min_mars_version = "0.57.0"
+     ```
+  4. If the project has Codex hooks, each person opens Codex once and runs `/hooks` to review and
+     trust them. Their commands changed, and Codex skips them until then.
+- **Going back.** An older Meridian works in every project that hasn't switched. In a switched one,
+  put the old `min_mars_version` back (or take the line out if there was none), delete `mars.lock`,
+  and run `meridian mars sync`; every package version is then picked again.
+
+See [Share a project with your team](getting-started.md#share-a-project-with-your-team).
+
 ## 0.45.1
 
 ### A refused message names who continued the work

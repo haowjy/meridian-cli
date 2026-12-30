@@ -64,7 +64,7 @@ impl Asker {
                 told_by,
                 is_changed,
             }),
-            Some(ClientResponse::Error { message, code }) => Err(refusal(message, code)),
+            Some(ClientResponse::Error { message, code, .. }) => Err(refusal(message, code)),
             _ => Err(io::Error::other("the daemon went away before it answered")),
         }
     }

@@ -623,7 +623,9 @@ kept. `session browse --json` returns the record as `mux_terminal` (`kind`, `id`
 
 A command that names one spawn or session (`spawn show`, `wait`, `cancel`, `stats`, `--continue`,
 `--from`, `standing`, the `session` read commands) takes a spawn ID, a chat ID or a recorded
-raw harness session ID. Of these references, `meridian message` takes spawn and chat IDs, not
+raw harness session ID. `--continue`, `--fork`, `--from`, `session log` and `session search` also
+take the ID of a session you started without Meridian: after quitting plain `claude`,
+`meridian -a AGENT --from <the ID it printed>` starts a new session that can read the old one. Of these references, `meridian message` takes spawn and chat IDs, not
 harness session IDs or selectors; see [Messaging](messaging.md) for its other addresses. A chat
 ID names the run live in that chat now, else the spawn that ran it. A reference that names
 nothing fails with one not-found error. `--continue`, `--fork`, `--fork-fresh`, `--from`,

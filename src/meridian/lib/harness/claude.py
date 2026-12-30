@@ -27,6 +27,7 @@ from meridian.lib.harness.adapter import (
     HarnessPrelaunchState,
     NativeRelocation,
     NativeRelocationResult,
+    PackageSyncCacheImpact,
     RecordConfigDirFn,
     RunPromptPolicy,
     SpawnParams,
@@ -349,6 +350,8 @@ class ClaudeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             launch_spec_cls="ResolvedLaunchSpec",
             bootstrap_mode=BootstrapMode.SUBPROCESS_ONLY,
             workspace_roots=WorkspaceRoots.ADD_DIR_ARGS,
+            display_name="Claude Code",
+            package_sync_cache_impact=PackageSyncCacheImpact.KEEPS,
             # Names one launch's starting-prompt file; a launch that delivers no prompt
             # through the mod must not inherit its parent's.
             forbidden_child_env_keys=frozenset({FIRST_TURN_PATH_ENV}),

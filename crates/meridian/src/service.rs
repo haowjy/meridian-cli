@@ -189,7 +189,7 @@ pub async fn ask_to_stop(home: &Home, origin: Origin) -> io::Result<bool> {
             Err(error) => Err(error),
         };
         match answer {
-            Ok(Some(ClientResponse::Error { message, code })) => {
+            Ok(Some(ClientResponse::Error { message, code, .. })) => {
                 return Err(refusal(message, code));
             }
             Ok(Some(ClientResponse::Stopping)) => {

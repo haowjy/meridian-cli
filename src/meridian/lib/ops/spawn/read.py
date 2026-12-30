@@ -32,9 +32,12 @@ from meridian.lib.ops.runtime import (
     runtime_context,
 )
 from meridian.lib.ops.spawn.idle import spawn_idle
+from meridian.lib.ops.spawn.live_locks import (
+    NEW_CLAIM_WINDOW_SECONDS,
+    project_lifetime_lock_held,
+)
 from meridian.lib.ops.work_attachment import resolve_current_work_alias
 from meridian.lib.ops.work_membership import work_spawns
-from meridian.lib.platform.locking import try_lock_file
 from meridian.lib.state import history_index
 from meridian.lib.state.caller import caller_in, same_runtime_root
 from meridian.lib.state.history_index import (
@@ -60,7 +63,7 @@ from meridian.lib.state.spawn_status import (
 )
 from meridian.lib.state.spawn_store import SpawnScan
 from meridian.lib.state.spawn_tree import collect_descendants, iter_descendant_ids
-from meridian.lib.state.user_paths import get_user_home, project_lifetime_lock_path
+from meridian.lib.state.user_paths import get_user_home
 
 from .display import elapsed_secs
 from .models import (
@@ -309,9 +312,6 @@ def _machine_name() -> str | None:
     return identity.name if identity is not None else None
 
 
-_NEW_CLAIM_WINDOW_SECONDS = 120.0
-
-
 def _live_project_roots() -> list[Path]:
     """Runtime roots with a running session: the ones whose lifetime lock is held.
 
@@ -325,15 +325,7 @@ def _live_project_roots() -> list[Path]:
         roots = sorted(path for path in projects.iterdir() if path.is_dir())
     except FileNotFoundError:
         return []
-    live: list[Path] = []
-    for root in roots:
-        lock_path = project_lifetime_lock_path(root)
-        if not lock_path.exists():
-            continue
-        with try_lock_file(lock_path, reentrant=False, read_only_existing=True) as handle:
-            if handle is None:
-                live.append(root)
-    return live
+    return [root for root in roots if project_lifetime_lock_held(root)]
 
 
 def _search_global() -> str:
@@ -364,7 +356,7 @@ def _spawn_list_all_projects(payload: SpawnListInput) -> SpawnListOutput:
     # The lock scan and a claim can spell one root two ways (``/tmp`` and ``/private/tmp``).
     roots = {
         root.resolve(): root
-        for root in (*_live_project_roots(), *recent_claim_roots(_NEW_CLAIM_WINDOW_SECONDS))
+        for root in (*_live_project_roots(), *recent_claim_roots(NEW_CLAIM_WINDOW_SECONDS))
     }
     for root in sorted(roots.values()):
         if not root.is_dir():  # a claim's root that was pruned

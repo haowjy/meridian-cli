@@ -34,6 +34,7 @@
 # harness = ""
 # Agent profile name for the primary session (str; unset = no profile).
 agent = "tech-lead"
+auto_update = "upgrade"
 
 [spawn]
 # deny_headless_harnesses = ["claude"]

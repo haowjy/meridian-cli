@@ -285,7 +285,7 @@ impl Daemon {
 
 /// Of what isn't an answer. It is only shown, and the machine is asked again anyway.
 fn problem_of(response: ClientResponse, before: &str) -> HubProblem {
-    let ClientResponse::Error { message, code } = response else {
+    let ClientResponse::Error { message, code, .. } = response else {
         let what = format!("{before}something else than what it was asked");
         return problem("unreadable_answer", what, "");
     };

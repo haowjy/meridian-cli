@@ -54,6 +54,9 @@ pub struct Entry {
     /// The conversation is known to go by these from here on. It is no [`Fact`], which an older build couldn't read past.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions_held: Option<String>,
+    /// The person began the thread's conversation in a TUI that showed this thread, and went on there. No [`Fact`] either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_from: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -875,6 +878,8 @@ pub struct State {
 
     pub forked_from: Option<String>,
     pub from_threads: Vec<String>,
+    /// The thread that its person had on the screen when they began this one there.
+    pub moved_from: Option<String>,
     pub project_shared: bool,
     pub project_root: Option<PathBuf>,
     /// As last set, by a process's recipe too. So are `cwd`, `agent` and `model`.
@@ -1074,6 +1079,7 @@ impl State {
         if entry.instructions_held.is_some() {
             self.instructions_held = entry.instructions_held;
         }
+        self.moved_from = entry.moved_from.or(self.moved_from.take());
         self.moved_on.retain(|it| it.ended.is_none());
         self.settle_brought();
     }

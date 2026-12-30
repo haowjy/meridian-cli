@@ -63,12 +63,16 @@ class SpawnContextRef(BaseModel):
 
 
 class SessionContextRef(BaseModel):
-    """Resolved context payload sourced from one chat/session."""
+    """Resolved context payload sourced from one chat/session.
+
+    ``chat_id`` is ``None`` for a session Meridian never recorded: its harness session ID
+    names it, here and in the commands that read it.
+    """
 
     model_config = ConfigDict(frozen=True)
 
     ref_kind: Literal["session"] = "session"
-    chat_id: str
+    chat_id: str | None
     primary_spawn_id: str | None = None
     history_id: UUID | None = None
     status: str
@@ -102,7 +106,12 @@ def _named(ref: ContextRef, ref_id: str) -> str:
 
 def resolved_context_ref_value(ref: ContextRef) -> str:
 
-    return _named(ref, ref.chat_id if ref.ref_kind == "session" else ref.spawn_id)
+    if ref.ref_kind == "spawn":
+        return _named(ref, ref.spawn_id)
+    session_id = ref.chat_id or ref.harness_session_id
+    if session_id is None:
+        raise ValueError("a session context names neither a chat nor a harness session")
+    return _named(ref, session_id)
 
 
 def _message_line(target: str | None, status: str) -> list[str]:
@@ -187,9 +196,9 @@ def _render_context_ref(ref: ContextRef) -> str:
     status = _one_line(ref.status) or "unknown"
     agent = _one_line(ref.agent) or "n/a"
     if ref.ref_kind == "session":
-        chat_id = _named(ref, ref.chat_id)
+        chat_id = resolved_context_ref_value(ref)
         spawn_id = _named(ref, ref.primary_spawn_id) if ref.primary_spawn_id else None
-        tag = f'<prior-session-context chat="{chat_id}"'
+        tag = f'<prior-session-context {"chat" if ref.chat_id else "session"}="{chat_id}"'
         tag += f' primary_spawn="{spawn_id}">' if spawn_id else ">"
         header = [tag, f"# Session {chat_id}"]
         status_line = f"**Status:** {status} | **Agent:** {agent}"

@@ -577,6 +577,49 @@ fn a_message_that_starts_nothing_asks_nothing() {
     assert!(at.end().0);
 }
 
+/// The spawn could be woken, so nobody is named in its place, though another has its work.
+#[cfg(unix)]
+#[test]
+fn a_message_that_waits_for_an_answer_is_still_there_after() {
+    let home = Home::new();
+    let work = home.work.path();
+    home.define_agent(work, "Help.");
+    effort(work, "high");
+    home.hold_agent(work, Some("workspace-write"));
+    home.unasked(&HELPER);
+    home.hold_agent(work, None);
+    let next = spawning::spawn("go on", &["--hold-ms", "600000"]);
+    let next = home.run(&[&next[..], &["--from", "p1"]].concat());
+    home.wait_until(&next, |it| !it.unfinished_text.is_empty());
+    home.set("[idle]\nwake = 'never'\n");
+    assert!(!home.output(&["message", "p1", "later"]).status.success());
+    // It goes by its profile anew, so Mars is asked.
+    home.run(&["config", "reload", "--force"]);
+    effort(work, "low");
+    let wake = ["message", "p1", "--wake", "--held", "h1"];
+    let refused = home.refusal(&wake);
+    assert!(
+        refused.contains(HOW) && !refused.contains(&next),
+        "{refused}"
+    );
+    let mut at = home.at_terminal(&wake);
+    at.sees("", ASKS);
+    at.enter("no");
+    let (done, shown) = at.end();
+    assert!(!done && !shown.contains("goes on in"), "{shown}");
+    assert_eq!(home.show("p1").held.len(), 1);
+    let mut at = home.at_terminal(&wake);
+    at.sees("", ASKS);
+    at.enter("yes");
+    let (done, shown) = at.end();
+    assert!(
+        done && shown.contains(&format!("{next}  running")),
+        "{shown}"
+    );
+    let woken = home.wait_until("p1", |it| it.report.contains("later"));
+    assert!(woken.held.is_empty());
+}
+
 /// The thread goes on without a project, and its place is still the directory.
 #[cfg(unix)]
 #[test]
