@@ -28,7 +28,7 @@ const CHAT_USAGE: &str = "\
 usage:
   meridian-next [chat] [--harness <claude|codex|opencode|pi|agy|fake>] [options]
       Chat with an agent in this terminal; by default with Claude.
-      --agent <name>               one of the project's agents, as Mars knows it; in Claude, Pi and agy only
+      --agent <name>               one of the project's agents, as Mars knows it
       --model <name>               which of the harness's models
       --program <path>             run this instead of the harness's own program
       --arg <argument>             pass this to it; repeatable
@@ -44,6 +44,10 @@ usage:
   meridian-next attach <handle>
       Watch a spawn. Each line typed is a message; /interrupt ends its reply, /allow <id> and /deny <id>
       answer a permission request. One on another machine is <machine>/<handle>.
+  meridian-next attach --tui <handle> [--model <name>] [--program <path>] [--arg <argument>]
+      Go on with a spawn's conversation yourself, in the harness's own screen, which this terminal then shows. Only
+      while the spawn doesn't work: it never interrupts one. Messages for the spawn come there until you leave it, and
+      what you type makes no report. Not for a spawn with a sandbox, one on another machine, or an ACP agent.
   meridian-next daemon stop [--json]
       Stop the daemon. Running spawns and chats go on, and one of them soon starts it again, as the next command
       does.
@@ -164,6 +168,15 @@ fn parse(mut args: Vec<String>, preferences: &Preferences) -> Result<Program, St
         ["attach", ..] => {
             let mut args = Args::new(args.split_off(1));
             let machine = args.value("--machine")?;
+            if args.flag("--tui") {
+                let mut request = chat_request(&mut args)?;
+                let [handle] = args.positional("one handle")?;
+                request.resume = Some(match machine {
+                    Some(machine) => format!("{machine}/{handle}"),
+                    None => handle,
+                });
+                return Ok(Program::Chat(request));
+            }
             let [handle] = args.positional("one handle")?;
             Ok(Program::Attach { handle, machine })
         }
@@ -208,7 +221,7 @@ fn parse_chat(mut args: Args) -> Result<ChatStartRequest, String> {
             "a chat runs in this terminal; start it on the other machine itself".to_owned(),
         );
     }
-    let passed = args.values("--arg")?;
+    let mut request = chat_request(&mut args)?;
     let resume = args.value("--continue")?;
     let from = args.sources();
     if resume.is_some() && !from.is_empty() {
@@ -223,25 +236,31 @@ fn parse_chat(mut args: Args) -> Result<ChatStartRequest, String> {
     if resume.is_some() && (harness.is_some() || agent.is_some() || task_dir.is_some()) {
         return Err("a continued chat keeps its agent, harness and directory".to_owned());
     }
-    let program = parse_program(&mut args)?;
-    let model = args.value("--model")?;
     let [] = args.positional("only options")?;
-    if harness == Some(HarnessKind::Fake) && program.is_none() {
+    if harness == Some(HarnessKind::Fake) && request.program.is_none() {
         return Err("--harness fake needs a --program".to_owned());
     }
+    request.task_dir = task_dir.map(absolute).transpose()?;
+    (request.resume, request.agent) = (resume, agent);
+    (request.harness, request.from) = (harness, from);
+    Ok(request)
+}
+
+/// What a chat may be given anew each time that it is opened.
+fn chat_request(args: &mut Args) -> Result<ChatStartRequest, String> {
     Ok(ChatStartRequest {
-        harness,
-        resume,
-        program,
-        args: passed,
-        model,
+        resume: None,
+        harness: None,
+        program: parse_program(args)?,
+        args: args.values("--arg")?,
+        model: args.value("--model")?,
         caller_dir: Some(absolute(".")?),
-        task_dir: task_dir.map(absolute).transpose()?,
+        task_dir: None,
         terminal: chat::terminal(),
         begin_again: false,
         env: Vec::new(),
-        agent,
-        from,
+        agent: None,
+        from: Vec::new(),
     })
 }
 

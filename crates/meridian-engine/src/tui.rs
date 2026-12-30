@@ -99,7 +99,7 @@ enum Instructions {
     InOwnDir,
 }
 
-/// `None` for a CLI whose TUI Meridian can't open yet.
+/// `None` for a program that has no TUI.
 fn tui_of(kind: HarnessKind) -> Option<&'static dyn Tui> {
     match kind {
         HarnessKind::Agy => Some(&Agy),
@@ -305,8 +305,6 @@ pub struct TuiRequest<'a> {
     pub instructions: Option<&'a Path>,
     /// The conversation that goes on may not have these.
     pub instructions_changed: bool,
-    /// It is one of the project's agents, with a profile of its own.
-    pub has_profile: bool,
     /// Its server, once that listens.
     pub server: Option<TuiServer<'a>>,
     /// The person's own arguments.
@@ -316,20 +314,12 @@ pub struct TuiRequest<'a> {
 /// The error is for the person.
 pub fn plan_tui(request: &TuiRequest) -> Result<TuiPlan, &'static str> {
     let tui = tui_of(request.kind);
-    let tui = tui.ok_or("Meridian can't open a chat in this CLI's own screen yet")?;
+    let tui = tui.ok_or("an ACP agent has no screen of its own")?;
     let mut passed = Vec::new();
-    match (tui.instructions(), request.instructions) {
-        (Some(Instructions::ByOption(option)), Some(file)) => {
-            passed.extend([option.to_owned(), utf8(file)?.to_owned()]);
-        }
-        (Some(Instructions::InOwnDir), _) => {}
-        (_, Some(_)) if request.has_profile => {
-            return Err(
-                "this build can't give this CLI's own screen an agent's instructions; start it as a \
-                 spawn, or without --agent",
-            );
-        }
-        _ => {}
+    if let (Some(Instructions::ByOption(option)), Some(file)) =
+        (tui.instructions(), request.instructions)
+    {
+        passed.extend([option.to_owned(), utf8(file)?.to_owned()]);
     }
     passed.extend_from_slice(request.passed);
     let args = tui.args(&TuiRequest {
