@@ -145,6 +145,7 @@ fn an_agy_chat_is_followed_from_one_conversation_to_the_next() {
     assert_eq!(tool(&mut chat, "b", &SPAWN), ("p2".to_owned(), true));
     let parents = ["p1", "p2"].map(|it| home.show(it).parent.unwrap());
     assert_eq!(parents, ["c1", "c2"]);
+    assert_eq!(home.show("c2").moved_from.as_deref(), Some("c1"));
     chat.enter("env _MERIDIAN_AGY_RUNNER");
     assert_eq!(
         chat.json(),
@@ -163,6 +164,7 @@ fn an_agy_chat_is_followed_from_one_conversation_to_the_next() {
     home.kill_daemon();
     chat.enter("show a");
     home.wait_until("c1", |it| it.moved_to.is_none());
+    assert_eq!(home.show("c1").moved_from, None);
     chat.exit();
 
     let journal = fs::read_to_string(home.journal("c1")).unwrap();

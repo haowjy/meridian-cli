@@ -233,6 +233,8 @@ pub struct TuiHook {
     /// The call of Meridian's tool that the conversation is about to make.
     pub tool_use_id: Option<String>,
     pub instructions: Option<HookedInstructions>,
+    /// The person has just begun it, afresh or as a copy, and hasn't gone back to an older one.
+    pub begins: bool,
 }
 
 /// Which instructions a conversation goes by that comes on the screen, where the CLI says it.
@@ -254,14 +256,19 @@ pub fn read_tui_hook(kind: HarnessKind, event: &str, payload: &Value) -> Option<
         "pre-tool-use" => (false, Some(text(payload, "/tool_use_id")?.to_owned())),
         _ => return None,
     };
+    let source = text(payload, "/source").filter(|_| shown);
     Some(TuiHook {
         session_id: session_id.to_owned(),
         shown,
         tool_use_id,
-        instructions: match text(payload, "/source").filter(|_| shown) {
+        instructions: match source {
             Some("startup" | "clear" | "compact") => Some(HookedInstructions::OfTheTui),
             Some("fork") => Some(HookedInstructions::OfTheOneBefore),
             _ => None,
+        },
+        begins: match source {
+            Some(source) => ["startup", "clear", "compact", "fork"].contains(&source),
+            None => shown && payload["begins"] == true,
         },
     })
 }

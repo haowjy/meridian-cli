@@ -322,6 +322,9 @@ pub enum ClientRequest {
         #[serde(default)]
         #[schemars(with = "Option<String>")]
         instructions: Option<HookedInstructions>,
+        /// The person has just begun it, afresh or as a copy. Without that it may be an older one.
+        #[serde(default)]
+        begins: bool,
         /// The chat that this program follows itself ([`ToFollow`]). Without one it has to be a child of the TUI.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         chat: Option<ShimOf>,
@@ -1104,6 +1107,9 @@ pub enum ClientResponse {
         /// Says for a program what `message` says for people. An older build has none.
         #[serde(default)]
         code: Option<String>,
+        /// Of a message to a session that has ended: who carries its work on.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        successors: Vec<Successor>,
     },
 }
 
@@ -1111,8 +1117,21 @@ impl ClientResponse {
     /// Every field that names a thread, or who asked for something.
     pub fn names_mut(&mut self) -> Vec<&mut String> {
         match self {
-            Self::Accepted(accepted) => vec![&mut accepted.handle],
-            Self::Held(held) => vec![&mut held.handle],
+            Self::Accepted(accepted) => {
+                let successors = accepted.successors.iter_mut().map(|it| &mut it.handle);
+                std::iter::once(&mut accepted.handle)
+                    .chain(successors)
+                    .collect()
+            }
+            Self::Held(held) => {
+                let successors = held.successors.iter_mut().map(|it| &mut it.handle);
+                std::iter::once(&mut held.handle)
+                    .chain(successors)
+                    .collect()
+            }
+            Self::Error { successors, .. } => {
+                successors.iter_mut().map(|it| &mut it.handle).collect()
+            }
             Self::Thread(thread) => thread.names_mut().collect(),
             Self::Waited { thread, also, .. } => {
                 let threads = std::iter::once(&mut **thread).chain(also);
@@ -1140,6 +1159,88 @@ pub struct Accepted {
     /// What Mars said, and what of the agent's profile this build doesn't hold it to.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// Of a message that woke it: who carries its work on too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub successors: Vec<Successor>,
+}
+
+/// A session that carries on the work of the one that a message was for. It has only what `live` and `spawn show` tell anyone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Successor {
+    pub handle: String,
+    pub kind: SuccessorKind,
+    pub relation: Relation,
+    /// How many sessions it is from the one that was addressed.
+    pub hops: u32,
+    /// It takes messages.
+    pub live: bool,
+    pub status: SuccessorStatus,
+    /// The prompt cache of an idle one. Null where nobody knows, and for any other.
+    pub idle: Option<Warmth>,
+    pub agent: Option<String>,
+    pub work: Option<String>,
+    /// Since when it is idle or over. Of one that runs, when this was said.
+    pub active_at: String,
+}
+
+/// The first is named first.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum SuccessorKind {
+    /// A person's chat.
+    Primary,
+    Spawn,
+}
+
+/// How a session came from another, the closest first.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Relation {
+    /// Its person went on in it, in the same TUI.
+    Moved,
+    /// It was started `--from` the other.
+    From,
+    /// It began as a copy, and the other keeps its work.
+    Fork,
+}
+
+impl Relation {
+    const ALL: [Self; 3] = [Self::Moved, Self::From, Self::Fork];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Moved => "moved",
+            Self::From => "from",
+            Self::Fork => "fork",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|it| it.name() == name)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SuccessorStatus {
+    Running,
+    Idle,
+    Succeeded,
+    Failed,
+    Cancelled,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Warmth {
+    /// Or so little that it doesn't matter.
+    Warm,
+    Cold,
 }
 
 /// How long a message is held for a chat that hasn't been given it. After that only a command sends it.
@@ -1159,6 +1260,9 @@ pub struct HeldBack {
     pub expires_at: Option<String>,
     /// How long its conversation is, if that is known.
     pub context_tokens: Option<u64>,
+    /// Who carries its work on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub successors: Vec<Successor>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1271,6 +1375,9 @@ pub struct ThreadState {
     /// The threads whose work it was told of at its start (`--from`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub from_threads: Vec<String>,
+    /// The thread that its person went on from: they began this one in the same TUI, as with `/clear`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_from: Option<String>,
     #[serde(default)]
     pub agent: Option<String>,
     #[serde(default)]
@@ -1305,7 +1412,12 @@ impl ThreadState {
 
     /// See [`ClientResponse::names_mut`].
     pub fn names_mut(&mut self) -> impl Iterator<Item = &mut String> {
-        let one = [&mut self.parent, &mut self.moved_to, &mut self.forked_from];
+        let one = [
+            &mut self.parent,
+            &mut self.moved_to,
+            &mut self.forked_from,
+            &mut self.moved_from,
+        ];
         let last = self.last_message.as_mut().map(|it| &mut it.from);
         let there = self.runs_on.as_mut().and_then(|it| it.handle.as_mut());
         let of_chat = self.chat_reports.iter_mut();
@@ -1487,6 +1599,8 @@ impl Status {
 pub struct Refusal {
     pub code: String,
     pub message: String,
+    /// See [`ClientResponse::Error`].
+    pub successors: Vec<Successor>,
 }
 
 impl std::fmt::Display for Refusal {
@@ -1501,11 +1615,25 @@ impl std::error::Error for Refusal {}
 pub fn refused_as(code: &str, message: impl Into<String>) -> std::io::Error {
     let (code, message) = (code.to_owned(), message.into());
     let kind = std::io::ErrorKind::PermissionDenied;
-    std::io::Error::new(kind, Refusal { code, message })
+    let successors = Vec::new();
+    let refusal = Refusal {
+        code,
+        message,
+        successors,
+    };
+    std::io::Error::new(kind, refusal)
 }
 
 /// Of what [`ClientResponse::Error`] holds. An older daemon gives no code.
 pub fn refusal(message: String, code: Option<String>) -> std::io::Error {
+    refusal_with(message, code, Vec::new())
+}
+
+pub fn refusal_with(
+    message: String,
+    code: Option<String>,
+    successors: Vec<Successor>,
+) -> std::io::Error {
     // It names every operation that it does know.
     if message.starts_with("unknown variant") {
         return refused_as(
@@ -1515,5 +1643,9 @@ pub fn refusal(message: String, code: Option<String>) -> std::io::Error {
         );
     }
     let code = code.unwrap_or_else(|| "failed".to_owned());
-    std::io::Error::other(Refusal { code, message })
+    std::io::Error::other(Refusal {
+        code,
+        message,
+        successors,
+    })
 }

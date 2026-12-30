@@ -131,7 +131,7 @@ impl Chats {
     }
 
     /// Whether the client of this chat says that a turn is under way, or hasn't said otherwise.
-    fn is_at_work(&self, process: &Process) -> bool {
+    pub fn is_at_work(&self, process: &Process) -> bool {
         let clients = self.clients.borrow();
         let client = clients.get(process);
         client.is_some_and(|it| matches!(it.turn, Turn::Works))

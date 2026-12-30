@@ -2,16 +2,16 @@
 //! an agent also gives them through its `meridian` tool.
 
 use crate::client::{Client, Preferences, program, unexpected};
-use crate::listing;
+use crate::{listing, sent};
 use meridian::limits::Audience;
 use meridian::plain::{aside, plain};
 use meridian::registry::describe as describe_operations;
 use meridian::sandbox::read_for_agent;
 use meridian::transport::{ClientStream, Connection, random_id};
 use meridian::wire::{
-    Accepted, Awaited, ChatReports, ClientRequest, ClientResponse, Continued, HELD_DAYS, HeldBack,
-    HeldBecause, HeldUp, LastMessage, NewSpawn, Printed, RunsOn, SpawnFrom, SpawnRequest,
-    SpawnView, Status, Task, ThreadRef, ThreadState, WaitEnd, duration, refusal,
+    Accepted, Awaited, ChatReports, ClientRequest, ClientResponse, Continued, HELD_DAYS, HeldUp,
+    LastMessage, NewSpawn, Printed, RunsOn, SpawnFrom, SpawnRequest, SpawnView, Status, Task,
+    ThreadRef, ThreadState, WaitEnd, duration, refusal,
 };
 use meridian_engine::adapter::{HarnessKind, agy_tui};
 use serde_json::{Value, json};
@@ -106,6 +106,11 @@ pub const USAGE: &str = "\
       it is cold only the prompt brings it. --wake doesn't wait for that. After the person stopped its turn, or before
       their first prompt since it was opened, nothing but their prompt brings it, --wake or not. After 7 days without either the message
       has expired: it stays in `spawn show`, and only --held sends it. A chat that isn't open takes none.
+      The answer to a message that the session doesn't take names the sessions that its work goes on in: those
+      started --from it, those that its person went on in with /clear or the like, and its forks. It gives the
+      command that sends to each, and nothing is sent there by itself. While such a session is open, also a chat that is
+      cold gets nothing without --wake, unless that session is a fork, which has a task of its own. What was
+      started on a machine that is neither this one nor the session's isn't known here, and so not named.
   meridian-next spawn cancel <handle> [--give-up]
       End it and every spawn below it, and wait until they are gone. One on a machine that is away is cancelled
       once that is back. --give-up ends it here now. It may run on there: `spawn show` says until when.
@@ -568,23 +573,27 @@ impl Command {
             } => {
                 let env = environment();
                 let request = ClientRequest::Message {
-                    handle,
+                    handle: handle.clone(),
                     text,
                     may_join,
                     wake,
                     held,
                     env,
                 };
-                let accepted = match client.ask(request).await? {
-                    ClientResponse::Accepted(accepted) => accepted,
-                    ClientResponse::Held(held) => {
-                        let text = held_text(&held, json);
+                let accepted = match client.ask(request).await {
+                    Ok(ClientResponse::Accepted(accepted)) => accepted,
+                    Ok(ClientResponse::Held(held)) => {
+                        let text = sent::held(&held, json);
                         return Ok(Reply::new(text, json, u8::from(held.refused)));
                     }
-                    other => return Err(unexpected(&other)),
+                    Ok(other) => return Err(unexpected(&other)),
+                    Err(error) => {
+                        let text = sent::refused(&error, &handle, json).ok_or(error)?;
+                        return Ok(Reply::new(text, json, 1));
+                    }
                 };
                 let warnings = say_warnings(client, &accepted.warnings, json);
-                warnings + &accepted_text(&accepted, may_join, json)
+                warnings + &sent::accepted(&accepted, may_join, json)
             }
             Action::Answer {
                 handle,
@@ -1136,98 +1145,6 @@ async fn spawn(
     Ok(reply)
 }
 
-fn accepted_text(accepted: &Accepted, may_join: bool, json: bool) -> String {
-    if json {
-        return json!(accepted).to_string();
-    }
-    let handle = &accepted.handle;
-    let what = match (accepted.joined, may_join) {
-        (true, true) => "It joins the work under way, whose one report covers both",
-        (true, false) => "It waits for the next execution, and one report covers both",
-        (false, _) => "It starts the spawn again",
-    };
-    let mut lines = vec![format!("Sent to {handle}. {what}.")];
-    if accepted.note {
-        lines.push(format!(
-            "{handle} isn't one of your spawns, so its answer comes only if it sends you one."
-        ));
-    }
-    lines.push(format!(
-        "To wait for the report: {} spawn wait {handle}",
-        program()
-    ));
-    lines.join("\n")
-}
-
-fn held_text(held: &HeldBack, json: bool) -> String {
-    if json {
-        return json!(held).to_string();
-    }
-    let HeldBack {
-        handle,
-        held: id,
-        refused,
-        because,
-        expires_at,
-        context_tokens,
-    } = held;
-    let until = expires_at.as_ref().map(|it| {
-        format!(" It is held until {it}. After that it no longer goes by itself, only with --wake --held {id}.")
-    });
-    let until = until.unwrap_or_default();
-    let in_chat = |when: &str| {
-        format!(
-            "Held for {handle} ({id}), which is a person's chat. {when}{until} \
-             No report comes for it."
-        )
-    };
-    let why = match (because, context_tokens) {
-        (HeldBecause::InChat, _) => {
-            return in_chat(
-                "It gets the message as soon as it has nothing to do, or with the person's next prompt.",
-            );
-        }
-        (HeldBecause::WaitsForPerson, _) => {
-            return in_chat(
-                "It is idle, and only the person's next prompt starts a turn there. The message goes along with that.",
-            );
-        }
-        (HeldBecause::NoClient, _) => {
-            return in_chat(
-                "Nothing in that chat takes messages now: Meridian isn't connected to its CLI, or that doesn't take them. It gets this once that is so.",
-            );
-        }
-        (HeldBecause::WiderLimits, _) => {
-            return format!(
-                "Not sent: {handle} has ended, and it may do more than this session, which is held to a sandbox. So nothing from \
-                 here wakes it. The text is kept as {id}, and your user can send it: {} message {handle} --wake --held {id}",
-                Audience::Person.program()
-            );
-        }
-        (HeldBecause::NeverWoken, _) => {
-            "`idle.wake` says that no message wakes it by itself".to_owned()
-        }
-        (HeldBecause::Cold, tokens) => {
-            let length = tokens
-                .map(|it| format!(" ({it} tokens)"))
-                .unwrap_or_default();
-            format!(
-                "its prompt cache has expired, so a turn reads its whole conversation{length} again at full price"
-            )
-        }
-    };
-    let what = match refused {
-        true => format!("Not sent: {handle} has nothing to do now, and {why}. The text is kept."),
-        false => in_chat(&format!(
-            "It goes along with the person's next prompt: {why}."
-        )),
-    };
-    format!(
-        "{what}\nTo wake it with the message now: {} message {handle} --wake --held {id}",
-        program()
-    )
-}
-
 struct Waited {
     reason: WaitEnd,
     thread: ThreadState,
@@ -1438,6 +1355,7 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
             ("Work item", state.work.clone()),
             ("Forked from", state.forked_from.clone()),
             ("Started from", from),
+            ("Went on from", state.moved_from.clone()),
             ("Project", project),
             ("Works in", task_dir),
             ("Its CLI starts in", cwd),

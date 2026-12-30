@@ -183,6 +183,7 @@ impl World {
             process: None,
             facts,
             instructions_held: None,
+            moved_from: None,
         };
         self.journal.push(serde_json::to_string(&entry).unwrap());
         self.state.apply(entry);

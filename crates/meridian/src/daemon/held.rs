@@ -140,6 +140,14 @@ impl HeldMessage {
     }
 }
 
+/// The prompt cache of a thread's conversation.
+pub struct Cache {
+    pub is_gone: bool,
+    /// So little that reading it all again costs nothing worth a word.
+    pub is_small: bool,
+    wake: WakePolicy,
+}
+
 /// Without those that have arrived.
 #[derive(Debug, Default)]
 pub struct HeldMessages {
@@ -251,26 +259,36 @@ impl Daemon {
         if matches!(opening, Some(OpeningKind::Busy | OpeningKind::Prompt)) {
             return Ok(None);
         }
+        let Some(cache) = self.cache_of(thread)? else {
+            return Ok(None);
+        };
+        Ok(match cache.wake {
+            WakePolicy::Always => None,
+            WakePolicy::Never => {
+                (opening.is_none() || cache.is_gone).then_some(HeldBecause::NeverWoken)
+            }
+            WakePolicy::Warm => (cache.is_gone && !cache.is_small).then_some(HeldBecause::Cold),
+        })
+    }
+
+    /// Absent where nobody knows.
+    pub fn cache_of(&self, thread: &Shared) -> io::Result<Option<Cache>> {
         let config = self.project_of(thread)?.config;
         let thread = thread.borrow();
         let state = &thread.state;
-        let Some(recipe) = state.process.recipe() else {
+        let recipe = state.process.recipe().filter(|_| !thread.behind);
+        let Some(recipe) = recipe else {
             return Ok(None);
         };
-        if thread.behind {
-            return Ok(None);
-        }
         let harness = recipe.harness.name();
         let idle = config.effective_config.idle_for(harness);
         let ttl_ms = cache_ttl_ms(Some(&config.effective_config), harness);
-        let is_cold = state.cold_at(ttl_ms) <= now_ms();
         let is_small = |tokens: u64| tokens < idle.min_warm_tokens;
-        let is_small = state.context_tokens().is_some_and(is_small);
-        Ok(match idle.wake {
-            WakePolicy::Always => None,
-            WakePolicy::Never => (opening.is_none() || is_cold).then_some(HeldBecause::NeverWoken),
-            WakePolicy::Warm => (is_cold && !is_small).then_some(HeldBecause::Cold),
-        })
+        Ok(Some(Cache {
+            is_gone: state.cold_at(ttl_ms) <= now_ms(),
+            is_small: state.context_tokens().is_some_and(is_small),
+            wake: idle.wake,
+        }))
     }
 
     /// The IDs and the texts of those that go to a chat now.

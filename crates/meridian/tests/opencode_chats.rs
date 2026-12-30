@@ -163,6 +163,8 @@ fn an_opencode_conversation_is_on_record_before_its_agent_does_anything() {
     assert_eq!(home.show("c1").moved_to, None, "nobody wrote to it yet");
     assert_eq!(chat.meridian(&b, spawn.clone()), "p2");
     assert_eq!(home.show("c1").moved_to.as_deref(), Some("c2"));
+    assert_eq!(home.show("c2").moved_from.as_deref(), Some("c1"));
+    assert_eq!(home.show("c1").moved_from, None);
     let parents = ["p1", "p2"].map(|it| home.show(it).parent.unwrap());
     assert_eq!(parents, ["c1", "c2"]);
 

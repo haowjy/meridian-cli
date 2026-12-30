@@ -24,6 +24,7 @@ pub fn told(code: &str, error: &io::Error) -> HubProblem {
 /// The other way round.
 pub fn failed(problem: &HubProblem) -> io::Error {
     io::Error::other(Refusal {
+        successors: Vec::new(),
         code: problem.code.clone(),
         message: format!("{}\n{}", problem.message, problem.next_step),
     })

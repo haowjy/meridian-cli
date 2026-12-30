@@ -8,7 +8,7 @@
 use super::deliver::Owed;
 use super::state::{Debt, RequestRecord};
 use crate::platform;
-use crate::wire::SpawnView;
+use crate::wire::{Relation, SpawnView};
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, params, params_from_iter};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -17,7 +17,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// In the file's name, so a new version starts a new file.
-const VERSION: u32 = 11;
+const VERSION: u32 = 12;
 
 const SCHEMA: &str = "
 CREATE TABLE threads (
@@ -72,11 +72,12 @@ CREATE INDEX threads_active_spawns_updated ON threads (updated_at DESC)
     WHERE alive AND kind = 'spawn' AND (journal_offset > 0 OR status = 'unreadable');
 CREATE INDEX threads_project_active_spawns_updated ON threads (project, updated_at DESC)
     WHERE alive AND kind = 'spawn' AND (journal_offset > 0 OR status = 'unreadable');
--- The threads that began `--from` another, which itself knows nothing of them.
+-- The threads that came from another, which itself knows nothing of them, by how they did (`wire::Relation`).
 CREATE TABLE successors (
     source TEXT NOT NULL,
     handle TEXT NOT NULL,
-    PRIMARY KEY (source, handle)
+    relation TEXT NOT NULL,
+    PRIMARY KEY (source, handle, relation)
 ) WITHOUT ROWID;
 CREATE TABLE thread_aliases (old_id TEXT PRIMARY KEY, handle TEXT NOT NULL) WITHOUT ROWID;
 -- The chats that TUIs have on their screens, each by the thread its TUI was started for. Not a column of
@@ -172,6 +173,7 @@ pub struct Summary<'a> {
     pub forked_from: Option<&'a str>,
     /// Never changes.
     pub from_threads: &'a [String],
+    pub moved_from: Option<&'a str>,
     pub status: &'a str,
     pub harness: Option<&'a str>,
     pub agent: Option<&'a str>,
@@ -587,9 +589,13 @@ impl Index {
             let done = self.database.execute(statement, [old_id, thread.handle]);
             done.map_err(failed)?;
         }
-        for source in thread.from_threads {
-            let statement = "INSERT OR IGNORE INTO successors VALUES (?, ?)";
-            let done = self.database.execute(statement, [source, thread.handle]);
+        let from = thread.from_threads.iter().map(String::as_str);
+        let sources = from.map(|it| (it, Relation::From));
+        let sources = sources.chain(thread.moved_from.map(|it| (it, Relation::Moved)));
+        for (source, relation) in sources.chain(thread.forked_from.map(|it| (it, Relation::Fork))) {
+            let statement = "INSERT OR IGNORE INTO successors VALUES (?, ?, ?)";
+            let mut statement = self.database.prepare_cached(statement).map_err(failed)?;
+            let done = statement.execute([source, thread.handle, relation.name()]);
             done.map_err(failed)?;
         }
         for (Owed { debt, ready_ms }, recipients) in &thread.debts {
@@ -774,6 +780,25 @@ impl Index {
             .map_err(failed)
     }
 
+    /// The threads that came from this one, and how. One on another machine is `<machine ID>/p7`.
+    pub fn came_from(&self, source: &str) -> io::Result<Vec<(String, Relation)>> {
+        let query = "SELECT handle, relation FROM successors WHERE source = ?";
+        let mut query = self.database.prepare_cached(query).map_err(failed)?;
+        let rows = query.query_map([source], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)));
+        let rows = rows.map_err(failed)?.map(|row| {
+            let (handle, relation) = row.map_err(failed)?;
+            let relation = Relation::named(&relation);
+            relation
+                .map(|it| (handle, it))
+                .ok_or_else(|| io::Error::other("the index: a relation that nobody knows"))
+        });
+        rows.collect()
+    }
+
+    pub fn listed(&self, handle: &str) -> io::Result<Option<ThreadRow>> {
+        Ok(self.list(&["handle = ?"], vec![&handle], Some(1))?.pop())
+    }
+
     /// Where any thread on this machine has worked.
     pub fn roots(&self) -> io::Result<Vec<PathBuf>> {
         let query = "SELECT DISTINCT project_root FROM threads WHERE project_root IS NOT NULL";
@@ -806,6 +831,7 @@ mod tests {
             parent: None,
             forked_from: None,
             from_threads: &[],
+            moved_from: None,
             status: "running",
             harness: Some("claude"),
             agent: None,

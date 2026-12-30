@@ -67,7 +67,7 @@ pub async fn attach(
                         tokio::time::sleep(ASK_AGAIN).await;
                         break;
                     }
-                    Ok(Some(ClientResponse::Error { message, code })) => {
+                    Ok(Some(ClientResponse::Error { message, code, .. })) => {
                         return Err(refusal(message, code));
                     }
                     Ok(Some(other)) => return Err(unexpected(&other)),

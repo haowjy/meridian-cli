@@ -12,15 +12,21 @@ use super::environment::Environment;
 use super::held::HeldMessage;
 use super::instructions::price;
 use super::launch::{Profile, Texts, check_headless};
-use super::openings::Opening;
+use super::openings::{Opening, OpeningKind};
 use super::process::Start;
-use super::requests::{Asked, Reader, change_model, invalid, may_control, must_be_takeable};
+use super::requests::{
+    Asked, Reader, change_model, invalid, may_control, must_be_takeable, only_showed,
+};
 use super::settings::Project;
 use super::state::{Fact, Message, ProcessEnd, Purpose, Recipe, State};
+use super::successors::{NOT_RUNNING, Wanted};
 use super::thread::Thread;
 use super::{Daemon, Shared};
 use crate::limits::{Audience, Caller, refused};
-use crate::wire::{Accepted, ClientResponse, HeldBack, HeldBecause, HeldUp, now_ms, utc};
+use crate::wire::{
+    Accepted, ClientResponse, HeldBack, HeldBecause, HeldUp, Relation, Successor, now_ms,
+    refusal_with, utc,
+};
 use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -61,8 +67,8 @@ struct Readied {
 enum Receives {
     /// It is kept for the chat that shows the thread, which gets it by itself.
     InChat(HeldBecause),
-    /// It isn't sent. Only its text is kept.
-    Refuses(HeldBecause),
+    /// It isn't sent. Only its text is kept, and its sender is told who carries the work on.
+    Refuses(HeldBecause, Vec<Successor>),
     /// It goes into the open assignment.
     Joins,
     /// Its CLI is started again.
@@ -123,9 +129,12 @@ impl Daemon {
         mut delivery: Delivery,
     ) -> io::Result<ClientResponse> {
         let thread = self.thread(handle)?;
-        self.stays_there(&thread.borrow(), |there| {
+        let there = self.left_there(&thread.borrow(), |there| {
             format!("spawn --continue {there} --prompt <text>")
-        })?;
+        });
+        if let Some((why, how)) = there {
+            return Err(self.not_running(asked, &thread.borrow(), &delivery, why, &how)?);
+        }
         let changed = thread.borrow().changed.clone();
         let answered = |answer: io::Result<_>| answer.map(Seen::Answer);
         let mut readied: Option<Rc<Readied>> = None;
@@ -134,11 +143,10 @@ impl Daemon {
                 let change = changed.notified();
                 match self.receives(asked, &thread, &mut delivery)? {
                     Receives::InChat(because) => {
-                        let kept = self.keep(asked, &thread, &delivery, because, false);
-                        return answered(kept);
+                        return answered(self.keep(asked, &thread, &delivery, because, None));
                     }
-                    Receives::Refuses(because) => {
-                        let kept = self.keep(asked, &thread, &delivery, because, true);
+                    Receives::Refuses(because, successors) => {
+                        let kept = self.keep(asked, &thread, &delivery, because, Some(successors));
                         return answered(kept);
                     }
                     Receives::Joins => return answered(self.join_open(asked, &thread, &delivery)),
@@ -192,16 +200,23 @@ impl Daemon {
         let handle = &thread.borrow().handle.clone();
         // A spawn's conversation may be opened in one at any time.
         if self.shown_in(handle).is_some() {
-            return self.chat_receives(thread, delivery);
+            return self.chat_receives(asked, thread, delivery);
         }
         let borrowed = thread.borrow();
         let state = &borrowed.state;
         let process = &state.process;
         if state.is_chat() {
-            return Err(invalid(format!(
-                "{handle} is a person's chat, and isn't open now. They continue it with `{} --continue {handle}`",
-                Audience::Person.program()
-            )));
+            if state.native_id.is_none()
+                && let Some(shown) = process.shown.as_ref().map(|it| &it.thread)
+            {
+                let program = asked.caller.program();
+                let instead = format!("`{program} message {shown} <text>` goes there");
+                return Err(only_showed(handle, shown, &instead));
+            }
+            let why = format!("{handle} is a person's chat, and isn't open now");
+            let person = Audience::Person.program();
+            let how = format!(". They continue it with `{person} --continue {handle}`");
+            return Err(self.not_running(asked, &borrowed, delivery, why, &how)?);
         }
         if let Some(id) = &delivery.held {
             delivery.text = held_for(&asked.caller, state, id)?;
@@ -213,11 +228,19 @@ impl Daemon {
             return Err(invalid(format!("{handle} is being cancelled")));
         }
         let is_over = process.ended.is_some();
+        let refuses = |because| {
+            let wanted = match is_over {
+                true => Wanted::LastToo,
+                false => Wanted::Live,
+            };
+            let successors = self.successors(&asked.caller, &borrowed, wanted)?;
+            Ok(Receives::Refuses(because, successors))
+        };
         if is_over {
             self.may_wake(asked, &borrowed, delivery)?;
             if self.is_out_of_reach(&asked.caller, &borrowed)? {
                 return match &delivery.held {
-                    None => Ok(Receives::Refuses(HeldBecause::WiderLimits)),
+                    None => refuses(HeldBecause::WiderLimits),
                     Some(id) => Err(refused(format!(
                         "{handle} may do more than this session, which is held to a sandbox, so only its user can wake it. {id} \
                          stays as it is"
@@ -230,7 +253,7 @@ impl Daemon {
             && (is_over || opening.is_some())
             && let Some(because) = self.holds_back(thread, opening)?
         {
-            return Ok(Receives::Refuses(because));
+            return refuses(because);
         }
         Ok(match is_over {
             true => Receives::Wakes,
@@ -240,7 +263,15 @@ impl Daemon {
     }
 
     /// The same where a chat has it on its screen, which gets it at its next opening.
-    fn chat_receives(&self, thread: &Shared, delivery: &Delivery) -> io::Result<Receives> {
+    ///
+    /// **While it is cold and somebody carries its work on, it gets nothing by itself**: its person may have left it for good, and
+    /// the message would wait there for days. A fork is no such one, as it was told that the work stays here.
+    fn chat_receives(
+        &self,
+        asked: &Asked,
+        thread: &Shared,
+        delivery: &Delivery,
+    ) -> io::Result<Receives> {
         let handle = &thread.borrow().handle.clone();
         if delivery.takeover.is_some() {
             self.must_be_free(handle)?;
@@ -259,36 +290,70 @@ impl Daemon {
                  stays as it is"
             )));
         }
-        Ok(Receives::InChat(match self.chats.opening(handle) {
+        let opening = self.chats.opening(handle).map(|it| it.kind);
+        // Its person's next prompt opens it, and nothing works there either.
+        let rests = opening.or(waits_for_person.then_some(OpeningKind::Idle { since_ms: 0 }));
+        let holds_back = match rests.filter(|_| !delivery.wake) {
+            Some(rests) => self.holds_back(thread, Some(rests))?,
+            None => None,
+        };
+        if let Some(because) = holds_back {
+            let caller = &asked.caller;
+            let successors = self.successors(caller, &thread.borrow(), Wanted::Live)?;
+            if successors.iter().any(|it| it.relation != Relation::Fork) {
+                return Ok(Receives::Refuses(because, successors));
+            }
+        }
+        Ok(Receives::InChat(match holds_back {
             _ if matches!(held_up, Some(HeldUp::NoClient | HeldUp::NotWithThisCli)) => {
                 HeldBecause::NoClient
             }
             _ if waits_for_person => HeldBecause::WaitsForPerson,
-            Some(opening) if !delivery.wake => {
-                let holds_back = self.holds_back(thread, Some(opening.kind))?;
-                holds_back.unwrap_or(HeldBecause::InChat)
-            }
-            _ => HeldBecause::InChat,
+            because => because.unwrap_or(HeldBecause::InChat),
         }))
+    }
+
+    /// It has ended, or isn't open, and this message doesn't change that. `how` says what else goes on with it, unless somebody
+    /// carries the work on: then two would do it.
+    fn not_running(
+        &self,
+        asked: &Asked,
+        thread: &Thread,
+        delivery: &Delivery,
+        why: String,
+        how: &str,
+    ) -> io::Result<io::Error> {
+        if delivery.takeover.is_some() {
+            return Ok(invalid(why + how));
+        }
+        let successors = self.successors(&asked.caller, thread, Wanted::LastToo)?;
+        let message = match successors.iter().any(|it| it.live) {
+            true => why,
+            false => why + how,
+        };
+        let code = Some(NOT_RUNNING.to_owned());
+        Ok(refusal_with(message, code, successors))
     }
 
     /// Whether an ended thread may be started again by this at all.
     fn may_wake(&self, asked: &Asked, thread: &Thread, delivery: &Delivery) -> io::Result<()> {
         let (handle, state, caller) = (&thread.handle, &thread.state, &asked.caller);
         if caller.machine.is_some() {
-            return Err(invalid(format!(
-                "{handle} has ended, and so far only its own machine goes on with it. There, by its name without the \
-                 machine's: {} spawn --continue <handle> --prompt <text>. `spawn --machine` starts a new one there from \
-                 here",
+            let why =
+                format!("{handle} has ended, and so far only its own machine goes on with it");
+            let how = format!(
+                ". There, by its name without the machine's: {} spawn --continue <handle> --prompt <text>. \
+                 `spawn --machine` starts a new one there from here",
                 Audience::Person.program()
-            )));
+            );
+            return Err(self.not_running(asked, thread, delivery, why, &how)?);
         }
         let end = state.process.ended.as_ref();
         if end.is_some_and(|end| end.cancelled) {
             if !delivery.wake {
-                return Err(invalid(format!(
-                    "{handle} was cancelled, so a message wakes it only with --wake"
-                )));
+                let why = format!("{handle} was cancelled");
+                let how = ", so a message wakes it only with --wake";
+                return Err(self.not_running(asked, thread, delivery, why, how)?);
             }
             if delivery.takeover.is_none() && !self.is_own(caller, handle)? {
                 return Err(refused(format!(
@@ -317,14 +382,16 @@ impl Daemon {
     }
 
     /// The text stays with the thread: for the chat that shows it, or, if it is `refused`, until its sender asks for it by its ID.
+    /// A refusal has those who carry the work on.
     fn keep(
         &self,
         asked: &Asked,
         thread: &Shared,
         delivery: &Delivery,
         because: HeldBecause,
-        refused: bool,
+        refused: Option<Vec<Successor>>,
     ) -> io::Result<ClientResponse> {
+        let (refused, successors) = (refused.is_some(), refused.unwrap_or_default());
         let handle = &thread.borrow().handle.clone();
         let id = thread.borrow().state.held.next_id();
         let mut message = match &delivery.held {
@@ -364,6 +431,7 @@ impl Daemon {
             because,
             expires_at: (!refused).then(|| utc(expires_ms)),
             context_tokens: thread.state.context_tokens(),
+            successors,
         });
         thread.record_request(vec![Fact::MessageHeld(message)], asked.record(&response)?)?;
         drop(thread);
@@ -414,6 +482,7 @@ impl Daemon {
             joined: true,
             note,
             warnings: Vec::new(),
+            successors: Vec::new(),
         });
         let message = delivery.message(id, asked, note, None);
         thread.record_request(vec![Fact::Message(message)], asked.record(&response)?)?;
@@ -503,6 +572,10 @@ impl Daemon {
     ) -> io::Result<ClientResponse> {
         let takeover = delivery.takeover.take();
         let caller = &asked.caller;
+        let successors = match takeover {
+            None => self.successors(caller, &thread.borrow(), Wanted::Live)?,
+            Some(_) => Vec::new(),
+        };
         let handle = &thread.borrow().handle.clone();
         let mut facts = Vec::new();
         if let Some(changes) = takeover {
@@ -534,6 +607,7 @@ impl Daemon {
             joined: false,
             note,
             warnings,
+            successors,
         });
         let notice = thread.borrow().notice(&ready.leftovers)?;
         let start = Start {

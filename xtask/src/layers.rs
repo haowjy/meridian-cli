@@ -151,7 +151,7 @@ pub const RULES: Rules = Rules {
                         "mcp",
                     ],
                 ),
-                ("commands", &["command", "listing"]),
+                ("commands", &["command", "listing", "sent"]),
                 ("asking the daemon", &["client"]),
                 ("long-lived programs", &["daemon", "shim"]),
                 ("the hub and the service", &["hub", "service"]),

@@ -121,10 +121,16 @@ impl Chat {
         serde_json::from_str(&self.line()).unwrap()
     }
 
-    /// Returns what the hook answered.
+    /// To one that was there before, as with `/resume`. Returns what the hook answered.
     pub fn go_to(&mut self, session: &str) -> Value {
-        self.enter(&format!("move {session}"));
+        self.enter(&format!("move {session} resume"));
         self.json()["moved"].take()
+    }
+
+    /// To a new one, as with `/clear`.
+    pub fn clear(&mut self, session: &str) {
+        self.enter(&format!("move {session} clear"));
+        self.json();
     }
 
     /// Meridian's output, and whether it did what it was asked.
@@ -142,11 +148,21 @@ impl Chat {
 
     /// It has this conversation on its screen from here on.
     pub fn turn_to(&mut self, session: &str) {
+        self.shows(session, false);
+    }
+
+    /// The same, and its person has just begun it.
+    pub fn begin(&mut self, session: &str) {
+        self.shows(session, true);
+    }
+
+    fn shows(&mut self, session: &str, begins: bool) {
         let shows = ClientRequest::ReportConversation {
             native_id: session.to_owned(),
             shown: true,
             tool_use_id: None,
             instructions: None,
+            begins,
             chat: None,
         };
         let answer = self.ask(session, &shows);

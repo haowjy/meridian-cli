@@ -28,7 +28,7 @@ export default function (pi: ExtensionAPI): void {
 	 */
 	let isPutOff = false;
 
-	pi.on("session_start", (_event, ctx) => {
+	pi.on("session_start", (event, ctx) => {
 		// Without a file nothing is ever saved, so nothing could prove that it arrived.
 		if (ctx.mode !== "tui" || ctx.sessionManager.getSessionFile() === undefined) return;
 		// By this a command in the agent's shell says which conversation it is from. Pi's own shell sets it, and one that
@@ -68,7 +68,7 @@ export default function (pi: ExtensionAPI): void {
 			return undefined;
 		});
 		// The daemon asks about the offers of the conversation that it takes for the one on the screen.
-		report(ctx, () => {
+		report(ctx, event.reason, () => {
 			if (chat === copy) copy.start();
 		});
 	});
@@ -156,7 +156,8 @@ export default function (pi: ExtensionAPI): void {
 		for (const offer of chat?.inserted() ?? []) chat?.settle(offer, isSaved(ctx, offer) ? "arrived" : "not_arrived");
 	}
 
-	function report(ctx: ExtensionContext, done: () => void): void {
+	/** Pi's word for why the conversation came on the screen says whether the person has just begun it. */
+	function report(ctx: ExtensionContext, reason: string, done: () => void): void {
 		const child = start(["hook", "pi", "session-start"]);
 		const limit = setTimeout(() => child.kill(), HOOK_LIMIT);
 		limit.unref();
@@ -176,7 +177,8 @@ export default function (pi: ExtensionAPI): void {
 			}
 			done();
 		});
-		child.stdin?.end(JSON.stringify({ session_id: ctx.sessionManager.getSessionId() }));
+		const begins = ["startup", "new", "fork"].includes(reason);
+		child.stdin?.end(JSON.stringify({ session_id: ctx.sessionManager.getSessionId(), begins }));
 	}
 }
 

@@ -7,7 +7,7 @@ use meridian::limits::{Audience, Claim, Origin};
 use meridian::registry::lookup;
 use meridian::transport::{ClientStream, Connection, Home, error, random_id};
 use meridian::wire::{
-    ClientRequest, ClientResponse, Opening, Refusal, SpawnFrom, ThreadState, refusal,
+    ClientRequest, ClientResponse, Opening, Refusal, SpawnFrom, ThreadState, refusal_with,
 };
 use std::io;
 use std::sync::Arc;
@@ -134,7 +134,11 @@ impl Client {
     ) -> io::Result<(ClientResponse, Connection<ClientStream>)> {
         let mut daemon = self.open(request, Some(key.to_owned())).await?;
         match daemon.receive().await {
-            Ok(Some(ClientResponse::Error { message, code })) => Err(refusal(message, code)),
+            Ok(Some(ClientResponse::Error {
+                message,
+                code,
+                successors,
+            })) => Err(refusal_with(message, code, successors)),
             Ok(Some(response)) => Ok((response, daemon)),
             Err(error) if error.kind() == io::ErrorKind::InvalidData => Err(error),
             Ok(None) | Err(_) => Err(gone()),
