@@ -87,41 +87,6 @@ impl std::error::Error for MarsError {
     }
 }
 
-/// Mars's instructions, then what is to be appended, in its order, and then the texts of the skills where they are
-/// to be `inline`.
-pub fn compose_system_prompt(bundle: &LaunchBundle, inline: bool) -> String {
-    let mut sections = Vec::new();
-
-    let base = bundle.prompt_surface.system_instruction.trim();
-    if !base.is_empty() {
-        sections.push(base.to_owned());
-    }
-
-    if let Some(appended) = mars_schema::append_instructions::joined(&bundle.append_instructions) {
-        let trimmed = appended.trim();
-        if !trimmed.is_empty() {
-            sections.push(trimmed.to_owned());
-        }
-    }
-
-    if inline {
-        for doc in &bundle.prompt_surface.supplemental_documents {
-            let content = doc.content.trim();
-            if content.is_empty() {
-                continue;
-            }
-            let name = doc.name.trim();
-            if name.is_empty() || content.starts_with('#') {
-                sections.push(content.to_owned());
-            } else {
-                sections.push(format!("## {name}\n\n{content}"));
-            }
-        }
-    }
-
-    sections.join("\n\n")
-}
-
 /// Strip a leading provider prefix (`anthropic/claude-sonnet-4-6` -> `claude-sonnet-4-6`)
 /// for model-change comparisons across Mars `#666`.
 pub fn normalize_model_for_comparison(model: &str) -> &str {
@@ -392,7 +357,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_valid_bundle_and_composes_prompt_in_order() {
+    fn parses_valid_bundle() {
         let bundle = read(&valid_bundle_json()).expect("valid bundle");
         assert_eq!(bundle.version, LAUNCH_BUNDLE_VERSION);
         assert_eq!(bundle.subagents, vec!["reviewer"]);
@@ -400,24 +365,6 @@ mod tests {
         assert_eq!(bundle.tools.allowed, vec!["Read", "Edit"]);
         assert_eq!(bundle.skills.loaded.len(), 1);
         assert_eq!(bundle.diagnostics.len(), 1);
-
-        assert_eq!(
-            compose_system_prompt(&bundle, true),
-            "Base system prompt.\n\n\
-             First appended instruction.\n\n\
-             Second appended instruction.\n\n\
-             Third appended instruction.\n\n\
-             ## testing\n\nAlways run targeted tests first.\n\n\
-             # Git Rules\n\nKeep commits small."
-        );
-
-        assert_eq!(
-            compose_system_prompt(&bundle, false),
-            "Base system prompt.\n\n\
-             First appended instruction.\n\n\
-             Second appended instruction.\n\n\
-             Third appended instruction."
-        );
     }
 
     #[test]

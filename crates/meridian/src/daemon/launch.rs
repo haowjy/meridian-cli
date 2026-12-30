@@ -15,11 +15,11 @@ use super::settings::Project;
 use super::state::{CallerRecord, Recipe};
 use super::thread::Thread;
 use super::{Daemon, Shared};
-use crate::config::schema::{MeridianConfig, SkillDelivery};
+use crate::config::schema::MeridianConfig;
 use crate::limits::{Claim, Sandbox, as_it_was, is_meridians, refused};
 use crate::mars::{
-    Inherited, LaunchBundle, LaunchBundleArgs, MarsError, compose_system_prompt, harnesses_that,
-    models_equivalent, run_launch_bundle,
+    Inherited, LaunchBundle, LaunchBundleArgs, MarsError, harnesses_that, models_equivalent,
+    run_launch_bundle,
 };
 use crate::places::Places;
 use crate::transport::{error, hash};
@@ -46,7 +46,6 @@ pub struct Profile {
     inherited: Vec<String>,
     sandbox: Sandbox,
     bundle: LaunchBundle,
-    system_prompt: String,
 }
 
 /// The large texts that a recipe names by their hash. They go to `inputs/` once a launch by it is let through.
@@ -132,7 +131,9 @@ impl Profile {
         let policy = json!({ "execution": bundle.execution_policy, "tools": bundle.tools });
         let name = |text: &String| Some(text.clone()).filter(|it| !it.is_empty());
         recipe.policy_hash = Some(texts.add(policy.to_string()));
-        give_instructions(recipe, texts, name(&self.system_prompt));
+        // What is appended and the skills' texts are in there, though the bundle has them by themselves too.
+        let told = bundle.prompt_surface.system_instruction.trim();
+        give_instructions(recipe, texts, name(&told.to_owned()));
         recipe.agent = Some(self.agent.clone());
         recipe.model = name(&bundle.routing.model);
         recipe.harness_model = name(&bundle.routing.harness_model);
@@ -302,8 +303,6 @@ impl Daemon {
         let root = project.root.clone();
         let root = root.unwrap_or_else(|| mars_directory(directory));
         let bundle = self.ask_mars(root, args, env).await?;
-        let has_skills_inline = config.spawn.skill_delivery == SkillDelivery::Inline;
-        let system_prompt = compose_system_prompt(&bundle, has_skills_inline);
         let routed = HarnessKind::named(&bundle.routing.harness);
         let routed = routed.ok_or_else(|| {
             invalid(format!(
@@ -343,7 +342,6 @@ impl Daemon {
             model_override: model.or(from_model),
             sandbox,
             bundle,
-            system_prompt,
         })
     }
 
