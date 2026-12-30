@@ -192,10 +192,12 @@ def _indexed_or_untracked(
     indexed = _indexed_spawn(runtime_root, session_ref, deadline=deadline)
     if indexed is not None:
         return _spawn_source(runtime_root, indexed)._replace(runtime_root=runtime_root)
-    return _untracked_target(project_root=project_root, session_ref=session_ref)
+    return untracked_target(project_root=project_root, session_ref=session_ref)
 
 
-def _untracked_target(*, project_root: Path, session_ref: str) -> SessionLogTarget:
+def untracked_target(*, project_root: Path, session_ref: str) -> SessionLogTarget:
+    """The readable transcript of a session Meridian never recorded."""
+
     inferred = infer_harness_from_untracked_session_ref(project_root, session_ref)
     if inferred is None:
         raise NativeSessionUnavailable(session_ref, "unbound")
@@ -274,7 +276,7 @@ def resolve_transcript_source(
         record = located
         located = Untracked(located.ref.value)
     if root is None:
-        target = _untracked_target(project_root=project_root, session_ref=located.native_id)
+        target = untracked_target(project_root=project_root, session_ref=located.native_id)
     else:
         target = _indexed_or_untracked(
             project_root=project_root,
@@ -291,4 +293,5 @@ __all__ = [
     "native_source_label",
     "resolve_run_sources",
     "resolve_transcript_source",
+    "untracked_target",
 ]
