@@ -446,11 +446,7 @@ impl Daemon {
 
 /// Whether going on with this model changes nothing, by any of the names that the thread's own has.
 pub fn is_model_of(recipe: &Recipe, model: &str) -> bool {
-    // Beside an agent it is what Mars was asked for, so another name of what that found. Without one the harness may have gone on
-    // with another model since.
-    let asked = recipe.model_override.as_ref();
-    let asked = asked.filter(|_| recipe.agent.is_some());
-    let own = [recipe.model.as_ref(), recipe.harness_model.as_ref(), asked];
+    let own = [&recipe.model, &recipe.harness_model, &recipe.model_override];
     let mut own = own.into_iter().flatten();
     own.any(|it| models_equivalent(it, model))
 }

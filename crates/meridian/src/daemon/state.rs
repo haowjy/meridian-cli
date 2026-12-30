@@ -148,14 +148,6 @@ impl Recipe {
         self.goes_on() && held != Some(self.instructions())
     }
 
-    /// The model as last heard of. What its harness calls another one, nobody has said.
-    pub fn follow_model(&mut self, model: Option<String>) {
-        if self.model != model {
-            self.model = model;
-            self.harness_model = None;
-        }
-    }
-
     /// For the copy of a conversation that a TUI with this recipe made. Its agent knows what `parent`'s was told, so it goes on
     /// as that would. The CLI and its screen are those of the TUI.
     pub fn of_copy(&self, parent: Self) -> Self {
@@ -540,8 +532,6 @@ pub enum Fact {
     RequestRefused(Refusal),
     #[serde(rename = "work.changed")]
     WorkChanged { work: Option<String> },
-    #[serde(rename = "model.changed")]
-    ModelChanged { model: String },
     #[serde(rename = "idle.marked")]
     IdleMarked(Idle),
 }
@@ -1348,7 +1338,6 @@ impl State {
             Fact::RecipeRebuildOnNextStart => self.rebuild_recipe_on_next_start = true,
             Fact::RequestRefused(refusal) => self.last_refusal = Some(refusal),
             Fact::WorkChanged { work } => self.work = work,
-            Fact::ModelChanged { model } => self.model = Some(model),
             Fact::IdleMarked(idle) => {
                 self.context_tokens = idle.context_tokens;
                 self.last_idle = Some(idle.clone());

@@ -353,10 +353,15 @@ fn a_chat_is_told_with_its_persons_first_prompt() {
     let hint = "To continue with meridian:\nmeridian-next --continue c1\nmeridian-next --from c1";
     assert!(shown.contains(hint), "{shown}");
 
+    // What is named as it goes on is chosen too.
+    Chat::start(&home, &["--continue", "c1", "--model", "small"]).exit();
+    assert_eq!(home.show("c1").model.as_deref(), Some("small"));
+
     // A chat has no report, and its directory may be gone.
     std::fs::remove_dir(&place).unwrap();
     let chat = start("c1");
     let state = home.show("c2");
+    assert_eq!(state.model.as_deref(), Some("small"));
     assert_eq!(
         state.task_dir,
         Some(home.work.path().canonicalize().unwrap())

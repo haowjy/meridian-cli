@@ -190,7 +190,6 @@ impl Daemon {
             ..recipe.ok_or_else(|| invalid("no recipe"))?
         };
         recipe.places.must_be_there()?;
-        recipe.follow_model(state.model.clone());
         if state.is_chat() {
             recipe.args = headless_args(recipe.harness, &recipe.args);
         }

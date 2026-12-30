@@ -1611,7 +1611,6 @@ impl Daemon {
             _ => true,
         };
         recipe.resume = native_id.clone().filter(|_| is_saved);
-        recipe.follow_model(state.model.clone());
         let mut texts = Texts::default();
         change_by(&mut recipe, request, profile, &mut texts);
         Ok((native_id, (recipe, texts)))
@@ -1880,11 +1879,11 @@ pub fn change_model(
     let Some(model) = model else {
         return;
     };
-    recipe.model_override = Some(model.to_owned());
     if !is_model_of(recipe, model) {
         recipe.model = Some(model.to_owned());
         recipe.harness_model = None;
     }
+    recipe.model_override = Some(model.to_owned());
 }
 
 fn schemas(name: Option<&str>) -> io::Result<OperationSchemas> {
