@@ -31,6 +31,14 @@ A session on another machine is `<machine>/<id>`, such as `jimyao-minibox/c2041`
 `meridian message jimyao-minibox/c2041 "..."` sends there over SSH, and `meridian machine
 list` shows the saved machines.
 
+When the human names a role ("the product lead of Flow"), don't look up an ID: send to
+`<project>/<role>`, such as `meridian message meridian-flow/product-lead "..."`. It searches
+this machine and every saved one, and sends only when project and role are given in full and one
+running session fits. Otherwise it lists the matches and sends nothing: pick by role and work,
+send to that row's address, and ask the human if it's unclear. Part of a name, such as
+`flow/lead`, always lists. A `Couldn't look on` line names a machine that may hold the role
+too. To search one machine, put its name in front: `<machine>/<project>/<role>`.
+
 **When.** Two sessions on connected changes need to agree on an interface, hand over a
 finding, or unblock each other. Each message can cost the other session a paid turn, so
 batch small updates. Expect no reply unless you ask for one. Keep it short; put long content in a file and send the
