@@ -301,10 +301,10 @@ impl Server {
             secret,
             password,
         } = before;
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-        let address = listener.local_addr()?;
         let url = match password {
             None => {
+                let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+                let address = listener.local_addr()?;
                 let client = codex::Client::start(home, shim);
                 self.link = Some(Link::Codex(client.clone()));
                 let link = Rc::new(codex::Link {
@@ -323,11 +323,15 @@ impl Server {
                 format!("ws://{address}")
             }
             Some(server) => {
+                let name = opencode::Name::new(&home, &shim.thread_handle);
+                let listener = name.listen().await?;
+                let url = name.url(listener.local_addr()?);
                 let server = Rc::new(opencode::Server::new(port, &server)?);
                 server.is_ready().await;
                 let directory = &self.launch.cwd;
                 let client = opencode::Client::start(home, shim, server.clone(), directory);
-                let link = opencode::Link::new(server, &secret, telling, daemon, record, client)?;
+                let link =
+                    opencode::Link::new(name, server, &secret, telling, daemon, record, client)?;
                 let link = Rc::new(link);
                 link.listen().await?;
                 if let Some(native_id) = &self.launch.resume {
@@ -339,7 +343,7 @@ impl Server {
                     spawn_local(async move { link.serve(stream).await.map_err(broke_off) });
                 };
                 spawn_local(let_in(listener, connect));
-                format!("http://{address}")
+                url
             }
         };
         let ready = LogEvent::ProxyReady { url };

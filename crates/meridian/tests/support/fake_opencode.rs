@@ -73,7 +73,7 @@ fn print_events(stream: TcpStream, is_first: bool, connected: &Sender<()>) {
 static IS_JOINED: AtomicBool = AtomicBool::new(false);
 static HAS_LEFT: AtomicBool = AtomicBool::new(false);
 
-/// Sends a request, and returns its connection.
+/// Sends a request to a server's address, which may have a path, and returns its connection.
 fn request(address: &str, method: &str, path: &str, headers: &Value, body: &Value) -> TcpStream {
     let (mut stream, last) = begin_request(address, method, path, headers, body);
     stream.write_all(&last).unwrap();
@@ -93,13 +93,19 @@ fn begin_request(
         .map(|(name, value)| format!("{name}: {}\r\n", value.as_str().unwrap()))
         .collect();
     let body = body.to_string();
+    let (host, below) = address.split_once('/').unwrap_or((address, ""));
+    let below = if below.is_empty() {
+        String::new()
+    } else {
+        format!("/{below}")
+    };
     let request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {address}\r\n{headers}Content-Length: {}\r\n\r\n{body}",
+        "{method} {below}{path} HTTP/1.1\r\nHost: {host}\r\n{headers}Content-Length: {}\r\n\r\n{body}",
         body.len()
     );
     let mut request = request.into_bytes();
     let last = request.split_off(request.len() - 1);
-    let mut stream = TcpStream::connect(address).unwrap();
+    let mut stream = TcpStream::connect(host).unwrap();
     stream.write_all(&request).unwrap();
     (stream, last)
 }
@@ -125,7 +131,8 @@ pub fn tui(url: &str, session: Option<&str>) {
     std::thread::spawn({
         let (address, listen, connected) = (address.clone(), listen.clone(), connected.clone());
         move || {
-            while TcpStream::connect(&address).is_ok() && !HAS_LEFT.load(Ordering::Relaxed) {
+            let host = address.split('/').next().unwrap();
+            while TcpStream::connect(host).is_ok() && !HAS_LEFT.load(Ordering::Relaxed) {
                 print_events(listen(), true, &connected);
                 std::thread::sleep(Duration::from_millis(50));
             }

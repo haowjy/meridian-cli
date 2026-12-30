@@ -13,10 +13,12 @@
 //! Bodies pass through piece by piece, whatever their size, but for those of requests to a conversation: such a request comes to its
 //! gate in [`Client`] once it is here whole and all is ready for it, as nothing that takes long may be before another there.
 
+mod address;
 mod client;
 mod events;
 mod server;
 
+pub use address::Name;
 pub use client::Client;
 pub use server::{Server, basic};
 
@@ -63,6 +65,7 @@ type Answer = Response<Either<Incoming, Either<Full<Bytes>, Events>>>;
 
 /// Between the TUI and its server.
 pub struct Link {
+    name: Name,
     server: Rc<Server>,
     /// The hash of what the TUI's password makes of a request's header.
     theirs: String,
@@ -91,6 +94,7 @@ enum Comes {
 
 impl Link {
     pub fn new(
+        name: Name,
         server: Rc<Server>,
         password: &str,
         telling: Telling,
@@ -100,6 +104,7 @@ impl Link {
     ) -> io::Result<Self> {
         let is_changed = telling.instructions.is_some();
         Ok(Self {
+            name,
             server,
             theirs: hash(basic(password)?),
             telling: Telling {
@@ -139,8 +144,13 @@ impl Link {
         connection.with_upgrades().await
     }
 
-    async fn answer(self: &Rc<Self>, request: Request<Incoming>) -> Answer {
-        if !self.may_pass(&request) {
+    async fn answer(self: &Rc<Self>, mut request: Request<Incoming>) -> Answer {
+        let below = self.name.below(request.uri());
+        let is_ours = below.is_some_and(|below| {
+            *request.uri_mut() = below;
+            self.may_pass(&request)
+        });
+        if !is_ours {
             return say(StatusCode::UNAUTHORIZED, "Not a TUI of this chat");
         }
         let passed = self.pass_on(request).await;
