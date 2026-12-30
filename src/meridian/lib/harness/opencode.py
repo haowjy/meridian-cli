@@ -22,6 +22,7 @@ from meridian.lib.harness.adapter import (
     HarnessContract,
     NativeRelocation,
     NativeRelocationResult,
+    PackageSyncCacheImpact,
     RunPromptPolicy,
     SpawnParams,
     TranscriptFileFacts,
@@ -400,6 +401,8 @@ class OpenCodeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             launch_spec_cls="ResolvedLaunchSpec",
             bootstrap_mode=BootstrapMode.MANAGED_PRIMARY_ATTACH,
             workspace_roots=WorkspaceRoots.ENV,
+            display_name="OpenCode",
+            package_sync_cache_impact=PackageSyncCacheImpact.LOSES,
             sends_server_requests=True,
             primary_session_runtime_request_policy=PrimaryRuntimeRequestPolicy.SURFACE_EVENTS,
             primary_session_runtime_event_surface=(

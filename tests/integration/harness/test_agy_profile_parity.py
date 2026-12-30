@@ -69,9 +69,7 @@ def test_profile_block_matches_mars_agy_agent_body(
         )
         assert done.returncode == 0, done.stderr
 
-    mars("init")
-    with (project / "mars.toml").open("a", encoding="utf-8") as config:
-        config.write('\n[settings]\ntargets = [".agy"]\n')
+    mars("init", "--link=agy")
     mars("add", (tmp_path / "package").as_posix())
 
     for name in _AGENTS:

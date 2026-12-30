@@ -113,60 +113,122 @@ meridian mars add ../my-package
 
 ### Keep packages up to date
 
-When you launch a session in a project and a package has a newer release that its constraint in
-`mars.toml` allows, Meridian asks first:
+Explicit commands — `meridian mars sync`, `meridian mars upgrade`, `meridian init`, or upgrading
+Meridian itself — do their job without asking. A launch by hand didn't ask for package changes, so
+it asks before changing anything, and only when something is at stake.
+
+By default, starting or continuing a primary session yourself checks whether `meridian mars sync`
+would install any pinned changes (`primary.auto_update = "sync"`): edits to `mars.toml`, the locked
+versions in `mars.lock`, your own agents and skills under `.mars-src/`, or deleted files in linked
+harness directories. It does not move packages to newer versions.
+
+What is at stake during a sync: rewriting skill or agent files on disk invalidates the prompt cache
+of already-open Antigravity sessions in the same project (forcing each to re-send its whole
+conversation once), and affects OpenCode on some agent changes; Claude Code and Pi keep their cache,
+and a session whose cache has already gone cold has nothing to lose. Meridian uses the same
+warm/cold estimate `meridian live` shows (and treats an unreadable estimate as warm). When any other
+open session in the project is estimated warm (whatever its app) and `sync` has changes to install,
+Meridian names the open sessions, says which apps lose their cache and which keep it, and asks
+first:
 
 ```text
 $ meridian -a tech-lead
-Mars package updates in /home/me/my-project:
-  meridian-base v0.35.10 → v0.35.11
-Upgrade before launching? [Y/n] (no in 15s)
+Package changes in /home/me/my-project: 1 item to install.
+Newer version available: meridian-base v0.35.10 → v0.35.11. To upgrade, run `meridian mars upgrade`.
+2 other sessions are open here (Antigravity c25938; Claude Code c25940 keeps its cache). Installing now changes skills or agents, so Antigravity re-sends its conversation once.
+Install before launching? [Y/n] (no in 15s)
 ```
 
-Enter upgrades: you see what `meridian mars upgrade` prints, and the session starts with the new
-agents and skills (one you continue keeps the agent prompt it started with). `n` keeps the locked
-versions, and the next launch asks again. With no answer in 15 seconds, the launch goes on as if you
-had said `n`, so a session you started and walked away from still starts.
+Pressing Enter runs `meridian mars sync`. Answering `n`, or giving no answer within 15 seconds,
+changes nothing and goes on with the launch. When no other session is open, or every open session is
+estimated cold, `sync` installs pinned changes without asking. When nothing would change, a launch
+leaves the project's files alone. In `sync` mode, the `Newer version available:` line comes from a
+background check refreshed once an hour so it never slows down a launch; until the first check
+finishes, the line is omitted.
 
-A launch also runs `meridian mars sync` when there is something else to install: a package someone
-added to `mars.toml`, an agent or skill you edited in `.mars-src/`, or a file missing from `.mars/`.
-If newer releases are waiting too, it asks about them first. Enter upgrades and installs the rest
-with it; `n` installs the rest and keeps the versions it listed. When nothing changed, the launch
-leaves nothing on screen.
-
-The question lists only versions you can refuse. When an edit to `mars.toml` rules out the locked
-version of a package, or you upgraded one of your user-level packages (`~/.mars/`), any sync moves
-it, so the launch moves it whatever you answer and doesn't list it.
-
-That check does not see a file deleted from a harness folder such as `.claude/`, a new entry in
-`targets`, or a change to `[settings.native_agents]`. Run `meridian mars sync` after one of those.
-
-Ctrl-C skips whichever step is running, and the launch goes on. It also goes on when a step fails,
-for example offline. If Ctrl-C stopped an upgrade that was already writing files, that session can
-start with some of the new agents and skills. The next launch asks again: Enter finishes the upgrade,
-and `n` removes the agents and skills it had added. One it had already updated stays on the new
-version until you upgrade or run `meridian mars repair`.
-
-Choose how far a launch goes with `primary.auto_update`, in a `meridian.toml` beside the project's
-`mars.toml`:
+To change what a launch by hand does, set `primary.auto_update` in a `meridian.toml` beside the
+project's `mars.toml` (or run `meridian config set primary.auto_update upgrade`):
 
 ```toml
 [primary]
-auto_update = "sync"    # or "upgrade", "off"
+auto_update = "upgrade"    # or "sync", "off"
 ```
 
-- `upgrade` (the default) suits a project where you want new releases as they come out. An upgrade
-  changes `mars.lock`; commit it if the project tracks it.
-- `sync` suits a project where you decide when versions move. Every launch runs
-  `meridian mars sync` and shows what it prints, so any edit to `mars.toml` or `.mars-src/` and any
-  deleted file reaches the new session, and you are never asked.
-- `off` suits a project whose installed files you manage yourself, or a slow connection. Run
-  `meridian mars sync` or `meridian mars upgrade` when you want them.
+- `sync` (the default) keeps launches aligned with pinned edits to `mars.toml`, `mars.lock`, and
+  `.mars-src/`, asks before installing whenever any other open session in the project is estimated
+  warm, and reports newer versions from an hourly background check without offering to install them.
+- `upgrade` checks for newer compatible releases as well as pinned edits, and always asks before
+  moving packages to a newer version (since that changes `mars.lock`). Answering `n`, `s`, or
+  letting the prompt time out remembers that declined version for 24 hours so later launches don't
+  ask about it again; a newer release asks right away, and any upgrade that changes `mars.lock`
+  clears the suppression. Commit `mars.lock` after upgrading if the project tracks it.
+- `off` never checks, never asks, and never changes packages at launch. Pick `off` (or answer `n`
+  to a prompt) when you want to avoid touching files under open Antigravity or OpenCode sessions,
+  manage installed files yourself, or skip checks on a slow connection. Even with `off`, any launch
+  except `--dry-run`, including spawns, still runs `meridian mars sync` once without asking when a
+  project has never been synced, when Meridian itself was upgraded, or when the built-in-agent
+  setting (`spawn.builtin_agents`) changed.
 
-It holds in the project's subfolders too. To set it for all your projects, put the same lines in
-`~/.meridian/config.toml`; a project's own value wins. An upgrade also changes the agents and
-skills of sessions already open in the same checkout. Packages you installed for yourself with
-`--user` are not checked: run `meridian mars --user upgrade`.
+The setting holds in the project's subfolders too. To set it for all your projects, put the same
+lines in `~/.meridian/config.toml`; a project's own value wins.
+
+With `auto_update = "upgrade"`, when a package has a newer release that its constraint in
+`mars.toml` allows, Meridian lists the updates and asks first:
+
+```text
+$ meridian -a tech-lead
+Package changes in /home/me/my-project: 1 item to install.
+Mars package updates in /home/me/my-project:
+  meridian-base v0.35.10 → v0.35.11
+1 other session is open here (Antigravity c25938). Installing now changes its skills or agents, so it re-sends its whole conversation once.
+Upgrade before launching? [Y/s/n] (s = sync pinned only; no in 15s)
+```
+
+- Pressing Enter installs any pinned changes and upgrades the listed packages (a session you
+  continue with `--continue` keeps the agent prompt it started with).
+- Answering `s` (shown when pinned changes are also waiting) installs only the pinned changes with
+  `meridian mars sync`, keeps the locked package versions, and suppresses that upgrade offer for
+  24 hours.
+- Answering `n`, or giving no answer within 15 seconds, changes nothing — not even the pinned sync —
+  and suppresses that same upgrade offer for 24 hours.
+
+When only newer releases are waiting (no pinned edits), the prompt is `[Y/n]`. When only pinned
+changes are waiting (no newer releases, or the offered upgrade was already declined within 24 hours),
+`upgrade` follows the same rule as `sync`: it installs without asking when no other session is open
+or every open session is cold, and asks `[Y/n]` otherwise.
+
+The update list shows only newer releases you can refuse. When an edit to `mars.toml` rules out the
+locked version of a package, a sync moves it too, so it is part of the pinned changes rather than
+listed as an optional upgrade. User-level packages installed with `--user` (see below) are never
+upgraded by a project launch — run `meridian mars --user upgrade` for those — though a project sync
+still copies their items in.
+
+Ctrl-C skips whichever step is running, and the launch goes on. It also goes on when a step fails,
+for example offline. If Ctrl-C stopped an upgrade that was already writing files, that session can
+start with some of the new agents and skills; the next launch recovers the interrupted write when
+you agree to upgrade or run `meridian mars sync` / `meridian mars repair`.
+
+### Share a project with your team
+
+Commit `mars.toml` and `mars.lock`, and everyone who syncs gets the same package versions. In a
+project that `meridian init` set up in 0.46.0 or later, `mars.lock` holds only those versions, so
+git shows a change only when a dependency changes. In an older project the file also records what
+one machine installed, so it changes with whoever synced last and causes merge conflicts. To
+switch, set the line below in `mars.toml`, then run `meridian mars sync` and commit both files:
+
+```toml
+[settings]
+min_mars_version = "0.57.0"
+```
+
+Do it once everyone on the project has Meridian 0.46.0: an older one refuses a switched project. The
+[upgrade notes](upgrading.md#mars-057-marslock-can-be-the-same-on-every-machine) list the steps for
+a team.
+
+The switch also makes the hook and MCP server entries in `.codex/`, `.opencode/`, `.pi/` and
+`.mcp.json` the same on every machine, except on Windows. Commit those too when people without
+Meridian should get them from a plain `git clone`; Mars's docs say
+[which folders go with them](https://github.com/haowjy/mars-agents/blob/main/docs/README.md#committing-tool-configs).
 
 ### For yourself, in every directory
 

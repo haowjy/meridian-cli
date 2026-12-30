@@ -265,8 +265,8 @@ def _provided_exclude_args(*, builtin_agents: bool) -> tuple[str, ...]:
     )
 
 
-def host_sync_needed(mars_root: MarsRoot, *, builtin_agents: bool) -> bool:
-    """Whether ``<project>/.mars/machine.lock`` is missing or disagrees with this build's host args.
+def host_sync_reason(mars_root: MarsRoot, *, builtin_agents: bool) -> str | None:
+    """Plain-language reason a mandatory host sync must run, or ``None`` when current.
 
     Mars 0.50 launch lookups read the winner ``mars sync`` recorded, so a project without a
     current ``[dependencies._provided-meridian]`` row serves stale or package agents until synced.
@@ -274,37 +274,29 @@ def host_sync_needed(mars_root: MarsRoot, *, builtin_agents: bool) -> bool:
     """
 
     if mars_root.kind != "project":
-        return False
+        return None
     lock_path = mars_root.store / "machine.lock"
     if not lock_path.is_file():
-        return True
+        return "This project hasn't been synced for this Meridian build yet"
     try:
         data = tomllib.loads(lock_path.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError):
-        return True
+        return "This project hasn't been synced for this Meridian build yet"
     deps = data.get("dependencies")
     if not isinstance(deps, dict):
-        return True
+        return "This project hasn't been synced for this Meridian build yet"
     host = cast("dict[str, object]", deps).get("_provided-meridian")
     if not isinstance(host, dict):
-        return True
+        return "This project hasn't been synced for this Meridian build yet"
     host_row = cast("dict[str, object]", host)
 
-    raw_path = host_row.get("path")
-    if not isinstance(raw_path, str) or not raw_path.strip():
-        return True
-    recorded_path = Path(raw_path)
-    if not recorded_path.is_absolute():
-        recorded_path = mars_root.path / recorded_path
-    resolved_recorded = recorded_path.resolve()
-    staging = (mars_root.store / "provided").resolve()
-    if resolved_recorded == staging or resolved_recorded.is_relative_to(staging):
-        return True
-    if resolved_recorded != provided_dir().resolve():
-        return True
-
-    if host_row.get("version") != __version__:
-        return True
+    # Check version before bundle path: an upgrade via a new wheel/venv changes both,
+    # and the user-facing reason is the Meridian upgrade.
+    recorded_version = host_row.get("version")
+    if recorded_version != __version__:
+        if isinstance(recorded_version, str) and recorded_version.strip():
+            return f"Meridian was upgraded ({recorded_version.strip()} → {__version__})"
+        return "Meridian was upgraded"
 
     raw_exclude = host_row.get("exclude")
     if raw_exclude is None:
@@ -314,8 +306,30 @@ def host_sync_needed(mars_root: MarsRoot, *, builtin_agents: bool) -> bool:
     ):
         recorded_exclude = tuple(cast("list[str]", raw_exclude))
     else:
-        return True
-    return recorded_exclude != expected_provided_exclude(builtin_agents=builtin_agents)
+        return "spawn.builtin_agents changed"
+    if recorded_exclude != expected_provided_exclude(builtin_agents=builtin_agents):
+        return "spawn.builtin_agents changed"
+
+    raw_path = host_row.get("path")
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        return "Meridian's bundle path changed"
+    recorded_path = Path(raw_path)
+    if not recorded_path.is_absolute():
+        recorded_path = mars_root.path / recorded_path
+    resolved_recorded = recorded_path.resolve()
+    staging = (mars_root.store / "provided").resolve()
+    if resolved_recorded == staging or resolved_recorded.is_relative_to(staging):
+        return "Meridian's bundle path changed"
+    if resolved_recorded != provided_dir().resolve():
+        return "Meridian's bundle path changed"
+    return None
+
+
+def host_sync_needed(mars_root: MarsRoot, *, builtin_agents: bool) -> bool:
+    """Whether ``<project>/.mars/machine.lock`` is missing or disagrees with this build's host
+    args."""
+
+    return host_sync_reason(mars_root, builtin_agents=builtin_agents) is not None
 
 
 def provided_sync_args(*, builtin_agents: bool) -> tuple[str, ...]:
@@ -352,6 +366,7 @@ __all__ = [
     "MarsTooOldError",
     "expected_provided_exclude",
     "host_sync_needed",
+    "host_sync_reason",
     "is_project_not_found",
     "mars_content_args",
     "mars_location",

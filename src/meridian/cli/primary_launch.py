@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 from meridian.cli.argv_normalization import validate_fork_mode
 from meridian.cli.invocation import current_output_sink, emit
-from meridian.cli.package_update import update_packages
+from meridian.cli.package_update import prepare_launch_packages
 from meridian.lib.core.execution_policy import ResolvedExecutionPolicy
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.core.permission_policy import EnforcementReport, format_report_lines
@@ -487,8 +487,11 @@ def run_primary_launch(
     resolved_goal = normalize_goal(goal) or normalize_goal(source_goal)
 
     # Before the continue's lock: a question left open must not refuse another terminal.
+    host_sync_handled = False
     if not dry_run:
-        update_packages(project_root)
+        host_sync_handled = prepare_launch_packages(
+            project_root, harness_registry=harness_registry
+        ).host_sync_handled
 
     hold: ContinueHold | None = None
     if continue_source is not None:
@@ -535,6 +538,7 @@ def run_primary_launch(
                 skills=requested_skills,
                 goal=resolved_goal,
                 dry_run=dry_run,
+                host_sync_handled=host_sync_handled,
                 network_overrides=NetworkOverrides(
                     mode=network,
                     allow=network_allow,
