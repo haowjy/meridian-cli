@@ -1,7 +1,7 @@
 //! Two machines that speak with each other through a real `hub serve`.
 
 use super::by_hand::{Here, Mine};
-use super::home::Home;
+use super::home::{Home, said_by};
 use super::in_runtime;
 use super::serving::Hub;
 use meridian::hub::frame::CircuitEnd;
@@ -284,7 +284,7 @@ fn an_answer_that_a_client_cant_read_is_no_reason_to_ask_again() {
         // On a thread of its own, as it waits for what is answered here.
         let client = tokio::task::spawn_blocking(|| {
             send.map(|mut it| {
-                let output = it.output().unwrap();
+                let output = said_by(&mut it);
                 serde_json::from_slice::<Value>(&output.stdout).unwrap()
             })
         });

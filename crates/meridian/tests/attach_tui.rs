@@ -155,7 +155,7 @@ fn a_screen_that_never_comes_leaves_the_spawn_as_it_was() {
     assert_eq!(record(&home), before);
     let mut chat = Chat::start(&home, &OPEN);
     chat.enter("exit 0");
-    assert!(chat.next.wait().unwrap().success());
+    assert!(chat.end().success());
     assert_eq!(record(&home), before);
 }
 

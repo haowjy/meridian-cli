@@ -7,7 +7,7 @@ mod chats;
 mod home;
 
 use chats::{CLAUDE, CODEX, Chat, Codex, PI};
-use home::{Home, in_runtime, kill, output_of, text};
+use home::{Home, Lines, end_of, in_runtime, kill, output_of, said_by, text};
 use meridian::limits::{Claim, Origin};
 use meridian::transport::{self, DaemonKey};
 use meridian::wire::{ClientRequest, ClientResponse, ShimOf, Status};
@@ -36,11 +36,11 @@ fn a_chat_outlives_what_runs_beside_it_and_can_be_continued() {
         let mut command = home.command(args);
         command.stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut chat = command.spawn().unwrap();
-        let mut lines = BufReader::new(chat.stdout.take().unwrap()).lines();
-        let first = lines.next().unwrap().unwrap();
+        let lines = Lines::of(chat.stdout.take().unwrap());
+        let first = lines.next("its start").unwrap();
         (chat, lines, first)
     };
-    let (mut next, mut lines, _) = chat(&TUI);
+    let (mut next, lines, _) = chat(&TUI);
     let begun = home.show("c1");
     assert_eq!(begun.status, Status::Running);
     assert!(begun.assignment.is_empty() && begun.native_id.is_some() && !begun.ended);
@@ -55,8 +55,8 @@ fn a_chat_outlives_what_runs_beside_it_and_can_be_continued() {
     }
     home.kill_daemon();
     writeln!(next.stdin.as_mut().unwrap(), "exit 7").unwrap();
-    assert!(lines.next().is_none());
-    assert_eq!(next.wait().unwrap().code(), Some(7));
+    assert!(lines.next("exit 7").is_none());
+    assert_eq!(end_of(&mut next, "exit 7").code(), Some(7));
     // Without a wait: the command ends only once the chat has.
     let ended = home.show("c1");
     assert!(ended.ended);
@@ -65,15 +65,15 @@ fn a_chat_outlives_what_runs_beside_it_and_can_be_continued() {
     let journal = std::fs::read_to_string(home.journal("c1")).unwrap();
     assert!(!journal.contains("c1.1."), "a token is on disk: {journal}");
 
-    let (mut next, mut lines, _) = chat(&["--continue", "c1"]);
+    let (mut next, lines, _) = chat(&["--continue", "c1"]);
     let continued = home.show("c1");
     assert_eq!(continued.status, Status::Running);
     assert_eq!(continued.native_id, begun.native_id);
     let mut stdin = next.stdin.take().unwrap();
     kill(next.id());
-    next.wait().unwrap();
+    end_of(&mut next, "it was killed");
     writeln!(stdin, "still here").unwrap();
-    assert_eq!(lines.next().unwrap().unwrap(), "got: still here");
+    assert_eq!(lines.next("still here").unwrap(), "got: still here");
     assert!(!home.show("c1").ended);
     drop(stdin);
     let ended = home.end("c1");
@@ -89,7 +89,7 @@ fn what_began_outside_any_project_goes_on_from_one_whose_configuration_is_broken
     let outside = home.work.path().ancestors().last().unwrap();
     std::fs::write(home.work.path().join("meridian.toml"), "broken").unwrap();
     let run = |args: &[&str], directory: &std::path::Path| {
-        let output = home.command(args).current_dir(directory).output().unwrap();
+        let output = said_by(home.command(args).current_dir(directory));
         assert!(
             output.status.success(),
             "{args:?}: {}",
@@ -903,7 +903,7 @@ fn a_codex_chat_goes_on_while_the_daemon_is_killed_and_replaced() {
 
     // With `meridian-next` gone, only the daemon sees the TUI end.
     kill(codex.chat.next.id());
-    codex.chat.next.wait().unwrap();
+    codex.chat.end();
     codex.resume(&a);
     home.wait_until("c1", |it| !it.ended && it.moved_to.is_none());
     codex.chat.enter("exit 0");

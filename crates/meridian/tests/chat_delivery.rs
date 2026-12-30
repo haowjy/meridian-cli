@@ -535,7 +535,7 @@ fn left_with_a_question(home: &Home) -> (Lead, String, String) {
     lead.ready();
     lead.is_heard();
     home::kill_all(&[first.chat.tui]);
-    first.chat.next.wait().unwrap();
+    first.chat.end();
     assert_eq!(
         lead.chat.told(),
         json!({"answer": "ask", "native_id": lead.session, "offers": [id]})
@@ -724,7 +724,7 @@ fn a_bridge_ends_with_its_input() {
     let pid = bridge(&mut lead);
     home::kill_all(&[lead.chat.tui]);
     ends(pid);
-    lead.chat.next.wait().unwrap();
+    lead.chat.end();
 }
 
 /// One of a person's, not in a chat.
