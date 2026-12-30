@@ -1127,10 +1127,8 @@ mod unix {
         let mut terminal = Terminal::new(&home);
         terminal.enter(&format!("export CODEX_HOME={}", home.root.path().display()));
         terminal.start(&home, &CODEX);
-        while home.show("c1").native_id.is_none() {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let id = home.show("c1").native_id.unwrap();
+        let state = home.wait_until("c1", |it| it.native_id.is_some());
+        let id = state.native_id.unwrap();
         // Codex has saved nothing of it yet.
         terminal.enter("exit 0");
         while !terminal.seen.contains("meridian-next --from c1") {
