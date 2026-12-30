@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.46.7] - 2026-12-30
+
+### Changed
+- Agents know they can message a role: when you say "tell the product lead of Flow", the messaging skill has them send to `<project>/<role>` instead of asking you for a chat ID.
+
 ## [0.46.6] - 2026-12-30
 
 ### Added
