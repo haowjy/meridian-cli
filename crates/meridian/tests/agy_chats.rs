@@ -457,6 +457,12 @@ impl<'a> Lead<'a> {
         self.enter(&format!("end {how}"));
     }
 
+    /// All that it was told before that is done by then.
+    fn close(&mut self) {
+        self.enter("close");
+        assert_eq!(self.chat.line(), "closed");
+    }
+
     fn held_up(&self) -> Option<HeldUp> {
         self.home.show("c1").chat_reports.unwrap().held_up
     }
@@ -849,30 +855,36 @@ fn stop(process: u32, does: bool) {
 #[test]
 fn a_turn_that_an_agy_chats_client_missed_brings_the_person_back() {
     let person = Person::new();
-    let mut lead = Lead::new(&person);
-    lead.work("the work", "fail");
-    wait_for(|| lead.held_up() == Some(HeldUp::WaitsForPerson));
-    lead.chat.exit();
-    // From its start on, so that all of the turn is over when it looks for the first time.
-    let mut lead = Lead {
-        home: &person.home,
-        chat: person.chat(&["--continue", "c1"]),
-        asked: VecDeque::new(),
-    };
-    let client = lead.chat.next.id();
-    let mut report = "echo: the work";
-    for (is_shown, is_over) in [(false, true), (true, true), (true, false)] {
+    let mut chat = None;
+    // From its start on, so that all of the turn is over when it looks for the first time, or later.
+    let turns = [
+        (Some(&AGY[..]), true),
+        (None, true),
+        (None, false),
+        (Some(&["--continue", "c1"]), true),
+    ];
+    for (number, (started, is_over)) in turns.into_iter().enumerate() {
+        if let Some(args) = started {
+            chat.take().into_iter().for_each(|it: Lead| it.chat.exit());
+            chat = Some(Lead {
+                home: &person.home,
+                chat: person.chat(args),
+                asked: VecDeque::new(),
+            });
+        }
+        let lead = chat.as_mut().unwrap();
+        let client = lead.chat.next.id();
         stop(client, true);
-        if !is_shown {
+        if started.is_some() {
             lead.enter("show a");
         }
         assert_eq!(lead.prompt("go on"), ["go on"]);
         if is_over {
             lead.enter("end normal");
-            // The stand-in is done with that before it answers this.
-            lead.enter("env NOTHING");
-            assert_eq!(lead.chat.line(), "null");
+            lead.close();
         }
+        let word = format!("the word {number}");
+        lead.home.run(&["message", "c1", &word]);
         stop(client, false);
         if !is_over {
             // It gets to the call, whose hook is gone, before the turn ends.
@@ -881,15 +893,108 @@ fn a_turn_that_an_agy_chats_client_missed_brings_the_person_back() {
         }
         let asked = lead.model();
         assert!(
-            asked[0].contains(report) && !is_marked(&asked[0]),
+            asked[0].contains(&word) && !is_marked(&asked[0]),
             "{asked:?}"
         );
         lead.enter("end fail");
         lead.wait_settled();
         wait_for(|| lead.held_up() == Some(HeldUp::WaitsForPerson));
-        lead.home.run(&["message", "c1", "a word"]);
-        report = "a word";
     }
+    chat.unwrap().chat.exit();
+}
+
+/// It is asked for one while it stands still, so all that it knows then is from before that turn.
+#[cfg(unix)]
+#[test]
+fn nothing_of_ours_begins_after_an_error_that_an_agy_chats_client_missed() {
+    let person = Person::new();
+    let mut lead = Lead::new(&person);
+    let client = lead.chat.next.id();
+    for is_over in [true, false] {
+        wait_for(|| lead.held_up().is_none() && lead.home.run(&["live"]).contains(" idle"));
+        stop(client, true);
+        assert_eq!(lead.prompt("go on"), ["go on"]);
+        if is_over {
+            lead.enter("end fail");
+            lead.close();
+        }
+        lead.home.run(&["message", "c1", "a word"]);
+        stop(client, false);
+        if !is_over {
+            std::thread::sleep(Duration::from_secs(2));
+            lead.enter("end fail");
+        }
+        wait_for(|| lead.held_up() == Some(HeldUp::WaitsForPerson));
+        // Nothing begins for that: this is the next that the model is asked.
+        std::thread::sleep(Duration::from_secs(3));
+        let asked = lead.turn("again");
+        assert!(
+            asked[0] == "again" && asked[1].contains("a word"),
+            "{asked:?}"
+        );
+        lead.wait_settled();
+    }
+    lead.chat.exit();
+}
+
+/// A turn that is over in there counts, though its hook got to nobody. SQLite would make two files for whoever reads it.
+#[test]
+fn an_agy_chat_reads_a_closed_conversation_and_leaves_nothing_beside_it() {
+    let person = Person::new();
+    let saved = person.own.join(".gemini/antigravity-cli/conversations");
+    let files = || {
+        let files = fs::read_dir(&saved).unwrap();
+        let names = files.map(|it| it.unwrap().file_name().into_string().unwrap());
+        names.collect::<Vec<_>>()
+    };
+    let mut lead = Lead::new(&person);
+    lead.prompt("work");
+    lead.enter("end fail");
+    lead.close();
+    wait_for(|| lead.held_up() == Some(HeldUp::WaitsForPerson));
+    lead.enter("miss");
+    lead.turn("go on");
+    lead.close();
+    wait_for(|| lead.held_up().is_none());
+
+    // The real one closes it 20 seconds after a turn at the soonest, and nobody looks into it by then.
+    lead.turn("again");
+    std::thread::sleep(Duration::from_secs(15));
+    lead.close();
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(files(), ["a.db"]);
+    lead.chat.exit();
+    assert_eq!(files(), ["a.db"]);
+    // It is read before `agy` starts, which never opens it here.
+    person.chat(&["--continue", "c1"]).exit();
+    assert_eq!(files(), ["a.db"]);
+}
+
+/// What has taken its place can't be listened on. All else about the chat is well.
+#[cfg(unix)]
+#[test]
+fn an_agy_chat_whose_hook_finds_nobody_takes_nothing() {
+    let person = Person::new();
+    let lead = Lead::new(&person);
+    let hooks = person.links("c1", 1);
+    let hooks = fs::read_to_string(hooks.join(".meridian-next/meridian-next-chat/hooks.json"));
+    let name = hooks.unwrap().split('\'').rev().nth(1).unwrap().to_owned();
+    let socket = person.home.root.path().join("s");
+    let taken = socket.join(format!("{}.sock", name.replace("-c1-1", "-c1-2")));
+    assert!(socket.join(format!("{name}.sock")).exists());
+    lead.chat.exit();
+    fs::create_dir(&taken).unwrap();
+    let mut lead = Lead {
+        home: &person.home,
+        chat: person.chat(&["--continue", "c1"]),
+        asked: VecDeque::new(),
+    };
+    lead.show("a");
+    assert_eq!(lead.turn("go on"), ["go on"]);
+    wait_for(|| lead.home.run(&["live"]).contains(" idle"));
+    lead.home.run(&["message", "c1", "a word"]);
+    wait_for(|| lead.held_up() == Some(HeldUp::NotWithThisCli));
+    assert_eq!(lead.turn("again"), ["again"]);
     lead.chat.exit();
 }
 

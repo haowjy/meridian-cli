@@ -66,6 +66,8 @@ struct State {
     prompts: VecDeque<oneshot::Sender<Given>>,
     /// The conversation that the daemon was told of last.
     reported: Option<String>,
+    /// What need not be read again: what was asked, and of which files.
+    read: Vec<(Look, saved::Stamp)>,
 }
 
 /// Who answers the hook, which is told this name.
@@ -100,6 +102,7 @@ impl Client {
                     talk,
                     prompts: VecDeque::new(),
                     reported: None,
+                    read: Vec::new(),
                 }),
                 moved: Notify::new(),
                 looks,
@@ -143,9 +146,7 @@ impl Client {
             match it {
                 News::Shown { native_id } => {
                     chat.switched(native_id.clone());
-                    if !self.has_hook {
-                        chat.lacks(&native_id, Some(HeldUp::NotWithThisCli));
-                    }
+                    chat.lacks(&native_id, self.lack(false));
                 }
                 News::Began { native_id } => chat.turn_began(&native_id),
                 News::Wrote { native_id } => chat.wrote(&native_id),
@@ -155,16 +156,20 @@ impl Client {
                 } => chat.turn_ended(native_id, is_by_itself, None),
                 News::Waits { native_id } => chat.waits(&native_id),
                 News::IsUnreadable { native_id, is_so } => {
-                    let is_closed = || self.way.find(self.agy, &self.persons).is_none();
-                    let what = match is_so {
-                        true => Some(HeldUp::NotWithThisCli),
-                        false => is_closed().then_some(HeldUp::OnlyWithPrompts),
-                    };
-                    chat.lacks(&native_id, what);
+                    chat.lacks(&native_id, self.lack(is_so));
                 }
                 News::Settled { offer, fate } => chat.settle(offer, fate),
             }
         }
+    }
+
+    /// Why this chat doesn't take everything now.
+    fn lack(&self, is_unreadable: bool) -> Option<HeldUp> {
+        if !self.has_hook || is_unreadable {
+            return Some(HeldUp::NotWithThisCli);
+        }
+        let way = self.way.find(self.agy, &self.persons);
+        way.is_none().then_some(HeldUp::OnlyWithPrompts)
     }
 
     fn act(self: &Rc<Self>, chat: &mut Chat, act: Act) {
@@ -209,9 +214,11 @@ impl Client {
     /// Has a turn begin, whose first call of the model takes what is held.
     async fn wake(self: Rc<Self>, offer: String, native_id: String) {
         let turn = async {
-            // They may have gone elsewhere since the last look, and a turn there would run where nobody sees it.
+            // They may have gone elsewhere since the last look, and a turn there would run where nobody sees it. Or a turn there has failed.
             self.look().await;
-            if !self.holds(&offer) {
+            let look = self.state.borrow().talk.look(&native_id);
+            let seen = self.see(look.clone()).await;
+            if !self.holds(&offer) || !self.with(|talk| talk.may_begin(&look, &seen)) {
                 return;
             }
             let Some(way) = self.way.find(self.agy, &self.persons) else {
@@ -304,15 +311,20 @@ impl Client {
 
     async fn look_at_saved(&self, is_over: bool) {
         let looks = self.state.borrow().talk.looks();
+        let before = std::mem::take(&mut self.state.borrow_mut().read);
         for look in looks {
-            let path = self.database(&look.native_id);
-            if !path.exists() {
-                self.with(|talk| talk.is_new(&look.native_id));
-            }
-            let is_awaited = self.state.borrow().talk.awaits(&look);
-            if is_awaited || saved::is_open(&path) {
+            // Before it is read, so that what comes meanwhile is read later.
+            let stamp = saved::stamp(&self.database(&look.native_id));
+            let now = (look, stamp);
+            let (look, stamp) = &now;
+            let mut is_read = !stamp.is_there() || before.contains(&now);
+            if is_over || !is_read {
                 let seen = self.see(look.clone()).await;
-                self.with(|talk| talk.saw(&look, &seen, is_over));
+                self.with(|talk| talk.saw(look, &seen, is_over));
+                is_read = seen.is_whole() && stamp.is_settled();
+            }
+            if is_read {
+                self.state.borrow_mut().read.push(now);
             }
         }
     }
@@ -334,7 +346,8 @@ impl Client {
         let Ok(Some(native_id)) = shown.await else {
             return;
         };
-        self.with(|talk| talk.show(&native_id));
+        let is_saved = self.database(&native_id).exists();
+        self.with(|talk| talk.show(&native_id, is_saved));
         // One that the daemon didn't take is told it once more with the next look.
         let is_known = self.state.borrow().reported.as_ref() == Some(&native_id);
         if !is_known && self.report(&native_id).await.is_ok() {

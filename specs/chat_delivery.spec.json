@@ -154,6 +154,7 @@
       "symbols": [
         "Talk::show",
         "Talk::hold",
+        "Talk::may_begin",
         "Talk::give_up",
         "Talk::called",
         "Talk::along",
@@ -179,6 +180,7 @@
     {
       "file": "crates/meridian/src/chat/agy/saved.rs",
       "symbols": [
+        "read",
         "look",
         "ended",
         "prompts",
@@ -263,8 +265,9 @@
       "crates/meridian/src/shim/opencode/client.rs#Client::start_to_give": "1e3bb04c95cc6791bdf7d6356d17c5fc357a66f99677d6e67a5d2746005d3357",
       "crates/meridian/src/shim/opencode/client.rs#Client::give": "89b2ecda617723136f3937ba5350d13a9ca6d01b3016473288409c0697716fd6",
       "crates/meridian/src/shim/opencode/client.rs#Client::look_for": "6288668d5dd4b54edff42e45af3ad1227fb91a69e77746258e7a6116fbc2983a",
-      "crates/meridian-engine/src/tui/agy/talk.rs#Talk::show": "3e6b69839fd89bc64ae3e269fa90155c889bd717cdebda824bdac9bd1bc4f225",
+      "crates/meridian-engine/src/tui/agy/talk.rs#Talk::show": "e94e7fc4c354efacd0e46b77e2b60b816f3e30e3d0bbd919a013d9a7f88e6b29",
       "crates/meridian-engine/src/tui/agy/talk.rs#Talk::hold": "c48de8aa314976148c9a413ca0e479e7cc3c6f69dc00486be2dcabf5de1d7bac",
+      "crates/meridian-engine/src/tui/agy/talk.rs#Talk::may_begin": "6b7453be2583c3405a94ef28639b431c73ad7d5a8677ddd77f5ddfac2f33e697",
       "crates/meridian-engine/src/tui/agy/talk.rs#Talk::give_up": "59ac4bec7072c973e19e46dcb568c04428dfaf52e7f0b808c2ce20e6afcbacf4",
       "crates/meridian-engine/src/tui/agy/talk.rs#Talk::called": "4d1ac45560d74f09b5c5311081e5a052bb9d2175c43d616bf10f9fcfebc4f726",
       "crates/meridian-engine/src/tui/agy/talk.rs#Talk::along": "2adf3b31e2dd11c910c84a9e93ee1e9cecc35411967b2a48f2e64b61bba777c2",
@@ -277,16 +280,17 @@
       "crates/meridian-engine/src/tui/agy/talk.rs#Talk::end": "63bb776cf82738633cc8ed68c0a430ddd6146881f5d3a2f094fac706faeac916",
       "crates/meridian/src/chat/agy/client.rs#Client::leave": "8be9e1086085bf0cf409f5d4b5183ba91d2f019617fdefbc1f26591c4264b0a3",
       "crates/meridian/src/chat/agy/client.rs#Client::act": "eead3863bd2e07f8623bb22e3d0e73842281ca49df2992918fb2bfc5ec73c18a",
-      "crates/meridian/src/chat/agy/client.rs#Client::wake": "381f76ff52bbb616f4d5a44ae823d28b79f21b5287b741726c58dfc6377cb18b",
+      "crates/meridian/src/chat/agy/client.rs#Client::wake": "5d7e458a681519e03a93c4cb9d867cf4aa664294414f19b939927af3cba07f7b",
       "crates/meridian/src/chat/agy/client.rs#Client::answer": "4bf05380bc0df4b84b8e977f53e20f6b6ef5a5e5fb49f1f28d4d18d5cb3bbfb0",
-      "crates/meridian/src/chat/agy/client.rs#Client::look_at_saved": "929a240200c52d50af0504116b614791f85a3bda3ea4ecfde83c80bf87a49bc9",
-      "crates/meridian/src/chat/agy/saved.rs#look": "89fa0110c5b902f52b1487850fd438496d8a8bf60fc07c359f21d080782fc47f",
+      "crates/meridian/src/chat/agy/client.rs#Client::look_at_saved": "debe97f9e698fbc4c19425b8a1d699fdcba1ed306348ede741f2ed70a5710c69",
+      "crates/meridian/src/chat/agy/saved.rs#read": "570ff43ffbcfd6c63d0419fc8c35b5d19837e82641aae9e23387fea834198c8e",
+      "crates/meridian/src/chat/agy/saved.rs#look": "f50b4173fcf8a8e0f7d032d7bc058b5de1f8b71c901c8343611822680cc56fe2",
       "crates/meridian/src/chat/agy/saved.rs#ended": "01752ac960f14b1fc3be49d6e5d86774948aea55aea935966f944bf16ec938b5",
       "crates/meridian/src/chat/agy/saved.rs#prompts": "20dc63560a6ec9f614326ab3317e217d0b758f935924175b1056462edd1950f2",
       "crates/meridian/src/chat/agy/saved.rs#of_offer": "ff0d9f8396d45879564a5acb52e5a8138e08941cc35e6244ab33a592e7b3dc39",
-      "crates/meridian/src/chat/agy/saved.rs#find": "260e22cd9b561761922ee6c6903f8d2b5533066e6f5b1a5c8c111878ed5e4aab"
+      "crates/meridian/src/chat/agy/saved.rs#find": "09b1990b187902a662f4c3ac32f56eeeb48da1420fcab1e1a72cccf4e46c97b6"
     },
-    "fingerprint": "b2abcb7e30b9362c1fec402602abfc0d8976f6b62269fb17424915e54592644e",
+    "fingerprint": "c482c445aea977722f6dd6b900a5ca4f7d865b6d22f02aa3d26f7e31a32617c4",
     "specFingerprint": "a52d53c72d16e116cb89719ed67797f42c22d5cce267089a0d73388af419dd32"
   }
 }

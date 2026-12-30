@@ -122,7 +122,8 @@ The random search has two reports, six texts and four processes of the CLI, TLC 
 - An `agy` that nobody can reach, and a database that nobody can read, or in part only, aren't in it. Nothing starts there, or nothing
   is given. Nor is what the client says of that (`Chat::lacks`), whatever goes on: it opens nothing.
 - That a turn of `agy`'s has failed its client reads later, when the next may have begun (`EveryEndCounts`). Of one that ended by itself it
-  hears at once in the model.
+  hears at once in the model. Before it sends `agy` a message it reads once more. A turn that fails between the two is followed by one of ours
+  without a text, which the model doesn't count as one.
 - That `agy` has summed a report up after the model answered to it counts in the model as one that nobody can tell of.
 - Held messages and permission requests aren't either. They go with an offer as its reports do, and none is sent again
   when its fate is unknown.

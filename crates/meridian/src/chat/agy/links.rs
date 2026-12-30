@@ -13,7 +13,7 @@
 use super::saved;
 use meridian::wire::{ChatLaunch, ToFollow};
 use meridian::{is_link, link};
-use meridian_engine::adapter::agy_tui::{self, Talk};
+use meridian_engine::adapter::agy_tui::{self, Before, Talk};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
@@ -33,7 +33,7 @@ pub struct Links {
     /// All that stands directly in the launch's own directories, by its path there. Of a link, what it leads to.
     made: BTreeMap<PathBuf, Option<PathBuf>>,
     pub shim_key: String,
-    /// What is known of the conversation that `agy` is started with. Later it may have had a turn already.
+    /// It knows what was saved before `agy` started. Later a turn may be in that already.
     pub talk: Talk,
 }
 
@@ -54,13 +54,14 @@ pub fn prepare(launch: &mut ChatLaunch, hook: &str) -> io::Result<Option<Links>>
     }
     let name = format!("{}-{}-{}", agy_tui::PLUGIN, launch.handle, launch.proc_num);
     let made = lay(&persons, &follow, &name, hook)?;
-    let talk = agy_tui::opened(&launch.args).map(|native_id| {
+    let opened = agy_tui::opened(&launch.args).map(|native_id| {
         let look = Talk::default().look(native_id);
         let seen = saved::look(&saved::of(&persons, native_id), &look);
-        Talk::goes_on(native_id.clone(), &seen)
+        (native_id.clone(), seen)
     });
+    let saved = saved::all(&persons)?;
     Ok(Some(Links {
-        talk: talk.unwrap_or_default(),
+        talk: Talk::new(Before { saved, opened }),
         persons,
         directory: follow.directory,
         made,

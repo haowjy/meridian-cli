@@ -430,11 +430,23 @@ to either belongs there too):
   the texts can't be read, the turn has ended all the same, its report is unknown, and nothing is given until all can be read again. An `agy` that went on after a kill asked the hook before
   it saved the prompt, so the prompt is looked for once more at the end of the turn; without that the chat waited for a person who was there.
 - **A turn whose hook nobody answered counts like any other, by its end** (`Talk::looks`). Meridian's program may start late or stand still, and `agy` goes on
-  without it. So the client looks at rest too, and what counts begins with what was saved before `agy` started (`Links::talk`). It once looked only while it
-  knew of a turn, and a report then waited for a person who had written. **A call counts only while its hook still waits, asked after the database was read**
-  (`waits` in `chat/agy/client.rs`): later the turn may be over in what was read, and would be taken for one that runs. **At rest it reads only while
-  `<id>.db-wal` is there** (`saved::is_open`): `agy` closes an idle conversation, and a look would then leave files in the person's home. A look costs about
-  0.1 ms on Linux. Limit: a turn that ends in a conversation of `/resume` before the first look there isn't known of, and the chat waits for the next prompt.
+  without it. So the client looks at rest too. It once looked only while it knew of a turn, and a report then waited for a person who had written. **A call
+  counts only while its hook still waits, asked after the database was read** (`waits` in `chat/agy/client.rs`): later the turn may be over in what was read, and
+  would be taken for one that runs.
+- **What counts begins with what was saved before `agy` started** (`agy_tui::Before`, by `Links::talk`). The conversation that it goes on with counts from there, and
+  a new one from its first turn: the first on the screen if it wasn't saved then, and a later one of which nothing is saved yet, as after `/clear`. One that was there
+  before counts from the first look, as after `/resume` and `/fork`. Limit: a turn that ends there before that look isn't known of, and the chat waits for the next prompt.
+- **It reads each second until neither the question nor what is saved has changed for ten, and again once it does** (`saved::stamp`: size and time of `<id>.db-wal`, or of the database where that is
+  gone). So an idle chat costs a few microseconds a second, and nothing hides in a database that `agy` has closed. The ten seconds have to stay: SQLite writes to the log, waits for the disk
+  and only then shows that to whoever reads. A look in between has the new stamp and the old state, and a chat that never looked again hung. `-shm` would tell exactly, but to open and close it in
+  this process takes away the locks of a connection that is open there, and a probe that did so crashed.
+- **All reads go through `saved::read`, which leaves no file in the person's home.** A plain connection to a database that nobody has open makes two beside it that it can't remove, so it is opened as
+  `immutable=1`. While the log is there the database's own time doesn't count, as `agy` changes that too when it closes one, and a look came right then. And SQLite isn't let wait for a lock: it would
+  wait until the database is closed, and then make the two. Limit: if `agy` closes it at the instant of a read, which takes a person who quits during a turn or within ten seconds after it, they
+  stay until it opens that conversation again. To take them away we would have to open the person's database for writing, which can hold up an `agy` that opens it then.
+- **What is saved is read once more right before `agy` is sent a message** (`Talk::may_begin`): none is sent after an error, during the person's prompt or where nothing can
+  be read. Limit: a turn that fails between that and the message is followed by an empty one of ours, whose hook gives it nothing.
+- **What a chat lacks is worked out in one place from all that it could lack** (`Client::lack`), as good news of one thing once hid that another was missing.
 - **What `agy` didn't take waits for the person's prompt** (`Talk::settle_open`), as the next try would go the same way. An Esc doesn't: the next report comes by
   itself and says that the stopped work stays stopped.
 - **The way to wake `agy` is known to `meridian-next chat` alone** (`chat/agy/way.rs`), and never on disk, in a log, an argument or the daemon. On Linux `agy`

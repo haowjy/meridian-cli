@@ -5,9 +5,9 @@
 //! looked, so all count that ended since the last one that was told of, in their order ([`Look`]). An Esc runs no hook, and that the
 //! hook has printed a text proves nothing: `agy` may have stopped waiting for it.
 //!
-//! **The hook may be missed, and the end of its turn is told all the same**: it is looked for whether or not a turn is known to run, from
-//! what was saved before `agy` started ([`Talk::goes_on`]), or else from the first look on. What ended before that nobody knows, and then
-//! the chat waits for the person.
+//! **The hook may be missed, and the end of its turn is told all the same**: it is looked for whether or not a turn is known to run. A new
+//! conversation counts from its first turn, and the one that `agy` was started with from what was saved before ([`Before`]). One that the
+//! person goes back to counts from the first look on: what ended before that nobody knows, and then the chat waits for the person.
 //!
 //! **A text waits in here for the turn that `agy` was asked to begin for it** ([`Talk::hold`]), and the first call of the model in that
 //! conversation takes it, whoever began that turn. Until then nobody else has it, so whatever ends the wait proves that it didn't arrive.
@@ -164,7 +164,7 @@ pub struct Seen {
 }
 
 impl Seen {
-    fn is_whole(&self) -> bool {
+    pub fn is_whole(&self) -> bool {
         self.ended.is_some() && self.prompts.is_some() && self.offers.is_some()
     }
 
@@ -189,13 +189,21 @@ pub struct Talk {
     shown: Option<String>,
     /// How far that conversation is told of. None: nobody has read it since it is on the screen.
     told: Option<Told>,
-    /// The conversation that `agy` was started with, and how far that had come.
-    before: Option<(String, Told)>,
+    before: Option<Before>,
     /// What was said of it last, if anything was.
     is_unreadable: Option<bool>,
     held: Option<Gift>,
     open: Vec<Open>,
     news: Vec<News>,
+}
+
+/// What was saved when `agy` was about to be started.
+#[derive(Debug)]
+pub struct Before {
+    /// All conversations.
+    pub saved: BTreeSet<String>,
+    /// The one that it was started with, and what was read of that.
+    pub opened: Option<(String, Seen)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -238,12 +246,9 @@ impl Told {
 }
 
 impl Talk {
-    /// `agy` is about to be started with this conversation, of which this was read. So all that ends from here on is told, also if it
-    /// ends before anybody looks.
-    pub fn goes_on(native_id: String, seen: &Seen) -> Self {
-        let ended = seen.ended.as_deref();
+    pub fn new(before: Before) -> Self {
         Self {
-            before: ended.map(|it| (native_id, Told::after(it))),
+            before: Some(before),
             ..Self::default()
         }
     }
@@ -256,16 +261,25 @@ impl Talk {
         self.shown.as_deref() == Some(native_id)
     }
 
-    pub fn show(&mut self, native_id: &str) {
+    /// `is_saved`: there is something of it by now.
+    pub fn show(&mut self, native_id: &str, is_saved: bool) {
         if self.is_shown(native_id) {
             return;
         }
+        self.told = match self.before.take() {
+            _ if !is_saved => Some(Told::NOTHING),
+            // A later one may be a fork, which has the turns of another.
+            Some(it) if !it.saved.contains(native_id) => Some(Told::NOTHING),
+            Some(Before {
+                opened: Some((opened, seen)),
+                ..
+            }) if opened == native_id => seen.ended.as_deref().map(Told::after),
+            _ => None,
+        };
         if let Some(gift) = self.held.take() {
             self.settle(gift.offer, Fate::NotArrived);
         }
         self.shown = Some(native_id.to_owned());
-        let before = self.before.take_if(|it| it.0 == native_id);
-        self.told = before.map(|it| it.1);
         self.is_unreadable = None;
         self.news.push(News::Shown {
             native_id: native_id.to_owned(),
@@ -282,6 +296,30 @@ impl Talk {
 
     pub fn holds(&self, offer: &str) -> bool {
         self.held.as_ref().is_some_and(|it| it.offer == offer)
+    }
+
+    /// Whether `agy` may be asked to begin a turn for what is held, by what was read for [`Talk::look`] right before. If not, nothing is held.
+    pub fn may_begin(&mut self, look: &Look, seen: &Seen) -> bool {
+        self.saw(look, seen, false);
+        let Some(gift) = &self.held else {
+            return false;
+        };
+        // The last turn ended in this `agy`, so a prompt behind that is of one that runs. Its hook may still come, or was missed.
+        let is_prompted = self.told.is_some_and(|it| seen.has_prompt(it.mark, None));
+        let is_whole = seen.is_whole();
+        if is_whole && !is_prompted {
+            return true;
+        }
+        let (offer, native_id) = (gift.offer.clone(), gift.native_id.clone());
+        self.held = None;
+        self.settle(offer, Fate::NotArrived);
+        if is_whole {
+            self.news.push(News::Began {
+                native_id: native_id.clone(),
+            });
+            self.wrote(&native_id);
+        }
+        false
     }
 
     /// No turn came for it.
@@ -311,19 +349,6 @@ impl Talk {
         let left = self.open.iter().map(|it| &it.native_id);
         let conversations: BTreeSet<_> = self.shown.iter().chain(left).collect();
         conversations.into_iter().map(|it| self.look(it)).collect()
-    }
-
-    /// Whether something is to come of this one, or nobody has read it yet. Otherwise it matters only once `agy` saves something more.
-    pub fn awaits(&self, look: &Look) -> bool {
-        let rests = self.told.is_some_and(|it| !it.runs) && self.is_unreadable != Some(true);
-        !look.offers.is_empty() || !rests
-    }
-
-    /// Nothing is saved of it, so it is a new one.
-    pub fn is_new(&mut self, native_id: &str) {
-        if self.is_shown(native_id) {
-            self.told.get_or_insert(Told::NOTHING);
-        }
     }
 
     /// `is_over`: `agy` is gone, so nothing more is saved.

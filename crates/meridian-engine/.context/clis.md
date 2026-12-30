@@ -268,7 +268,8 @@ without an account. Run it after each update of `agy`. As seen with 1.6.5 on Lin
 - **`antigravity-cli/conversations/<ID>.db` has it all, each step as it happens.** `steps.step_type`: 14 is the person's prompt, 15 an answer, 17 an error, 23 a summary, 101 a
   message or what a hook put in, 132 a tool. `executor_metadata` has a row for each turn that has ended, a protobuf: field 1 is why (4 by itself, 2 an Esc or a "no",
   9 `/compact`, 1 an error), field 3 the last step. An `agy` that is killed leaves none. Idle, it closes the database 20 to 40 s after a turn (seen on macOS and
-  Windows), and `<ID>.db-wal` and `-shm` go away. Whoever reads after that makes both again, and can't take them away with a connection that only reads.
+  Windows), and `<ID>.db-wal` and `-shm` go away. Whoever reads after that makes both again, and can't take them away
+  with a connection that only reads, unless it opens the database as `immutable=1`.
 - **What the person queues during a turn is in the TUI alone** until that ends. After an Esc it is back in the box, after an error it is sent.
 - **Its terminal sandbox has a `/proc` of its own processes only.** Its shells get an address and a token of `agy`'s server in any case.
 - **`agy server` and `--server` run conversations in a process that all windows of a home share**, and that finds the person's sign-in in
