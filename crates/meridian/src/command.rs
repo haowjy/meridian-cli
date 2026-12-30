@@ -1503,7 +1503,7 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
         lines.extend(why.map(str::to_owned));
     }
     if let Some(other) = &state.moved_to {
-        lines.push(format!("Its program runs on and shows {other} now"));
+        lines.push(format!("Its program has gone on to {other}"));
     }
     if !state.conflicted_with.is_empty() {
         lines.push(format!(
@@ -1515,7 +1515,10 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
     let is_chat = state.assignment.is_empty();
     if is_chat && state.ended {
         let (place, handle) = at_home(state);
-        lines.push(place + &how_to_continue(handle));
+        // One without a conversation of its own only showed another.
+        let shown = state.moved_to.as_deref();
+        let shown = shown.filter(|_| state.native_id.is_none());
+        lines.push(place + &how_to_continue(shown.unwrap_or(handle)));
     } else if state.status == Status::Failed || !state.undelivered.is_empty() {
         lines.push(match state.native_id {
             Some(_) => {

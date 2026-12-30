@@ -450,6 +450,12 @@ to either belongs there too):
 - **Limit: a person who has comments in `OPENCODE_CONFIG_CONTENT` can't open an OpenCode chat**, and is told so. Meridian has to read that to add its tool.
 - **Limit: a chat whose server or shim was killed counts as running until its TUI is quit**, which nothing of Meridian's can do. The
   conversation can be opened again after that.
+- **`attach --tui p1` opens a chat that shows p1's conversation from its first journal entry on** (`Daemon::start_chat`: the thread, its process and
+  `process.shown` in one). It is the same as `--continue p1`, and as a person's own `/resume` of p1 in a chat, so what is said here of a conversation on a screen
+  holds for it. p1's journal gets nothing: it stays a spawn, and is one again when the TUI ends, however that comes. Don't make the TUI p1's own process, or add
+  a state for the time in between. The chat has no conversation of its own unless the person begins one there.
+- **A spawn whose assignment is open is never opened in a TUI**, also where it only waits for an answer or for its own spawns: closing its CLI would fail
+  that. `Daemon::out_of_the_way` refuses it, waits for a CLI that is only closing, and is asked again right before the journal entry.
 - **A TUI moves between conversations, and its process stays the thread's that started it.** That thread's journal
   says what the process has `held` and what it has `shown`. Held decides who a call may act as, shown only what counts
   as open: never use one for the other. A hook that arrives late can name a conversation that isn't on the screen any

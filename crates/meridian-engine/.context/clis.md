@@ -197,6 +197,8 @@ rules in `LaunchRequest::own_dir`, and `start_cli` writes them before `agy` star
   launch doesn't name them. With another directory on a resume it would have both texts. So each conversation has one
   directory for good, and every launch replaces all that is in it. A fork remembers none of its parent's, only what its own
   launch names.
+  A TUI that opens a spawn's conversation has its instructions from its own launch, and those of the spawn's last launch from there. They are
+  the same text twice, unless the agent's profile has changed since.
 - **All rules together have about 60,000 bytes, and each file 24,000.** What is over the first is only named in the prompt, and the
   person's rules went before ours. So ours take at most 28,000: the beginning, and the end, where the host says where the agent
   works. The lines between are in `whole.md` beside them, and the prompt says so.

@@ -248,7 +248,7 @@ and diagrams. `dev/` holds the source-tree lints and the version files.
 speaks its protocol (Claude, Codex, Pi, Antigravity, OpenCode, or any agent of the Agent Client
 Protocol), and cleans up after it. `crates/meridian` is the start of the
 Rust Meridian around it, `meridian-next`: a daemon, a shim for each spawn's CLI, and a command
-line, which also starts a person's chat in their terminal. A spawn whose profile says so runs in its CLI's own sandbox, by a policy
+line, which also starts a person's chat in their terminal, or opens a spawn's conversation there in its CLI's own screen. A spawn whose profile says so runs in its CLI's own sandbox, by a policy
 that the daemon makes and the shim starts the CLI under. Claude runs it as a hook and as an MCP
 server there, so that each call counts for the conversation it came from. The TUIs of Codex and
 OpenCode connect to a server that a shim holds, through a proxy in that shim which sees the same. A chat is given the

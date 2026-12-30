@@ -7,30 +7,19 @@
 #[expect(dead_code, reason = "the other tests need more of it")]
 #[path = "support/home.rs"]
 mod home;
+#[path = "support/real_clis.rs"]
+mod real_clis;
 #[path = "../../meridian-engine/tests/support/scripted_model.rs"]
 mod scripted_model;
 
 use home::Home;
 use meridian::wire::Status;
-use scripted_model::{Call, ScriptedModel};
+use real_clis::{AGY, CLAUDE, CODEX, Cli, OPENCODE, OWN, PI};
+use scripted_model::ScriptedModel;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-/// What the person has told Codex for good.
-const OWN: &str = "Mine-of-old";
-
-struct Cli {
-    name: &'static str,
-    model: Option<&'static str>,
-    /// By which the agent runs a command.
-    shell: fn(&str) -> Call,
-    /// Of the person: each file below their home, with what it holds. The argument is where the model is.
-    settings: fn(&str) -> Vec<(&'static str, String)>,
-    /// With `~` for that home, and `URL` for where the model is.
-    env: &'static [(&'static str, &'static str)],
-}
 
 /// A project with a linked worktree, and a person with a home of their own.
 struct Scene<'a> {
@@ -194,22 +183,6 @@ fn git(directory: &Path, args: &[&str]) {
     assert!(done.unwrap().success(), "{args:?}");
 }
 
-const CLAUDE: Cli = Cli {
-    name: "claude",
-    model: Some("haiku"),
-    shell: |command| ("Bash", json!({ "command": command, "description": "try" })),
-    settings: |_| {
-        let settings = json!({ "permissions": { "allow": ["Bash"] } });
-        vec![(".claude/settings.json", settings.to_string())]
-    },
-    env: &[
-        ("ANTHROPIC_BASE_URL", "URL"),
-        ("ANTHROPIC_API_KEY", "none"),
-        ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
-        ("DISABLE_AUTOUPDATER", "1"),
-    ],
-};
-
 #[test]
 #[ignore = "live: runs a real Claude with a scripted model"]
 fn live_places_of_claude() {
@@ -264,52 +237,8 @@ fn live_places_can_be_edited_unasked() {
 #[test]
 #[ignore = "live: runs a real Codex with a scripted model"]
 fn live_places_of_codex() {
-    a_cli_starts_in_the_project_and_its_agent_knows_where_it_works(&Cli {
-        name: "codex",
-        model: None,
-        shell: |command| {
-            let arguments = json!({ "cmd": command, "yield_time_ms": 30_000 });
-            ("exec_command", arguments)
-        },
-        settings: |url| {
-            let config = format!(
-                "approval_policy = \"never\"\nsandbox_mode = \"danger-full-access\"\nmodel = \"gpt-5.6-luna\"\n\
-                 model_provider = \"scripted\"\ndeveloper_instructions = \"{OWN}\"\n\
-                 check_for_update_on_startup = false\n\n[model_providers.scripted]\nname = \"scripted\"\n\
-                 base_url = \"{url}/v1\"\nwire_api = \"responses\"\nenv_key = \"SCRIPTED_KEY\"\n\
-                 [features]\nplugins = false\n"
-            );
-            vec![(".codex/config.toml", config)]
-        },
-        env: &[("SCRIPTED_KEY", "none")],
-    });
+    a_cli_starts_in_the_project_and_its_agent_knows_where_it_works(&CODEX);
 }
-
-const AGY: Cli = Cli {
-    name: "agy",
-    model: Some("gemini-4-neon"),
-    shell: |command| {
-        let arguments = json!({
-            "CommandLine": command, "WaitMsBeforeAsync": 10_000, "toolSummary": "try",
-        });
-        ("run_command", arguments)
-    },
-    settings: |_| {
-        let settings = json!({ "modelProvider": "gemini", "toolPermission": "always-proceed" });
-        let file = ".gemini/antigravity-cli/settings.json";
-        vec![
-            (file, settings.to_string()),
-            (".gemini/GEMINI.md", "Rule-of-the-person".into()),
-        ]
-    },
-    env: &[
-        ("GEMINI_API_KEY", "none"),
-        ("GOOGLE_GEMINI_BASE_URL", "URL"),
-        ("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
-        // Low enough for a few long answers of a tool.
-        ("AGY_CLI_AUTO_COMPACT_OVERRIDE", "40K"),
-    ],
-};
 
 #[test]
 #[ignore = "live: runs a real Antigravity with a scripted model"]
@@ -375,53 +304,14 @@ fn live_places_of_agy_that_summarizes() {
     assert_eq!(home::text(&status.unwrap().stdout), "");
 }
 
-fn shell_of_opencode(command: &str) -> Call {
-    ("shell", json!({ "command": command, "description": "try" }))
-}
-
 #[test]
 #[ignore = "live: runs a real OpenCode with a scripted model"]
 fn live_places_of_opencode() {
-    a_cli_starts_in_the_project_and_its_agent_knows_where_it_works(&Cli {
-        name: "opencode",
-        model: Some("fake/m"),
-        shell: shell_of_opencode,
-        settings: |url| {
-            let model = json!({
-                "name": "m", "tool_call": true, "limit": { "context": 100_000, "output": 4_096 },
-            });
-            let provider: Value = json!({
-                "npm": "@ai-sdk/openai-compatible", "models": { "m": model },
-                "options": { "baseURL": format!("{url}/v1"), "apiKey": "none" },
-            });
-            let config = json!({
-                "model": "fake/m", "autoupdate": false, "provider": { "fake": provider },
-            });
-            vec![(".config/opencode/opencode.json", config.to_string())]
-        },
-        env: &[],
-    });
+    a_cli_starts_in_the_project_and_its_agent_knows_where_it_works(&OPENCODE);
 }
 
 #[test]
 #[ignore = "live: runs a real Pi with a scripted model"]
 fn live_places_of_pi() {
-    a_cli_starts_in_the_project_and_its_agent_knows_where_it_works(&Cli {
-        name: "pi",
-        model: Some("fake/m"),
-        shell: |command| ("bash", json!({ "command": command })),
-        settings: |url| {
-            let provider = json!({
-                "baseUrl": format!("{url}/v1"), "api": "openai-completions", "apiKey": "none",
-                "models": [{ "id": "m" }],
-            });
-            let models = json!({ "providers": { "fake": provider } });
-            let settings = json!({ "defaultProvider": "fake", "defaultModel": "m" });
-            vec![
-                (".pi/agent/models.json", models.to_string()),
-                (".pi/agent/settings.json", settings.to_string()),
-            ]
-        },
-        env: &[("PI_OFFLINE", "1"), ("PI_CODING_AGENT_DIR", "~/.pi/agent")],
-    });
+    a_cli_starts_in_the_project_and_its_agent_knows_where_it_works(&PI);
 }
