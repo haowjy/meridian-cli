@@ -6,6 +6,7 @@ from meridian.lib.message.address import (
     AddressError,
     InboxAddress,
     PersonAddress,
+    SearchAddress,
     SessionAddress,
     parse_address,
 )
@@ -20,10 +21,11 @@ from meridian.lib.message.address import (
         # Which machine it names is `other_machine`'s answer, passed in as `machine`: none is
         # this one.
         ("some-machine/inbox", InboxAddress()),
+        ("a/b/c", SearchAddress("a/b", "c")),
     ],
 )
 def test_address_that_names_a_receiver(
-    raw: str, expected: SessionAddress | PersonAddress | InboxAddress
+    raw: str, expected: SessionAddress | PersonAddress | InboxAddress | SearchAddress
 ) -> None:
     assert parse_address(raw) == expected
 
@@ -39,8 +41,8 @@ def test_address_that_names_a_receiver(
         ("@" + "x" * 256, "usage"),
         # Never guessed to be a person: a mistyped session ID must not end up in Slack.
         ("p12x", "usage"),
-        ("a/b/c", "usage"),
-        ("some-machine/native-id", "usage"),
+        # An ID after a slash names a session on a machine, and never a role.
+        ("a/b/c12", "usage"),
     ],
 )
 def test_address_that_is_refused_has_a_kind(raw: str, kind: str) -> None:

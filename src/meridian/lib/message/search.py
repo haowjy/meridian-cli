@@ -14,7 +14,7 @@ import time
 from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Final
+from typing import Final, NamedTuple
 
 from pydantic import ValidationError
 
@@ -63,27 +63,33 @@ def _fit(typed: str, names: Iterable[str | None]) -> bool | None:
     return False if partial else None
 
 
+class Fit(NamedTuple):
+    """How an address fits a session it matches: which of its names it gives in full."""
+
+    place: bool
+    role: bool
+
+
 def fit_address(
     address: SearchAddress,
     *,
     machine: Sequence[str],
-    project: Iterable[str | None],
+    project: Sequence[str | None],
     role: str | None,
-) -> bool | None:
-    """How *address* fits a session, as ``_fit``: the weakest of its names decides. *machine* and
-    *project* are every name each goes by. An ID may hold a slash, so the part before the role
-    is read as a project and as ``<machine>/<project>``, and the better reading counts."""
+) -> Fit | None:
+    """How *address* fits a session, ``None`` when it doesn't. *machine* and *project* are every
+    name each goes by. An ID may hold a slash, so the part before the role is read as a project
+    and as ``<machine>/<project>``, and the better reading counts."""
 
-    projects = tuple(project)
     role_fit = _fit(address.role, (role,))
     if role_fit is None:
         return None
-    readings: list[tuple[bool | None, ...]] = [(_fit(address.place, projects),)]
+    readings: list[tuple[bool | None, ...]] = [(_fit(address.place, project),)]
     head, slash, rest = address.place.partition("/")
     if slash:
-        readings.append((_fit(head, machine), _fit(rest, projects)))
-    fits = [all(reading) for reading in readings if None not in reading]
-    return role_fit and any(fits) if fits else None
+        readings.append((_fit(head, machine), _fit(rest, project)))
+    places = [all(reading) for reading in readings if None not in reading]
+    return Fit(any(places), role_fit) if places else None
 
 
 def _machines(
@@ -189,13 +195,17 @@ def _match(
     ref = entry.chat_id or entry.spawn_id
     if not (is_chat_id(ref) or is_spawn_id(ref)) or not is_spawn_id(entry.spawn_id):
         return None
-    full = fit_address(
+    fit = fit_address(
         address,
         machine=(machine.name, *machine.was) if machine is not None else _own_names(),
-        project=(located.project_name, located.project_id),
+        project=(
+            located.project_name,
+            located.project_id,
+            Path(located.project_root).name if located.project_root else None,
+        ),
         role=entry.agent,
     )
-    if full is None:
+    if fit is None:
         return None
     return Match(
         id=ref,
@@ -209,7 +219,8 @@ def _match(
         desc=entry.desc,
         state=state,
         idle_since=entry.idle.since if entry.idle is not None else None,
-        full=full,
+        place_full=fit.place,
+        full=fit.place and fit.role,
     )
 
 
@@ -263,6 +274,8 @@ def find_sessions(
             for fields in _rows(answer)
             if (hit := _match(address, fields, machine=other, here=here, now=now)) is not None
         )
+    # A project named in full is the one meant, never another that has the name in its own.
+    found = [hit for hit in found if hit.place_full] or found
     full = [hit for hit in found if hit.full]
     last_held: list[Match] = []
     if not found:
@@ -395,12 +408,12 @@ def not_sent(search: Search, receiver: Receiver) -> Failed:
             text = f"{count} running sessions match {query}; nothing was sent. Choose one"
         elif count == 1:
             text = (
-                f"one running session matches {query}, which is not its full project and role; "
+                f"one running session matches {query}, which doesn't name it in full; "
                 "nothing was sent. If it is the one you mean, send to its address"
             )
         else:
             text = (
-                f"{count} running sessions match {query}, none by its full project and role; "
+                f"{count} running sessions match {query}, which names none of them in full; "
                 "nothing was sent. Choose one"
             )
         return Failed("ambiguous", f"{text}.", receiver, search=search)
@@ -408,7 +421,7 @@ def not_sent(search: Search, receiver: Receiver) -> Failed:
     where = f" on {', '.join(search.searched)}" if search.searched else ""
     text = f"found no running session that matches {query}{where}; nothing was sent."
     if search.itself:
-        text += " This session matches it itself."
+        text += " Only this session itself matches."
     if unreached and not search.searched:
         text = f"nothing was sent to {query}: no machine could be searched."
     kind = "not_found"

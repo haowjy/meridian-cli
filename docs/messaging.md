@@ -8,7 +8,8 @@ and a reply command when one is available.
 ## Send a message and read the reply
 
 Two sessions, a lead and a reviewer, both running. Each session's chat ID is in its
-environment (`echo $MERIDIAN_CHAT_ID`). To find another session's, `meridian live` lists
+environment (`echo $MERIDIAN_CHAT_ID`). When you know the session only by its project and
+agent, [send to its role](#message-a-role). To find another session's ID, `meridian live` lists
 this project's running primary sessions with their chat IDs (`--global` for every project
 on the machine, `--json` for scripts); it leaves out spawns, so to reach a spawn such as
 this reviewer, use the chat ID from its environment or its spawn ID from `meridian spawn list`.
@@ -56,6 +57,7 @@ earlier message to its model. Send the original again if it still matters.
 | --- | --- |
 | `p20417` or `c20391` | That spawn, or the session running in that chat |
 | `jimyao-minibox/c2041` | A session on a [saved machine](#reach-another-machine) |
+| `meridian-flow/product-lead` | The primary session running [that agent in that project](#message-a-role), on any saved machine |
 | `@alice` | A [person](#message-a-person) |
 | `inbox`, `jimyao-minibox/inbox` | The [machine inbox](#the-machine-inbox) |
 
@@ -66,6 +68,77 @@ To send a file's contents rather than its path, run `meridian message c20391
 --prompt-file handoff.md`. Meridian reads the file on the sending machine.
 Use `--prompt-file -` to read stdin instead of a file. Pass either the text
 argument or `--prompt-file`, not both.
+
+### Message a role
+
+A project's product lead may be a different chat every day. Name the project and the agent, and
+Meridian finds the session that has the role now, on this machine or a
+[saved one](#reach-another-machine):
+
+```console
+$ meridian message meridian-flow/product-lead "The API change is merged."
+Message posted to minibox/c8745 (no receipt)
+`meridian-flow/product-lead` is product-lead of meridian-flow on minibox (minibox/c8745, idle 3m (warm), work: release-coordination).
+```
+
+It finds primary sessions, the ones `meridian live` lists, and never the session that sends. The
+project is its display name, its ID or its folder's name. Case and punctuation don't count, so
+`"Meridian Flow/product lead"` is the same address.
+
+**It searches, so part of a name works too.** `meridian-flow/lead` finds every lead in the
+project, and `flow/lead` also finds those of other projects with "flow" in the name. But a
+message goes out only when the address gives the project and role in full and one running session
+has them. Anything looser is listed, even when it finds a single session, because that one may not
+be the one you meant:
+
+```console
+$ meridian message meridian-flow/lead "The API change is merged."
+Error: 2 running sessions match `meridian-flow/lead`, which names none of them in full; nothing was sent. Choose one.
+  ADDRESS        ROLE          PROJECT        MACHINE  STATE           WORK                  ABOUT
+  minibox/c8761  tech-lead     meridian-flow  minibox  working         admin-portal          Finish the admin portal
+  minibox/c8745  product-lead  meridian-flow  minibox  idle 3m (warm)  release-coordination  Coordinate the release
+Use the saved text:
+  meridian message <address> --prompt-file /home/you/.meridian/projects/example/unsent-messages/3c9e0d1f5b2a4e7c9a1b6f8d2e4c7a90.md
+```
+
+Pick the row whose role and work fit your message and put its address in the command. If you
+can't tell which one is meant, ask your user. Two sessions with the same role in one project are
+listed the same way.
+
+**To look on one machine,** put its name in front (`minibox/meridian-flow/product-lead`) or add
+`--machine minibox`. Otherwise every saved machine is asked, even after a match on this one, since
+a second match elsewhere means you have to choose. They are asked at once and have 6 seconds. A
+machine that didn't answer is named in the output, whatever else was found:
+
+```text
+Couldn't look on laptop (unreachable): it did not answer within 6 s
+```
+
+With a match elsewhere, the message is still sent: check that line if the role could also be held
+there.
+
+**When nobody has the role now,** the error names the last session that did, with a command to
+start fresh from it and one for a person to reopen it in a terminal:
+
+```console
+$ meridian message atlas-site/product-lead "The API change is merged."
+Error: found no running session that matches `atlas-site/product-lead` on homebox, minibox; nothing was sent. The last to hold the role was minibox/c8700: start fresh from it, or have it reopened in a terminal.
+  ADDRESS        ROLE          PROJECT     MACHINE  STATE                     WORK      ABOUT
+  minibox/c8700  product-lead  atlas-site  minibox  ended 3h ago (succeeded)  redesign  Plan the redesign
+Use the saved text:
+  meridian spawn --from c8700 --task-dir . --agent product-lead --prompt-file /home/you/.../unsent-messages/7a4f.md --machine minibox -C /Users/you/dev/atlas-site
+Or:
+  meridian --continue minibox/c8700 --prompt-file /home/you/.../unsent-messages/7a4f.md
+```
+
+A machine with an older Meridian lists its running sessions but can't say who held a role before;
+the output says so.
+
+Once one session is found, everything below applies as if you had typed its ID: a
+[cold session](#a-cold-session-is-held) is held, and `--wake` delivers to it anyway. An address
+that already means something else keeps its meaning: `minibox/c2041` is a session on a machine and
+`minibox/inbox` its inbox, even if a project is called `minibox`. A project ID that starts with a
+machine's name and a slash needs `--machine`, or the project's display name.
 
 ### Delivery and what "delivered" means
 
@@ -421,11 +494,26 @@ there are none:
 `spawn --from` the session you addressed, so a script that runs it never picks one for you. A delivered
 message that woke a finished spawn has `successors` at the top level, each with `command` `null`.
 
+A [role address](#message-a-role) adds what the search found:
+
+| Field | Holds |
+| --- | --- |
+| `match` | The session the message went to, or was refused by |
+| `error.matches` | The sessions to choose from, on `ambiguous`; each has the `command` that sends the saved text to it, and `full_match` says whether the address names it in full |
+| `error.last_held` | The last sessions to hold the role, newest first, when none is running |
+| `not_searched` | The machines that gave no answer: `{machine, kind, text, looked_for}`, where `looked_for` is `running` or `last_held` |
+
+Each session has `address`, `machine`, `chat_id`, `spawn_id`, `project_name`, `project_id`, `agent`,
+`work_id`, `desc` and `state`; a running one also has `idle_since`, and an ended one `ended_at`.
+`address` at the top level stays as you typed it. With several matches, `error.command` has
+`<address>` where the choice goes. `not_found` means every machine was searched: when one wasn't,
+the kind is `unreachable`.
+
 | `error.kind` | Meaning |
 | --- | --- |
 | `usage` | The address or an option is wrong, including `--wake` with `@` |
 | `not_found` | No such session, chat, machine or inbox message |
-| `ambiguous` | The ID names more than one session, or a project has two clones |
+| `ambiguous` | The ID names more than one session, a project has two clones, or a role address found several sessions or gave only part of a name |
 | `cold` | Idle with an expired cache and not small; start fresh or resend with `--wake` |
 | `not_running` | The session or chat has ended and was not woken, or is no longer reachable; use the saved message if one was written |
 | `no_route` | The session is running but its control socket stayed missing or refused connections, or the session took no more messages without finishing, for 30 seconds (saves the unsent text; see the harness notes), or no `[message] people` program |
@@ -433,7 +521,7 @@ message that woke a finished spawn has `successors` at the top level, each with 
 | `sandboxed` | A harness sandbox blocks the call |
 | `refused` | The caller's role or project doesn't allow it |
 | `version` | Meridian on the other machine is missing or too old |
-| `unreachable` | The other machine didn't answer; nothing was sent |
+| `unreachable` | The other machine didn't answer, or a role was found nowhere and a machine couldn't be searched; nothing was sent |
 | `auth`, `host_key` | SSH login or host key failed; `host_key` needs `meridian machine add` in a terminal |
 | `maybe_delivered` | The request was sent and no whole answer came back |
 | `failed` | Anything else |

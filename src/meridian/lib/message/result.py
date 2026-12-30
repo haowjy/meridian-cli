@@ -154,8 +154,10 @@ class Match:
     state: str
     """What it is doing, or how long ago it was active, as ``meridian live`` says it."""
     idle_since: str | None = None
+    place_full: bool = False
+    """The address gave its project, and its machine if any, in full."""
     full: bool = False
-    """The address gave its project and role, and its machine if any, in full."""
+    """It gave its role in full too."""
     ended_at: str | None = None
     project_root: str | None = None
     claimed: bool = False
