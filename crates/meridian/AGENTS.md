@@ -135,6 +135,9 @@ is said at its head: read that before you change it.
   says the decision with the conversation (`told_by`), and `Daemon::visit` records that thread's recipe. Decide nothing by
   what the CLI answers: by then the agent has its text. OpenCode opens one without a request, so there it is the first that has the
   agent do something, which waits (`shim/opencode.rs`).
+- **Only a start that is made for a conversation changes what it goes by** (`goes_on_by` in `callers.rs`): `--continue`, `attach --tui` or a spawn's next
+  process. A TUI that was started to show it gives it that launch's recipe, though its thread's last one is older. One that comes to it by `/resume` gives it its
+  own thread's, with the instructions that it is known to hold. Never read `State::process`'s recipe for this yourself: what `attach --tui` gave isn't in there.
 - **A conversation there that no thread has goes by the TUI that opens it first**, for its text and its children. Its
   history gets that text, as it may tell of another directory: a copy made by `codex fork`, a session of a bare `opencode`, or the chat of another
   Meridian home. If this TUI's agent is told nothing, the history gets that. Limit: where two TUIs open the same one at the

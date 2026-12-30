@@ -42,6 +42,21 @@ pub struct Base {
     pub place: Option<Place>,
 }
 
+/// What this thread's conversation goes by in a TUI with the recipe `own`. **Only a start that is made for it changes that**: the TUI's, where
+/// it was started to show it. In any other it goes by its thread's own last start, and keeps the instructions that it is known to hold, as
+/// another TUI may have given it those.
+fn goes_on_by(own: &Recipe, thread: &Thread) -> Option<Recipe> {
+    let state = &thread.state;
+    if own.resume.is_some() && own.resume == state.native_id {
+        return Some(own.clone());
+    }
+    let mut recipe = state.process.recipe()?.clone();
+    if let Some(held) = &state.instructions_held {
+        recipe.system_prompt_hash = Some(held.clone()).filter(|it| !it.is_empty());
+    }
+    Some(recipe)
+}
+
 impl Daemon {
     /// What follows on a wait goes by this again.
     pub fn identify_again(&self, asked: &mut Asked) -> io::Result<()> {
@@ -254,7 +269,7 @@ impl Daemon {
             return Ok((thread.clone(), own));
         };
         let other = self.thread(handle)?;
-        let recipe = other.borrow().state.process.recipe().cloned();
+        let recipe = goes_on_by(&own, &other.borrow());
         let nobody = || invalid(format!("nothing says how {handle} was started"));
         Ok((other, recipe.ok_or_else(nobody)?))
     }
@@ -438,7 +453,7 @@ impl Daemon {
         }
         let shown = self.thread(shown)?;
         let shown = shown.borrow();
-        let own = shown.state.process.recipe();
+        let own = goes_on_by(recipe, &shown);
         let is_other = own.is_some_and(|it| it.instructions() != recipe.instructions());
         Ok(is_other.then(|| thread.handle.clone()))
     }
@@ -538,7 +553,7 @@ impl Daemon {
             && known(&native_id)?.is_none();
         let teller = told_by.map(|it| self.thread(&it)).transpose()?;
         if let Some(teller) = &teller {
-            let told = teller.borrow().state.process.recipe().cloned();
+            let told = goes_on_by(&recipe, &teller.borrow());
             recipe = recipe.of_copy(told.ok_or_else(gone)?);
         }
         let instructions_held = match (goes_by, &process.shown) {

@@ -227,3 +227,79 @@ fn a_codex_spawn_opens_with_its_history_and_its_own_name() {
     let report = home.run(&["spawn", "--continue", "p1", "--prompt", "on"]);
     assert!(report.contains("Say RUBY."), "{report}");
 }
+/// The TUI is started for that conversation, so it goes by what this start was made with, as `spawn --continue` would. One that is only
+/// opened in a window keeps what it holds.
+#[test]
+fn a_spawn_opens_with_its_agents_instructions_of_today() {
+    let home = Home::new();
+    let define = |text: &str| home.define_agent(home.work.path(), text);
+    let reload = || home.run(&["config", "reload", "--force"]);
+    let with_agent = ["--agent", "probe", "--prompt", "go"];
+    let told = |file: String| -> Value {
+        let kept = std::fs::read(home.root.path().join(file)).unwrap();
+        serde_json::from_slice::<Value>(&kept).unwrap()["told"].take()
+    };
+
+    define("Say RUBY.");
+    let begin = ["spawn", "--bg", "--harness", "codex", "--program", CODEX[3]];
+    home.run(&[&begin[..], &with_agent].concat());
+    let id = home.end("p1").native_id.unwrap();
+    let has = || told(format!("{id}.history")).as_str().unwrap().to_owned();
+    define("Say COBALT.");
+    reload();
+    let (codex, _) = Codex::start(&home, &OPEN);
+    assert!(has().contains("Say COBALT."), "{}", has());
+    codex.chat.exit();
+    // Its own last start was with the first ones.
+    let (mut other, _) = Codex::start(&home, &CODEX);
+    other.resume(&id);
+    assert!(has().contains("Say COBALT."), "{}", has());
+    // A copy that is made there goes on with the same.
+    let asked = other.ask("", "thread/fork", json!({ "threadId": id }));
+    let copy = other.answer(&asked)["thread"]["id"].take();
+    let copy = copy.as_str().unwrap().to_owned();
+    let copied = home.wait_until("c2", |it| {
+        it.moved_to.as_deref().is_some_and(|it| it != "p1")
+    });
+    let copied = copied.moved_to.unwrap();
+    other.chat.exit();
+    let (again, shown) = Codex::start(&home, &["--continue", &copied]);
+    assert_eq!(shown, copy);
+    again.chat.exit();
+    let of_copy = told(format!("{copy}.history"));
+    assert!(
+        of_copy.as_str().unwrap().contains("Say COBALT."),
+        "{of_copy}"
+    );
+    define("");
+    reload();
+    Codex::start(&home, &OPEN).0.chat.exit();
+    assert!(!has().contains("Say "), "{}", has());
+
+    // The stand-in runs no spawn as OpenCode, so the journal of another says that it was one.
+    define("Say RUBY.");
+    let begin = ["spawn", "--bg", "--harness", "fake", "--program", CODEX[3]];
+    home.run(&[&begin[..], &with_agent].concat());
+    let id = home.end("p2").native_id.unwrap();
+    home.kill_daemon();
+    let journal = std::fs::read_to_string(home.journal("p2")).unwrap();
+    let journal = journal.replace(r#""harness":"fake""#, r#""harness":"opencode""#);
+    std::fs::write(home.journal("p2"), journal).unwrap();
+    home.delete_index();
+    let session = json!({ "id": id, "told": "Say RUBY.", "time": {} });
+    let file = home.root.path().join(format!("{id}.session"));
+    std::fs::write(file, session.to_string()).unwrap();
+    for text in ["Say COBALT.", ""] {
+        define(text);
+        reload();
+        let chat = Chat::start(&home, &["attach", "--tui", "p2"]);
+        let told = told(format!("{id}.session"));
+        let told = told.as_str().unwrap_or_default();
+        assert_eq!(
+            (told.contains("COBALT"), told.contains("RUBY")),
+            (!text.is_empty(), false),
+            "{told}"
+        );
+        chat.exit();
+    }
+}
