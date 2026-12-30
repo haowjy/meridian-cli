@@ -350,7 +350,7 @@ and its CLI's own sandbox holds it to that.
   against every agent that runs.
 - **What works in a linked worktree may also read the main checkout** (`grants_around` in `limits.rs`): git's own files are there, and
   without that grant nobody could commit, nor give its child what it needs to.
-- **A sandbox without a word about the network has none**, also under a caller that has one (`Profile::network`). What a profile names
+- **A sandbox without a word about the network has none**, also under a caller that has one (`network_of` in `daemon/launch.rs`). What a profile names
   only narrows what the caller has.
 - **An agent may be given less than its caller has, never more**: `Grants::and` narrows, and `covers` is defined by it.
   `Limits::new` makes every grant one to read where the sandbox only reads, so nothing else has to.
