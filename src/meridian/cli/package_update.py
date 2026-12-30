@@ -209,15 +209,33 @@ def prepare_launch_packages(
             offers = _fresh_upgrade_offers(root.path)
             if offers:
                 sync_out = _run_mars_json(root.path, diff=True)
-                pinned = (
-                    sync_out if isinstance(sync_out, _MarsReport) and sync_out.has_changes else None
-                )
-                _execute_plan(
-                    root.path,
-                    _UpdatePlan(offers=offers, pinned_preview=pinned),
-                    sessions,
-                    registry,
-                )
+                if isinstance(sync_out, _MarsFailure):
+                    _say(f"mars sync did not finish ({sync_out.message}). The launch goes on.")
+                    return LaunchPackagePrep(host_sync_handled=True)
+                pinned = sync_out if sync_out.has_changes else None
+                if pinned is not None and pinned.dependencies_moved:
+                    pinned_names = {move.name for move in pinned.dependencies_moved}
+                    offers = tuple(move for move in offers if move.name not in pinned_names)
+                    if offers and _offers_declined(root.path, offers):
+                        offers = ()
+                if offers:
+                    _execute_plan(
+                        root.path,
+                        _UpdatePlan(offers=offers, pinned_preview=pinned),
+                        sessions,
+                        registry,
+                    )
+                    return LaunchPackagePrep(host_sync_handled=True)
+                if pinned is not None:
+                    if not has_warm:
+                        _run_direct_sync(root.path, show_newer=False)
+                    else:
+                        _execute_plan(
+                            root.path,
+                            _UpdatePlan(pinned_preview=pinned),
+                            sessions,
+                            registry,
+                        )
                 return LaunchPackagePrep(host_sync_handled=True)
 
         show_newer = mode == "sync"
@@ -303,6 +321,8 @@ def _execute_plan(
     if plan.offers:
         if plan.pinned_preview is not None:
             _say(f"Package changes in {root}: {_describe_changes(plan.pinned_preview)}.")
+            for move in plan.pinned_preview.dependencies_moved:
+                _say(f"  {move.name} {move.from_} → {move.to}")
         _say(f"Mars package updates in {root}:")
         for move in plan.offers:
             _say(f"  {move.name} {move.locked} → {move.updateable}")

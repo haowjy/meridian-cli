@@ -493,18 +493,20 @@ def test_upgrade_mode_matrix(
 
 @pytest.mark.integration
 @posix_only
-@pytest.mark.parametrize("cache_state", ["missing", "stale"])
+@pytest.mark.parametrize("cache_state", ["missing", "stale", "lock_mismatch"])
 @pytest.mark.parametrize("session_state", ["none", "warm"])
 def test_upgrade_mode_missing_or_stale_cache_refreshes_without_asking(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    cache_state: Literal["missing", "stale"],
+    cache_state: Literal["missing", "stale", "lock_mismatch"],
     session_state: Literal["none", "warm"],
 ) -> None:
     with _stub_env(tmp_path, monkeypatch) as env:
         env.set_mode("upgrade")
         if cache_state == "stale":
             env.write_outdated_cache(_CACHED_OFFER_V2, age_seconds=7200.0)
+        elif cache_state == "lock_mismatch":
+            env.write_outdated_cache(_CACHED_OFFER_V2, lock_sha="0" * 64)
         if session_state == "warm":
             env.add_open_session("p1", "c1", "agy", warm=True)
         env.set_mars_behavior(
@@ -692,3 +694,73 @@ def test_direct_sync_reports_error_diagnostics_and_stays_silent_on_noop(
         assert prep.host_sync_handled is True
         assert "target `.claude`: Permission denied" in stderr
         assert "exit code 3" not in stderr
+
+
+@pytest.mark.integration
+@posix_only
+@pytest.mark.parametrize("session_state", ["none", "warm"])
+def test_upgrade_mode_filters_pinned_moves_from_cached_offers(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    session_state: Literal["none", "warm"],
+) -> None:
+    pinned_move = {
+        "has_changes": True,
+        "updated": 1,
+        "dependencies_moved": [{"name": "pkg-a", "from": "0.1.0", "to": "0.2.0"}],
+    }
+    with _stub_env(tmp_path, monkeypatch) as env:
+        env.set_mode("upgrade")
+        env.write_outdated_cache(_CACHED_OFFER_V2)
+        if session_state == "warm":
+            env.add_open_session("p1", "c1", "agy", warm=True)
+        env.set_mars_behavior(sync_diff={"report": pinned_move}, sync={"report": pinned_move})
+
+        prep, stderr = env.run_prep(answer="n\n")
+        assert prep.host_sync_handled is True
+        assert "Upgrade before launching?" not in stderr
+        assert "Mars package updates" not in stderr
+        if session_state == "none":
+            assert env.read_calls() == [
+                {"sub": "sync", "diff": True, "json": True},
+                {"sub": "sync", "diff": False, "json": True},
+            ]
+            assert "Synced Mars packages" in stderr
+            assert "pkg-a 0.1.0 → 0.2.0" in stderr
+        else:
+            assert env.read_calls() == [{"sub": "sync", "diff": True, "json": True}]
+            assert "Install before launching? [Y/n]" in stderr
+            assert "pkg-a 0.1.0 → 0.2.0" in stderr
+
+        # When another package is still genuinely optional, only it stays in the upgrade list.
+        env.clear_calls()
+        env.write_outdated_cache(
+            [
+                {"name": "pkg-a", "locked": "0.1.0", "updateable": "0.2.0"},
+                {"name": "pkg-b", "locked": "1.0.0", "updateable": "1.1.0"},
+            ]
+        )
+        _prep, stderr = env.run_prep(answer="n\n")
+        assert "Upgrade before launching? [Y/s/n]" in stderr
+        assert "pkg-a 0.1.0 → 0.2.0" in stderr
+        updates_section = stderr.split("Mars package updates", 1)[1]
+        assert "pkg-b 1.0.0 → 1.1.0" in updates_section
+        assert "pkg-a" not in updates_section
+
+
+@pytest.mark.integration
+@posix_only
+def test_upgrade_mode_reports_sync_diff_failure_instead_of_prompting(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with _stub_env(tmp_path, monkeypatch) as env:
+        env.set_mode("upgrade")
+        env.write_outdated_cache(_CACHED_OFFER_V2)
+        env.set_mars_behavior(sync_diff={"rc": 2, "error": "invalid mars.toml"})
+
+        prep, stderr = env.run_prep(answer="y\n")
+        assert prep.host_sync_handled is True
+        assert env.read_calls() == [{"sub": "sync", "diff": True, "json": True}]
+        assert "mars sync did not finish (invalid mars.toml). The launch goes on." in stderr
+        assert "Upgrade before launching?" not in stderr
