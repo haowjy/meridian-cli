@@ -19,6 +19,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub const TOKEN_VARIABLE: &str = "MERIDIAN_NEXT_TOKEN";
+/// The root of a session's project, absent outside of any. Python Meridian's sessions have it by the same name, so of two sessions,
+/// one inside the other, the inner one's counts. It says where to look and proves nothing.
+pub const PROJECT_VARIABLE: &str = "MERIDIAN_PROJECT_DIR";
 /// Lets a TUI into the server behind it. Only the TUI's own environment has it: Codex writes its server's to
 /// a file, and what the agent runs could open the server with it.
 pub const PROXY_SECRET_VARIABLE: &str = "MERIDIAN_NEXT_PROXY_SECRET";
@@ -380,7 +383,7 @@ impl PythonCaller {
         let task_dir = given("MERIDIAN_TASK_DIR");
         // It was given both, and may work in either. Where one workspace can't hold both, the task directory counts, since
         // its commands start in the other one whatever it works on.
-        let project_dir = given("MERIDIAN_PROJECT_DIR");
+        let project_dir = given(PROJECT_VARIABLE);
         let project = project_dir.clone();
         let project =
             project.filter(|it| task_dir.as_ref().is_none_or(|task| task.starts_with(it)));
@@ -829,6 +832,7 @@ pub fn child_environment(
     mut env: Vec<(String, String)>,
     home: &Path,
     launchers: &Path,
+    project_root: Option<&Path>,
     token: String,
 ) -> io::Result<Vec<(String, String)>> {
     env.retain(|(name, _)| !is_meridians(name));
@@ -846,6 +850,10 @@ pub fn child_environment(
     env.push((name, utf8(path)?));
     env.push((HOME_VARIABLE.to_owned(), utf8(home.into())?));
     env.push((TOKEN_VARIABLE.to_owned(), token));
+    if let Some(root) = project_root {
+        let root = meridian_engine::plain_path(root);
+        env.push((PROJECT_VARIABLE.to_owned(), utf8(root.into())?));
+    }
     // As a terminal does. Without it bash 3.2, which macOS has, takes a command of an agent's for one over a network and reads
     // `.bashrc`, but not in a sandbox.
     if cfg!(unix) && !env.iter().any(|(name, _)| name == "SHLVL") {

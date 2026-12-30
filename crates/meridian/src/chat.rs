@@ -162,7 +162,13 @@ fn launch_variables(env: &[(String, String)]) -> Vec<(String, String)> {
 fn spec(launch: ChatLaunch, env: Vec<(String, String)>, home: &Home) -> io::Result<AttemptSpec> {
     let configured = launch.env.iter().map(|(name, value)| (name, value));
     let env = with_configured(env, configured);
-    let mut env = child_environment(env, &home.root, &home.launchers(), launch.token)?;
+    let mut env = child_environment(
+        env,
+        &home.root,
+        &home.launchers(),
+        launch.project_root.as_deref(),
+        launch.token,
+    )?;
     env.retain(|(name, _)| !launch.env_remove.contains(name));
     let variable = launch.proxy_secret_variable;
     let variable = variable.unwrap_or_else(|| PROXY_SECRET_VARIABLE.to_owned());
