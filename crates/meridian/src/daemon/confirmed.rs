@@ -25,8 +25,8 @@
 //! agent.
 //!
 //! **An answer about `mars.toml` is one for all directories that Mars reads the same for** ([`mars_place`]). So the refusal, its question
-//! and `config confirm` in any of them mean the same place. Projects that go by one file further up each have their own answer: what has
-//! changed since the last one can differ, and a yes is to the changes that were shown.
+//! and `config confirm` in any of them mean the same place. Projects that go by one file further up can each have an entry: what has
+//! changed since the last answer can then differ, and a yes is to the changes that were shown, so it counts for its own entry alone.
 //!
 //! **Whatever else a launch takes from a place that an agent can write belongs here too, or has a reason not to**: they are listed in
 //! `.context/launch-inputs.md`, and the settings of `meridian.toml` in `JUDGED` in `tests/config.rs`.

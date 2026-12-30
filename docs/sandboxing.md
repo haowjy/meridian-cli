@@ -166,8 +166,8 @@ read, Meridian says so and shows it again.
   names the file, though you may not have changed it: such a session can write both, and Meridian
   first hears of it when it asks for something.
 - **A subdirectory with a `mars.toml` of its own has its own answer.** `config confirm` there asks about that file, and in the project's
-  root about the root's. A project inside another one can go by the outer `mars.toml`. Each of the two then has its own answer, so one
-  change can be asked about in both.
+  root about the root's. A project inside another one can go by the outer `mars.toml`. One change can
+  then be asked about in both, as the answers of the two can be to different changes.
 - In a linked worktree the main checkout's `mars.toml` counts, also when you start the agent from outside the project, so look and
   confirm there. A sandboxed agent in a worktree counts as one in the main checkout, since its commits end up there.
 - After a change of `project.id` alone, agents start here as before. Only a
