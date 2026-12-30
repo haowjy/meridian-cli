@@ -2,9 +2,8 @@
 //! of the project, and where the project's skills and agents are. Claude's own rules for what counts are followed as far as
 //! they are known (`.context/clis.md`). It is all text, so nothing of it gives a permission.
 
-use super::sandbox::in_rule;
-use crate::contract::UserFiles;
-use crate::sandbox::System;
+use super::task_dir::in_rule;
+use crate::checkouts::{System, UserFiles};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

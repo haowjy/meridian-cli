@@ -9,6 +9,7 @@
 mod acp;
 pub mod adapter;
 mod agy;
+mod checkouts;
 mod claude;
 mod codex;
 mod connection;

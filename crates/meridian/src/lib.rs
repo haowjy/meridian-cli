@@ -19,6 +19,7 @@ pub mod sandbox;
 pub mod service;
 pub mod shim;
 pub mod transport;
+mod version;
 pub mod wire;
 
 #[cfg_attr(unix, path = "platform/unix.rs")]

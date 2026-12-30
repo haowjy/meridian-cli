@@ -2,11 +2,13 @@
 
 pub(crate) mod rules;
 mod sandbox;
+mod task_dir;
 
+use crate::checkouts::UserFiles;
 use crate::contract::{
     AcpProgram, AdapterStep, CALL_LIMIT_SECS, ChatClient, CliAdapter, Harness, HarnessCapabilities,
     HarnessKind, LaunchError, LaunchPlan, LaunchRequest, NewInstructions, Owed, Phase, ProjectFile,
-    Readiness, SessionMode, Usage, UserFiles, UsersPlace, cancelled, failed, text, text_if_any,
+    Readiness, SessionMode, Usage, UsersPlace, cancelled, failed, text, text_if_any,
 };
 use crate::events::HarnessEvent;
 use crate::own_files::OwnFiles;
@@ -189,7 +191,10 @@ impl Harness for Agy {
     }
 
     fn read_setup(&self, request: &LaunchRequest, files: &UserFiles) -> Result<UserSetup, String> {
-        sandbox::read_setup(request, files)
+        if let Some(server) = request.sandbox.as_ref().and_then(|it| it.server.as_ref()) {
+            sandbox::check_name(request, files, server)?;
+        }
+        task_dir::read_setup(request, files)
     }
 
     fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter> {

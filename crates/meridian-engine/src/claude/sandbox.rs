@@ -3,11 +3,13 @@
 //! Claude loads no others but managed ones (`--setting-sources ""`). It would join the lists of all, and take a key that we don't
 //! know from any. What the user has to keep all the same is `users.rs`'s and `carried.rs`'s.
 
+use super::task_dir::in_rule;
 use super::users::{PLUGINS, SCRUB};
+use crate::checkouts::System;
 use crate::contract::{CALL_LIMIT_SECS, LaunchRequest, SHELL_FILES};
 use crate::sandbox::{
     Approvals, Axis, Carried, Enforcement, EnforcementReport, ExtraRoot, MANAGED, MountPoints,
-    NetworkPolicy, Opening, RootMode, Sandbox, SandboxPolicy, System,
+    NetworkPolicy, Opening, RootMode, Sandbox, SandboxPolicy,
 };
 use serde_json::{Value, json};
 use std::ffi::OsString;
@@ -189,19 +191,6 @@ impl Denied {
             ))
         };
         policy.extra_roots.iter().filter_map(conflict).collect()
-    }
-}
-
-/// As a rule spells a whole path. Claude ignores `//C:/` without a word.
-pub(super) fn in_rule(system: System, path: &Path) -> String {
-    let path = path.display().to_string();
-    if system != System::Windows {
-        return format!("/{path}");
-    }
-    let path = path.replace('\\', "/");
-    match path.split_once(':') {
-        Some((drive, rest)) => format!("//{}{rest}", drive.to_ascii_lowercase()),
-        None => path,
     }
 }
 

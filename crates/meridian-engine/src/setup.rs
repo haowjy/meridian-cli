@@ -2,7 +2,8 @@
 //! loads none of them has to get from us.
 
 use crate::adapter::{for_cli, harness};
-use crate::contract::{HarnessKind, LaunchRequest, UserFiles, UsersPlace};
+use crate::checkouts::UserFiles;
+use crate::contract::{HarnessKind, LaunchRequest, UsersPlace};
 use crate::platform::open_file;
 use crate::resolve::plain_path;
 use crate::sandbox::UserSetup;

@@ -2,6 +2,7 @@
 //! each CLI's module turns a policy into its settings and an [`EnforcementReport`] in one place, so that whoever
 //! changes one sees the other.
 
+use crate::checkouts::{System, check_path};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -135,29 +136,6 @@ impl Sandbox {
                 program.display()
             )),
         }
-    }
-}
-
-/// A path goes into the rules of a CLI, where some characters are patterns.
-pub(crate) fn check_path(path: &Path) -> Result<(), String> {
-    let shown = path.display();
-    let is_plain = path.components().collect::<PathBuf>().as_os_str() == path.as_os_str()
-        && !path.components().any(|part| part.as_os_str() == "..");
-    if !path.is_absolute() || !is_plain {
-        return Err(format!("{shown} isn't a whole and plain path"));
-    }
-    let Some(text) = path.to_str() else {
-        return Err(format!("{shown} isn't Unicode"));
-    };
-    let is_pattern = |it: char| it.is_control() || "*?[]{}".contains(it);
-    if text.contains(is_pattern) || (cfg!(not(windows)) && text.contains('\\')) {
-        return Err(format!(
-            "{shown} has a character that rules take for a pattern"
-        ));
-    }
-    match path.parent() {
-        Some(_) => Ok(()),
-        None => Err(format!("{shown} is the whole disk")),
     }
 }
 
@@ -560,25 +538,6 @@ impl EnforcementReport {
         });
         weak.filter(|it| !it.axes.is_empty())
     }
-}
-
-/// The operating system that the CLI runs on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum System {
-    Linux,
-    MacOs,
-    Windows,
-}
-
-impl System {
-    pub const CURRENT: Self = if cfg!(windows) {
-        Self::Windows
-    } else if cfg!(target_os = "macos") {
-        Self::MacOs
-    } else {
-        Self::Linux
-    };
 }
 
 /// What the files of the user and of this machine say of a launch, as [`crate::setup::read_user_setup`] finds it.

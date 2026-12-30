@@ -3,13 +3,14 @@
 mod approvals;
 mod sandbox;
 
+use crate::checkouts::{System, UserFiles};
 use crate::contract::{
     AdapterStep, CALL_LIMIT_SECS, ChatClient, CliAdapter, Harness, HarnessCapabilities,
     LaunchError, LaunchPlan, LaunchRequest, NewInstructions, Owed, Phase, ProjectFile, Readiness,
-    SessionMode, Usage, UserFiles, UsersPlace, cancelled, failed, text, text_if_any, withdrawn,
+    SessionMode, Usage, UsersPlace, cancelled, failed, text, text_if_any, withdrawn,
 };
 use crate::events::HarnessEvent;
-use crate::sandbox::{System, UserSetup};
+use crate::sandbox::UserSetup;
 pub(crate) use approvals::Approval;
 use sandbox::{Projection, READ_ONLY};
 use serde_json::{Map, Value, json};

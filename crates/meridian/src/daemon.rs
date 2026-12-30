@@ -51,11 +51,12 @@ use crate::config::snapshot::ConfigStore;
 use crate::image::Image;
 use crate::limits::Origin;
 use crate::platform::{self, ServerStream, client_pid, private_directory};
-use crate::sandbox::{ledger, temporary, version};
+use crate::sandbox::{ledger, temporary};
 use crate::service;
 use crate::transport::{
     Connection, DaemonKey, HOME_VARIABLE, Home, Listener, error, replace_private,
 };
+use crate::version;
 use crate::wire::{ClientRequest, ClientResponse, Opening, Refusal};
 use chats::Chats;
 use forward::Route;

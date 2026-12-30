@@ -14,7 +14,6 @@
 //! command runs then.
 
 pub mod temporary;
-pub mod version;
 
 use crate::config::load::{UNTRACKED, load};
 use crate::files;
@@ -23,6 +22,7 @@ use crate::grants::Grants;
 use crate::limits::{Limits, is_meridians, refused};
 use crate::platform::{private_directory, socket_directory};
 use crate::transport::{Home, error, other_homes};
+use crate::version;
 use meridian_engine::adapter::{
     Approvals, Axis, Enforcement, ExtraRoot, HarnessKind, LaunchPlan, LaunchRequest, McpServer,
     RootMode, Sandbox, SandboxPolicy, System, capabilities, follows_replaced_roots, plan_launch,

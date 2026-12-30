@@ -1,9 +1,10 @@
 //! A policy as a permission profile of Codex, and what of the user's setup it has to be kept from.
 
-use crate::contract::{LaunchRequest, UserFiles};
+use crate::checkouts::{System, UserFiles};
+use crate::contract::LaunchRequest;
 use crate::sandbox::{
     Approvals, Axis, Enforcement, EnforcementReport, MANAGED, MountPoints, NetworkPolicy, Opening,
-    RootMode, Sandbox, SandboxPolicy, System, UserSetup,
+    RootMode, Sandbox, SandboxPolicy, UserSetup,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};

@@ -1,5 +1,6 @@
 //! Which CLIs there are, and all that a host needs to drive one or to open its TUI.
 
+pub use crate::checkouts::System;
 pub use crate::contract::{
     AcpProgram, ChatClient, Connection, HarnessCapabilities, HarnessKind, HttpRequest, HttpServer,
     LaunchError, LaunchPlan, LaunchRequest, NewInstructions, Readiness, SessionMode,
@@ -9,7 +10,7 @@ pub use crate::fake::FakeLine;
 pub use crate::own_files::OwnFiles;
 pub use crate::sandbox::{
     Approvals, Axis, Carried, Enforcement, EnforcementReport, ExtraRoot, McpServer, MountPoints,
-    NetworkPolicy, Opening, RootMode, Sandbox, SandboxPolicy, StandIn, SymlinkPattern, System,
+    NetworkPolicy, Opening, RootMode, Sandbox, SandboxPolicy, StandIn, SymlinkPattern,
     TEMP_DIR_BYTES, UserSetup, Weakness,
 };
 /// What stands in for a person's `~/.gemini` while `agy` runs in a chat.

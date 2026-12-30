@@ -291,7 +291,7 @@ worktree of it (Claude 2.1.358, Codex 0.180.0, `agy` 1.6.5, OpenCode 2.6.7, Pi 1
   `live_a_worktree_lets_nothing_through_*` make the same calls in both and look at the files, not at what a CLI says.
 - **Claude's rules that begin with one `/`, and its sandbox's relative paths, count from the main checkout only**, and in the worktree
   Claude would open what they close. So the launch repeats the project's and the managed ones for the worktree in the same
-  `--settings` (`open_task_dir` in `claude/users.rs`). `sources` lists every file that Claude takes settings from, for this and for a
+  `--settings` (`settings` in `claude/task_dir.rs`). `sources` lists every file that Claude takes settings from, for this and for a
   launch with a policy: a new kind goes in there. Only what counts by its place is repeated, from `deny`, `ask`, and the sandbox's
   `denyRead`, `denyWrite` and `credentials.files`. **A relative rule with a `/` in it, also `./x` and `**/x/y`, is repeated too**: Claude counts it from the start directory and from
   `task_dir`, which may be `wt/crates` for a start in `main`. A name alone, such as `Read(.env)`, a variable and a host hold in both by themselves.
@@ -317,7 +317,7 @@ worktree of it (Claude 2.1.358, Codex 0.180.0, `agy` 1.6.5, OpenCode 2.6.7, Pi 1
   nothing is given. **To see whether a command wrote, look for the file**: `Read-only file system` was once taken for a success.
 - **`agy` counts a relative path in `deny` and `ask` from the main checkout only**, and our rule would open the same in the worktree. So
   nothing is given while there is an entry that isn't a whole plain path elsewhere, that has the main checkout in its text, or that covers all commands, as `command(*)` does: then `cat .env` isn't unasked in main either
-  (`check_closed` in `agy/sandbox.rs`). `agy` has such lists in three places: `~/.gemini/antigravity-cli/settings.json`,
+  (`check_closed` in `agy/task_dir.rs`). `agy` has such lists in three places: `~/.gemini/antigravity-cli/settings.json`,
   `~/.gemini/config/config.json` and `~/.gemini/config/projects/*.json`. It also looks for an administrator's file in `/etc/antigravity` or
   `/Library/Application Support/Antigravity`; nobody tried one, so nothing is given where one is.
 - **An allow list in `--settings` takes the place of the person's**, so theirs is in it; their `deny` stays. Never use `--add-dir` for

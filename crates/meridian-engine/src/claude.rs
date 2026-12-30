@@ -2,15 +2,17 @@
 
 mod carried;
 mod sandbox;
+mod task_dir;
 mod users;
 
+use crate::checkouts::{System, UserFiles};
 use crate::contract::{
     AdapterStep, ChatClient, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan,
     LaunchRequest, NewInstructions, Owed, Phase, ProjectFile, Readiness, SessionMode, Timer, Usage,
-    UserFiles, UsersPlace, cancelled, failed, text, text_if_any,
+    UsersPlace, cancelled, failed, text, text_if_any,
 };
 use crate::events::HarnessEvent;
-use crate::sandbox::{Carried, McpServer, Sandbox, System, UserSetup};
+use crate::sandbox::{Carried, McpServer, Sandbox, UserSetup};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
