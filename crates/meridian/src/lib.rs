@@ -27,7 +27,7 @@ mod platform;
 
 #[cfg(target_os = "linux")]
 pub use platform::listens_on;
-pub use platform::{Detached, ignore_interrupts, is_link, link, open_in};
+pub use platform::{Detached, ignore_interrupts, is_link, link, open_in, run_instead};
 
 use std::ffi::OsString;
 use std::fs::File;

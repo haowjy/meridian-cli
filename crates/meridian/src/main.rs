@@ -8,6 +8,7 @@ mod command;
 mod hook;
 mod hub_commands;
 mod listing;
+mod mars_command;
 mod mcp;
 
 use client::{Client, Preferences, code_of, program, usage_here};
@@ -49,6 +50,10 @@ usage:
       Go on with a spawn's conversation yourself, in the harness's own screen, which this terminal then shows. Only
       while the spawn doesn't work: it never interrupts one. Messages for the spawn come there until you leave it, and
       what you type makes no report. Not for a spawn with a sandbox, one on another machine, or an ACP agent.
+  meridian-next mars <argument>...
+      Run `mars`, which manages the project's agents and skills, with these arguments, also -h and --json:
+      `meridian-next mars sync`. It has to be on the PATH. It acts on the project around the directory you are in. In a
+      session that is outside of any project it takes the session's, and says so; `mars --root <path>` names another.
   meridian-next daemon stop [--json]
       Stop the daemon. Running spawns and chats go on, and one of them soon starts it again, as the next command
       does.
@@ -57,7 +62,8 @@ usage:
       Run the daemon here. Every other command starts it when it is needed.
 ";
 const END_OF_USAGE: &str = "
-A chat exits with its program's code, or with 128 and the number of the signal that ended it.
+A chat exits with its program's code, or with 128 and the number of the signal that ended it. `mars` exits with its own
+code, or with 127 if it isn't installed.
 Exit codes: 0 done, 1 failed, cancelled or refused, 2 wrong usage, 3 not finished yet.
 State is kept in $MERIDIAN_NEXT_HOME, or ~/.meridian-next without it.";
 
@@ -72,6 +78,11 @@ fn hub_usage() -> String {
 }
 
 fn main() -> ExitCode {
+    let mut args = std::env::args_os().skip(1);
+    // Before anything here reads an argument: they are Mars's, whatever they look like.
+    if args.next().is_some_and(|it| it == "mars") {
+        return mars_command::run(args.collect());
+    }
     let args: Result<Vec<String>, _> = std::env::args_os()
         .skip(1)
         .map(|arg| arg.into_string())

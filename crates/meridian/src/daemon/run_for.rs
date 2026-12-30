@@ -232,7 +232,13 @@ impl Daemon {
             prepared.env.clone(),
             &prepared.project.config.effective_config.env,
         );
-        let env = child_environment(env, &self.home.root, &self.home.launchers(), String::new())?;
+        let env = child_environment(
+            env,
+            &self.home.root,
+            &self.home.launchers(),
+            root,
+            String::new(),
+        )?;
         let path = env.iter().find(|(name, _)| is_variable(name, "PATH"));
         let path = path.map(|(_, it)| OsStr::new(it));
         let is_relative = plan.program.components().count() > 1 && !plan.program.is_absolute();

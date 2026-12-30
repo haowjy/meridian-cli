@@ -25,6 +25,7 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::ptr::{null, null_mut};
 use std::time::Duration;
 use tokio::net::windows::named_pipe::{
@@ -623,6 +624,16 @@ pub fn ignore_interrupts(ignored: bool) -> io::Result<()> {
     }
     // SAFETY: the handler is a function that touches nothing.
     check(unsafe { SetConsoleCtrlHandler(Some(swallow), i32::from(ignored)) })
+}
+
+/// Have another program take the place of this one, as far as Windows has that: this one waits, and ends with its code. It
+/// returns only if that can't start.
+pub fn run_instead(mut command: Command) -> io::Error {
+    let ended = ignore_interrupts(true).and_then(|()| command.status());
+    match ended {
+        Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+        Err(error) => error,
+    }
 }
 
 /// Git asks for no more there, of a file either.

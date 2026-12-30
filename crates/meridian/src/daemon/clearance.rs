@@ -88,6 +88,8 @@ pub struct Launch {
     recipe: Recipe,
     texts: Texts,
     env: Vec<(String, String)>,
+    /// Of its project.
+    pub root: Option<PathBuf>,
     confinement: Option<Confinement>,
     /// Its conversation is given its instructions anew.
     pub instructions_changed: bool,
@@ -251,7 +253,13 @@ impl Daemon {
         let projects: Vec<_> = self.agents_roots()?.into_iter().collect();
         let env = launching.env.clone();
         // The token isn't there yet, and nothing goes by what it is.
-        let env = child_environment(env, &home.root, &home.launchers(), String::new())?;
+        let env = child_environment(
+            env,
+            &home.root,
+            &home.launchers(),
+            launching.root.as_deref(),
+            String::new(),
+        )?;
         let plan = move || {
             let recipe = &launching.recipe;
             let confinement = Confinement::new(&Bounds {
@@ -298,6 +306,7 @@ impl Daemon {
             recipe,
             texts,
             env,
+            root,
             may_lack,
             ..
         } = launching;
@@ -308,6 +317,7 @@ impl Daemon {
                 recipe,
                 texts,
                 env,
+                root,
                 confinement,
                 instructions_changed: renewal.is_due,
             },

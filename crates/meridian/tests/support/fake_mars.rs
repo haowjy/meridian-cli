@@ -4,7 +4,27 @@
 //! model too. What is inherited goes before that only where the rank says so.
 
 use serde_json::{Value, json};
+use std::io::Read;
 use std::path::Path;
+
+/// Any other command. `list` says as the real one does which project it is in, and all others what they were given, and end with 7.
+pub fn command() {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args == ["--json", "list"] {
+        let here = std::env::current_dir().unwrap();
+        let mut above = here.ancestors();
+        let project = above.find(|it| it.join("mars.toml").exists());
+        let kind = if project.is_some() { "project" } else { "user" };
+        return println!("{}", json!({ "root": { "kind": kind, "path": project } }));
+    }
+    let mut input = String::new();
+    std::io::stdin().read_to_string(&mut input).unwrap();
+    let args: Vec<_> = args.iter().map(|it| format!("{it:?}")).collect();
+    let managed = std::env::var("MERIDIAN_MANAGED").unwrap_or_default();
+    println!("[{}] {input} managed={managed}", args.join(" "));
+    eprintln!("mars's pid {}", std::process::id());
+    std::process::exit(7);
+}
 
 pub fn launch_bundle(value: impl Fn(&str) -> Option<String>) -> Value {
     let root = value("--root").unwrap();

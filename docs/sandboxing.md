@@ -44,6 +44,10 @@ it can't change what your own tools run or obey: git's settings and hooks, `.cla
 `.mcp.json`, `meridian.local.toml` and the like. The agent never stops to ask for permission: what
 isn't allowed fails.
 
+It can look at the project's agents and skills but not install them: `meridian mars list` works in its shell, and
+`meridian mars sync` fails, because it would write `.mars`, which your next launch reads. Run `meridian-next mars sync`
+yourself. The agent's `meridian` tool takes no `mars` command at all, since that tool runs outside of the sandbox.
+
 ## Choose the CLI
 
 Meridian relies on the sandbox that each CLI brings, and we tested which of them really keep an agent
