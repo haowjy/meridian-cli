@@ -109,7 +109,9 @@ impl Daemon {
         mut delivery: Delivery,
     ) -> io::Result<ClientResponse> {
         let thread = self.thread(handle)?;
-        self.stays_there(&thread.borrow())?;
+        self.stays_there(&thread.borrow(), |there| {
+            format!("spawn --continue {there} --prompt <text>")
+        })?;
         let changed = thread.borrow().changed.clone();
         let answered = |answer: io::Result<_>| answer.map(Seen::Answer);
         let mut readied: Option<Rc<Readied>> = None;
@@ -551,7 +553,7 @@ fn may_wake(asked: &Asked, state: &State, delivery: &Delivery) -> io::Result<()>
     conversation(state).map(drop)
 }
 
-fn conversation(state: &State) -> io::Result<&String> {
+pub fn conversation(state: &State) -> io::Result<&String> {
     state.conversation().ok_or_else(|| {
         let handle = &state.handle;
         invalid(format!(

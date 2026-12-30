@@ -793,7 +793,7 @@ pub enum ForkOf {
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ChatStartRequest {
-    /// Continue this chat. What else is absent stays as it was, and so does its directory.
+    /// Continue this chat, or open this spawn's conversation in a chat. What else is absent stays as it was, and so does its directory.
     pub resume: Option<String>,
     #[schemars(with = "Option<String>")]
     pub harness: Option<HarnessKind>,
@@ -1253,7 +1253,8 @@ pub struct ThreadState {
     /// Only between machines. Of two states that one daemon told, the later has the higher.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sequence: Option<u64>,
-    /// Of a chat whose own TUI runs on: the conversation that it shows instead.
+    /// Of a chat whose own TUI has gone on to another conversation: the one that it shows. Also after its end, where it never had
+    /// one of its own.
     #[serde(default)]
     pub moved_to: Option<String>,
     /// The threads whose programs have the same conversation open as this one's.
