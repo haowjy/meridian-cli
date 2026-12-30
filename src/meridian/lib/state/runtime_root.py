@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Final
 
 from meridian.lib.state.project_identity import (
     ADHOC_PROJECT_ID_PREFIX,
@@ -11,6 +12,24 @@ from meridian.lib.state.project_identity import (
     state_id,
 )
 from meridian.lib.state.user_paths import get_project_home, get_user_home
+
+# A root's own folders, where no other project's root is looked for.
+_ROOT_FOLDERS: Final = frozenset(
+    {
+        "artifacts",
+        "history-archives",
+        "history-index",
+        "locks",
+        "pi-bash",
+        "policies",
+        "roots",
+        "sessions",
+        "spawns",
+        "telemetry",
+        "unsent-messages",
+        "work-items",
+    }
+)
 
 
 def root_has_runtime_state(runtime_root: Path) -> bool:
@@ -27,24 +46,24 @@ def root_has_runtime_state(runtime_root: Path) -> bool:
 
 
 def project_runtime_roots() -> list[Path]:
-    """Every project's runtime root on this machine, sorted. A project ID may hold a slash, so a
-    root can sit in a folder of its own: one that has the ``.locks`` its projects' lifetime
-    locks are in (``project_lifetime_lock_path``)."""
+    """Every project's runtime root on this machine, sorted. A project ID may hold slashes, so a
+    root can sit any number of folders down, below another root too."""
 
+    projects = get_user_home() / "projects"
     roots: list[Path] = []
-    pending = [get_user_home() / "projects"]
+    pending = [projects]
     while pending:
+        folder = pending.pop()
         try:
-            entries = [entry.path for entry in os.scandir(pending.pop()) if entry.is_dir()]
+            entries = [Path(entry.path) for entry in os.scandir(folder) if entry.is_dir()]
         except FileNotFoundError:
             continue
-        for path in map(Path, entries):
-            if path.name.startswith("."):
+        for path in entries:
+            if path.name.startswith(".") or (folder != projects and path.name in _ROOT_FOLDERS):
                 continue
-            holds_projects = (path / ".locks").is_dir()
-            if holds_projects:
-                pending.append(path)
-            if not holds_projects or root_has_runtime_state(path):
+            pending.append(path)
+            # At the top a folder with no state yet may still be a project with work items.
+            if folder == projects or root_has_runtime_state(path):
                 roots.append(path)
     return sorted(roots)
 

@@ -87,9 +87,10 @@ project is its display name, its ID or its folder's name. Case and punctuation d
 
 **It searches, so part of a name works too.** `meridian-flow/lead` finds every lead in the
 project, and `flow/lead` also finds those of other projects with "flow" in the name. But a
-message goes out only when the address gives the project and role in full and one running session
-has them. Anything looser is listed, even when it finds a single session, because that one may not
-be the one you meant:
+message goes out only when the address gives the project and role in full and nothing else in that
+project matches. Anything looser is listed, even when it finds a single session, because that one
+may not be the one you meant. So is a full role beside a longer one: with a `lead` and a
+`tech-lead` running, `lead` could mean either:
 
 ```console
 $ meridian message meridian-flow/lead "The API change is merged."

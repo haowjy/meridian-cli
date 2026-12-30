@@ -51,13 +51,15 @@ type _Answer = dict[str, object] | MachineError
 
 def _fit(typed: str, names: Iterable[str | None]) -> bool | None:
     """``True`` when *typed* is one of *names* in full (case and punctuation aside), ``False``
-    when each of its words is part of one, ``None`` when neither."""
+    when each of its words is part of one, ``None`` when neither. A slash is no punctuation: it
+    parts an ID, or a machine from a project, so ``demo/shop`` is not ``demo-shop`` in full."""
 
     wanted = name_words(typed)
+    parts = [name_words(part) for part in typed.split("/")]
     partial = False
     for name in names:
         words = name_words(name or "")
-        if words == wanted:
+        if [name_words(part) for part in (name or "").split("/")] == parts:
             return True
         partial = partial or all(any(want in word for word in words) for want in wanted)
     return False if partial else None
@@ -276,16 +278,15 @@ def find_sessions(
         )
     # A project named in full is the one meant, never another that has the name in its own.
     found = [hit for hit in found if hit.place_full] or found
-    full = [hit for hit in found if hit.full]
     last_held: list[Match] = []
     if not found:
         last_held, missing = _last_held(address, answered, here=here if look_here else None)
         unsearched.extend(missing)
     return Search(
         address.text,
-        chosen=full[0] if len(full) == 1 else None,
-        # A looser match beside full ones is no candidate.
-        matches=tuple(full or found),
+        # A role in full beside looser ones is a choice too: `lead` may mean any lead.
+        chosen=found[0] if len(found) == 1 and found[0].full else None,
+        matches=tuple(found),
         last_held=tuple(last_held),
         unsearched=tuple(unsearched),
         searched=(*((here,) if look_here else ()), *(other.name for other in answered)),
@@ -334,10 +335,14 @@ def _last_held(
                     ended_at=ended,
                     project_root=caller_path(text.get("project_root")),
                     claimed=row.get("claimed") is True,
+                    place_full=row.get("place_full") is True,
+                    full=row.get("full") is True,
                 ),
             )
         )
-    held.sort(key=lambda item: item[0], reverse=True)
+    # The project meant first, as for the running ones, then the role meant, then the newest.
+    held = [item for item in held if item[1].place_full] or held
+    held.sort(key=lambda item: (item[1].full, item[0]), reverse=True)
     return [match for _, match in held[:MAX_LAST_HELD]], missing
 
 
@@ -354,17 +359,21 @@ def last_held_here(address: SearchAddress) -> dict[str, object]:
         project_id = runtime_root_project_id(root)
         known = names.known(project_id or root.name)
 
-        def fits(role: str | None, known: tuple[str, ...] = known) -> bool:
-            return fit_address(address, machine=machine, project=known, role=role) is not None
+        def fit(role: str, known: tuple[str, ...] = known) -> Fit | None:
+            return fit_address(address, machine=machine, project=known, role=role)
 
-        if not fits(address.role) or not (root / "spawns").is_dir():
+        if fit(address.role) is None or not (root / "spawns").is_dir():
             continue
         try:
             with HistoryIndex(root).snapshot() as snap:
                 newest: dict[str, SpawnRecord] = {}
                 for row in overlay_derived(root, snap.spawns(kind="primary")):
-                    if row.agent and not is_active_spawn_status(row.status) and fits(row.agent):
-                        newest.setdefault(row.agent, row)
+                    if not row.agent or is_active_spawn_status(row.status):
+                        continue
+                    if fit(row.agent) is not None and (
+                        row.agent not in newest or _ended(row) > _ended(newest[row.agent])
+                    ):
+                        newest[row.agent] = row
                 chats = {
                     str(chat.chat_id): chat
                     for chat in snap.sessions(
@@ -374,7 +383,8 @@ def last_held_here(address: SearchAddress) -> dict[str, object]:
         except (HistoryIndexIncomplete, OSError):
             continue
         for role, row in newest.items():
-            if row.continue_chat_id is None:
+            how = fit(role)
+            if row.continue_chat_id is None or how is None:
                 continue
             chat = chats.get(row.entry_chat_id) if row.entry_chat_id else None
             rows.append(
@@ -383,7 +393,7 @@ def last_held_here(address: SearchAddress) -> dict[str, object]:
                     "spawn_id": row.id,
                     "agent": role,
                     "status": row.status,
-                    "ended_at": row.terminal.finished_at if row.terminal else row.started_at,
+                    "ended_at": _ended(row),
                     "desc": resolve_spawn_display_label(row.goal, row.desc, row.display_label),
                     "work_id": chat.active_work_id if chat is not None else None,
                     "project_id": project_id,
@@ -393,9 +403,15 @@ def last_held_here(address: SearchAddress) -> dict[str, object]:
                     ),
                     "project_root": row.control_root,
                     "claimed": claim_root(row.continue_chat_id) is not None,
+                    "place_full": how.place,
+                    "full": how.place and how.role,
                 }
             )
     return {"spawns": rows}
+
+
+def _ended(row: SpawnRecord) -> str:
+    return (row.terminal.finished_at if row.terminal else row.started_at) or ""
 
 
 def not_sent(search: Search, receiver: Receiver) -> Failed:
@@ -404,7 +420,7 @@ def not_sent(search: Search, receiver: Receiver) -> Failed:
     query = f"`{search.query}`"
     if search.matches:
         count = len(search.matches)
-        if search.matches[0].full:
+        if any(match.full for match in search.matches):
             text = f"{count} running sessions match {query}; nothing was sent. Choose one"
         elif count == 1:
             text = (

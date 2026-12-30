@@ -136,7 +136,8 @@ sandboxed session can write.
 
 A `<project>/<role>` address is resolved by `lib/message/search.py` before any of this, and
 `send_message` then starts over with the ID it chose. Two rules keep a loose name from reaching
-the wrong session: only an address that names the project and role in full sends, and every machine
+the wrong session: an address sends only when it names the project and role in full and nothing else in that project
+matches, and every machine
 is asked even after a match here. The search asks other machines with `spawn list --global
 --primary`, which older builds answer, so a build that can't be searched is rare; `spawn last-held`
 (hidden, internal to the call) is asked only when nobody matches, and an older build refuses it.
