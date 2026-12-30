@@ -639,7 +639,7 @@ def _offers_declined(mars_root: Path, offers: tuple[_Move, ...]) -> bool:
     if record_path is None:
         return False
     try:
-        record = _DeclinedUpgrade.model_validate_json(record_path.read_text(encoding="utf-8"))
+        record = _DeclinedUpgrade.model_validate_json(record_path.read_bytes())
     except (OSError, ValidationError):
         return False
     if record.lock_sha256 != _lock_sha256(mars_root):
@@ -681,8 +681,7 @@ def _cached_outdated_updates(mars_root: Path) -> tuple[_OutdatedMove, ...]:
     lock_hash = _lock_sha256(mars_root)
     cache: _OutdatedCache | None = None
     try:
-        raw = cache_path.read_text(encoding="utf-8")
-        cache = _OutdatedCache.model_validate_json(raw)
+        cache = _OutdatedCache.model_validate_json(cache_path.read_bytes())
     except (OSError, ValidationError):
         cache = None
 
