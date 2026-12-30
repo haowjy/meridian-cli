@@ -44,8 +44,9 @@ as it is.
   means the abstraction is wrong, so fix the abstraction.
 - State lives under `~/.meridian/` as files; SQLite may index them but is never the only
   copy. A project's repo-local `.meridian/` is never created.
-- Linux and macOS are supported; Windows isn't planned. Existing Windows branches may
-  stay, untested; add no new ones. Resolve the OS home with `get_home_path()`;
+- Linux and macOS are supported. The Rust build also runs on Windows, where a feature may be
+  missing if it says so, and a person may be asked for permission more often. Python's Windows
+  branches stay untested; add no new ones. Resolve the OS home with `get_home_path()`;
   `get_user_home()` is Meridian's state directory (`~/.meridian`), not the OS home.
 - Core operations work without git.
 - Comments only for what the code can't show and a wrong edit would break silently;
