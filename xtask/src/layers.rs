@@ -70,6 +70,7 @@ pub const RULES: Rules = Rules {
         "crates/meridian-engine/src/tui/agy.rs",
         "crates/meridian-engine/src/tui/claude.rs",
         "crates/meridian-engine/src/tui/codex.rs",
+        "crates/meridian-engine/src/tui/agy/talk.rs",
         "crates/meridian-engine/src/tui/codex/talk.rs",
         "crates/meridian-engine/src/tui/opencode.rs",
         "crates/meridian-engine/src/tui/opencode/gate.rs",

@@ -25,6 +25,8 @@ pub mod wire;
 #[cfg_attr(windows, path = "platform/windows.rs")]
 mod platform;
 
+#[cfg(target_os = "linux")]
+pub use platform::listens_on;
 pub use platform::{Detached, ignore_interrupts, is_link, link, open_in};
 
 use std::ffi::OsString;

@@ -256,6 +256,20 @@ without an account. Run it after each update of `agy`. As seen with 1.6.5 on Lin
 - **It says of each MCP call where that comes from** (`_meta`, `caller_of_tool`). In a subagent the root is the conversation on the screen.
 - **A conversation keeps paths into the launch's directory**, of files that a tool wrote or a long output was put in. With that directory gone all of it still opens
   and runs, and only those paths lead nowhere.
+- **`agy agentapi send-message <conversation> <text>` begins a turn**, or waits for the end of the one that runs. An Esc in the moment between leaves it unread, and it
+  gets to the model much later. It needs `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN`. An `agy` that is killed first takes it in with the first prompt after
+  it goes on, and asks the hook before it saves that prompt.
+- **On Linux nobody outside is told either, but `agy` takes `ANTIGRAVITY_SERVER_CSRF_TOKEN` from its environment** as one more token of its server. It hands it on to no
+  shell, hook or MCP server and writes it nowhere. The port is the only one that it listens on at 127.0.0.1. On macOS it takes the variable too, but then writes it
+  into `antigravity-cli/daemon/cli_<port>.json`, where there and on Windows port and token stand anyway.
+- **The hook `PreInvocation` runs before each call of the model**, with the conversation, and what it prints (`injectSteps`, `systemMessage`) is saved behind the
+  person's prompt and in front of a message that began the turn. `agy` cuts one behind about 49,000 bytes, without a word. It stops waiting for the hook at its
+  `timeout`, and goes on without it.
+- **`antigravity-cli/conversations/<ID>.db` has it all, each step as it happens.** `steps.step_type`: 14 is the person's prompt, 15 an answer, 17 an error, 23 a summary, 101 a
+  message or what a hook put in, 132 a tool. `executor_metadata` has a row for each turn that has ended, a protobuf: field 1 is why (4 by itself, 2 an Esc or a "no",
+  9 `/compact`, 1 an error), field 3 the last step. An `agy` that is killed leaves none.
+- **What the person queues during a turn is in the TUI alone** until that ends. After an Esc it is back in the box, after an error it is sent.
+- **Its terminal sandbox has a `/proc` of its own processes only.** Its shells get an address and a token of `agy`'s server in any case.
 - **`agy server` and `--server` run conversations in a process that all windows of a home share**, and that finds the person's sign-in in
   the system's keyring, whatever `HOME` is. Never start one in a test without a dead proxy and a dead session bus.
 
