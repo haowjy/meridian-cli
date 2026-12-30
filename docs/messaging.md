@@ -71,9 +71,9 @@ argument or `--prompt-file`, not both.
 
 ### Message a role
 
-A project's product lead may be a different chat every day. Name the project and the agent, and
-Meridian finds the session that has the role now, on this machine or a
-[saved one](#reach-another-machine):
+A project's product lead may be a different chat every day. Address it as `<project>/<role>`, where
+the role is the agent the session runs (`meridian -a product-lead`), and Meridian finds the session
+that has it now, on this machine or a [saved one](#reach-another-machine):
 
 ```console
 $ meridian message meridian-flow/product-lead "The API change is merged."
@@ -87,10 +87,9 @@ project is its display name, its ID or its folder's name. Case and punctuation d
 
 **It searches, so part of a name works too.** `meridian-flow/lead` finds every lead in the
 project, and `flow/lead` also finds those of other projects with "flow" in the name. But a
-message goes out only when the address gives the project and role in full and nothing else in that
-project matches. Anything looser is listed, even when it finds a single session, because that one
-may not be the one you meant. So is a full role beside a longer one: with a `lead` and a
-`tech-lead` running, `lead` could mean either:
+message goes out only when the address gives the project and role in full and fits one session.
+Anything looser is listed and nothing is sent, even when it finds a single session, because that
+one may not be the one you meant:
 
 ```console
 $ meridian message meridian-flow/lead "The API change is merged."
@@ -103,8 +102,9 @@ Use the saved text:
 ```
 
 Pick the row whose role and work fit your message and put its address in the command. If you
-can't tell which one is meant, ask your user. Two sessions with the same role in one project are
-listed the same way.
+can't tell which one is meant, ask the person you work for. Two sessions with the same role in one
+project are listed the same way. So is an agent named exactly `lead` while a `tech-lead` also runs:
+`lead` fits both.
 
 **To look on one machine,** put its name in front (`minibox/meridian-flow/product-lead`) or add
 `--machine minibox`. Otherwise every saved machine is asked, even after a match on this one, since
@@ -115,8 +115,8 @@ machine that didn't answer is named in the output, whatever else was found:
 Couldn't look on laptop (unreachable): it did not answer within 6 s
 ```
 
-With a match elsewhere, the message is still sent: check that line if the role could also be held
-there.
+That doesn't stop a message to the one session found on the machines that did answer, so check the
+line if the role could also be held there.
 
 **When nobody has the role now,** the error names the last session that did, with a command to
 start fresh from it and one for a person to reopen it in a terminal:
@@ -499,15 +499,15 @@ A [role address](#message-a-role) adds what the search found:
 
 | Field | Holds |
 | --- | --- |
-| `match` | The session the message went to, or was refused by |
+| `match` | The one session the address found, whether the message was sent to it or not (it may be cold, say) |
 | `error.matches` | The sessions to choose from, on `ambiguous`; each has the `command` that sends the saved text to it, and `full_match` says whether the address names it in full |
 | `error.last_held` | The last sessions to hold the role, newest first, when none is running |
-| `not_searched` | The machines that gave no answer: `{machine, kind, text, looked_for}`, where `looked_for` is `running` or `last_held` |
+| `not_searched` | The machines that gave no answer: `{machine, kind, text, looked_for}`, where `kind` and `text` are the error it gave and `looked_for` is `running` or `last_held` |
 
 Each session has `address`, `machine`, `chat_id`, `spawn_id`, `project_name`, `project_id`, `agent`,
 `work_id`, `desc` and `state`; a running one also has `idle_since`, and an ended one `ended_at`.
 `address` at the top level stays as you typed it. With several matches, `error.command` has
-`<address>` where the choice goes. `not_found` means every machine was searched: when one wasn't,
+`<address>` where the choice goes. `not_found` means every machine asked gave an answer: when one didn't,
 the kind is `unreachable`.
 
 | `error.kind` | Meaning |
