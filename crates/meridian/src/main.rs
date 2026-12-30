@@ -40,6 +40,12 @@ usage:
                                    the root of the project that you are in, for a linked worktree the main checkout,
                                    and its agent is told where to work
       --continue <handle>          go on with an ended chat, in its directory
+      --from <handle>              start a new chat whose agent is told, with your first prompt, where the work of this
+                                   session stands: a chat's or a spawn's, or several with more than one --from. What it
+                                   is told is as of now, and expires if you don't write to it within 7 days. It gets
+                                   nothing of the conversation. In the same project the agent, harness and model that
+                                   were asked for by name for the first one count here too, unless you name others, and it
+                                   works in the same directory: `meridian-next --from c12`
   meridian-next attach <handle>
       Watch a spawn. Each line typed is a message; /interrupt ends its reply, /allow <id> and /deny <id>
       answer a permission request. One on another machine is <machine>/<handle>.
@@ -236,6 +242,13 @@ fn parse_chat(mut args: Args) -> Result<ChatStartRequest, String> {
     }
     let mut request = chat_request(&mut args)?;
     let resume = args.value("--continue")?;
+    let from = args.sources();
+    if resume.is_some() && !from.is_empty() {
+        return Err(
+            "--from can't be combined with --continue, which has the whole conversation already"
+                .to_owned(),
+        );
+    }
     let harness = parse_harness(&mut args)?;
     let agent = args.value("--agent")?;
     let task_dir = args.value("--task-dir")?;
@@ -246,12 +259,9 @@ fn parse_chat(mut args: Args) -> Result<ChatStartRequest, String> {
     if harness == Some(HarnessKind::Fake) && request.program.is_none() {
         return Err("--harness fake needs a --program".to_owned());
     }
-    request.harness = match resume.is_some() || agent.is_some() {
-        true => harness,
-        false => harness.or(Some(HarnessKind::Claude)),
-    };
     request.task_dir = task_dir.map(absolute).transpose()?;
     (request.resume, request.agent) = (resume, agent);
+    (request.harness, request.from) = (harness, from);
     Ok(request)
 }
 
@@ -266,9 +276,9 @@ fn chat_request(args: &mut Args) -> Result<ChatStartRequest, String> {
         caller_dir: Some(absolute(".")?),
         task_dir: None,
         terminal: chat::terminal(),
-        begin_again: false,
         env: Vec::new(),
         agent: None,
+        from: Vec::new(),
     })
 }
 

@@ -36,6 +36,7 @@ There are three ways to hold one. Take the first that fits:
 | `.git/config`, hooks and what else has git run something | a program that runs as the user | kept by the sandbox |
 | `.git/HEAD`, the index, refs and objects | which files are checked out, so also a committed `mars.toml` | writable, or nobody could commit. A `mars.toml` that was checked out is compared with what is confirmed like one that was edited |
 | a linked worktree's own `mars.toml` | nothing: Mars goes by the main checkout, also for a start from outside of any project (`mars_directory`) | not needed. Merged there, its owner confirms it |
+| the report and description of a session that another starts `--from` | what the next agent is told, also one without a sandbox | nothing: it is marked as information, can't end its own block (`from.rs`), and grants nothing. The agent, harness and model that are taken over come from the journal, which no agent writes, and are what the source's own caller asked for |
 | the task directory | where the CLI may write | it lies in what the caller was given (`limits.rs`), and a CLI starts at the project's root |
 
 ## While Mars reads

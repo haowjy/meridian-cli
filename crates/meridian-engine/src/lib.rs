@@ -377,6 +377,10 @@ pub fn own_birth() -> io::Result<String> {
     platform::own_birth()
 }
 
+/// Where a CLI finds its user's home.
+const HOME_VARIABLE: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+
+/// Windows has `Path` and finds it as `PATH`.
 fn same_variable(name: &OsStr, wanted: &str) -> bool {
     if cfg!(windows) {
         name.eq_ignore_ascii_case(wanted)

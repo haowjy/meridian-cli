@@ -248,6 +248,7 @@ fn a_chat_a_continued_one_a_message_and_a_fork_ask_too() {
         &["message", "p1", "two", "--wake"][..],
         &["spawn", "--continue", "p1", "--prompt", "three"],
         &["spawn", "--fork", "p1", "--prompt", "four"],
+        &["spawn", "--from", "p1", "--prompt", "five"],
     ];
     for command in again {
         home.set(&format!("[env]\nAPI = 'v{version}'\n"));

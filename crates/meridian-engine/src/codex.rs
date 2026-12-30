@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 
 /// Where Codex keeps its settings and sessions, instead of `~/.codex`.
-const HOME_VARIABLE: &str = "CODEX_HOME";
+pub(crate) const HOME_VARIABLE: &str = "CODEX_HOME";
 
 /// How long Codex may take over a message, and to open a conversation. A long one takes seconds.
 const REPLY_LIMIT_MS: u64 = 120_000;

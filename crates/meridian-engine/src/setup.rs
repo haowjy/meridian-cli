@@ -6,6 +6,7 @@ use crate::contract::{HarnessKind, LaunchRequest, UserFiles, UsersPlace};
 use crate::platform::open_file;
 use crate::resolve::plain_path;
 use crate::sandbox::UserSetup;
+use crate::{HOME_VARIABLE, same_variable};
 use std::ffi::OsString;
 use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
@@ -31,18 +32,13 @@ fn variable(
     name: &str,
 ) -> Option<PathBuf> {
     let mut all = environment.iter().chain(&request.extra_env).rev();
-    // Windows has `Path` and finds it as `PATH`.
-    let (_, value) = all.find(|(it, _)| match cfg!(windows) {
-        true => it.eq_ignore_ascii_case(name),
-        false => it == name,
-    })?;
+    let (_, value) = all.find(|(it, _)| same_variable(it, name))?;
     (!value.is_empty()).then(|| PathBuf::from(value))
 }
 
 fn home(request: &LaunchRequest, environment: &[(OsString, OsString)]) -> io::Result<PathBuf> {
-    const HOME: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    let no_home = || io::Error::other(format!("the CLI's environment has no {HOME}"));
-    variable(request, environment, HOME).ok_or_else(no_home)
+    let no_home = || io::Error::other(format!("the CLI's environment has no {HOME_VARIABLE}"));
+    variable(request, environment, HOME_VARIABLE).ok_or_else(no_home)
 }
 
 /// Where all the CLIs, the user's shell and git keep what decides about everything they do, by the environment of this

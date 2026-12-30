@@ -145,6 +145,16 @@ impl Daemon {
             let id = &machine.machine_id;
             if let ClientRequest::Spawn(SpawnRequest { from, .. }) = &hello.request {
                 match from {
+                    SpawnFrom::New(new) if !new.from.is_empty() => {
+                        return Err(invalid(format!(
+                            "a spawn on another machine can't be started --from a session yet. Say in its prompt what it has to know, or \
+                             run it on {name}, where a session of this machine is {own}/<handle>: {person} spawn --from {own}/<handle> \
+                             --agent <name> --prompt <text>",
+                            name = machine.name,
+                            own = self.own()?.name,
+                            person = Audience::Person.program(),
+                        )));
+                    }
                     SpawnFrom::New(_) => return Ok(Route::StartOn(id.clone())),
                     SpawnFrom::Continued(_) => {}
                     SpawnFrom::Fork(_) => {

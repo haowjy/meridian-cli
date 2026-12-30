@@ -23,6 +23,7 @@
 use super::clearance::Seen;
 use super::courier::{Turns, until};
 use super::environment::Environment;
+use super::from::Handoff;
 use super::place::{directory_at, grants_at};
 use super::remote::Via;
 use super::requests::{Asked, Prepared, Reader, Source, invalid};
@@ -162,7 +163,14 @@ impl Daemon {
             let place = Place::Named(task_dir);
             let env = Environment::Login;
             let mut prepared = self
-                .prepare(&caller, project, place, &start.task, new, env)
+                .prepare(
+                    &caller,
+                    (project, place),
+                    &start.task,
+                    new,
+                    Handoff::default(),
+                    env,
+                )
                 .await?;
             self.must_have_program(&prepared, &about_path)?;
             prepared.warnings.extend(elsewhere);

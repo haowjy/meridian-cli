@@ -23,7 +23,7 @@ pub struct HeldMessage {
     /// Among those of its thread.
     pub id: String,
     pub from: String,
-    /// Who that is, as the agent is told.
+    /// Who that is, as the agent is told. Empty for what a new chat is told of the thread `from` ([`Self::handoff`]).
     pub introduction: String,
     pub text: String,
     /// A chat gets it as soon as it can. One that was refused goes only when its sender asks for it by its ID.
@@ -81,6 +81,20 @@ impl HeldMessage {
         }
     }
 
+    /// An account of an earlier thread, for the chat that starts `--from` it. The text says all that is to be said of it.
+    pub fn handoff(id: String, from: String, text: String) -> Self {
+        Self::new(id, from, String::new(), text, true)
+    }
+
+    /// For the person whose prompt it goes along with.
+    pub fn line(&self) -> String {
+        match (self.introduction.as_str(), self.from.as_str()) {
+            ("", from) => format!("Where **{from}** stands, which this chat was started from."),
+            (_, "owner") => "Your message.".to_owned(),
+            (_, from) => format!("Message from **{from}**."),
+        }
+    }
+
     /// It would go by itself, however old it is.
     fn is_waiting(&self) -> bool {
         self.goes_along && matches!(self.status, Status::Kept)
@@ -119,6 +133,9 @@ impl HeldMessage {
 
     pub fn shown(&self) -> String {
         let (who, at, text) = (&self.introduction, utc(self.at_ms), &self.text);
+        if who.is_empty() {
+            return text.clone();
+        }
         format!("{who}\nSent at {at} and held until now.\n\n{text}")
     }
 }
@@ -133,7 +150,12 @@ pub struct HeldMessages {
 
 impl HeldMessages {
     pub fn next_id(&self) -> String {
-        format!("h{}", self.count + 1)
+        self.next_ids().next().expect("there is no last one")
+    }
+
+    /// For as many as are held at once.
+    pub fn next_ids(&self) -> impl Iterator<Item = String> {
+        (self.count + 1..).map(|number| format!("h{number}"))
     }
 
     /// Until when one goes by itself that is sent at this time. That it is sent once more doesn't make it newer, but one

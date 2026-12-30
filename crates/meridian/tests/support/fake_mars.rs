@@ -1,6 +1,7 @@
 //! As much of `mars build launch-bundle` as a launch reads. An agent's instructions are what the file `agent.md` in the
 //! project's root holds at that moment, and `policy.json` beside it, if it is there, says what it may do. The sandbox that
-//! `mars.toml` names for the agent goes before that, as with the real one.
+//! `mars.toml` names for the agent goes before that, as with the real one. An agent has the fake harness, and `tester` a
+//! model too. What is inherited goes before that only where the rank says so.
 
 use serde_json::{Value, json};
 use std::io::Read;
@@ -26,8 +27,20 @@ pub fn command() {
 }
 
 pub fn launch_bundle(value: impl Fn(&str) -> Option<String>) -> Value {
-    let (root, harness) = (value("--root").unwrap(), value("--harness").unwrap());
-    let model = value("--model").unwrap_or_default();
+    let root = value("--root").unwrap();
+    let is_above = value("--inherited-rank").is_some_and(|it| it == "above-profile");
+    let choose = |name: &str, own: &str| {
+        let inherited = value(&format!("--inherited-{name}")).filter(|_| is_above);
+        match (value(&format!("--{name}")), inherited) {
+            (Some(asked), _) => (asked, "cli"),
+            (None, Some(inherited)) => (inherited, "inherited"),
+            (None, None) => (own.to_owned(), "profile"),
+        }
+    };
+    let (harness, harness_source) = choose("harness", "fake");
+    let is_tester = value("--agent").is_some_and(|it| it == "tester");
+    let own = if is_tester { "its-own" } else { "" };
+    let (model, model_source) = choose("model", own);
     let told = std::fs::read_to_string(Path::new(&root).join("agent.md")).unwrap();
     let nothing: [Value; 0] = [];
     let mut bundle = json!({
@@ -61,7 +74,7 @@ pub fn launch_bundle(value: impl Fn(&str) -> Option<String>) -> Value {
         },
         "skills": { "loaded": nothing, "available": nothing, "missing": nothing },
         "subagents": nothing,
-        "provenance": {},
+        "provenance": { "harness_source": harness_source, "model_source": model_source },
         "warnings": nothing,
     });
     if let Ok(policy) = std::fs::read(Path::new(&root).join("policy.json")) {

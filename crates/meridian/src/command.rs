@@ -10,9 +10,9 @@ use meridian::registry::describe as describe_operations;
 use meridian::sandbox::read_for_agent;
 use meridian::transport::{ClientStream, Connection, random_id};
 use meridian::wire::{
-    Accepted, Awaited, ChatReports, ClientRequest, ClientResponse, Continued, ForkOf, HELD_DAYS,
-    HeldBack, HeldBecause, HeldUp, LastMessage, NewSpawn, Printed, RunsOn, SpawnFrom, SpawnRequest,
-    SpawnView, Status, Task, ThreadState, WaitEnd, duration, refusal,
+    Accepted, Awaited, ChatReports, ClientRequest, ClientResponse, Continued, HELD_DAYS, HeldBack,
+    HeldBecause, HeldUp, LastMessage, NewSpawn, Printed, RunsOn, SpawnFrom, SpawnRequest,
+    SpawnView, Status, Task, ThreadRef, ThreadState, WaitEnd, duration, refusal,
 };
 use meridian_engine::adapter::{HarnessKind, agy_tui};
 use serde_json::{Value, json};
@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 /// Of the commands here, which an agent can give through its `meridian` tool too.
 pub const USAGE: &str = "\
-  meridian-next spawn --agent <name> | --harness <name> | --fork [<handle>] --prompt <text> [options]
+  meridian-next spawn --agent <name> | --harness <name> | --fork [<handle>] | --from [<handle>] --prompt <text> [options]
       Run an agent and print its report.
       --agent <name>               one of the project's agents, as Mars knows it: its instructions, model and
                                    harness. --harness and --model overrule the last two
@@ -32,6 +32,13 @@ pub const USAGE: &str = "\
                                    does, so it takes no other agent, harness, model, instructions, directory or --arg.
                                    With most harnesses it reads the conversation from the prompt cache; where it
                                    can't, a warning says so. An agent forks itself and its own spawns
+      --from [<handle>]            start a new agent that is told where the work of this session, a spawn's or a chat's,
+                                   stands: its status and report, its work item and directory, and how to look
+                                   further. It gets nothing of the conversation. Without a handle it is your own.
+                                   Repeatable: `spawn --from p3 --from desk/p7 --prompt \"Merge what they did\"`.
+                                   The agent, harness and model that were asked for by name for the first one count here too,
+                                   unless you name others; --agent \"\" is for none. From a session of another project or
+                                   machine come only the references
       --prompt-file <path>         read the prompt from a file, or from stdin with -
       --system-prompt-file <path>  give the agent these instructions
       --model <name>               which of the harness's models
@@ -178,7 +185,7 @@ const WITH_VALUE: &[&str] = &[
 ];
 
 /// The same, unless another option follows. `--name=value` works for both.
-const MAY_HAVE_VALUE: &[&str] = &["--fork"];
+const MAY_HAVE_VALUE: &[&str] = &["--fork", "--from"];
 
 pub fn asks_for_help(args: &[String]) -> bool {
     let mut args = Args::new(args.to_vec());
@@ -270,6 +277,13 @@ impl Args {
     fn optional_value(&mut self, name: &str) -> Option<Option<String>> {
         debug_assert!(MAY_HAVE_VALUE.contains(&name), "{name}");
         self.take(name)
+    }
+
+    /// The sessions that a new one is to start from.
+    pub fn sources(&mut self) -> Vec<ThreadRef> {
+        let all = std::iter::from_fn(|| self.optional_value("--from"));
+        let all = all.map(|it| it.map_or(ThreadRef::Caller, ThreadRef::Thread));
+        all.collect()
     }
 
     /// Whichever of these is there.
@@ -712,6 +726,14 @@ fn read_named(path: String, for_tool: bool) -> io::Result<String> {
 
 /// `is_elsewhere` when it is to run on another machine.
 fn parse_spawn(mut args: Args, is_elsewhere: bool) -> Result<Action, String> {
+    let sources = args.sources();
+    if !sources.is_empty()
+        && let Some(other) = args.any_of(&["--fork", "--continue"])
+    {
+        return Err(format!(
+            "--from can't be combined with {other}, which has the whole conversation already"
+        ));
+    }
     let fork = args.optional_value("--fork");
     if fork.is_some() {
         if is_elsewhere {
@@ -770,15 +792,15 @@ fn parse_spawn(mut args: Args, is_elsewhere: bool) -> Result<Action, String> {
     };
     let [] = args.positional("only options")?;
     let from = match (fork, resume) {
-        (Some(parent), _) => SpawnFrom::Fork(parent.map_or(ForkOf::Caller, ForkOf::Thread)),
+        (Some(parent), _) => SpawnFrom::Fork(parent.map_or(ThreadRef::Caller, ThreadRef::Thread)),
         (None, Some(handle)) => SpawnFrom::Continued(Continued {
             handle,
             program,
             args: passed,
             model,
         }),
-        (None, None) if harness.is_none() && agent.is_none() => {
-            return Err("--agent, --harness or --fork is required".to_owned());
+        (None, None) if harness.is_none() && agent.is_none() && sources.is_empty() => {
+            return Err("--agent, --harness, --fork or --from is required".to_owned());
         }
         (None, None) => SpawnFrom::New(NewSpawn {
             harness,
@@ -790,6 +812,7 @@ fn parse_spawn(mut args: Args, is_elsewhere: bool) -> Result<Action, String> {
             task_dir: task_dir.map(absolute).transpose()?,
             agent,
             task_dir_there,
+            from: sources,
         }),
     };
     let request = SpawnRequest {
@@ -1289,7 +1312,7 @@ impl Waited {
 
 pub fn how_to_continue(handle: &str) -> String {
     let program = Audience::Person.program();
-    format!("To continue with meridian:\n{program} --continue {handle}")
+    format!("To continue with meridian:\n{program} --continue {handle}\n{program} --from {handle}")
 }
 
 /// Where a command about this thread has to be given that no other machine takes, and what it is called there.
@@ -1436,12 +1459,14 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
         let last_message = state.last_message.as_ref();
         let last_message =
             last_message.map(|LastMessage { from, at }| format!("from {from} at {at}"));
+        let from = Some(state.from_threads.join(", ")).filter(|it| !it.is_empty());
         let about = [
             ("For", state.description.clone()),
             ("Agent", state.agent.clone()),
             ("Model", state.model.clone()),
             ("Work item", state.work.clone()),
             ("Forked from", state.forked_from.clone()),
+            ("Started from", from),
             ("Project", project),
             ("Works in", task_dir),
             ("Its CLI starts in", cwd),

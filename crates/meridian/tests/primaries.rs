@@ -1122,6 +1122,48 @@ mod unix {
     }
 
     #[test]
+    fn a_codex_chat_ends_with_the_command_that_works_without_its_server() {
+        let home = Home::new();
+        let mut terminal = Terminal::new(&home);
+        terminal.enter(&format!("export CODEX_HOME={}", home.root.path().display()));
+        terminal.start(&home, &CODEX);
+        let state = home.wait_until("c1", |it| it.native_id.is_some());
+        let id = state.native_id.unwrap();
+        // Codex has saved nothing of it yet.
+        terminal.enter("exit 0");
+        while !terminal.seen.contains("meridian-next --from c1") {
+            terminal.seen += &terminal.screen.recv_timeout(LIMIT).unwrap();
+        }
+        assert!(!terminal.seen.contains("codex resume"), "{}", terminal.seen);
+
+        terminal.start(&home, &["--continue", "c1"]);
+        terminal.wait_for("\"result\"");
+        let day = home.root.path().join("sessions/2026/12/29");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(day.join(format!("rollout-1-{id}.jsonl")), "").unwrap();
+        terminal.enter("exit 0");
+        terminal.wait_for(&format!("\ncodex resume {id}"));
+        terminal.wait_for("meridian-next --from c1");
+
+        // The next command wouldn't look where Meridian had it saved, which is relative to where Codex ran.
+        let theirs = home.work.path().canonicalize().unwrap().join("theirs");
+        let day = theirs.join("sessions/2026/12/29");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(day.join(format!("rollout-1-{id}.jsonl")), "").unwrap();
+        let config = "[env]\nCODEX_HOME = \"theirs\"\n";
+        std::fs::write(home.root.path().join("config.toml"), config).unwrap();
+        home.run(&["config", "reload"]);
+        terminal.enter("unset CODEX_HOME");
+        terminal.start(&home, &["--continue", "c1"]);
+        terminal.wait_for("\"result\"");
+        terminal.enter("exit 0");
+        terminal.wait_for(&format!(
+            "\nCODEX_HOME='{}' codex resume {id}",
+            theirs.display()
+        ));
+    }
+
+    #[test]
     fn closing_the_terminal_ends_the_chat() {
         let home = Home::new();
         let mut terminal = Terminal::new(&home);

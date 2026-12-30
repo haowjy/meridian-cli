@@ -10,6 +10,7 @@
 //! [`LONGEST`] whole.
 
 use super::chats::{self, Process};
+use super::held::HeldMessage;
 use super::offers::ChatOffer;
 use super::openings::{Opening, OpeningKind, Taker};
 use super::permissions::{self, asks_of};
@@ -594,10 +595,7 @@ impl Daemon {
         let asks = asks.map(|spawn| format!("**{spawn}** asks for a permission."));
         let held = &thread.state.held;
         let messages = given.held.0.iter().filter_map(|id| held.named(id));
-        let messages = messages.map(|it| match it.from.as_str() {
-            "owner" => "Your message.".to_owned(),
-            from => format!("Message from **{from}**."),
-        });
+        let messages = messages.map(HeldMessage::line);
         let reports = parts[..fitting].iter().map(|it| it.shown.clone());
         let shown: Vec<_> = asks.chain(messages).chain(reports).collect();
         (given, text, shown.join("\n\n"))

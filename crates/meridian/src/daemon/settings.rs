@@ -10,10 +10,11 @@ use crate::config::schema::{ConfigWarning, MeridianConfig, ReadBy, Secrecy, key_
 use crate::config::snapshot::{ConfigRow, config_row, config_rows};
 use crate::git::PROJECT_FILE;
 use crate::limits::{Caller, Limits, is_variable};
+use crate::places::Place;
 use crate::transport::error;
 use crate::wire::{
     ClientResponse, ConfigNotice, ConfigReloaded, ConfigSetting, ConfigShown, ForcedRebuild,
-    PartReview, ProjectReview, now_ms,
+    PartReview, ProjectReview, ThreadState, now_ms,
 };
 use meridian_engine::adapter::{HarnessKind, capabilities};
 use std::io;
@@ -62,6 +63,19 @@ impl Project {
     /// The one that it has on every machine.
     pub fn shared_id(&self) -> Option<&str> {
         self.shared.then_some(&self.id)
+    }
+
+    /// Whether this thread belongs to the same project as what works in `place` of this one. **Having no project is nothing that
+    /// two threads share**, though they have the same ID by it: outside of any, the directory stands for it.
+    pub fn is_of(&self, place: &Place, thread: &ThreadState) -> bool {
+        match (&self.root, &thread.project_root) {
+            (Some(_), Some(_)) => self.id == thread.project,
+            (None, None) if thread.machine.is_none() => {
+                let here = place.look();
+                here.is_ok_and(|it| thread.task_dir == Some(it))
+            }
+            _ => false,
+        }
     }
 
     /// A thread that begins in it.

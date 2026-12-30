@@ -129,6 +129,30 @@ fn a_claude_session_that_failed_to_begin_again_is_not_taken_for_a_new_one() {
     assert!(is_renewed(&given), "{given:?}");
 }
 
+/// Claude refuses to begin a session under an ID that it has saved one with.
+#[test]
+fn a_session_is_looked_for_where_the_configuration_has_it_saved() {
+    let claude = Claude::new();
+    claude.define("Say RUBY.");
+    claude.begin();
+    let goes_on = |command: Command| {
+        let chat = Chat::start_with(command);
+        assert!(chat.given.contains("--resume"), "{}", chat.given);
+        chat.exit();
+    };
+    // Claude takes a relative one from where it runs.
+    let relative = claude.config.file_name().unwrap();
+    let mut exported = claude.home.command(&["--continue", "c1"]);
+    exported.env("CLAUDE_CONFIG_DIR", relative);
+    goes_on(exported);
+    for set in [claude.config.as_os_str(), relative] {
+        let config = format!("[env]\nCLAUDE_CONFIG_DIR = '{}'\n", set.display());
+        std::fs::write(claude.home.root.path().join("config.toml"), config).unwrap();
+        claude.home.run(&["config", "reload"]);
+        goes_on(claude.home.command(&["--continue", "c1"]));
+    }
+}
+
 /// What its CLI can do is asked before the fork, and its parent may go on by another CLI meanwhile.
 #[cfg(unix)]
 #[test]

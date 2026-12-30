@@ -684,6 +684,7 @@ impl Daemon {
             state.parent = own.parent;
             state.assignment = own.assignment;
             state.forked_from = own.forked_from;
+            state.from_threads = own.from_threads;
             state.project = own.project;
             state.project_shared = own.project_shared;
             state.project_root = own.project_root;
