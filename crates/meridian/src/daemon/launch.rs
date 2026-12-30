@@ -17,7 +17,7 @@ use super::{Daemon, Shared};
 use crate::config::schema::{MeridianConfig, SkillDelivery};
 use crate::limits::{Claim, Sandbox, as_it_was, is_meridians, refused};
 use crate::mars::{
-    LaunchBundle, LaunchBundleArgs, MarsError, compose_system_prompt, harnesses_that,
+    Inherited, LaunchBundle, LaunchBundleArgs, MarsError, compose_system_prompt, harnesses_that,
     models_equivalent, run_launch_bundle,
 };
 use crate::places::Places;
@@ -40,6 +40,9 @@ pub struct Profile {
     agent: String,
     pub harness: HarnessKind,
     model_override: Option<String>,
+    harness_chosen: bool,
+    /// What of the thread that this one starts `--from` it goes by.
+    inherited: Vec<String>,
     sandbox: Sandbox,
     bundle: LaunchBundle,
     system_prompt: String,
@@ -67,6 +70,7 @@ pub struct Wanted {
     pub harness: Option<HarnessKind>,
     pub model: Option<String>,
     pub mode: LaunchMode,
+    pub inherited: Inherited,
 }
 
 impl Profile {
@@ -114,6 +118,10 @@ impl Profile {
         ))
     }
 
+    pub fn inherited(&self) -> Vec<String> {
+        self.inherited.clone()
+    }
+
     /// Into the recipe, whose limits it narrows.
     pub fn apply(&self, recipe: &mut Recipe, texts: &mut Texts) {
         // Also what is continued later has these.
@@ -128,6 +136,7 @@ impl Profile {
         recipe.model = name(&bundle.routing.model);
         recipe.harness_model = name(&bundle.routing.harness_model);
         recipe.model_override = self.model_override.clone();
+        recipe.harness_chosen = self.harness_chosen;
         recipe.effort = bundle.execution_policy.effort.clone();
     }
 
@@ -273,6 +282,7 @@ impl Daemon {
             harness,
             model,
             mode,
+            inherited,
         } = wanted;
         check_name("an agent", &agent)?;
         let is_here = |name: &str| HarnessKind::named(name).is_some();
@@ -282,6 +292,7 @@ impl Daemon {
             model: model.clone(),
             harness: harness.map(|it| it.name().to_owned()),
             excluded_harnesses: harnesses_that(|name| !is_here(name) || is_denied(name)),
+            inherited: inherited.clone(),
         };
         // Mars too belongs to the caller, and must not take this for a session of Python Meridian's.
         let mut env = as_it_was(env.to_vec());
@@ -315,10 +326,20 @@ impl Daemon {
             // Whatever it means, the agent couldn't be held to it.
             refused(format!("{agent}'s sandbox is {sandbox}, which is unknown"))
         })?;
+        let is_inherited = |what: &str| {
+            let source = bundle.provenance.get(what);
+            source.is_some_and(|it| it == "inherited")
+        };
+        let from_harness = inherited.harness.filter(|_| is_inherited("harness_source"));
+        let from_model = inherited.model.filter(|_| is_inherited("model_source"));
+        let named = |what: &str, it: &Option<String>| it.as_ref().map(|it| format!("{what} {it}"));
+        let used = [named("harness", &from_harness), named("model", &from_model)];
         Ok(Profile {
             agent,
             harness: routed,
-            model_override: model,
+            harness_chosen: harness.is_some() || from_harness.is_some(),
+            inherited: used.into_iter().flatten().collect(),
+            model_override: model.or(from_model),
             sandbox,
             bundle,
             system_prompt,
@@ -379,10 +400,13 @@ impl Daemon {
             harness: Some(recipe.harness),
             model: model.map(str::to_owned).or(recipe.model_override),
             mode: recipe.mode,
+            inherited: Inherited::default(),
         };
-        let profile = self
+        let mut profile = self
             .profile(project, &recipe.places.cwd, wanted, env)
             .await?;
+        // It was named here only because it stays.
+        profile.harness_chosen = recorded.harness_chosen;
         // Another name for the model it has is no reason to give up its cache.
         let is_same = !is_due && is_model_of(&recorded, &profile.bundle.routing.model);
         Ok((!is_same).then_some(profile))
@@ -422,7 +446,11 @@ impl Daemon {
 
 /// Whether going on with this model changes nothing, by any of the names that the thread's own has.
 pub fn is_model_of(recipe: &Recipe, model: &str) -> bool {
-    let own = [&recipe.model, &recipe.harness_model, &recipe.model_override];
+    // Beside an agent it is what Mars was asked for, so another name of what that found. Without one the harness may have gone on
+    // with another model since.
+    let asked = recipe.model_override.as_ref();
+    let asked = asked.filter(|_| recipe.agent.is_some());
+    let own = [recipe.model.as_ref(), recipe.harness_model.as_ref(), asked];
     let mut own = own.into_iter().flatten();
     own.any(|it| models_equivalent(it, model))
 }

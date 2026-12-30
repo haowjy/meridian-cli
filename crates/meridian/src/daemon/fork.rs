@@ -7,6 +7,7 @@
 use super::Daemon;
 use super::clearance::Seen;
 use super::environment::Environment;
+use super::from::Handoff;
 use super::requests::{Asked, Prepared, Source, invalid};
 use super::run_there::name_there;
 use super::settings::Project;
@@ -130,6 +131,7 @@ impl Daemon {
                 place,
                 source: Source::Copy(Box::new(copied)),
                 env: env.clone(),
+                handoff: Handoff::default(),
             };
             Ok(Seen::Launch(
                 self.launching(&asked.caller, &prepared, task)?,

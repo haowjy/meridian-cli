@@ -76,9 +76,12 @@ pub struct Recipe {
     /// What the harness itself calls it, where that is another name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness_model: Option<String>,
-    /// The model that was asked for, when the agent's own wasn't to be used.
+    /// The model that was asked for. A thread that starts `--from` this one goes by it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_override: Option<String>,
+    /// The harness was asked for, and is no default or an agent's own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub harness_chosen: bool,
     #[serde(flatten)]
     pub places: Places,
     pub limits: Limits,
@@ -175,6 +178,7 @@ impl Recipe {
             model: None,
             harness_model: None,
             model_override: None,
+            harness_chosen: false,
             places,
             limits,
             system_prompt_hash: None,
@@ -278,6 +282,9 @@ pub struct Created {
     /// The thread whose conversation it began as a copy of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forked_from: Option<String>,
+    /// The threads whose work it was told of at its start. Those know nothing of it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub from_threads: Vec<String>,
     /// The project's ID is the one its own config gives, the same on every machine.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub project_shared: bool,
@@ -312,6 +319,7 @@ impl Created {
             limits,
             recipe: None,
             forked_from: None,
+            from_threads: Vec::new(),
             project_shared: false,
             project_root: None,
             task_dir: None,
@@ -860,6 +868,7 @@ pub struct State {
     pub cancel: Option<Vec<(String, u32)>>,
 
     pub forked_from: Option<String>,
+    pub from_threads: Vec<String>,
     pub project_shared: bool,
     pub project_root: Option<PathBuf>,
     /// As last set, by a process's recipe too. So are `cwd`, `agent` and `model`.
@@ -1135,6 +1144,7 @@ impl State {
                 self.granted = Some(created.limits);
                 self.created_ms = ts_ms;
                 self.forked_from = created.forked_from;
+                self.from_threads = created.from_threads;
                 self.project_shared = created.project_shared;
                 self.project_root = created.project_root;
                 self.task_dir = created.task_dir;

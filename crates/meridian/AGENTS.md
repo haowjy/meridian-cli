@@ -194,6 +194,24 @@ is said at its head: read that before you change it.
 - **`Daemon::fork` awaits nothing after its last look at the parent** (`to_copy`), so nothing changes between that and the
   fork's journal: whether the caller may copy the thread, its recipe, and whether it is in a tool call (`Execution::tools`).
 
+## Sessions that start from earlier ones
+
+`--from` starts a new thread that is told where earlier ones stand (`daemon/from.rs`). It copies nothing of a conversation; a fork
+does that.
+
+- **What it is told of a source is what `spawn show` answers anyone who asks**, so it learns nothing that its caller couldn't ask
+  for. Whatever you add to `Source::account` has to pass that. Never add a text of a turn, a message that hasn't arrived, or a
+  path below `state/`. All that is taken from a source goes through `harmless` or `one_line`, or it could end the block.
+- **Only what was chosen for the first source is taken over** (`State::chosen`), and only on this machine and in one project. A
+  recipe therefore says what was chosen: `harness_chosen`, `model_override`. An agent in it always was. `recipe.model` doesn't
+  say it: that follows what the CLI reports. A new option of a launch goes into the recipe, `Chosen` and `Inherited`.
+- **Limits, `--program` and `--arg` are never taken over.** Those are the caller's, as for any new thread.
+- **With an agent, Mars decides what of it is used**, and what it skipped isn't recorded as chosen (`Profile::inherited`).
+- **A chat gets its account as a held message** (`HeldMessage::handoff`), with its person's first prompt. A spawn gets it ahead of
+  its task.
+- **Which sources it had is written on the new thread alone**: `from_threads`. The other way round is the index's table
+  `successors`. A chat that shows a spawn's conversation isn't its successor.
+
 ## Who may do what
 
 - **Who asks is settled in `daemon/callers.rs`, and what they may do in `daemon/requests.rs` and `converse.rs` with `limits.rs`**, after

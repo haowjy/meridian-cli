@@ -697,8 +697,8 @@ impl ClientRequest {
         match self {
             Self::Spawn(SpawnRequest { from, .. }) => match from {
                 SpawnFrom::Continued(Continued { handle, .. })
-                | SpawnFrom::Fork(ForkOf::Thread(handle)) => Some(handle),
-                SpawnFrom::New(_) | SpawnFrom::Fork(ForkOf::Caller) => None,
+                | SpawnFrom::Fork(ThreadRef::Thread(handle)) => Some(handle),
+                SpawnFrom::New(_) | SpawnFrom::Fork(ThreadRef::Caller) => None,
             },
             Self::ChatStart(ChatStartRequest { resume, .. }) => resume.as_mut(),
             Self::ChatStarted { handle, .. }
@@ -740,7 +740,7 @@ pub enum SpawnFrom {
     New(NewSpawn),
     Continued(Continued),
     /// By the recipe of the thread that it is a copy of.
-    Fork(ForkOf),
+    Fork(ThreadRef),
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -764,6 +764,9 @@ pub struct NewSpawn {
     /// there what the task directory is to it here.
     #[serde(rename = "cwd_there")]
     pub task_dir_there: Option<String>,
+    /// The sessions whose work it is to know of. The first one's agent, harness and model stand in for those that are absent here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub from: Vec<ThreadRef>,
 }
 
 impl NewSpawn {
@@ -782,11 +785,11 @@ pub struct Continued {
     pub model: Option<String>,
 }
 
-/// Whose conversation a fork is a copy of.
+/// A thread that a new one begins from.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum ForkOf {
-    /// That of the thread that asks.
+pub enum ThreadRef {
+    /// The one that asks.
     Caller,
     Thread(String),
 }
@@ -816,6 +819,9 @@ pub struct ChatStartRequest {
     pub env: Vec<(String, String)>,
     #[serde(default)]
     pub agent: Option<String>,
+    /// As in [`NewSpawn`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub from: Vec<ThreadRef>,
 }
 
 /// Where a chat's CLI runs.
@@ -1262,6 +1268,9 @@ pub struct ThreadState {
     /// The thread whose conversation it began as a copy of.
     #[serde(default)]
     pub forked_from: Option<String>,
+    /// The threads whose work it was told of at its start (`--from`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub from_threads: Vec<String>,
     #[serde(default)]
     pub agent: Option<String>,
     #[serde(default)]
@@ -1306,6 +1315,7 @@ impl ThreadState {
             .chain(undelivered)
             .chain(&mut self.waiting_for)
             .chain(&mut self.conflicted_with)
+            .chain(&mut self.from_threads)
     }
 }
 

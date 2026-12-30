@@ -55,7 +55,9 @@ pub async fn chat(
     let has_server =
         harness.is_some_and(|harness| capabilities(harness).chat_client == ChatClient::ServersShim);
     // Of one that goes on, an agent's profile may be worked out again and the CLI be asked for its version.
-    if has_server || request.agent.is_some() || request.resume.is_some() {
+    // So may one that starts from another session have all that this one had.
+    if has_server || request.agent.is_some() || request.resume.is_some() || !request.from.is_empty()
+    {
         // What the agent runs is the server's, which the daemon starts, as it does those.
         request.env = env.clone();
     } else {
