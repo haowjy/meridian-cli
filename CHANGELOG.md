@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.46.1] - 2026-12-30
+
+### Fixed
+- `--from` takes the ID of a session you started without Meridian. After quitting plain `claude`, `meridian -a AGENT --from <the ID it printed>` starts a new session that can read the old one, instead of failing with "not found".
+
 ## [0.46.0] - 2026-12-30
 
 ### Upgrade notes
