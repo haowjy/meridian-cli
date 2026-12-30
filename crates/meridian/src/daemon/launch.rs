@@ -292,9 +292,12 @@ impl Daemon {
         env.push(("MERIDIAN_MANAGED".to_owned(), "1".to_owned()));
         let root = project.root.clone();
         let root = root.unwrap_or_else(|| mars_directory(directory));
-        let ask = move || run_launch_bundle(Path::new("mars"), &root, &args, &env);
-        let bundle = spawn_blocking(ask).await?.map_err(mars_failed)?;
-        let may_spawn = gives_spawns(&bundle, mode);
+        let ask = move || {
+            let bundle = run_launch_bundle(Path::new("mars"), &root, &args, &env)?;
+            let may_spawn = gives_spawns(&bundle, mode);
+            Ok((bundle, may_spawn))
+        };
+        let (bundle, may_spawn) = spawn_blocking(ask).await?.map_err(mars_failed)?;
         let name = name_of(agent.as_ref());
         let routed = HarnessKind::named(&bundle.routing.harness);
         let routed = routed.ok_or_else(|| {
