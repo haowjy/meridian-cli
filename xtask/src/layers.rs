@@ -58,7 +58,6 @@ pub const RULES: Rules = Rules {
         "crates/meridian-engine/src/claude/users.rs",
         "crates/meridian-engine/src/codex.rs",
         "crates/meridian-engine/src/codex/approvals.rs",
-        "crates/meridian-engine/src/codex/attached.rs",
         "crates/meridian-engine/src/codex/sandbox.rs",
         "crates/meridian-engine/src/contract.rs",
         "crates/meridian-engine/src/core.rs",

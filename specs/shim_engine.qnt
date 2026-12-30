@@ -32,10 +32,7 @@ module shim_engine {
   type Mail = { message: Message, status: Status, saved: bool, interrupted: bool, answered: bool }
   type Engine = {
     mail: int -> Mail, active: bool, members: Set[int],
-    // The CLI started the execution, though a message may have joined it since. In a conversation shared with a
-    // person's TUI it is the person's: the core never interrupts it, nor opens what it asks for
-    // (`EngineCore::is_the_persons`). This model has no shared conversations yet: Step 5b of the Rust rewrite
-    // adds them.
+    // The CLI started the execution, though a message may have joined it since.
     beganAlone: bool,
     interrupting: bool, permission: bool, background: bool, checkWorked: bool,
     closing: bool, exited: bool

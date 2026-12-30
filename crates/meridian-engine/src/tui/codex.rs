@@ -15,7 +15,7 @@ use crate::codex::{
     ADD_TO_HISTORY, Approval, Codex, INSTRUCTIONS, NO_LOGIN_SHELL, add_instructions, config_params,
     new_instructions,
 };
-use crate::contract::{CliAdapter, Harness, NESTED_VARIABLE, text};
+use crate::contract::{Harness, NESTED_VARIABLE, text};
 use crate::events::HarnessEvent;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -33,10 +33,6 @@ impl Tui for Codex {
 
     fn headless_args(&self, passed: &[String]) -> Vec<String> {
         headless_args(passed)
-    }
-
-    fn attach(&self, native_id: &str) -> Option<Box<dyn CliAdapter>> {
-        Some(crate::codex::attach(native_id))
     }
 
     fn server_port(&self, line: &str) -> Option<u16> {

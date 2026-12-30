@@ -25,7 +25,6 @@
         "EngineCore::step",
         "EngineCore::interrupt",
         "EngineCore::address_what_runs",
-        "EngineCore::is_the_persons",
         "EngineCore::interrupt_execution",
         "EngineCore::take",
         "EngineCore::settle_all",
@@ -87,9 +86,8 @@
       "crates/meridian-engine/src/core.rs#EngineCore::step": "bf1bc7d55c1bd176d5fc76b52947933f122503202a033ca45ce28ce40c20594c",
       "crates/meridian-engine/src/core.rs#EngineCore::interrupt": "cebf522290c7e7ef2307199f05ac3a8ec68fb1cbde356bf065c0aeffc8ecad41",
       "crates/meridian-engine/src/core.rs#EngineCore::address_what_runs": "d997de366df1850335883e8883623fb611c6d02958d34bbbfb7ab435c8fb5d9b",
-      "crates/meridian-engine/src/core.rs#EngineCore::is_the_persons": "8801e48b678977c2392747bb9c50933cb49e899ef2890740ad1ac710cbdf9db8",
-      "crates/meridian-engine/src/core.rs#EngineCore::interrupt_execution": "dd97bc8f9348db31058f44f261b0cb02181357df563979ea0010d46904699e82",
-      "crates/meridian-engine/src/core.rs#EngineCore::take": "5bfc94566303ef5ad5002bc9ab9299476170a1b06b384c9c176480290b5bb0a7",
+      "crates/meridian-engine/src/core.rs#EngineCore::interrupt_execution": "e6cd77809df18d863ce7564785108ebea2210e1677c13743c8286efb790b8f04",
+      "crates/meridian-engine/src/core.rs#EngineCore::take": "e89fd86361c8a437afb5e06e172ce897757237dcbcf8b27b9f638a465ef89aaa",
       "crates/meridian-engine/src/core.rs#EngineCore::settle_all": "1a4996a4faf8d10b2ffc3dcfb4a038282a95cbfdacd50fb4b773c99804d383db",
       "crates/meridian-engine/src/core.rs#EngineCore::apply": "235e422945d387b97706d3a768a8f2ac8b34640e633b10b6397c6fa0a676fca9",
       "crates/meridian-engine/src/core.rs#EngineCore::emit": "fdb7243b362a21dc84abc1b3750f09666b003f19cdf2fb694a47e73fb72808db",
@@ -122,7 +120,7 @@
       "crates/meridian/src/daemon/deliver.rs#holds_of": "c73362eeca67347d024a2ff612e35811770eaf9f3c2c04e5faf8022cd623dec5",
       "crates/meridian/src/daemon/deliver.rs#Daemon::next_step": "7e24abc0cec2aac2eebeee8fec04edd27f5209c04f1f4d716c4fde5ab32eb306"
     },
-    "fingerprint": "7f87ab24fc930bdbca83d4708ddc538721ba099b3bc822bd33cf50b85373fda5",
+    "fingerprint": "9e2f49804fa6ed1ebae3e14db8a032cb6d5dc13f28942cad4f4ff08527d90da9",
     "specFingerprint": "a5200e84020e8df374776d1eab41c4e969420dd4b4bbfd67072dff1660e3e4b4"
   }
 }
