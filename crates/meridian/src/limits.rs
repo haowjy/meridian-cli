@@ -78,6 +78,13 @@ pub struct Limits {
     pub network: NetworkPolicy,
 }
 
+/// What an agent's profile holds it to, whoever starts it. It only narrows what that one gives.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cap {
+    pub sandbox: Sandbox,
+    pub network: NetworkPolicy,
+}
+
 /// Also as an earlier build wrote them, with one `workspace` and nothing about the network.
 #[derive(Deserialize)]
 struct Recorded {
@@ -176,17 +183,16 @@ impl Limits {
             true => self.network.clone(),
             false => sandbox.network(),
         };
-        self.capped_with(sandbox, network)
+        self.held_by(&Cap { sandbox, network })
     }
 
-    /// Also kept to this sandbox, with that network where the sandbox is what limits it. An agent without limits isn't held to a
-    /// network either.
-    pub fn capped_with(self, sandbox: Sandbox, network: NetworkPolicy) -> Self {
+    /// Its network counts where the sandbox is what limits it. An agent without limits isn't held to a network either.
+    pub fn held_by(self, cap: &Cap) -> Self {
         let was_limited = self.sandbox.is_limited();
-        let sandbox = self.sandbox.min(sandbox);
+        let sandbox = self.sandbox.min(cap.sandbox);
         let network = match (was_limited, sandbox.is_limited()) {
-            (true, _) => self.network.and(&network),
-            (false, true) => network,
+            (true, _) => self.network.and(&cap.network),
+            (false, true) => cap.network.clone(),
             (false, false) => sandbox.network(),
         };
         Self::new(

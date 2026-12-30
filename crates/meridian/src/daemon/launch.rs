@@ -16,7 +16,7 @@ use super::state::{CallerRecord, Recipe};
 use super::thread::Thread;
 use super::{Daemon, Shared};
 use crate::config::schema::MeridianConfig;
-use crate::limits::{Claim, Sandbox, as_it_was, is_meridians, refused};
+use crate::limits::{Cap, Claim, Sandbox, as_it_was, is_meridians, refused};
 use crate::mars::{
     Inherited, LaunchBundle, LaunchBundleArgs, MarsError, harnesses_that, models_equivalent,
     run_launch_bundle,
@@ -124,9 +124,11 @@ impl Profile {
 
     /// Into the recipe, whose limits it narrows.
     pub fn apply(&self, recipe: &mut Recipe, texts: &mut Texts) {
-        // Also what is continued later has these.
-        let limits = recipe.limits.clone();
-        recipe.limits = limits.capped_with(self.sandbox, self.network());
+        recipe.cap = Some(Cap {
+            sandbox: self.sandbox,
+            network: self.network(),
+        });
+        recipe.hold_to_profile();
         let bundle = &self.bundle;
         let policy = json!({ "execution": bundle.execution_policy, "tools": bundle.tools });
         let name = |text: &String| Some(text.clone()).filter(|it| !it.is_empty());

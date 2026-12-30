@@ -15,8 +15,9 @@ use meridian::ShimLock;
 use meridian::wire::Status;
 #[cfg(unix)]
 use person::Person;
+use serde_json::Value;
 #[cfg(unix)]
-use serde_json::{Value, json};
+use serde_json::json;
 use spawning::AGENT;
 #[cfg(unix)]
 use spawning::ShimByHand;
@@ -28,6 +29,15 @@ use std::path::PathBuf;
 use std::time::Duration;
 #[cfg(unix)]
 use std::time::Instant;
+
+impl Home {
+    fn starts(&self, handle: &str) -> Vec<Value> {
+        let journal = std::fs::read_to_string(self.journal(handle)).unwrap();
+        let lines = journal.lines().map(|it| serde_json::from_str(it).unwrap());
+        let facts = lines.flat_map(|it: Value| it["facts"].as_array().unwrap().clone());
+        facts.filter(|it| it["type"] == "process.started").collect()
+    }
+}
 
 #[test]
 fn it_names_neither_a_program_nor_an_argument() {
@@ -100,10 +110,7 @@ impl WithCodex {
     }
 
     fn starts(&self, handle: &str) -> Vec<Value> {
-        let journal = std::fs::read_to_string(self.person.home.journal(handle)).unwrap();
-        let lines = journal.lines().map(|it| serde_json::from_str(it).unwrap());
-        let facts = lines.flat_map(|it: Value| it["facts"].as_array().unwrap().clone());
-        facts.filter(|it| it["type"] == "process.started").collect()
+        self.person.home.starts(handle)
     }
 
     /// The policy of its newest process, which is the one of this number, once that has ended.
@@ -570,6 +577,28 @@ fn a_change_to_what_mars_goes_by_starts_nobody_until_its_owner_confirms_it() {
     assert!(
         planted.contains("mars.toml (it is new, and was "),
         "{planted}"
+    );
+}
+
+/// A profile that was asked for anew holds the thread from then on, and not only the process that began with it.
+#[test]
+fn what_a_new_profile_takes_away_stays_away() {
+    let home = Home::new();
+    home.define_agent(home.work.path(), "Help.");
+    let agent = ["--agent", "helper"];
+    let handle = home.run(&[&spawning::spawn("one", &[])[..], &agent].concat());
+    home.end(&handle);
+    home.hold_agent(home.work.path(), Some("read-only"));
+    home.run(&["config", "reload", "--force"]);
+    for words in ["two", "three"] {
+        home.message(&handle, words);
+        home.end(&handle);
+    }
+    let starts = home.starts(&handle);
+    let sandboxes = starts.iter().map(|it| &it["recipe"]["limits"]["sandbox"]);
+    assert_eq!(
+        sandboxes.collect::<Vec<_>>(),
+        ["default", "read-only", "read-only"]
     );
 }
 

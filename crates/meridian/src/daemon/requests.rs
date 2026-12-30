@@ -1917,7 +1917,7 @@ fn change_by(
     change_model(recipe, request.model.as_deref(), profile, texts);
 }
 
-/// Go on by a new profile, or with another model where the thread has none. A model by another of its names
+/// Go on by a new profile, or as held by the one before, with another model where the thread has none. A model by another of its names
 /// changes nothing.
 pub fn change_model(
     recipe: &mut Recipe,
@@ -1928,6 +1928,7 @@ pub fn change_model(
     if let Some(profile) = profile {
         return profile.apply(recipe, texts);
     }
+    recipe.hold_to_profile();
     let Some(model) = model else {
         return;
     };

@@ -9,7 +9,7 @@ use super::offers::{ChatOffer, Offers};
 use super::permissions::Told;
 use super::receipts::Receipts;
 use crate::hub::keys::Kind;
-use crate::limits::{Audience, Limits, Sandbox, Who, is_handle};
+use crate::limits::{Audience, Cap, Limits, Sandbox, Who, is_handle};
 use crate::places::Places;
 use crate::sandbox::Confinement;
 use crate::wire::Fate;
@@ -85,6 +85,10 @@ pub struct Recipe {
     #[serde(flatten)]
     pub places: Places,
     pub limits: Limits,
+    /// What the agent's profile holds it to, which `limits` are within. What the thread was given at its birth doesn't say it,
+    /// as the profile may be another since. Absent without an agent, and in what an older build wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cap: Option<Cap>,
     /// The name of a file in `inputs/`, which is the hash of what it holds. Older builds know it
     /// only by the shorter name.
     #[serde(rename = "system_prompt", alias = "system_prompt_hash")]
@@ -125,6 +129,13 @@ impl Recipe {
             task_dir: task_dir.cloned(),
             cli_path: self.program.clone(),
             ..LaunchRequest::new(self.harness, mode, self.places.cwd.clone())
+        }
+    }
+
+    /// Whatever its limits are made from anew, its agent's profile holds it as before.
+    pub fn hold_to_profile(&mut self) {
+        if let Some(cap) = &self.cap {
+            self.limits = self.limits.clone().held_by(cap);
         }
     }
 
@@ -173,6 +184,7 @@ impl Recipe {
             harness_chosen: false,
             places,
             limits,
+            cap: None,
             system_prompt_hash: None,
             resume: None,
             fork: None,
