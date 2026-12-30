@@ -339,6 +339,7 @@ class CodexAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             launch_spec_cls="ResolvedLaunchSpec",
             bootstrap_mode=BootstrapMode.MANAGED_PRIMARY_ATTACH,
             workspace_roots=WorkspaceRoots.ADD_DIR_ARGS,
+            display_name="Codex",
             sends_server_requests=True,
             primary_session_runtime_request_policy=PrimaryRuntimeRequestPolicy.SURFACE_EVENTS,
             primary_session_runtime_event_surface=(

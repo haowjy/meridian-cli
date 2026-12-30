@@ -122,6 +122,14 @@ class WorkspaceRoots(StrEnum):
     ENV = "env"
 
 
+class PackageSyncCacheImpact(StrEnum):
+    """Measured prompt-cache effect of rewriting skill or agent files under an open session."""
+
+    LOSES = "loses"
+    KEEPS = "keeps"
+    UNKNOWN = "unknown"
+
+
 class HarnessContract(BaseModel):
     """Inspectable contract surface for one harness adapter."""
 
@@ -132,6 +140,10 @@ class HarnessContract(BaseModel):
     launch_spec_cls: str
     bootstrap_mode: BootstrapMode
     workspace_roots: WorkspaceRoots = WorkspaceRoots.NONE
+    #: Human-readable app name shown in launch messages (e.g. ``Antigravity``, ``Claude Code``).
+    display_name: str = ""
+    #: Measured prompt-cache effect of rewriting skill or agent files under an open session.
+    package_sync_cache_impact: PackageSyncCacheImpact = PackageSyncCacheImpact.UNKNOWN
     #: Whether the black-box primary child needs the stderr log path env var
     #: injected so its runtime writes stderr to the spawn dir.
     primary_stderr_log: bool = False

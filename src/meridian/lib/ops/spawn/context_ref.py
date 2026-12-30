@@ -16,6 +16,7 @@ from meridian.lib.core.refs import (
     is_spawn_id,
     parse_ref,
 )
+from meridian.lib.harness.session_detection import infer_harness_from_untracked_session_ref
 from meridian.lib.inbox.fields import visible
 from meridian.lib.machines.ask import ask_machine
 from meridian.lib.machines.caller import WorkEntry, machine_call_caller, machine_label
@@ -99,8 +100,9 @@ def resolve_context_ref(project_root: Path, ref: str, *, label: str = "--from") 
 
     A spawn ref (or selector) names that spawn's report; a chat ref, a primary's
     spawn ref or a native ID names that chat's session, with the report of the spawn
-    that ran it when it has one. ``<machine>/<id>`` for another machine is resolved
-    there, by ``meridian spawn context``.
+    that ran it when it has one. A native ID with no record names the harness's own
+    session, when a harness holds it for this project. ``<machine>/<id>`` for another
+    machine is resolved there, by ``meridian spawn context``.
     """
 
     found, _, _ = _resolve_context(project_root, ref, label=label)
@@ -136,7 +138,7 @@ def _resolve_context(
 
     located = locate(project_root, normalized)
     if isinstance(located, Untracked):
-        raise RefNotFound(located.native_id, "native")
+        return _untracked_context_ref(project_root, located.native_id), None, None
     root = located.runtime_root
     same_project, source_checkout = _resolve_source_checkout(project_root, located)
     if isinstance(located, SpawnHit):
@@ -217,6 +219,8 @@ def _remote_context_ref(
     # The IDs go into commands the block names: only ID-shaped text is used. The other
     # fields are rendered as one line each (`core/context_ref.py`).
     if found.ref_kind == "session":
+        if found.chat_id is None:
+            raise ValueError(unreadable)
         ids = (found.chat_id, found.primary_spawn_id)
     else:
         ids = (found.spawn_id, found.chat_id)
@@ -406,6 +410,20 @@ def _session_context_ref(
         work_dir=work_dir,
         work_here=bool(same_project and work_dir is not None),
         task_cwd=(primary_row.task_cwd or "").strip() or None,
+    )
+
+
+def _untracked_context_ref(project_root: Path, native_id: str) -> SessionContextRef:
+    harness = infer_harness_from_untracked_session_ref(project_root, native_id)
+    if harness is None:
+        raise RefNotFound(native_id, "native")
+    return SessionContextRef(
+        chat_id=None,
+        status="unknown",
+        agent="",
+        model="",
+        harness=str(harness),
+        harness_session_id=native_id,
     )
 
 

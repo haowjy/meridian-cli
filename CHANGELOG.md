@@ -6,6 +6,33 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.46.1] - 2026-12-30
+
+### Fixed
+- `--from` takes the ID of a session you started without Meridian. After quitting plain `claude`, `meridian -a AGENT --from <the ID it printed>` starts a new session that can read the old one, instead of failing with "not found".
+
+## [0.46.0] - 2026-12-30
+
+### Upgrade notes
+- Launching a session by hand now defaults to `primary.auto_update = "sync"` instead of `"upgrade"`, asks before installing pinned Mars package changes whenever another open session in the same project is estimated warm (whatever its app), and leaves files untouched on `n` or timeout. When no other session is open or every open session is estimated cold, `sync` installs without asking. In `upgrade` mode, answering `n` or letting the prompt time out now leaves files untouched too (answer `s` when both pinned changes and optional upgrades are waiting to sync pinned changes only), and declining (`n`, `s`, or timeout) remembers that version for 24 hours. Run `meridian mars upgrade` for newer releases, set `primary.auto_update = "upgrade"` to opt back into upgrade prompts, or set `"off"` to skip launch-time checks and syncs. See [what changed](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#launching-a-session-asks-before-changing-packages-when-something-is-at-stake).
+- Mars 0.57.0 is included. A project that sets `min_mars_version = "0.57.0"` in `mars.toml`, and any project `meridian init` sets up from now on, can't be synced or launched with an older Meridian: everyone who shares it needs 0.46.0. Other projects stay as they are. After the switch, Codex asks each person to review the project's hooks once (`/hooks`). See [what changed](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#mars-057-marslock-can-be-the-same-on-every-machine).
+
+### Added
+- `mars.lock` can hold only package versions, so it is the same on every machine and changes only when a dependency does. To switch a project, set `min_mars_version = "0.57.0"` under `[settings]` in `mars.toml` and run `meridian mars sync`.
+- In a switched project, the hook and MCP server entries Mars writes for Codex, OpenCode and Pi, and in `.mcp.json`, are the same on every machine too (not on Windows), so a team can commit them.
+
+### Changed
+- `primary.auto_update` now defaults to `"sync"` instead of `"upgrade"`. Explicit commands (`meridian mars sync`, `meridian mars upgrade`, `meridian init`, upgrading Meridian) still run without asking; a launch by hand keeps pinned packages (`mars.toml`, `mars.lock`, `.mars-src/`, or linked harness directories) in sync without moving packages to newer versions:
+  - When any other live session in the same project is estimated warm (using the same warm/cold estimate `meridian live` shows, whatever its app; unreadable estimates count as warm), Meridian previews with `mars sync --diff --json`, names the open sessions, says which apps lose their cache (Antigravity and OpenCode re-send their conversation once on changed skills or agents) and which keep it (Claude Code and Pi), and asks `[Y/n]` (15 s timeout; Enter installs, `n` or timeout changes nothing). Live sessions and idle state are read directly from lock files and `IdleStore` without opening or building the SQLite history index.
+  - When no other session is open, or every open session is estimated cold, `sync` runs `mars sync --json` once directly without asking.
+  - `sync` mode reports newer available package versions from a non-blocking per-project cache (`~/.meridian/projects/<id>/mars-outdated-cache.json`, refreshed hourly in a detached background worker) without offering to install them or slowing launches.
+  - If a required uncached package cannot be downloaded, cannot be written, or times out in `sync` mode, Meridian prints `mars sync did not finish (...). The launch goes on.` before continuing.
+- `primary.auto_update = "upgrade"` now offers `[Y/s/n]` when both pinned changes and optional newer versions are waiting (Enter upgrades and syncs, `s` runs `meridian mars sync` only, `n` or 15 s timeout changes nothing) and `[Y/n]` when only optional upgrades are waiting. Previously, declining an upgrade still ran `mars sync`. Declining an optional version (`n`, `s`, or timeout) remembers it for 24 hours per `mars.lock` (`~/.meridian/projects/<id>/mars-declined-upgrade.json`); a newer version asks right away, and any upgrade that changes `mars.lock` clears it.
+- `primary.auto_update = "off"` remains unchanged; in every mode (including `off`), any launch except `--dry-run`, including spawns, still runs `meridian mars sync` once without asking on a fresh clone, after a Meridian upgrade, or after a change to `spawn.builtin_agents`. On interactive launches where that mandatory host sync is due, Meridian states the reason plainly, names any open warm cache-losing sessions, runs the host sync once without asking (and without a duplicate inventory-time sync on failure), and in `upgrade` mode follows up with the normal `[Y/n]` upgrade prompt if optional newer versions exist.
+- `meridian-cli`'s own committed `meridian.toml` sets `[primary] auto_update = "upgrade"`.
+- Meridian requires `mars-agents==0.57.0`. In a switched project, `meridian mars sync --frozen` fails when a dependency's row in `mars.lock` would change.
+- `meridian mars sync --force` saves a shared config file in `.mars/conflicts/` before it replaces an entry in it.
+
 ## [0.45.8] - 2026-12-29
 
 ### Added

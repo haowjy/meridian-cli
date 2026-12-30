@@ -70,6 +70,8 @@ class LaunchRequest(BaseModel):
     goal: str | None = None
     include_bootstrap_documents: bool = False
     dry_run: bool = False
+    # Interactive primary launch prep already handled or attempted any mandatory host sync.
+    host_sync_handled: bool = False
     ignore_direnv: bool | None = None
     network_overrides: NetworkOverrides = NetworkOverrides()
     # Replay persisted launch contract on primary --continue (idempotent resume).

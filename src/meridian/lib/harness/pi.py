@@ -20,6 +20,7 @@ from meridian.lib.harness.adapter import (
     NativePrimaryRuntimeMetadata,
     NativeRelocation,
     NativeRelocationResult,
+    PackageSyncCacheImpact,
     RecordConfigDirFn,
     RunPromptPolicy,
     SpawnParams,
@@ -258,6 +259,8 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             launch_spec_cls="ResolvedLaunchSpec",
             bootstrap_mode=BootstrapMode.SUBPROCESS_ONLY,
             workspace_roots=WorkspaceRoots.UNRESTRICTED,
+            display_name="Pi",
+            package_sync_cache_impact=PackageSyncCacheImpact.KEEPS,
             primary_stderr_log=True,
             forbidden_child_env_keys=_PI_FORBIDDEN_CHILD_ENV,
         )

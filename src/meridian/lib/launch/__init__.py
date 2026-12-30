@@ -166,7 +166,10 @@ def launch_primary(
         dry_run=request.dry_run,
     )
     # Before anything asks for the default agent: this may run the sync that records it.
-    mars_agents = try_mars_agent_inventory(resolved_project_root, sync_if_stale=not request.dry_run)
+    mars_agents = try_mars_agent_inventory(
+        resolved_project_root,
+        sync_if_stale=not request.dry_run and not request.host_sync_handled,
+    )
     if request.include_bootstrap_documents and mars_agents is not None:
         from meridian.lib.catalog.bootstrap import BootstrapRegistry
 
