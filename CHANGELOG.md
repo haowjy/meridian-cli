@@ -6,6 +6,17 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.46.2] - 2026-12-30
+
+### Upgrade notes
+- With `primary.auto_update = "upgrade"`, launches now learn about newer Mars package versions from the hourly background record instead of running a live `mars upgrade --diff` before asking (so slow or offline remotes no longer stall a launch); when the record is missing or stale, Meridian refreshes in the background without asking on that launch, while `meridian mars upgrade` and `meridian mars outdated` run by hand remain live. See [what changed](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#upgrade-mode-reads-the-hourly-background-check-instead-of-waiting-on-remotes).
+
+### Changed
+- `primary.auto_update = "upgrade"` now reads newer compatible package versions from the same hourly per-project cache (`~/.meridian/projects/<id>/mars-outdated-cache.json`, refreshed in a detached background worker) that `sync` mode uses, instead of running a live `mars upgrade --diff` on the launch path.
+  - When the record is missing, older than an hour, or for an older `mars.lock`, the launch starts the background refresh and skips asking about upgrades on that launch while still handling pinned changes under the warm-session rule.
+  - When the record is fresh and lists newer versions not declined within 24 hours, Meridian asks `[Y/n]` (or `[Y/s/n]` when pinned changes are also waiting) and runs `meridian mars upgrade` only when you agree.
+  - `meridian mars upgrade` and `meridian mars outdated` run by hand still check remotes live.
+
 ## [0.46.1] - 2026-12-30
 
 ### Fixed
