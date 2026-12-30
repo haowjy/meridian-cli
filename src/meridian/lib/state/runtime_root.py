@@ -26,7 +26,6 @@ _ROOT_FOLDERS: Final = frozenset(
         "sessions",
         "spawns",
         "telemetry",
-        "unsent-messages",
         "work-items",
     }
 )
