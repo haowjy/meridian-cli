@@ -16,6 +16,7 @@ from meridian.lib.harness.adapter import (
     BootstrapMode,
     HarnessCapabilities,
     HarnessContract,
+    PackageSyncCacheImpact,
     RunPromptPolicy,
     SpawnParams,
     WorkspaceRoots,
@@ -210,6 +211,8 @@ class AgyAdapter(AgyReader, BaseHarnessAdapter[ResolvedLaunchSpec]):
             launch_spec_cls="AgyLaunchSpec",
             bootstrap_mode=BootstrapMode.SUBPROCESS_ONLY,
             workspace_roots=WorkspaceRoots.ADD_DIR_ARGS,
+            display_name="Antigravity",
+            package_sync_cache_impact=PackageSyncCacheImpact.LOSES,
         )
 
     @property
