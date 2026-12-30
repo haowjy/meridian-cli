@@ -1,112 +1,34 @@
-//! What the user's own files say of a launch: whether they trust the directory, what their settings open, and what a CLI that
-//! loads none of them has to get from us.
+//! What the person's own files say of a launch.
 
 use crate::adapter::{for_cli, harness};
-use crate::contract::{HarnessKind, LaunchRequest, UserFiles, UsersPlace};
+use crate::checkouts::UserFiles;
+use crate::contract::LaunchRequest;
 use crate::platform::open_file;
 use crate::resolve::plain_path;
-use crate::sandbox::UserSetup;
 use crate::{HOME_VARIABLE, same_variable};
+use serde_json::Value;
 use std::ffi::OsString;
 use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
-/// What the user's own shell and git run or obey.
-const OF_THE_SHELL: [UsersPlace; 11] = [
-    (".bashrc", None),
-    (".bash_profile", None),
-    (".profile", None),
-    (".bash_login", None),
-    (".zshenv", Some(("ZDOTDIR", ".zshenv"))),
-    (".zprofile", Some(("ZDOTDIR", ".zprofile"))),
-    (".zshrc", Some(("ZDOTDIR", ".zshrc"))),
-    (".zlogin", Some(("ZDOTDIR", ".zlogin"))),
-    (".gitconfig", Some(("GIT_CONFIG_GLOBAL", ""))),
-    (".config/git", Some(("XDG_CONFIG_HOME", "git"))),
-    (".config/fish", Some(("XDG_CONFIG_HOME", "fish"))),
-];
-
-fn variable(
-    request: &LaunchRequest,
-    environment: &[(OsString, OsString)],
-    name: &str,
-) -> Option<PathBuf> {
-    let mut all = environment.iter().chain(&request.extra_env).rev();
-    let (_, value) = all.find(|(it, _)| same_variable(it, name))?;
-    (!value.is_empty()).then(|| PathBuf::from(value))
-}
-
-fn home(request: &LaunchRequest, environment: &[(OsString, OsString)]) -> io::Result<PathBuf> {
-    let no_home = || io::Error::other(format!("the CLI's environment has no {HOME_VARIABLE}"));
-    variable(request, environment, HOME_VARIABLE).ok_or_else(no_home)
-}
-
-/// Where all the CLIs, the user's shell and git keep what decides about everything they do, by the environment of this
-/// launch: the real path, whether anything is there or not. An agent that can write in one of these, or in a
-/// directory around one, gets out of every sandbox.
-pub fn users_places(
-    request: &LaunchRequest,
-    environment: &[(OsString, OsString)],
-) -> io::Result<Vec<PathBuf>> {
-    let home = home(request, environment)?;
-    let of_clis = HarnessKind::ALL.iter();
-    let of_clis = of_clis.flat_map(|it| harness(*it).users_places());
-    let mut places: Vec<PathBuf> = request.account_dir.iter().cloned().collect();
-    for (below_home, moved) in of_clis.chain(&OF_THE_SHELL) {
-        places.push(home.join(below_home));
-        let Some((name, below)) = moved else { continue };
-        let Some(moved) = variable(request, environment, name) else {
-            continue;
-        };
-        // Joined with nothing it would end in a slash, and a file has nothing below it.
-        places.push(if below.is_empty() {
-            moved
-        } else {
-            moved.join(below)
-        });
-    }
-    Ok(places.iter().map(|it| real(it, 40)).collect())
-}
-
-/// Where that is, or would be made: through every link on the way, though what it leads to isn't there.
-fn real(path: &Path, links: u8) -> PathBuf {
-    if let Ok(real) = std::fs::canonicalize(path) {
-        return real;
-    }
-    let (Some(directory), Some(name)) = (path.parent(), path.file_name()) else {
-        return path.to_owned();
-    };
-    let directory = real(directory, links);
-    let path = directory.join(name);
-    match std::fs::read_link(&path) {
-        Ok(target) if links > 0 => real(&directory.join(target), links - 1),
-        _ => path,
-    }
-}
-
-/// For [`LaunchRequest::user`], and to tell the user before a launch. The request needs its kind, its account directory, its
-/// [`crate::sandbox::Sandbox`], and the directory that the CLI starts in, which is the root of the project: Claude and Codex keep
-/// the trust by that.
+/// For [`LaunchRequest::task_dir_settings`]. The request needs its kind, its system, the directory that the CLI starts in and `task_dir`. For a CLI that needs no settings to work there, no file is read.
 ///
 /// `environment` is all that the host will give the CLI, the home directory's variable too, less what the request adds. This
 /// process may have another, and then other files would be read than the CLI reads. So it is never looked at.
 ///
-/// An error where a file is there and can't be read, since the CLI may take it otherwise, and where something of theirs has the name of
-/// [`crate::sandbox::Sandbox::server`]. Under a policy there is no launch then. Without one the CLI starts all the same, with no
-/// [`LaunchRequest::user`], and its agent isn't let into its `task_dir`.
-pub fn read_user_setup(
+/// An error is no reason not to launch: the agent then isn't let into its `task_dir`, and the CLI does there what it does by itself.
+pub fn task_dir_settings(
     request: &LaunchRequest,
     environment: &[(OsString, OsString)],
-) -> io::Result<UserSetup> {
-    /// Claude's own state has megabytes. A link may lead to a device that never ends.
+) -> io::Result<Option<Value>> {
+    /// A link may lead to a device that never ends.
     const LONGEST: u64 = 64 << 20;
     let request = for_cli(request);
-    if let Some(sandbox) = &request.sandbox {
-        // Nothing may be shown of what it closes.
-        sandbox.check(request.system).map_err(io::Error::other)?;
-    }
-    let variable = |name: &str| variable(&request, environment, name);
-    let home = home(&request, environment)?;
+    let mut variables = environment.iter().chain(&request.extra_env).rev();
+    let home = variables.find(|(name, _)| same_variable(name, HOME_VARIABLE));
+    let home = home.filter(|(_, value)| !value.is_empty());
+    let no_home = || io::Error::other(format!("the CLI's environment has no {HOME_VARIABLE}"));
+    let home = PathBuf::from(&home.ok_or_else(no_home)?.1);
     let text = |path: &Path| {
         let mut bytes = Vec::new();
         let read = open_file(path).and_then(|file| file.take(LONGEST).read_to_end(&mut bytes));
@@ -115,7 +37,6 @@ pub fn read_user_setup(
                 Err(format!("can't read {}: it is too long", path.display()))
             }
             Ok(_) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
-            // A directory there may be the stand-in of another launch.
             Err(error) if is_nothing(&error) || error.kind() == ErrorKind::IsADirectory => {
                 Ok(String::new())
             }
@@ -140,13 +61,12 @@ pub fn read_user_setup(
     let real = |path: &Path| std::fs::canonicalize(path).map_or(path.into(), |it| plain_path(&it));
     let files = UserFiles {
         home: &home,
-        variable: &variable,
         text: &text,
         names: &names,
         real: &real,
     };
-    let setup = harness(request.kind).read_setup(&request, &files);
-    setup.map_err(|why| io::Error::new(ErrorKind::InvalidData, why))
+    let settings = harness(request.kind).task_dir_settings(&request, &files);
+    settings.map_err(|why| io::Error::new(ErrorKind::InvalidData, why))
 }
 
 fn is_nothing(error: &io::Error) -> bool {

@@ -1,5 +1,5 @@
 //! What a process that somebody asks for gets as its environment. It says which program a name means, and what loads into that
-//! program, so a limited agent's own counts for nothing that is started for it: neither a CLI nor Mars, here or on another machine.
+//! program, so that of an agent on another machine counts for nothing that is started for it here: neither a CLI nor Mars.
 
 use crate::limits::Caller;
 use crate::platform::LoginShell;
@@ -20,7 +20,7 @@ pub enum Environment {
 
 impl Environment {
     pub fn of(caller: &Caller, own: Vec<(String, String)>) -> Self {
-        match caller.is_limited() {
+        match caller.is_held() {
             true => Self::Login,
             false => Self::Own(own),
         }

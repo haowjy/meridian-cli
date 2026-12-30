@@ -24,7 +24,7 @@ use super::clearance::Seen;
 use super::courier::{Turns, until};
 use super::environment::Environment;
 use super::from::Handoff;
-use super::place::{directory_at, grants_at};
+use super::place::directory_at;
 use super::remote::Via;
 use super::requests::{Asked, Prepared, Reader, Source, invalid};
 use super::state::{Fact, ReportTo};
@@ -258,32 +258,22 @@ impl Daemon {
         ))
     }
 
-    /// Who starts it, held to what they may give it: an agent to its limits there as this machine can hold it to them,
-    /// and to what this one's owner allows.
+    /// Who starts it, held to what they may give it: an agent to its limits there.
     fn starter(&self, asked: &Asked, start: &RemoteStart) -> io::Result<Caller> {
         let kind = kind_of(asked)?;
         let policy = self.remote_policy()?;
         let allowed = policy.authority(RemoteScope::Spawn, kind, &asked.caller.who)?;
-        let authority = match (allowed, &start.limits) {
-            (Authority::Owner { ceiling }, None) => Authority::Owner { ceiling },
-            (Authority::Stranger { ceiling }, Some(limits)) => {
-                if start.spawn.program.is_some() {
-                    return Err(refused("only a person names a program on another machine"));
+        let authority = match (allowed, start.remaining_depth) {
+            (Authority::Owner, None) => Authority::Owner,
+            (Authority::Stranger, Some(depth)) => {
+                if start.project.is_none() {
+                    return Err(refused("an agent starts spawns only in its own project"));
                 }
-                let project = start.project.as_ref();
-                let project = project
-                    .ok_or_else(|| refused("an agent starts spawns only in its own project"))?;
-                Authority::Agent(
-                    Limits::new(
-                        limits.may_spawn,
-                        // They are the spawn's own, and a caller has one level more.
-                        limits.remaining_depth.saturating_add(1),
-                        limits.sandbox,
-                        grants_at(&self.project_called(project)?.1, &limits.grants)?,
-                        limits.network.clone(),
-                    )
-                    .capped(ceiling.unwrap_or(limits.sandbox)),
-                )
+                Authority::Agent(Limits {
+                    may_spawn: true,
+                    // That is what fits below the spawn, and a caller has one level more.
+                    remaining_depth: depth.saturating_add(1),
+                })
             }
             _ => {
                 return Err(refused(
@@ -301,14 +291,14 @@ impl Daemon {
     }
 
     /// Whether what was accepted for a machine may still begin: everything that could have changed since.
-    pub fn may_run_for(&self, started_for: &ReportTo, limits: &Limits) -> io::Result<()> {
+    pub fn may_run_for(&self, started_for: &ReportTo) -> io::Result<()> {
         if self.trusts(&started_for.machine).is_none() {
             return Err(refused_as(
                 "not_trusted",
                 "this machine doesn't trust the one that asked for it any more",
             ));
         }
-        self.remote_policy()?.may_begin(started_for.kind, limits)?;
+        self.remote_policy()?.may_begin(started_for.kind)?;
         self.takes_new_work()
     }
 

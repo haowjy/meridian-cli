@@ -7,7 +7,6 @@ use crate::{listing, sent};
 use meridian::limits::Audience;
 use meridian::plain::{aside, plain};
 use meridian::registry::describe as describe_operations;
-use meridian::sandbox::read_for_agent;
 use meridian::transport::{ClientStream, Connection, random_id};
 use meridian::wire::{
     Accepted, Awaited, ChatReports, ClientRequest, ClientResponse, Continued, HELD_DAYS, HeldUp,
@@ -62,8 +61,8 @@ pub const USAGE: &str = "\
                                    this project, which needs the same `project.id` there, and with the environment
                                    of that user's login shell. It is one of your spawns here, by its handle here.
                                    Its files stay there. When it asks for a permission, a person's `spawn` or `spawn wait`
-                                   returns with that, and they answer with `spawn answer`. --task-dir with an absolute path names a
-                                   directory there; that and --program are for a person only. An ended one goes on only there
+                                   returns with that, and they answer with `spawn answer`. Only a person can use
+                                   --program, --arg or --task-dir (an absolute path there). An ended one goes on only there
   meridian-next spawn list [--view <recent|active|all>] [--limit <n>] [--global] [--work <name>]
                            [--status <status>]
       The latest spawns of this project, by default 20. --global lists every project's active ones.
@@ -136,9 +135,8 @@ pub const USAGE: &str = "\
       Every setting here: its value, where that comes from, and when a change of it applies.
   meridian-next config get <key>
   meridian-next config confirm
-      Look at what this project's files say that counts only once its user has agreed: the variables in `[env]` of
-      its meridian.toml, and what changed in mars.toml and `project.id` since a sandboxed agent has worked there. It
-      shows them and asks, so it needs a terminal. For a person only. `docs/sandboxing.md` says why.
+      Look at the variables in `[env]` of this project's meridian.toml, which count only once its user has agreed. It
+      shows them and asks, so it needs a terminal. For a person only.
   meridian-next config reload [--dry-run] [--force]
       Read the files again, which otherwise happens within seconds. With a mistake in them the settings
       stay as they were. It confirms nothing. --dry-run only checks. --force has spawns whose prompt cache is
@@ -577,7 +575,7 @@ impl Command {
                 system_prompt_file,
                 background,
             } => {
-                // It is there for a person and for tests. The agent may be in a sandbox, and its tool isn't.
+                // It is there for a person and for tests. The agent's shell may be in a sandbox of its CLI's, and its tool isn't.
                 let program = match &request.from {
                     SpawnFrom::New(new) => new.program.as_ref(),
                     SpawnFrom::Continued(continued) => continued.program.as_ref(),
@@ -608,7 +606,7 @@ impl Command {
                     takes: true,
                     ..Waiting::on(it.handle, it.assignment)
                 };
-                return waiting.wait(client).await?.reply(json);
+                return waiting.wait(client).await?.reply(json, &[]);
             }
             Action::Wait {
                 handle: None,
@@ -750,7 +748,7 @@ fn read_named(path: String, for_tool: bool) -> io::Result<String> {
     let text = match path.as_str() {
         "-" if for_tool => Err(io::Error::other("there is no stdin to read here")),
         "-" => io::read_to_string(io::stdin()),
-        path if for_tool => read_for_agent(Path::new(path)),
+        path if for_tool => meridian::files::read(Path::new(path)),
         path => std::fs::read_to_string(path),
     };
     text.map_err(|why| io::Error::new(why.kind(), format!("{path}: {why}")))
@@ -1192,7 +1190,8 @@ async fn spawn(
         takes: true,
         ..Waiting::on(handle.clone(), accepted.assignment.clone())
     };
-    let mut reply = waiting.wait(client).await?.reply(json)?;
+    let waited = waiting.wait(client).await?;
+    let mut reply = waited.reply(json, &accepted.warnings)?;
     // Nobody sees stderr there, and the agent may want to go on with it.
     if client.origin.from_mcp && !json {
         reply.text = format!("{warnings}{started}\n\n{}", reply.text);
@@ -1229,17 +1228,23 @@ impl Waited {
     }
 
     /// Of a wait for one.
-    fn reply(self, json: bool) -> io::Result<Reply> {
-        let text = thread_text(&self.thread, json, Some(self.reason))?;
+    fn reply(self, json: bool, warnings: &[String]) -> io::Result<Reply> {
         let notes = self.notes();
-        let text = match json {
-            _ if notes.is_empty() => text,
-            true => {
-                let mut value: Value = serde_json::from_str(&text)?;
-                value["note"] = json!(notes.join("\n"));
-                value.to_string()
+        let text = if json {
+            let mut value = thread_json(&self.thread, Some(self.reason))?;
+            if !warnings.is_empty() {
+                value["warnings"] = json!(warnings);
             }
-            false => format!("{text}\n\n{}", notes.join("\n")),
+            if !notes.is_empty() {
+                value["note"] = json!(notes.join("\n"));
+            }
+            value.to_string()
+        } else {
+            let mut text = thread_text(&self.thread, false, Some(self.reason))?;
+            if !notes.is_empty() {
+                text += &format!("\n\n{}", notes.join("\n"));
+            }
+            text
         };
         let code = match (self.reason, self.thread.status) {
             (WaitEnd::Finished, Status::Ok) => DONE,
@@ -1361,14 +1366,18 @@ fn where_it_runs(state: &ThreadState, runs_on: &RunsOn, waited: Option<WaitEnd>)
     lines
 }
 
+fn thread_json(state: &ThreadState, waited: Option<WaitEnd>) -> io::Result<Value> {
+    let mut value = serde_json::to_value(state)?;
+    if let Some(reason) = waited {
+        value["wait"] = json!(reason);
+    }
+    Ok(value)
+}
+
 /// The report alone when the spawn did well; what is wrong or missing is said first.
 fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::Result<String> {
     if json {
-        let mut value = serde_json::to_value(state)?;
-        if let Some(reason) = waited {
-            value["wait"] = json!(reason);
-        }
-        return Ok(value.to_string());
+        return Ok(thread_json(state, waited)?.to_string());
     }
     let (handle, program) = (&state.handle, program());
     let mut lines = Vec::new();

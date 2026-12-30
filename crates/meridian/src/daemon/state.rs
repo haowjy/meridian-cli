@@ -8,9 +8,8 @@ use super::held::{HeldMessage, HeldMessages};
 use super::offers::{ChatOffer, Offers};
 use super::receipts::Receipts;
 use crate::hub::keys::Kind;
-use crate::limits::{Audience, Cap, Limits, Sandbox, Who, is_handle};
+use crate::limits::{Audience, Limits, Who, is_handle};
 use crate::places::Places;
-use crate::sandbox::Confinement;
 use crate::wire::Fate;
 use crate::wire::{
     Awaited, CommandKind, LeftoverProcess, Permission, RemoteStart, ShimCommand, Status,
@@ -20,9 +19,7 @@ use meridian_engine::LaunchMode;
 use meridian_engine::adapter::{ChatClient, HarnessKind, LaunchRequest, SessionMode, capabilities};
 use meridian_engine::core::ExecutionText;
 use meridian_engine::events::HarnessEvent;
-use serde::de::Error;
-use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -86,13 +83,8 @@ pub struct Recipe {
     pub harness_chosen: bool,
     #[serde(flatten)]
     pub places: Places,
-    /// What whoever started this process gave it, whatever its profile says. What it may do is [`Recipe::limits`]. An older build
-    /// wrote that here.
-    #[serde(alias = "limits")]
-    pub given: Limits,
-    /// What its profile and skills allow. Absent where Mars wasn't asked.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cap: Option<Cap>,
+    /// Its profile and skills say whether it may start spawns. One without any may.
+    pub limits: Limits,
     /// The name of a file in `inputs/`, which is the hash of what it holds. Older builds know it
     /// only by the shorter name.
     #[serde(rename = "system_prompt", alias = "system_prompt_hash")]
@@ -139,19 +131,6 @@ impl Recipe {
         }
     }
 
-    /// What a process by it may do.
-    pub fn limits(&self) -> Limits {
-        within(self.given.clone(), self.cap.as_ref())
-    }
-
-    /// An older build wrote no cap, and what the process of an agent was held to is all that is known of its profile.
-    fn with_cap(mut self: Box<Self>) -> Box<Self> {
-        if self.agent.is_some() && self.cap.is_none() {
-            self.cap = Some(self.given.as_cap());
-        }
-        self
-    }
-
     /// What to tell the harness.
     pub fn model_there(&self) -> Option<&str> {
         self.harness_model.as_deref().or(self.model.as_deref())
@@ -185,8 +164,8 @@ impl Recipe {
         }
     }
 
-    /// Everything else is left to the harness.
-    pub fn new(harness: HarnessKind, mode: LaunchMode, places: Places, given: Limits) -> Self {
+    /// Everything else is left to the harness. `depth` levels of spawns fit below it.
+    pub fn new(harness: HarnessKind, mode: LaunchMode, places: Places, depth: u32) -> Self {
         Self {
             harness,
             program: None,
@@ -196,8 +175,10 @@ impl Recipe {
             model_override: None,
             harness_chosen: false,
             places,
-            given,
-            cap: None,
+            limits: Limits {
+                may_spawn: true,
+                remaining_depth: depth,
+            },
             system_prompt_hash: None,
             resume: None,
             fork: None,
@@ -210,13 +191,6 @@ impl Recipe {
             skills: Vec::new(),
             effort: None,
         }
-    }
-}
-
-fn within(given: Limits, cap: Option<&Cap>) -> Limits {
-    match cap {
-        Some(cap) => given.held_by(cap),
-        None => given,
     }
 }
 
@@ -268,29 +242,10 @@ pub struct There {
     pub key: String,
     /// Whom it is for. That machine is told so each time.
     pub who: Who,
-    /// What it was given, as this machine has it.
-    pub limits: Limits,
+    /// How many more levels of spawns fit below it, as this machine has it.
+    pub remaining_depth: u32,
     /// All that machine is asked for, except for the prompt, which is the first message.
-    #[serde(deserialize_with = "start_as_it_was_written")]
     pub start: RemoteStart,
-}
-
-/// An earlier build gave the agent's limits one `workspace`. Another machine is never sent that, nor believed when it sends it.
-fn start_as_it_was_written<'de, D: Deserializer<'de>>(from: D) -> Result<RemoteStart, D::Error> {
-    let mut start = Value::deserialize(from)?;
-    let limits = start.get_mut("limits").and_then(Value::as_object_mut);
-    if let Some(limits) = limits
-        && let Some(place) = limits.remove("workspace")
-    {
-        let sandbox = limits.get("sandbox").cloned().unwrap_or_default();
-        let sandbox: Sandbox = serde_json::from_value(sandbox).map_err(D::Error::custom)?;
-        limits.insert(
-            "grants".to_owned(),
-            json!([{ "place": place, "mode": "rw" }]),
-        );
-        limits.insert("network".to_owned(), json!(sandbox.network()));
-    }
-    serde_json::from_value(start).map_err(D::Error::custom)
 }
 
 /// The first line of every journal.
@@ -299,8 +254,8 @@ pub struct Created {
     pub handle: String,
     pub project: String,
     pub parent: Option<String>,
-    /// The most it is ever given, whatever a profile says.
-    pub limits: Limits,
+    /// How many more levels of spawns fit below it, at the most and for good.
+    pub remaining_depth: u32,
     /// Of a chat that began in another chat's TUI: how to open it in one of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipe: Option<Recipe>,
@@ -336,12 +291,12 @@ pub struct Created {
 }
 
 impl Created {
-    pub fn new(handle: String, project: String, limits: Limits) -> Self {
+    pub fn new(handle: String, project: String, remaining_depth: u32) -> Self {
         Self {
             handle,
             project,
             parent: None,
-            limits,
+            remaining_depth,
             recipe: None,
             forked_from: None,
             from_threads: Vec::new(),
@@ -426,9 +381,6 @@ pub enum Fact {
         /// It gives the conversation its instructions anew.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         instructions_changed: bool,
-        /// Of a limited agent. An earlier build skips it, and `STATE_VERSION` keeps it from here.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        confinement: Option<Box<Confinement>>,
     },
     /// The same, of one that another machine is to run.
     #[serde(rename = "process.asked")]
@@ -849,7 +801,7 @@ pub struct State {
     pub handle: String,
     pub project: String,
     pub parent: Option<String>,
-    pub granted: Option<Limits>,
+    pub depth_at_birth: Option<u32>,
     pub created_ms: u64,
     pub updated_ms: u64,
     pub native_id: Option<String>,
@@ -914,8 +866,6 @@ pub struct ProcessState {
     pub runs: Option<Runs>,
     /// It gives the conversation that it goes on with its instructions anew.
     pub instructions_changed: bool,
-    /// The policy of a limited agent.
-    pub confinement: Option<Box<Confinement>>,
     pub started_ms: Option<u64>,
     pub ended_ms: Option<u64>,
     /// Its CLI may run.
@@ -996,8 +946,12 @@ impl ProcessState {
 
     pub fn limits(&self) -> Option<Limits> {
         self.runs.as_ref().map(|runs| match runs {
-            Runs::Here(recipe) => recipe.limits(),
-            Runs::There(remote) => remote.asked.limits.clone(),
+            Runs::Here(recipe) => recipe.limits,
+            // What its profile says only that machine knows.
+            Runs::There(remote) => Limits {
+                may_spawn: true,
+                remaining_depth: remote.asked.remaining_depth,
+            },
         })
     }
 
@@ -1134,7 +1088,7 @@ impl State {
                 self.handle = created.handle;
                 self.project = created.project;
                 self.parent = created.parent;
-                self.granted = Some(created.limits);
+                self.depth_at_birth = Some(created.remaining_depth);
                 self.created_ms = ts_ms;
                 self.forked_from = created.forked_from;
                 self.from_threads = created.from_threads;
@@ -1150,7 +1104,7 @@ impl State {
                     self.follow_recipe(recipe);
                     self.process.ended = Some(ProcessEnd::default());
                 }
-                self.process.runs = created.recipe.map(|it| Runs::Here(Box::new(it).with_cap()));
+                self.process.runs = created.recipe.map(|it| Runs::Here(Box::new(it)));
                 self.cwd = created.cwd.or(self.cwd.take());
                 self.agent = created.agent.or(self.agent.take());
             }
@@ -1160,7 +1114,6 @@ impl State {
                 attempt_id,
                 recipe,
                 instructions_changed,
-                confinement,
             } => {
                 self.follow_recipe(&recipe);
                 let own = recipe.instructions();
@@ -1173,9 +1126,8 @@ impl State {
                     // Its CLI may be given them, and be gone before that is known.
                     self.instructions_held = None;
                 }
-                self.start(proc_num, attempt_id, Runs::Here(recipe.with_cap()), ts_ms);
+                self.start(proc_num, attempt_id, Runs::Here(recipe), ts_ms);
                 self.process.instructions_changed = instructions_changed;
-                self.process.confinement = confinement;
             }
             Fact::ProcessAsked {
                 proc_num,
@@ -1630,14 +1582,6 @@ impl State {
             let declined = format!("{}{why}", permission.tool);
             self.on_open_assignment(|assignment| assignment.declined.push(declined));
         }
-    }
-
-    /// The most that its next process may do, whoever starts that. A profile that is read anew then may allow all that the thread
-    /// was given.
-    pub fn next_limits(&self) -> Option<Limits> {
-        let cap = self.process.recipe().and_then(|it| it.cap.as_ref());
-        let cap = cap.filter(|_| !self.rebuild_recipe_on_next_start);
-        self.granted.clone().map(|it| within(it, cap))
     }
 
     pub fn open_assignment(&self) -> Option<&Assignment> {

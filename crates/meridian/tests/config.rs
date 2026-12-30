@@ -12,10 +12,9 @@ use meridian::config::load::{
 #[cfg(unix)]
 use meridian::config::schema::RemoteAccess;
 use meridian::config::schema::{
-    Access, ApplyTier, Approval, ConfigScope, HookAction, KEY_CATALOG, MergeOp, ValueKind,
+    Access, ApplyTier, Approval, ConfigScope, HookAction, KEY_CATALOG, MergeOp, Sandbox, ValueKind,
 };
 use meridian::config::snapshot::{ConfigStore, config_row, config_rows};
-use meridian::limits::Sandbox;
 
 struct Files {
     _directory: tempfile::TempDir,
@@ -206,12 +205,11 @@ fn a_file_that_is_being_replaced_never_counts_as_missing() {
 }
 
 /// Each key that `meridian.toml` may set, by what an agent that writes it there can change of what starts later. **A new one belongs in
-/// one of these, or it is the user's alone** (`UserOnly`, `UserAndLocal`). What a launch takes from other files is judged in
-/// `.context/launch-inputs.md`.
-const JUDGED: [(&str, &[&str]); 5] = [
+/// one of these, or it is the user's alone** (`UserOnly`, `UserAndLocal`).
+const JUDGED: [(&str, &[&str]); 6] = [
     (
         "the owner confirms each change (`daemon/confirmed.rs`)",
-        &["project.id", "env.<name>"],
+        &["env.<name>"],
     ),
     (
         "it can only make narrower what the user has set: `Min`, `Union` or `Strictest`",
@@ -262,8 +260,8 @@ const JUDGED: [(&str, &[&str]); 5] = [
         ],
     ),
     (
-        "it names texts for the owner's own agents, in the project or in a clone that the user has, and grants nothing. A limited \
-         agent's are the user's alone. Before a grant is made of one, its owner has to confirm it",
+        "it names texts for the owner's own agents, in the project or in a clone that the user has. An agent on \
+         another machine gets the user's alone. Before a CLI is let into one, its owner has to confirm it",
         &[
             "context.<name>.source",
             "context.<name>.path",
@@ -283,6 +281,11 @@ const JUDGED: [(&str, &[&str]); 5] = [
             "harness.pi.managed_bash",
             "context.<name>.autosync",
         ],
+    ),
+    (
+        "it says which project this is on the owner's other machines, so an agent could reach another of the owner's projects \
+         there. It has the owner's files here anyway",
+        &["project.id"],
     ),
 ];
 
@@ -689,38 +692,18 @@ fn a_project_is_found_from_below_and_from_its_worktrees() {
     assert_eq!(found(&root.join("alone")), root.join("alone"));
 }
 
-/// What a person's spawn may write in is the project that its settings come from.
 #[test]
-fn a_grant_is_the_root_of_the_project() {
-    use meridian::grants::Grants;
-    use meridian::limits::Caller;
-    use meridian::places::Place;
+fn neither_an_empty_git_nor_a_directory_of_the_files_name_makes_a_project() {
     let files = Files::new();
     let project = &files.project;
-    let status = std::process::Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(project)
-        .status();
-    assert!(status.unwrap().success());
-    for directory in ["empty/.git/x", "named/meridian.toml", "own/deep"] {
+    git(project, &["init", "-q"]);
+    for directory in ["empty/.git", "named/meridian.toml", "own/deep"] {
         fs::create_dir_all(project.join(directory)).unwrap();
     }
-    fs::remove_dir(project.join("empty/.git/x")).unwrap();
     write(&project.join("own/meridian.toml"), "");
-    for (at, root) in [
-        ("", ""),
-        // Neither an empty `.git` nor a directory of that name makes a project.
-        ("empty", ""),
-        ("named", ""),
-        ("own/deep", "own"),
-    ] {
-        let at = project.join(at);
-        let (_, limits) = Caller::owner()
-            .child_limits(&Place::Named(at.clone()), 3)
-            .unwrap();
-        let found = resolve_project_root(&at).unwrap();
+    for (at, root) in [("", ""), ("empty", ""), ("named", ""), ("own/deep", "own")] {
+        let found = resolve_project_root(&project.join(at)).unwrap();
         assert_eq!(found, project.join(root), "{at:?}");
-        assert_eq!(*limits.grants(), Grants::to_write_in(found).unwrap());
     }
 }
 

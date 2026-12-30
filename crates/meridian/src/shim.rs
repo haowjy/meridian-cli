@@ -16,7 +16,6 @@ mod server;
 pub use fork::fork_attempt;
 
 use crate::ShimLock;
-use crate::sandbox::temporary;
 use crate::transport::{Home, START_LIMIT, random_id};
 use crate::wire::{
     BUILD, COMMANDS, CommandKind, DaemonHello, LogEvent, LogLine, LogNotice, Opening, ShimCommand,
@@ -26,7 +25,7 @@ use fork::Forking;
 use meridian_engine::adapter::{LaunchPlan, LaunchRequest, SessionMode, capabilities, plan_launch};
 use meridian_engine::core::{Engine, EngineStep, Input};
 use meridian_engine::events::HarnessEvent;
-use meridian_engine::setup::read_user_setup;
+use meridian_engine::setup::task_dir_settings;
 use meridian_engine::{
     AttemptSpec, DEFAULT_GRACE, EngineError, ExitOutcome, LaunchMode, RunningCli, own_birth,
     start_cli,
@@ -185,18 +184,12 @@ fn request(launch: &ShimLaunch) -> io::Result<LaunchRequest> {
 /// the user's own setup holds their logins**, so it stays in this program.
 fn plan(launch: &ShimLaunch) -> io::Result<(LaunchRequest, LaunchPlan)> {
     let mut request = request(launch)?;
-    if let Some(confinement) = &launch.confinement {
-        let directory = temporary::of_launch(&Home::open(&launch.home)?, &launch.shim_key)?;
-        temporary::make(&directory)?;
-        let planned = confinement.plan(&mut request, directory, &launch.env)?;
-        return Ok((request, planned.launch));
-    }
     if request.task_dir.is_some() {
         let environment = environment(launch.env.clone(), |_| false);
         // A CLI may read a file that we can't. The agent then only works there as it could without this.
-        request.user = read_user_setup(&request, &environment)
+        request.task_dir_settings = task_dir_settings(&request, &environment)
             .inspect_err(|error| eprintln!("the agent isn't let into its directory: {error}"))
-            .ok();
+            .unwrap_or_default();
     }
     let plan = plan_launch(&request).map_err(io::Error::other)?;
     Ok((request, plan))
@@ -619,16 +612,11 @@ impl Shim {
             cwd: Some(self.launch.cwd.clone()),
             env,
             mode: LaunchMode::Contained,
-            mount_points: plan.mount_points,
             own_files: plan.own_files,
             stdin_piped: true,
             stdout_piped: true,
             stderr_piped: true,
         })?;
-        if let Some(warning) = cli.warning() {
-            let shown = HarnessEvent::unknown("meridian.warning", &warning.into());
-            self.record(vec![LogEvent::Harness(shown)]);
-        }
         let stdin = stdio.stdin.expect("it is piped");
         let stdout = stdio.stdout.expect("it is piped");
         let stderr = stdio.stderr.expect("it is piped");

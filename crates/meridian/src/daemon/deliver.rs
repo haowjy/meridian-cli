@@ -624,16 +624,15 @@ impl Daemon {
     fn parts_of(&self, thread: &Thread, given: &[Debt]) -> Vec<Part> {
         let parts = given.iter().map(|debt| {
             let may_have_arrived = thread.state.receipts.may_have_arrived(debt);
-            let rest = Rest::told(&thread.state.process, debt);
-            Part::new(debt, self.report_of(debt, rest), may_have_arrived)
+            Part::new(debt, self.report_of(debt), may_have_arrived)
         });
         parts.collect()
     }
 
-    fn report_of(&self, debt: &Debt, rest: Rest) -> io::Result<Box<ThreadState>> {
+    fn report_of(&self, debt: &Debt) -> io::Result<Box<ThreadState>> {
         let is_known = self.threads.borrow().contains_key(&debt.spawn);
         let thread = self.thread(&debt.spawn)?;
-        let state = self.stands(&thread.borrow(), Some(&debt.assignment), rest);
+        let state = self.stands(&thread.borrow(), Some(&debt.assignment), Rest::InFiles);
         if !is_known {
             self.threads.borrow_mut().remove(&debt.spawn);
         }

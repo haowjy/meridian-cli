@@ -767,16 +767,13 @@ dependencies = [
 name = "meridian-engine"
 version = "0.0.0"
 dependencies = [
- "ignore",
  "libc",
  "proptest",
  "serde",
  "serde_json",
  "tempfile",
- "toml",
  "tungstenite",
  "windows-sys 0.59.0",
- "yaml-rust2",
 ]
 
 [[package]]

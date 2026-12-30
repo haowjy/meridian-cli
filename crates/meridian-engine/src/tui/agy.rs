@@ -5,9 +5,8 @@
 mod talk;
 
 use super::{Instructions, Tui, TuiRequest, utf8};
-use crate::agy::rules::{Rest, rules};
+use crate::agy::rules::rules;
 use crate::agy::{Agy, plugin_files, server_rule, within};
-use crate::sandbox::McpServer;
 use serde_json::{Map, Value, json};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -206,17 +205,13 @@ fn plugin(
     meridian: &str,
     prompt: Option<&str>,
 ) -> Vec<(PathBuf, String)> {
-    let server = McpServer {
-        name: SERVER.to_owned(),
-        program: meridian.into(),
-        args: vec!["mcp".into()],
-        // `agy` hands on all of its environment.
-        variables: Vec::new(),
-    };
+    // `agy` hands on all of its environment to the server.
     let prompt = prompt.filter(|it| !it.is_empty());
-    let rules = prompt.map(|it| rules(it, &Rest::In(directory)).files);
+    let rules = prompt.map(|it| rules(it, directory));
     let rules = within(Path::new("rules"), rules.unwrap_or_default());
-    let files = plugin_files(name, &server).into_iter().chain(rules);
+    let files = plugin_files(name, SERVER, &[meridian, "mcp"])
+        .into_iter()
+        .chain(rules);
     within(directory, files).collect()
 }
 

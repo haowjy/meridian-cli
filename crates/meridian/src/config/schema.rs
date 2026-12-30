@@ -14,7 +14,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
-use crate::limits::{Sandbox, is_meridians};
+use crate::limits::is_meridians;
 
 /// When a valid change takes effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -25,12 +25,12 @@ pub enum ApplyTier {
     Restart,
 }
 
-/// Which files may set a key. A sandboxed agent can edit all but the user's.
+/// Which files may set a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ConfigScope {
     UserOnly,
-    /// Each of these is judged by what an agent could do with it, in `JUDGED` in `tests/config.rs`.
+    /// Each of these is judged by what a clone could do with it, in `JUDGED` in `tests/config.rs`.
     Project,
     /// Not from the committed `meridian.toml`.
     UserAndLocal,
@@ -242,7 +242,7 @@ const DAYS: ValueKind = Integer {
     min: -1,
     max: i32::MAX as i64,
 };
-/// What a harness does by default is unknown, so that is the widest, as in `limits::Sandbox`.
+/// What a harness does by default is unknown, so that is the widest.
 const SANDBOX: ValueKind = Choice(&[
     "read-only",
     "workspace-write",
@@ -370,7 +370,6 @@ pub const KEY_CATALOG: &[ConfigKeyMeta] = &[
     key("hub.kind", Choice(&["machine", "sandbox"]), text("machine"), UserOnly, Restart, Daemon),
     key("hub.tags", TextList, EMPTY, UserOnly, Live, Daemon),
     key("hub.remote_access", Choice(&["full", "read-only", "off"]), text("full"), UserOnly, Live, Daemon),
-    key("hub.remote_sandbox_ceiling", SANDBOX, UNSET, UserOnly, Live, Daemon).merged(Strictest),
     key("hub.sandbox_may_spawn", Bool, FALSE, UserOnly, Live, Daemon),
 ];
 
@@ -501,6 +500,16 @@ pub struct PrimaryConfig {
     pub auto_update: AutoUpdate,
     pub autocompact: Option<u64>,
     pub autocompact_pct: Option<u8>,
+}
+
+/// Strictest first, `Default` being unknown. Python Meridian holds its chats to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Sandbox {
+    ReadOnly,
+    WorkspaceWrite,
+    DangerFullAccess,
+    Default,
 }
 
 /// Strictest first, `Default` being unknown.
@@ -735,8 +744,7 @@ pub struct HubConfig {
     pub kind: HubKind,
     pub tags: Vec<String>,
     pub remote_access: RemoteAccess,
-    pub remote_sandbox_ceiling: Option<Sandbox>,
-    /// Whether an agent on a machine that joined as a sandbox may start any here, within the two above.
+    /// Whether an agent on a machine that joined as a sandbox may start any here, within what `remote_access` allows.
     pub sandbox_may_spawn: bool,
 }
 

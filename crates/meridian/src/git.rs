@@ -14,44 +14,15 @@ pub const PROJECT_FILE: &str = "meridian.toml";
 
 /// The nearest directory around this one that is a checkout or has a `meridian.toml`. A linked worktree is one by itself.
 pub fn root_around(directory: &Path) -> Option<&Path> {
-    let is_root = |at: &&Path| Kind::of(at).is_checkout() || at.join(PROJECT_FILE).is_file();
+    let is_root = |at: &&Path| is_checkout(at) || at.join(PROJECT_FILE).is_file();
     directory.ancestors().find(is_root)
 }
 
-/// What git takes a directory for.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Kind {
-    /// The main checkout, with the repository in its `.git`.
-    Main,
-    Linked(Linked),
-    /// Its `.git` file leads elsewhere, as a submodule's does.
-    Elsewhere,
-    /// A repository itself.
-    Bare,
-    /// A part of the checkout around it, if there is one. Its `.git` may be there and hold no repository: git then looks
-    /// further, and so does everybody else.
-    Nothing,
-}
-
-impl Kind {
-    pub fn of(directory: &Path) -> Self {
-        let git = directory.join(".git");
-        if git.is_file() {
-            return Linked::read(directory).map_or(Self::Elsewhere, Self::Linked);
-        }
-        match (
-            Signs::of(&git).is_repository(),
-            Signs::of(directory).is_repository(),
-        ) {
-            (true, _) => Self::Main,
-            (_, true) => Self::Bare,
-            _ => Self::Nothing,
-        }
-    }
-
-    pub fn is_checkout(&self) -> bool {
-        !matches!(self, Self::Bare | Self::Nothing)
-    }
+/// The main checkout, a linked worktree, or one whose `.git` file leads elsewhere, as a submodule's does. A `.git` may be there and
+/// hold no repository: git then looks further, and so does everybody else.
+pub fn is_checkout(directory: &Path) -> bool {
+    let git = directory.join(".git");
+    git.is_file() || Signs::of(&git).is_repository()
 }
 
 /// What git looks at to tell whether a directory is a repository. `is_git_directory` in its `setup.c` is the same from 2.17 to
@@ -61,38 +32,31 @@ impl Kind {
 /// 2. The *common directory* is what the file `commondir` names, or this one without such a file.
 /// 3. In the common directory `objects` and `refs` can be entered. A file that can be run passes for that.
 ///
-/// Git then obeys `config` in the common directory, runs the `hooks` there, and may read `config.worktree` in this one. It asks this
-/// of `.git` first, then of the directory around it, and then goes up. A `.git` that is a file and leads nowhere ends that.
+/// It asks this of `.git` first, then of the directory around it, and then goes up. A `.git` that is a file and leads nowhere ends that.
 ///
 /// `GIT_OBJECT_DIRECTORY` and `GIT_COMMON_DIR` replace a part of it, and are left out here: whoever has one set for good has
 /// all their repositories share that.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Signs {
-    pub has_head: bool,
-    /// Where `commondir` leads, unless that is here.
-    pub common: Option<PathBuf>,
+struct Signs {
+    has_head: bool,
+    /// Where `commondir` leads.
+    common: Option<PathBuf>,
     /// These are about the directory itself, wherever the common one is.
-    pub has_objects: bool,
-    pub has_refs: bool,
+    has_objects: bool,
+    has_refs: bool,
 }
 
 impl Signs {
-    pub fn of(directory: &Path) -> Self {
+    fn of(directory: &Path) -> Self {
         let common = path_in(&directory.join("commondir"), "");
-        let common = common.map(|it| directory.join(it));
-        let is_here = |it: &PathBuf| match (fs::canonicalize(it), fs::canonicalize(directory)) {
-            (Ok(common), Ok(here)) => common == here,
-            _ => false,
-        };
         Self {
             has_head: is_head(&directory.join("HEAD")),
-            common: common.filter(|it| !is_here(it)),
+            common: common.map(|it| directory.join(it)),
             has_objects: can_enter(&directory.join("objects")),
             has_refs: can_enter(&directory.join("refs")),
         }
     }
 
-    pub fn is_repository(&self) -> bool {
+    fn is_repository(&self) -> bool {
         let holds = |common: &PathBuf| {
             ["objects", "refs"]
                 .iter()
@@ -118,10 +82,7 @@ fn is_head(path: &Path) -> bool {
 
 /// A checkout whose `.git` file leads to a repository that has such a worktree. Anybody can write that file, so the
 /// repository has to know this very checkout, too: [`Linked::registered`].
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Linked {
-    /// The worktree's own part of the repository, `<common>/worktrees/<name>`.
-    pub git_dir: PathBuf,
     /// What all worktrees share: the main checkout's `.git`, or a bare repository.
     pub common: PathBuf,
     /// The `.git` file that the repository has for it, where there is one: a worktree that was moved or deleted has left
@@ -143,18 +104,8 @@ impl Linked {
         let registered = registered.and_then(|it| fs::canonicalize(git_dir.join(it)).ok());
         Some(Self {
             registered: registered.filter(|it| it.is_file()),
-            git_dir,
             common,
         })
-    }
-
-    /// The main checkout, or the bare repository in its place.
-    pub fn main(&self) -> &Path {
-        let checkout = self
-            .common
-            .parent()
-            .filter(|_| self.common.ends_with(".git"));
-        checkout.unwrap_or(&self.common)
     }
 
     /// Whether the repository has it at this place, and not at another or at one that is gone.

@@ -343,16 +343,6 @@ fn a_spawn_names_them_too_whether_it_wakes_or_not() {
         said.ends_with(&last) && output.status.code() == Some(1),
         "{said}"
     );
-    // An agent in a sandbox reads no more, and is offered nothing that it may not do.
-    let said = home.as_limited(&["message", &first, "from a sandbox"], &[]);
-    assert!(
-        said.contains(&format!(
-            "To send it there: meridian-next message {next} <text>"
-        )) && said.contains("Only your user can wake")
-            && !said.contains("Only if"),
-        "{said}"
-    );
-
     let (_, is_woken) = message(&home, &[&first, "--wake", "--held", "h1"]);
     assert!(is_woken);
     home.wait_until(&first, |it| it.report.contains("cold") && it.ended);

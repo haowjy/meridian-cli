@@ -671,7 +671,7 @@ fn a_codex_conversation_keeps_its_directory_in_another_ones_tui() {
             codex.answer(&asked);
         }
     }
-    // That is outside of where the process began, whose limits it has. Only a limited one is held to that.
+    // That is outside of where the process began.
     codex.resume(&of_outside);
     goes_by(&mut codex, &of_outside, &outside);
     codex.chat.exit();

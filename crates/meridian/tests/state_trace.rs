@@ -12,8 +12,6 @@ use meridian::daemon::state::{
     Debt, Entry, Fact, Message, MessageState, Outcome, Position, ProcessEnd, Purpose, Recipe,
     State, first_message_id,
 };
-use meridian::grants::Grants;
-use meridian::limits::{Limits, Sandbox};
 use meridian::places::Places;
 use meridian::wire::Fate;
 use meridian::wire::{CommandKind, Status};
@@ -235,7 +233,6 @@ impl World {
                     attempt_id,
                     recipe: Box::new(recipe()),
                     instructions_changed: false,
-                    confinement: None,
                 };
                 self.record(vec![started, message]);
                 self.sent = 0;
@@ -739,13 +736,6 @@ fn other_debt() -> Debt {
 }
 
 fn recipe() -> Recipe {
-    let limits = Limits::new(
-        true,
-        1,
-        Sandbox::Default,
-        Grants::to_write_in("/work".into()).unwrap(),
-        Sandbox::Default.network(),
-    );
     let mode = LaunchMode::Contained;
     Recipe::new(
         HarnessKind::Fake,
@@ -754,7 +744,7 @@ fn recipe() -> Recipe {
             task_dir: "/work".into(),
             cwd: "/work".into(),
         },
-        limits,
+        1,
     )
 }
 

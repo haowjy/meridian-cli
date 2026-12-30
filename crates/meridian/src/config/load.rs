@@ -17,14 +17,11 @@ use super::schema::{
     Places, ProjectIdentity, ReadBy, key_meta, merge, render_key, with_variables,
 };
 use crate::files;
-use crate::git::{Kind, Linked, PROJECT_FILE, bytes, root_around, tracks};
+use crate::git::{Linked, PROJECT_FILE, bytes, is_checkout, root_around, tracks};
 use crate::platform::{Identity, identity};
 use crate::transport::hash;
 
 const LOCAL_FILE: &str = "meridian.local.toml";
-/// What decides about later launches here and that nobody commits, so no diff would show a change: Meridian's own file, Mars's,
-/// and the agents that Mars wrote.
-pub const UNTRACKED: [&str; 3] = [LOCAL_FILE, "mars.local.toml", ".mars"];
 /// An editor may still be writing a file that changed more recently.
 const SETTLED: Duration = Duration::from_millis(200);
 
@@ -38,7 +35,7 @@ pub fn resolve_project_root(cwd: &Path) -> Option<PathBuf> {
 pub fn place_in_project(cwd: &Path) -> Option<(PathBuf, PathBuf)> {
     let cwd = fs::canonicalize(cwd).ok()?;
     let nearest = root_around(&cwd)?;
-    let checkout = nearest.ancestors().find(|at| Kind::of(at).is_checkout());
+    let checkout = nearest.ancestors().find(|at| is_checkout(at));
     let Some((worktree, main)) = checkout.and_then(|at| Some((at, main_checkout(at)?))) else {
         return Some((
             nearest.to_owned(),
@@ -57,8 +54,7 @@ pub fn place_in_project(cwd: &Path) -> Option<(PathBuf, PathBuf)> {
 /// bare repository, which has no main checkout.
 fn main_checkout(checkout: &Path) -> Option<PathBuf> {
     let linked = Linked::read(checkout)?;
-    // One that was moved is known by where it was for a while, and is still that repository's. No right rests on this:
-    // `sandbox.rs` asks for more.
+    // One that was moved is known by where it was for a while, and is still that repository's.
     if linked.registered.is_some() && !linked.is_registered_at(checkout) {
         return None;
     }
@@ -132,7 +128,7 @@ impl std::error::Error for ReloadError {}
 pub struct CompiledConfig {
     pub generation: u64,
     pub loaded_at: SystemTime,
-    /// The user's file alone, which is what a limited caller gets.
+    /// The user's file alone, which is what an agent on another machine gets.
     pub user_config: MeridianConfig,
     pub effective_config: MeridianConfig,
     /// Every key that has a value, defaults included.

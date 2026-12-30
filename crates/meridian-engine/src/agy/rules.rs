@@ -13,48 +13,22 @@ const HEADING: &str = "---\ntrigger: always_on\n---\n";
 /// What the agent reads beyond the rules.
 const WHOLE: &str = "whole.md";
 
-/// How the agent gets what doesn't fit.
-pub(crate) enum Rest<'a> {
-    /// In a file of this directory, by its whole path.
-    In(&'a Path),
-    /// It can read no file that we could lay.
-    Lost,
-}
-
-pub(crate) struct Rules {
-    /// Each by its name in a directory `rules`, or by a whole path.
-    pub files: Vec<(PathBuf, String)>,
-    /// How many lines the agent never gets.
-    pub lost: usize,
-}
-
-pub(crate) fn rules(prompt: &str, rest: &Rest) -> Rules {
+/// Each by its name in a directory `rules`. What doesn't fit there is in a file of `directory`, by its whole path.
+pub(crate) fn rules(prompt: &str, directory: &Path) -> Vec<(PathBuf, String)> {
     let mut files = Vec::new();
-    let mut lost = 0;
     let (first, after) = cut(prompt, FILE);
     let mut rules = vec![first.to_owned()];
     let (left_out, end) = cut(after, after.len().saturating_sub(END));
     if !left_out.is_empty() {
         let from = first.lines().count() + 1;
         let to = from + left_out.lines().count() - 1;
-        let where_to = match rest {
-            Rest::In(directory) => {
-                let path = directory.join(WHOLE);
-                let text = format!(
-                    "are only in {}. Read them there before you begin, and again whenever you no longer have them.",
-                    path.display()
-                );
-                files.push((path, prompt.into()));
-                text
-            }
-            Rest::Lost => {
-                lost = to + 1 - from;
-                "didn't fit and are left out. You can't read them anywhere. If your task seems to need them, say so.".into()
-            }
-        };
+        let path = directory.join(WHOLE);
         rules.push(format!(
-            "[Lines {from} to {to} of these instructions {where_to}]\n\n{end}"
+            "[Lines {from} to {to} of these instructions are only in {}. Read them there before you begin, and again whenever you \
+             no longer have them.]\n\n{end}",
+            path.display()
         ));
+        files.push((path, prompt.into()));
     } else if !after.is_empty() {
         rules.push(after.to_owned());
     }
@@ -62,7 +36,7 @@ pub(crate) fn rules(prompt: &str, rest: &Rest) -> Rules {
         let name = format!("{}.md", at + 1);
         files.push((name.into(), format!("{HEADING}{rule}")));
     }
-    Rules { files, lost }
+    files
 }
 
 /// After the last line that ends within `limit` bytes, or in a longer line.

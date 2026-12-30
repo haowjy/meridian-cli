@@ -1,5 +1,5 @@
-//! Reads what an agent may have named, or have put in the place of something else. This program isn't in the agent's
-//! sandbox, so it would read for it what the agent itself can't.
+//! Reads what an agent may have named, or have put in the place of something else. This program can read what the
+//! agent itself may not: its CLI can have a sandbox, and it can be on another machine.
 //!
 //! **A file is opened once, and all that is asked of it is asked of what was opened**: whether it is a file, where it really
 //! is, and what is in it. A path that was looked at before it was opened may lead somewhere else by then.
@@ -29,20 +29,6 @@ pub fn read(path: &Path) -> io::Result<String> {
     text_of(open(path)?)
 }
 
-/// `may_be_at` is asked with its real path, after every link. One that is replaced before that can be asked is nowhere any
-/// more, and what is there now is another file: that is no reason to say that there is none.
-pub fn read_where(path: &Path, may_be_at: impl Fn(&Path) -> io::Result<()>) -> io::Result<String> {
-    for _ in 0..TRIES {
-        let file = open(path)?;
-        if let Some(real) = platform::path_of(&file)? {
-            may_be_at(&real)?;
-            return text_of(file);
-        }
-    }
-    let problem = "it was replaced each time that it was opened";
-    Err(error(io::ErrorKind::ResourceBusy, problem))
-}
-
 fn text_of(file: File) -> io::Result<String> {
     let mut text = String::new();
     file.take(LONGEST + 1).read_to_string(&mut text)?;
@@ -52,14 +38,21 @@ fn text_of(file: File) -> io::Result<String> {
     }
 }
 
-/// Only what is in this directory, whose path is a real one.
+/// Only what is in this directory, whose path is a real one. A file that is replaced before its own real path can be asked is nowhere
+/// any more, and what is there now is another: that is no reason to say that there is none.
 pub fn read_in(directory: &Path, path: &Path) -> io::Result<String> {
-    read_where(path, |real| match real.starts_with(directory) {
-        true => Ok(()),
-        false => {
+    for _ in 0..TRIES {
+        let file = open(path)?;
+        let Some(real) = platform::path_of(&file)? else {
+            continue;
+        };
+        if !real.starts_with(directory) {
             let directory = plain_path(directory);
             let problem = format!("it leads out of {}", directory.display());
-            Err(error(io::ErrorKind::InvalidInput, problem))
+            return Err(error(io::ErrorKind::InvalidInput, problem));
         }
-    })
+        return text_of(file);
+    }
+    let problem = "it was replaced each time that it was opened";
+    Err(error(io::ErrorKind::ResourceBusy, problem))
 }

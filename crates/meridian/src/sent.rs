@@ -4,7 +4,6 @@
 //! commands lead there, and what wakes the addressed one says that it is only for that one.
 
 use crate::client::program;
-use meridian::limits::Audience;
 use meridian::plain::plain_line;
 use meridian::wire::{
     Accepted, HeldBack, HeldBecause, Refusal, Relation, Successor, SuccessorStatus, Warmth,
@@ -103,18 +102,6 @@ pub fn held(held: &HeldBack, json: bool) -> String {
             return in_chat(
                 "Nothing in that chat takes messages now: Meridian isn't connected to its CLI, or that doesn't take them. It gets this once that is so.",
             );
-        }
-        (HeldBecause::WiderLimits, _) => {
-            let mut lines = vec![format!(
-                "Not sent: {handle} has ended, and it may do more than this session, which is held to a sandbox. So nothing from \
-                 here wakes it. The text is kept as {id}."
-            )];
-            lines.extend(gone_on(handle, successors));
-            let person = Audience::Person.program();
-            lines.push(format!(
-                "Only your user can wake {handle} with it: {person} message {handle} --wake --held {id}"
-            ));
-            return lines.join("\n");
         }
         (HeldBecause::NeverWoken, _) => {
             "`idle.wake` says that no message wakes it by itself".to_owned()

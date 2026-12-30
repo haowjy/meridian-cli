@@ -84,6 +84,8 @@ pub struct OperationSpec {
     pub caller_policy: CallerPolicy,
     /// Asking again without a request key does nothing more.
     pub idempotent: bool,
+    /// It changes nothing, so also a caller that may only look asks for it (`Authority::Onlooker`).
+    pub only_looks: bool,
     /// The log of the thread it is about decides the answer, so that is read to its end first.
     pub needs_log: bool,
     /// The variants of [`ClientResponse`] that answer it, besides `error`.
@@ -103,6 +105,7 @@ const fn asked_for_by(
         remote_scope: RemoteScope::None,
         caller_policy: CallerPolicy::Anyone,
         idempotent: false,
+        only_looks: false,
         needs_log: false,
         answers,
     }
@@ -122,7 +125,7 @@ const fn internal(
 const PERSON_STARTS_CHATS: CallerPolicy = CallerPolicy::Owner("only a person may start a chat");
 
 const OWNER_CONFIRMS: CallerPolicy = CallerPolicy::Owner(
-    "only the user, at a terminal of their own, looks at what a project's files say and confirms it. Ask them to run \
+    "only the user, at a terminal of their own, says whether the variables that a project sets count. Ask them to run \
      `meridian-next config confirm` there",
 );
 
@@ -134,7 +137,7 @@ const OWNER_DECIDES_ON_HUBS: CallerPolicy = CallerPolicy::Owner(
 pub static OPERATIONS: &[OperationSpec] = &[
     internal("daemon.ping", "ping", &["pong"])
         .remotely(RemoteScope::Read)
-        .repeatable(),
+        .looks(),
     asked_for_by("daemon stop", "daemon.stop", "daemon_stop", &["stopping"])
         .by(CallerPolicy::Owner("only a person may stop the daemon"))
         .repeatable(),
@@ -148,16 +151,16 @@ pub static OPERATIONS: &[OperationSpec] = &[
     .by_the_log(),
     asked_for_by("spawn show", "spawn.show", "show", &["thread"])
         .remotely(RemoteScope::Read)
-        .repeatable()
+        .looks()
         .by_the_log(),
     asked_for_by("spawn wait", "spawn.wait", "wait", &["waited"])
         .remotely(RemoteScope::Read)
-        .repeatable()
+        .looks()
         .by_the_log(),
-    asked_for_by("spawn wait", "spawn.owed", "spawn.owed", &["owed"]).repeatable(),
+    asked_for_by("spawn wait", "spawn.owed", "spawn.owed", &["owed"]).looks(),
     asked_for_by("spawn list", "spawn.list", "spawn.list", &["threads"])
         .remotely(RemoteScope::Read)
-        .repeatable(),
+        .looks(),
     asked_for_by("spawn cancel", "spawn.cancel", "cancel", &["done"])
         .by(CallerPolicy::OwnSpawns)
         .remotely(RemoteScope::Control)
@@ -179,7 +182,7 @@ pub static OPERATIONS: &[OperationSpec] = &[
     asked_for_by("attach", "thread.attach", "attach", &["thread", "line"])
         .by(CallerPolicy::OwnSpawns)
         .remotely(RemoteScope::Read)
-        .repeatable()
+        .looks()
         .by_the_log(),
     asked_for_by("spawn answer", "thread.answer", "answer", &["done"])
         .by(CallerPolicy::Owner(
@@ -192,10 +195,10 @@ pub static OPERATIONS: &[OperationSpec] = &[
         .by(CallerPolicy::OwnSpawns)
         .remotely(RemoteScope::Control)
         .by_the_log(),
-    asked_for_by("live", "thread.live", "thread.live", &["threads"]).repeatable(),
+    asked_for_by("live", "thread.live", "thread.live", &["threads"]).looks(),
     internal("thread.list_summary", "thread.list_summary", &["threads"])
         .remotely(RemoteScope::Read)
-        .repeatable(),
+        .looks(),
     asked_for_by(
         "chat",
         "chat.start",
@@ -227,8 +230,8 @@ pub static OPERATIONS: &[OperationSpec] = &[
     .by(CallerPolicy::ChatTui)
     .repeatable(),
     // These two are found by a project's directory, which another machine doesn't know.
-    asked_for_by("work list", "work.list", "work.list", &["work"]).repeatable(),
-    asked_for_by("standing", "standing.show", "standing.show", &["standing"]).repeatable(),
+    asked_for_by("work list", "work.list", "work.list", &["work"]).looks(),
+    asked_for_by("standing", "standing.show", "standing.show", &["standing"]).looks(),
     asked_for_by(
         "config reload",
         "config.reload",
@@ -261,15 +264,15 @@ pub static OPERATIONS: &[OperationSpec] = &[
         "config.show",
         &["config_shown"],
     )
-    .repeatable(),
+    .looks(),
     asked_for_by(
         "config get",
         "config.get",
         "config.get",
         &["config_setting"],
     )
-    .repeatable(),
-    asked_for_by("schema", "schema.show", "schema.show", &["schemas"]).repeatable(),
+    .looks(),
+    asked_for_by("schema", "schema.show", "schema.show", &["schemas"]).looks(),
     // Never from another machine, not even to look: whom this one trusts is its owner's to know, here.
     asked_for_by("hub join", "hub.enroll", "hub.enroll", &["hub_enrolled"])
         .by(OWNER_DECIDES_ON_HUBS)
@@ -280,8 +283,8 @@ pub static OPERATIONS: &[OperationSpec] = &[
     asked_for_by("hub leave", "hub.leave", "hub.leave", &["hub_left"])
         .by(OWNER_DECIDES_ON_HUBS)
         .repeatable(),
-    asked_for_by("hub status", "hub.status", "hub.status", &["hub_status"]).repeatable(),
-    asked_for_by("hub list", "hub.list", "hub.list", &["hub_machines"]).repeatable(),
+    asked_for_by("hub status", "hub.status", "hub.status", &["hub_status"]).looks(),
+    asked_for_by("hub list", "hub.list", "hub.list", &["hub_machines"]).looks(),
     asked_for_by(
         "hub reconnect",
         "hub.reconnect",
@@ -385,6 +388,14 @@ impl OperationSpec {
         Self {
             idempotent: true,
             ..self
+        }
+    }
+
+    /// It is repeatable too.
+    const fn looks(self) -> Self {
+        Self {
+            only_looks: true,
+            ..self.repeatable()
         }
     }
 
@@ -495,8 +506,6 @@ mod tests {
     fn no_start_with_something_unknown_is_read() {
         let task = json!({"prompt": "x"});
         let new = json!({"args": []});
-        let limits = json!({"may_spawn": true, "remaining_depth": 1, "sandbox": "read-only",
-            "grants": [{"place": ".", "mode": "ro"}], "network": {"filtered": {"allow_hosts": [], "deny_hosts": []}}});
         let herdr = json!({"kind": "herdr", "id": "x"});
         let continued = json!({"handle": "p1", "args": []});
         let starts = [
@@ -504,7 +513,7 @@ mod tests {
             json!({"op": "spawn.begin", "task": task, "env": [], "from": {"continued": continued}}),
             json!({"op": "chat.begin", "args": [], "terminal": {"kind": "plain"}}),
             json!({"op": "chat.begin", "args": [], "terminal": herdr}),
-            json!({"op": "remote.begin", "handle": "p1", "task": task, "spawn": new, "limits": limits}),
+            json!({"op": "remote.begin", "handle": "p1", "task": task, "spawn": new, "remaining_depth": 1}),
         ];
         let read = |start: &Value| serde_json::from_value::<ClientRequest>(start.clone());
         let parts = [
@@ -513,9 +522,6 @@ mod tests {
             "/from/new",
             "/from/continued",
             "/spawn",
-            "/limits",
-            "/limits/grants/0",
-            "/limits/network/filtered",
             "/terminal",
         ];
         let mut tried = 0;
@@ -534,7 +540,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(tried, 16);
+        assert_eq!(tried, 13);
     }
 
     /// Every variant of the request has its row and every row its variant, and each is read by both names
@@ -577,7 +583,7 @@ mod tests {
             {"op": "standing.show", "work": "x"},
             {"op": "config.reload", "force": true},
             {"op": "config.review", "project_root": "/"},
-            {"op": "config.confirm", "place": "/", "part": "env", "seen": "x", "counts": true},
+            {"op": "config.confirm", "place": "/", "seen": "x", "counts": true},
             {"op": "config.show", "all": true},
             {"op": "config.get", "key": "x"},
             {"op": "schema.show", "op_name": "x"},
@@ -594,7 +600,7 @@ mod tests {
             {"op": "hub.cancel_drain"},
         ]);
         let between_machines = json!([
-            {"op": "remote.begin", "handle": "p1", "project": "x", "limits": null, "task": {"prompt": "x"},
+            {"op": "remote.begin", "handle": "p1", "project": "x", "remaining_depth": null, "task": {"prompt": "x"},
                 "spawn": {"args": [], "cwd": "."}},
             {"op": "remote.cancel", "start": "x"},
             {"op": "remote.known", "start": "x"},

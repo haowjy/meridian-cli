@@ -386,8 +386,7 @@ a session of another agent.
 
 **In `meridian-next`** a session keeps the rights that it started with too. To have a spawn that
 `spawn list` shows as `warm` use its profile as it is now, run `meridian-next config reload --force`,
-then `meridian-next spawn --continue p7 --prompt "..."`. An agent that an earlier build of
-`meridian-next` started can start agents until its profile is read again that way.
+then `meridian-next spawn --continue p7 --prompt "..."`.
 
 If Meridian has no recorded profile for an `agy` conversation's agent, it uses the installed one. If
 Mars can't find or read that either, the conversation can't start agents until that is fixed and
@@ -581,6 +580,9 @@ tool that can write too. To allow only one command, write an allowlist: `'*': de
 `'bash(rg *)': allow`. The strictest matching rule wins on every harness. A profile's rules
 guard a cooperative agent against mistakes; they are not a boundary against an agent trying to
 break out.
+
+**In `meridian-next`**, the rewrite that isn't released yet, none of these four fields is applied yet: an agent
+runs with what your own settings for the CLI let it do. The start warns you and names the fields that it leaves out.
 
 To change a package's agent for your project without editing it, put the same keys in an
 overlay:

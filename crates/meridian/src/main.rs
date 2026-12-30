@@ -55,7 +55,7 @@ usage:
   meridian-next attach --tui <handle> [--model <name>] [--program <path>] [--arg <argument>]
       Go on with a spawn's conversation yourself, in the harness's own screen, which this terminal then shows. Only
       while the spawn doesn't work: it never interrupts one. Messages for the spawn come there until you leave it, and
-      what you type makes no report. Not for a spawn with a sandbox, one on another machine, or an ACP agent.
+      what you type makes no report. Not for a spawn on another machine, or an ACP agent.
   meridian-next mars <argument>...
       Run `mars`, which manages the project's agents and skills, with these arguments, also -h and --json:
       `meridian-next mars sync`. It has to be on the PATH. It acts on the project around the directory you are in. In a

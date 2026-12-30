@@ -95,7 +95,6 @@ fn an_agent_outside_of_any_project_acts_on_that_of_its_session() {
     }
 }
 
-/// That tool runs outside of the agent's sandbox.
 #[test]
 fn an_agents_tool_has_no_mars() {
     let home = with_mars();

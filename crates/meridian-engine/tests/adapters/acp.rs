@@ -9,7 +9,7 @@ fn request(mode: SessionMode) -> LaunchRequest {
 }
 
 fn start(request: &LaunchRequest, recording: &str) -> Run {
-    let mut run = Run::new(HarnessKind::Acp, SessionMode::Fresh, false, recording);
+    let mut run = Run::new(HarnessKind::Acp, SessionMode::Fresh, recording);
     run.engine = Engine::new(request, None);
     run.input(Input::Opened);
     run
@@ -575,11 +575,6 @@ fn acp_launch_is_of_the_program_it_names() {
     assert_eq!(plan.program, std::path::Path::new("/bin/agent"));
     assert_eq!(plan.args, ["acp"]);
     assert_eq!(plan.env, [("AGENT_HOME".into(), "/accounts/work".into())]);
-    ask_first(&mut asked);
-    assert_eq!(
-        refusal(&asked),
-        "acp can't take a policy that asks the host"
-    );
 }
 
 #[test]

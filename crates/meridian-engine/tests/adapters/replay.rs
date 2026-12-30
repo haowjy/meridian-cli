@@ -1,8 +1,6 @@
 //! Plays a recorded or made-up conversation to the engine, with the adapter of its CLI.
 
-use meridian_engine::adapter::{
-    HarnessKind, LaunchRequest, Sandbox, SandboxPolicy, SessionMode, System,
-};
+use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode, System};
 use meridian_engine::core::{Engine, EngineStep, Input};
 use meridian_engine::events::HarnessEvent as Event;
 use serde_json::Value;
@@ -105,28 +103,11 @@ pub struct Run {
     pub signalled: bool,
 }
 
-/// With a whole path, on any system.
-pub fn ask_first(request: &mut LaunchRequest) {
-    let [ledger, temp_dir] = match cfg!(windows) {
-        true => [r"C:\ledger", r"C:\temp"],
-        false => ["/ledger", "/temp"],
-    };
-    request.sandbox = Some(Sandbox {
-        policy: SandboxPolicy::read_and_ask(),
-        ledger: ledger.into(),
-        temp_dir: temp_dir.into(),
-        server: None,
-    });
-}
-
 impl Run {
-    pub fn new(kind: HarnessKind, mode: SessionMode, asks_first: bool, recording: &str) -> Self {
+    pub fn new(kind: HarnessKind, mode: SessionMode, recording: &str) -> Self {
         let mut request = LaunchRequest::new(kind, mode, "/work".into());
         // The recordings are from there.
         request.system = System::Linux;
-        if asks_first {
-            ask_first(&mut request);
-        }
         Self::of(&request, recording)
     }
 
@@ -153,11 +134,11 @@ impl Run {
     }
 
     pub fn claude(recording: &str) -> Self {
-        Self::new(HarnessKind::Claude, SessionMode::Fresh, false, recording)
+        Self::new(HarnessKind::Claude, SessionMode::Fresh, recording)
     }
 
     pub fn codex(recording: &str) -> Self {
-        Self::new(HarnessKind::Codex, SessionMode::Fresh, false, recording)
+        Self::new(HarnessKind::Codex, SessionMode::Fresh, recording)
     }
 
     pub fn take(&mut self, step: EngineStep) {

@@ -6,7 +6,7 @@ pub(super) mod os;
 mod os;
 pub use os::open_file;
 
-use super::{KILL_WAIT, Launched, Seat, at, poll, publish, sweep};
+use super::{KILL_WAIT, Launched, Seat, at, poll, publish};
 use crate::record::AttemptRecord;
 use crate::{
     ATTEMPT_VARIABLE, AttemptSpec, BlockReason, BlockedProcess, CleanupOutcome, EngineError,
@@ -162,10 +162,10 @@ pub fn launch(spec: &AttemptSpec) -> Result<Launched, EngineError> {
             return Err(at(STEPS[0])(io::ErrorKind::BrokenPipe.into()));
         };
         let birth = format!("{}{}", os::birth_prefix()?, process.started);
-        let (record, warning) = publish(spec, pid, birth)?;
+        let record = publish(spec, pid, birth)?;
         let sent = go.write_all(&[GO]);
         let runs = read_failure(&mut status).and_then(|()| sent.map_err(at(STEPS[1])));
-        runs.inspect_err(|_| sweep(&record))?;
+        runs?;
         let process = Process {
             pid,
             started: process.started,
@@ -175,7 +175,6 @@ pub fn launch(spec: &AttemptSpec) -> Result<Launched, EngineError> {
             record,
             process,
             streams: ours,
-            warning,
         })
     })();
     if started.is_err() {

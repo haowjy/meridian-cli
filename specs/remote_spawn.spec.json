@@ -102,7 +102,7 @@
       "crates/meridian/src/daemon/run_there.rs#due": "d31423e31c84a9d892e0dd075221463a5d38f74f0f1341e27835cf5954a3d299",
       "crates/meridian/src/daemon/run_there.rs#end_unstarted": "2e1b6d6886351f34ddd234db6dc65b9fcf00745c29aaffbf2f8a5a4211d737ea",
       "crates/meridian/src/daemon/run_there.rs#end_cancelled": "66df74d78af840ab28eb01536cd2b9849a0193b67634f397ad38c78d03c94c6a",
-      "crates/meridian/src/daemon/run_there.rs#Daemon::begin_there": "fc5b35edf99fe7dce3540350650c67906b791f166261cdfa293bb5da3f80d455",
+      "crates/meridian/src/daemon/run_there.rs#Daemon::begin_there": "1feb2446bf093455a1c7bfc3d1b34a8da453186e17544a29e618d1cd3e2b8e66",
       "crates/meridian/src/daemon/run_there.rs#Daemon::supervise_there": "e5941e7b6cde471d517e06917413b3b0d0f8b17f1321bcdaf9a5f0a3cc5e1f5c",
       "crates/meridian/src/daemon/run_there.rs#Daemon::tell_there": "f89f139e08b02d1fa69f9cafca44febc110004c60e748dfbb84cd17dd54abc89",
       "crates/meridian/src/daemon/run_there.rs#Daemon::out_of_reach_at": "c068decddbf2c52f26e2624cd13148387fe3668e39d585cb082b69ef6a90e356",
@@ -117,7 +117,7 @@
       "crates/meridian/src/daemon/run_for.rs#Daemon::owe_again": "cce8cd65418e912b0335bb6e4711f84c0f7aaae5eb172ed9a9c3eeb91b37e297",
       "crates/meridian/src/daemon/run_for.rs#Daemon::known_for": "ecadc6e86bc243742f16488c45ea15723eea7cbe77802fd3eed994e9fd439706",
       "crates/meridian/src/daemon/run_for.rs#Daemon::try_start_for": "7f6106c06c0db1829b1d205b7904ea10dc3c3db823f30872ddb51c099dc9cb3a",
-      "crates/meridian/src/daemon/run_for.rs#Daemon::may_run_for": "47a0ba46653adbe64388c3b9d5ac64c1dc24d420bc0e53201f268a639e95fcab",
+      "crates/meridian/src/daemon/run_for.rs#Daemon::may_run_for": "9c3f49696d382102c9f7ce110a549e7a15c95da5ade0efe7a3020684343494bd",
       "crates/meridian/src/daemon/run_for.rs#Daemon::cancel_for": "f790822fcfa038d2902400de3c21540feb68e99336df29a66bf2070d643af1ae",
       "crates/meridian/src/daemon/run_for.rs#Daemon::deliver_report": "85539167f2defd40aaa8268109443d82f023cfffb189055735910541880ceca9",
       "crates/meridian/src/daemon/run_for.rs#Daemon::report_to": "a293ab2e327b5271054962893115a08892e3774373a4b8b9b6222cdd2159c44b",
@@ -137,7 +137,7 @@
       "crates/meridian/src/daemon/link.rs#Daemon::running": "2b789855f49ce0bf7f386c0c2c8bbdbd842de390393aa1f65c629d0eb5746b15",
       "crates/meridian/src/daemon/link.rs#Daemon::owes_reports": "1ca5a4fedd5c811c9f10e410fd5e2142e9ad5b745e56116fa959ffeb5e704c94"
     },
-    "fingerprint": "998f7f156220eafa960c22115931ee6093f932319a655f00043e6c2411568e26",
+    "fingerprint": "a200b2c1d4f72588f730e19334116c4faa251fbf4f1ba34943028ea7f18001bb",
     "specFingerprint": "70855352fca601f9a74e0976ee0f3b57f2a220d8f9402a54e6abc2b60131db37"
   }
 }

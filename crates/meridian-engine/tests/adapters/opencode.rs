@@ -22,7 +22,7 @@ fn recorded(mode: SessionMode, name: &str) -> Run {
 
 /// An open session `s` with nothing in it. No model is named, so a message is one request.
 fn ready() -> Run {
-    let mut run = Run::new(HarnessKind::OpenCode, SessionMode::Fresh, false, "");
+    let mut run = Run::new(HarnessKind::OpenCode, SessionMode::Fresh, "");
     run.input(message("a", true));
     run.feed(json!({ "stream": "open" }));
     connect(&mut run);
@@ -233,7 +233,7 @@ fn opencode_leaves_the_notice_of_a_fork_and_fails_with_a_message_that_stays() {
     );
 
     let mode = SessionMode::Resume("s".into());
-    let mut run = Run::new(HarnessKind::OpenCode, mode, false, "");
+    let mut run = Run::new(HarnessKind::OpenCode, mode, "");
     run.input(message("b", true));
     connect(&mut run);
     reply(&mut run, "open", 200, json!({ "data": { "id": "s" } }));
@@ -572,7 +572,7 @@ fn opencode_late_word_of_a_withdrawal_is_not_of_the_message_sent_again() {
 #[test]
 fn opencode_look_closes_and_opens_requests_and_knows_its_jobs() {
     let mode = SessionMode::Resume("s".into());
-    let mut run = Run::new(HarnessKind::OpenCode, mode, false, "");
+    let mut run = Run::new(HarnessKind::OpenCode, mode, "");
     run.input(message("a", true));
     connect(&mut run);
     reply(&mut run, "open", 200, json!({ "data": { "id": "s" } }));
@@ -966,7 +966,7 @@ fn opencode_server_ends_only_once_nothing_runs_in_it() {
     assert!(step.close_stdin);
 
     // One that asked for nothing yet has nothing to stop.
-    let mut run = Run::new(HarnessKind::OpenCode, SessionMode::Fresh, false, "");
+    let mut run = Run::new(HarnessKind::OpenCode, SessionMode::Fresh, "");
     assert!(run.engine.input(Input::Close).close_stdin);
 }
 
@@ -980,7 +980,7 @@ fn opencode_never_waits_for_good() {
     // For the stream, a new session, one to resume, a message's reply and its execution.
     for connected in [false, true] {
         for mode in [SessionMode::Fresh, SessionMode::Resume("s".into())] {
-            let mut run = Run::new(HarnessKind::OpenCode, mode, false, "");
+            let mut run = Run::new(HarnessKind::OpenCode, mode, "");
             run.input(message("a", true));
             if connected {
                 connect(&mut run);
@@ -1065,27 +1065,13 @@ fn opencode_never_waits_for_good() {
 }
 
 #[test]
-fn opencode_launch_is_a_server_of_its_own_that_keeps_what_the_user_denied() {
+fn opencode_launch_is_a_server_of_its_own() {
     let mut asked = request(SessionMode::Fresh);
     asked.cli_version = Some("opencode v2.6.7".into());
-    ask_first(&mut asked);
     let plan = plan_launch(&asked).unwrap();
     assert_eq!(plan.args, ["serve", "--stdio", "--port", "0"]);
     assert!(matches!(plan.connection, Connection::Http(_)));
-    let config = plan.env[0].1.to_str().unwrap();
-    // A session's permissions, or an `ask` in here, would override a `deny` of the user's.
-    let config: Value = serde_json::from_str(config).unwrap();
-    assert_eq!(
-        config.as_object().unwrap().keys().collect::<Vec<_>>(),
-        ["policies"]
-    );
-    let no_project = ("OPENCODE_CONFIG_PROJECT_DISABLE".into(), "true".into());
-    assert!(plan.env.contains(&no_project));
     let refusal = |request: &LaunchRequest| plan_launch(request).unwrap_err().to_string();
-    let inherited = ("OPENCODE_CONFIG_CONTENT".into(), "{}".into());
-    asked.extra_env.push(inherited);
-    assert!(refusal(&asked).contains("a policy that asks"));
-    asked.sandbox = None;
     asked.cli_version = Some("opencode v2.6.6".into());
     assert!(refusal(&asked).contains("too old"));
     asked.cli_version = None;

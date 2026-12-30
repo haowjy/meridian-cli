@@ -1,10 +1,9 @@
 //! One CLI process's conversation: its messages, its execution, interrupts. No I/O, and nothing of any
 //! one CLI.
 
-use crate::adapter::{adapter, harness};
+use crate::adapter::adapter;
 use crate::contract::{AdapterStep, CliAdapter, LaunchRequest, Readiness, withdrawn};
 use crate::events::HarnessEvent;
-use crate::sandbox::Approvals;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -501,9 +500,6 @@ pub struct EngineStep {
 pub struct Engine {
     pub core: EngineCore,
     adapter: Box<dyn CliAdapter>,
-    /// Under a policy that asks nobody. A CLI may ask all the same, as Claude does for a subagent of the user's that has a
-    /// permission mode of its own. The answer is no then, and the host never hears of it.
-    denies_requests: bool,
 }
 
 impl Engine {
@@ -511,13 +507,7 @@ impl Engine {
     ///
     /// [`LaunchPlan::cache_lifetime_secs`]: crate::adapter::LaunchPlan::cache_lifetime_secs
     pub fn new(request: &LaunchRequest, cache_lifetime_secs: Option<u64>) -> Self {
-        // A process that only makes a fork has nobody to ask, whatever the policy says of the one that goes on with it.
-        let maker = harness(request.kind).fork_launch(request);
-        let sandbox = maker.as_ref().unwrap_or(request).sandbox.as_ref();
-        Self {
-            denies_requests: sandbox.is_some_and(|it| it.policy.approvals == Approvals::Deny),
-            ..Self::with(adapter(request), cache_lifetime_secs)
-        }
+        Self::with(adapter(request), cache_lifetime_secs)
     }
 
     fn with(adapter: Box<dyn CliAdapter>, cache_lifetime_secs: Option<u64>) -> Self {
@@ -525,7 +515,6 @@ impl Engine {
         Self {
             core: EngineCore::new(can_join, cache_lifetime_secs),
             adapter,
-            denies_requests: false,
         }
     }
 
@@ -559,24 +548,8 @@ impl Engine {
 
     fn decide(&mut self, mut inputs: VecDeque<Input>, out: &mut EngineStep) {
         while let Some(input) = inputs.pop_front() {
-            let mut decided = self.core.step(input, &self.adapter.readiness());
+            let decided = self.core.step(input, &self.adapter.readiness());
             let mut follows = VecDeque::new();
-            if self.denies_requests {
-                decided.events.retain(|event| match event {
-                    HarnessEvent::PermissionOpened { id, .. } => {
-                        follows.push_back(Input::Answer {
-                            id: id.clone(),
-                            allow: false,
-                            message: Some(
-                                "This session may not do that, and nobody is asked.".into(),
-                            ),
-                        });
-                        false
-                    }
-                    HarnessEvent::PermissionClosed { .. } => false,
-                    _ => true,
-                });
-            }
             let events = decided.events.into_iter();
             out.events.extend(events.map(HarnessEvent::scrubbed));
             for action in decided.actions {

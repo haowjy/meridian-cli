@@ -9,7 +9,7 @@ use super::{
 };
 use crate::contract::{Harness, HttpRequest, text};
 use crate::opencode::{
-    CONFIG_VARIABLE, NESTED, OpenCode, PASSWORD_VARIABLE, encoded, instructions, provider_and_model,
+    NESTED, OpenCode, PASSWORD_VARIABLE, encoded, instructions, provider_and_model,
 };
 use serde_json::{Value, json};
 
@@ -20,6 +20,8 @@ pub use gate::{
 };
 pub use talk::{Lack, News, Talk};
 pub use tool::grant;
+
+const CONFIG_VARIABLE: &str = "OPENCODE_CONFIG_CONTENT";
 
 /// Whose password it is, for the server and for its TUI.
 pub const USER: &str = "opencode";

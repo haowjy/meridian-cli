@@ -200,7 +200,7 @@ pub fn gives_spawns(bundle: &LaunchBundle, mode: LaunchMode) -> bool {
     let mut is_primary = mode == LaunchMode::NativeTui;
     if bundle.agent.is_some() {
         let file = bundle.agent_source_path.as_ref();
-        let text = file.and_then(|it| std::fs::read_to_string(it).ok());
+        let text = file.and_then(|it| crate::files::read(it).ok());
         let Some(profile) = text.and_then(|it| agent::read(&it).into_fields().ok()) else {
             return false;
         };

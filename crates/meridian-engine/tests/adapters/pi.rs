@@ -3,7 +3,6 @@ use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode, plan_lau
 use meridian_engine::core::{Engine, Input};
 use meridian_engine::events::HarnessEvent as Event;
 use serde_json::{Value, json};
-use std::path::PathBuf;
 
 /// With the text that was recorded.
 fn says(id: &str, text: &str) -> Input {
@@ -15,7 +14,7 @@ fn says(id: &str, text: &str) -> Input {
 }
 
 fn with_skill(mode: SessionMode, recording: &str) -> Run {
-    let mut run = Run::new(HarnessKind::Pi, mode.clone(), false, recording);
+    let mut run = Run::new(HarnessKind::Pi, mode.clone(), recording);
     let mut request = LaunchRequest::new(HarnessKind::Pi, mode, "/work".into());
     // Pi says it without the `..`.
     request.skills = vec!["/work/../skills/probe-skill".into()];
@@ -52,7 +51,7 @@ fn asks(id: &str, method: &str) -> Value {
 
 /// An open conversation in which nothing runs.
 fn open(recording: &str) -> Run {
-    let mut run = Run::new(HarnessKind::Pi, SessionMode::Fresh, false, recording);
+    let mut run = Run::new(HarnessKind::Pi, SessionMode::Fresh, recording);
     run.input(says("m", "text"));
     run.feed(state("s"));
     run
@@ -201,7 +200,7 @@ fn pi_resumes_and_forks_only_what_was_asked_for() {
         (SessionMode::Resume("s".into()), "new", "resume_failed: "),
         (SessionMode::Fork("s".into()), "s", "fork_failed: "),
     ] {
-        let mut run = Run::new(HarnessKind::Pi, mode.clone(), false, "");
+        let mut run = Run::new(HarnessKind::Pi, mode.clone(), "");
         run.input(message("a", true));
         run.feed(state(opened));
         failed_as(&run, expected);
@@ -209,14 +208,14 @@ fn pi_resumes_and_forks_only_what_was_asked_for() {
         assert_eq!(types(&run.written()), ["get_state"]);
 
         // Where there is no such session, or one of another directory, Pi just ends, also with 0.
-        let mut run = Run::new(HarnessKind::Pi, mode, false, "");
+        let mut run = Run::new(HarnessKind::Pi, mode, "");
         run.input(message("a", true));
         run.exit();
         failed_as(&run, expected);
         run.expect(&["failed a", "exited"]);
     }
 
-    let mut run = Run::new(HarnessKind::Pi, SessionMode::Fresh, false, "");
+    let mut run = Run::new(HarnessKind::Pi, SessionMode::Fresh, "");
     run.input(message("a", true));
     run.exit();
     run.expect(&["withdrawn a", "exited"]);
@@ -231,12 +230,7 @@ fn failed_as(run: &Run, expected: &str) {
 #[test]
 fn pi_that_does_not_open_never_got_the_message() {
     // Pi doesn't read its input while an extension asks at the start.
-    let mut run = Run::new(
-        HarnessKind::Pi,
-        SessionMode::Fresh,
-        false,
-        "pi/asks-at-start.txt",
-    );
+    let mut run = Run::new(HarnessKind::Pi, SessionMode::Fresh, "pi/asks-at-start.txt");
     run.input(message("a", true));
     run.rest();
     run.tick(0);
@@ -257,7 +251,7 @@ fn pi_that_does_not_open_never_got_the_message() {
     failed_as(&run, "handshake_failed: ");
     run.expect(&["bound", "failed a"]);
 
-    let mut run = Run::new(HarnessKind::Pi, SessionMode::Fresh, false, "");
+    let mut run = Run::new(HarnessKind::Pi, SessionMode::Fresh, "");
     run.input(message("a", true));
     run.feed(reply("engine:state", json!({})));
     failed_as(&run, "protocol_changed: ");
@@ -265,7 +259,7 @@ fn pi_that_does_not_open_never_got_the_message() {
 
 #[test]
 fn pi_is_done_only_after_its_retries_and_what_it_starts_by_itself_is_its_own() {
-    let mut run = Run::new(HarnessKind::Pi, SessionMode::Fresh, false, "pi/retries.txt");
+    let mut run = Run::new(HarnessKind::Pi, SessionMode::Fresh, "pi/retries.txt");
     run.input(says("m1", "hello"));
     run.feed(state("s"));
     run.rest();
@@ -650,7 +644,6 @@ fn pi_launch_says_all_that_pi_would_not_miss() {
     request.system_prompt_file = Some("/prompt.md".into());
     request.skills = vec!["/a/skill".into()];
     request.extensions = vec!["/a/gate.ts".into()];
-    ask_first(&mut request);
     let line = |request: &LaunchRequest| {
         let args = plan_launch(request).unwrap().args;
         let args: Vec<_> = args.iter().map(|arg| arg.to_str().unwrap()).collect();
@@ -681,9 +674,5 @@ fn pi_launch_says_all_that_pi_would_not_miss() {
     assert_eq!(
         refusal(&|it| it.system_prompt = None),
         "pi can't take a system prompt file that wasn't read before the launch"
-    );
-    assert_eq!(
-        refusal(&|it| it.extensions = Vec::<PathBuf>::new()),
-        "pi can't take a policy that asks the host, without an extension that asks"
     );
 }

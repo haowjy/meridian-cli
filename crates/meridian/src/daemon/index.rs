@@ -799,17 +799,6 @@ impl Index {
         Ok(self.list(&["handle = ?"], vec![&handle], Some(1))?.pop())
     }
 
-    /// Where any thread on this machine has worked.
-    pub fn roots(&self) -> io::Result<Vec<PathBuf>> {
-        let query = "SELECT DISTINCT project_root FROM threads WHERE project_root IS NOT NULL";
-        let mut query = self.database.prepare_cached(query).map_err(failed)?;
-        let rows = query.query_map([], |row| row.get::<_, String>(0));
-        let rows = rows.map_err(failed)?;
-        rows.map(|it| it.map(PathBuf::from))
-            .collect::<Result<_, _>>()
-            .map_err(failed)
-    }
-
     /// The thread that an ID means: its handle, or what Python Meridian called it.
     pub fn resolve_handle(&self, id: &str) -> io::Result<Option<String>> {
         let query = "SELECT handle FROM threads WHERE handle = ?1

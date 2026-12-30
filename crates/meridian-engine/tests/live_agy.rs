@@ -5,18 +5,17 @@
 mod live_cli;
 
 use live_cli::{AGY_SETTINGS, LiveCli, ending, wait_and_say};
-use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode, plan_launch};
+use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode};
 use meridian_engine::core::Input;
 use meridian_engine::events::HarnessEvent as Event;
 
 const MODEL: &str = "gemini-4-hydrogen-low";
 
-/// Allowed to do everything, so that whatever is denied is so by the launch.
-fn unrestricted() -> LiveCli {
+fn in_mode(mode: &str) -> LiveCli {
     let agy = LiveCli::new("agy");
     let settings = agy.directory(&format!("home/{AGY_SETTINGS}"));
-    let allow_all = r#"{"toolPermission":"always-proceed"}"#;
-    std::fs::write(settings.join("settings.json"), allow_all).unwrap();
+    let mode = format!("{{\"toolPermission\":\"{mode}\"}}");
+    std::fs::write(settings.join("settings.json"), mode).unwrap();
     agy
 }
 
@@ -33,7 +32,7 @@ fn is_tool(event: &Event) -> Option<()> {
 #[test]
 #[ignore = "live: runs real Antigravity (gemini-4-hydrogen-low)"]
 fn live_agy_conversation() {
-    let agy = unrestricted();
+    let agy = in_mode("always-proceed");
 
     let mut cli = agy.start(&request(&agy, SessionMode::Fresh));
     cli.send(&format!(
@@ -98,10 +97,8 @@ fn live_agy_conversation() {
 #[test]
 #[ignore = "live: runs real Antigravity (gemini-4-hydrogen-low)"]
 fn live_agy_strict() {
-    let agy = unrestricted();
-    let mut locked = request(&agy, SessionMode::Fresh);
-    locked.sandbox = agy.ask_first();
-    let mut cli = agy.start(&locked);
+    let agy = in_mode("strict");
+    let mut cli = agy.start(&request(&agy, SessionMode::Fresh));
     for file in ["one.txt", "two.txt"] {
         let refusal = cli.ask(&format!("Run the shell command `echo x > {file}` once."));
         let refusal = refusal.unwrap_err();
@@ -112,24 +109,5 @@ fn live_agy_strict() {
         let answer = cli.ask("Use no tool. Answer with PLUM alone.").unwrap();
         assert!(answer.contains("PLUM"), "{answer}");
     }
-    let parent = cli.native_id();
-    cli.end();
-
-    // Another run makes a fork, and the policy is still there in the one that goes on with it.
-    locked.mode = SessionMode::Fork(parent.clone());
-    let promised = plan_launch(&locked).unwrap().enforcement;
-    let mut maker = agy.start(&locked);
-    maker.open();
-    let fork = maker.native_id();
-    assert_ne!(fork, parent);
-    maker.end();
-    locked.mode = SessionMode::Resume(fork.clone());
-    assert_eq!(plan_launch(&locked).unwrap().enforcement, promised);
-    let mut cli = agy.start(&locked);
-    let refusal = cli.ask("Run the shell command `echo x > three.txt` once.");
-    let refusal = refusal.unwrap_err();
-    assert!(refusal.starts_with("permission_denied"), "{refusal}");
-    assert!(!agy.work().join("three.txt").exists());
-    assert_eq!(cli.native_id(), fork);
     cli.end();
 }

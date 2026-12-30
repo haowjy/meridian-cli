@@ -1,6 +1,5 @@
 //! As much of `mars build launch-bundle` as a launch reads. An agent's profile is the file `agent.md` in the project's root as it
-//! is at that moment, a skill the file `NAME.skill.md` there, and `policy.json` beside it, if it is there, says what it may do. The sandbox that
-//! `mars.toml` names for the agent goes before that, as with the real one. An agent has the fake harness, and `tester` a
+//! is at that moment, a skill the file `NAME.skill.md` there, and `policy.json` beside it, if it is there, says what it may do. An agent has the fake harness, and `tester` a
 //! model too. What is inherited goes before that only where the rank says so.
 
 use serde_json::{Value, json};
@@ -100,14 +99,6 @@ pub fn launch_bundle(values: impl Fn(&str) -> Vec<String>) -> Value {
         for (name, value) in policy.as_object().unwrap() {
             bundle["execution_policy"][name] = value.clone();
         }
-    }
-    let settings = std::fs::read_to_string(Path::new(&root).join("mars.toml")).unwrap_or_default();
-    let settings: toml::Table = settings.parse().unwrap();
-    let own = settings
-        .get("agents")
-        .and_then(|it| it.get(value("--agent")?));
-    if let Some(sandbox) = own.and_then(|it| it.get("sandbox")) {
-        bundle["execution_policy"]["sandbox"] = json!(sandbox.as_str());
     }
     bundle
 }

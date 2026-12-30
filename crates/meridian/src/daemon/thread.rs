@@ -842,7 +842,6 @@ impl Thread {
             } else {
                 let place = match room.rest() {
                     Rest::InFiles => self.answer_path(answer).display().to_string(),
-                    Rest::By(command) => command.clone(),
                     Rest::Nowhere => {
                         last.push(answer);
                         continue;
@@ -884,12 +883,8 @@ impl Thread {
     pub fn notice(&self, leftovers: &ProcessEnd) -> io::Result<Option<String>> {
         let mut parts = Vec::new();
         if let Some(assignment) = self.state.assignments.last() {
-            let own = Debt {
-                spawn: self.handle.clone(),
-                assignment: assignment.id.clone(),
-            };
-            let rest = Rest::told(&self.state.process, &own);
-            let text = self.unfinished_text(assignment, &mut Room::new(Room::NOTICE, rest))?;
+            let room = &mut Room::new(Room::NOTICE, Rest::InFiles);
+            let text = self.unfinished_text(assignment, room)?;
             let cut_short = assignment.messages.iter().any(|message| {
                 matches!(
                     message.state,

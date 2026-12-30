@@ -1,18 +1,15 @@
 //! Codex as `codex app-server --stdio`: JSON-RPC both ways.
 
 mod approvals;
-mod sandbox;
 
 use crate::contract::{
-    AdapterStep, CALL_LIMIT_SECS, ChatClient, CliAdapter, Harness, HarnessCapabilities,
-    LaunchError, LaunchPlan, LaunchRequest, NewInstructions, Owed, Phase, ProjectFile, Readiness,
-    SessionMode, Usage, UserFiles, UsersPlace, cancelled, failed, text, text_if_any, withdrawn,
+    AdapterStep, ChatClient, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan,
+    LaunchRequest, NewInstructions, Owed, Phase, Readiness, SessionMode, Usage, cancelled, failed,
+    text, text_if_any, withdrawn,
 };
 use crate::events::HarnessEvent;
-use crate::sandbox::{System, UserSetup};
 pub(crate) use approvals::Approval;
-use sandbox::{Projection, READ_ONLY};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 
@@ -22,24 +19,17 @@ pub(crate) const HOME_VARIABLE: &str = "CODEX_HOME";
 /// How long Codex may take over a message, and to open a conversation. A long one takes seconds.
 const REPLY_LIMIT_MS: u64 = 120_000;
 const INTERRUPT_LIMIT_MS: u64 = 30_000;
-/// The end of the CLI waits for both of these, and with the time that the CLI gets to exit they have to fit into what a host
-/// allows for it all: Meridian's daemon 30 s. Each takes milliseconds, unless Codex hangs.
-const REST_LIMIT_MS: u64 = 10_000;
-const HAND_BACK_LIMIT_MS: u64 = 2_000;
-
 /// JSON-RPC's errors for a request that Codex took nothing of: it is invalid, or its parameters are, as of a message that
 /// is too long. After any other it may have the message.
 const REFUSALS: [i64; 2] = [-32600, -32602];
 
 /// Our own requests' IDs. A message's request carries the message's ID.
 const INITIALIZE: &str = "engine:initialize";
-const REQUIREMENTS: &str = "engine:requirements";
 const CONFIG: &str = "engine:config";
 const PARENT: &str = "engine:parent";
 const THREAD: &str = "engine:thread";
 const NEW_INSTRUCTIONS: &str = "engine:new-instructions";
 const INTERRUPT: &str = "engine:interrupt";
-const HAND_BACK: &str = "engine:hand-back";
 
 const USAGE: [&str; 4] = [
     "inputTokens",
@@ -90,7 +80,6 @@ impl Harness for Codex {
             reports_background: false,
             takes_skills: false,
             takes_extensions: false,
-            takes_server: true,
             needs_program: false,
             needs_whole_session_id: false,
             late_results_follow_the_screen: false,
@@ -102,38 +91,11 @@ impl Harness for Codex {
         }
     }
 
-    fn project_files(&self) -> &'static [ProjectFile] {
-        &[(".codex", None), (".agents", None)]
-    }
-
-    fn users_places(&self) -> &'static [UsersPlace] {
-        &[(".codex", Some((HOME_VARIABLE, "")))]
-    }
-
-    fn follows_replaced_roots(&self, system: System) -> bool {
-        system == System::Linux
-    }
-
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
         let mut args = vec!["app-server", "--stdio"];
         args.extend(NO_LOGIN_SHELL);
-        let mut args: Vec<_> = args.into_iter().map(OsString::from).collect();
-        let sandbox = projection(request);
-        let settings = sandbox.iter().flat_map(|it| &it.args);
-        args.extend(settings.map(OsString::from));
-        let mut plan = LaunchPlan::new(self, request, "codex", args, Some(HOME_VARIABLE))?;
-        if let Some(sandbox) = sandbox {
-            plan.enforcement = Some(sandbox.report);
-            plan.mount_points = sandbox.mount_points;
-        }
-        Ok(plan)
-    }
-
-    fn read_setup(&self, request: &LaunchRequest, files: &UserFiles) -> Result<UserSetup, String> {
-        let account = request.account_dir.clone();
-        let account = account.or_else(|| (files.variable)(HOME_VARIABLE));
-        let account = account.unwrap_or_else(|| files.home.join(".codex"));
-        sandbox::read_setup(request, files, &account)
+        let args: Vec<_> = args.into_iter().map(OsString::from).collect();
+        LaunchPlan::new(self, request, "codex", args, Some(HOME_VARIABLE))
     }
 
     fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter> {
@@ -143,16 +105,13 @@ impl Harness for Codex {
         };
         Box::new(CodexAdapter {
             request: request.clone(),
-            sandbox: projection(request),
             link: Link::New,
             sending: None,
             execution: None,
             total,
-            mcp_servers: Map::new(),
             permissions: BTreeMap::new(),
             phase: Phase::default(),
             owed: Owed::default(),
-            hand_back: HandBack::Idle,
             configured: None,
         })
     }
@@ -206,38 +165,19 @@ pub(crate) fn new_instructions(thread_id: &str, ours: Option<&str>) -> Value {
     json!({ "threadId": thread_id, "items": [item] })
 }
 
-fn projection(request: &LaunchRequest) -> Option<Projection> {
-    let sandbox = request.sandbox.as_ref()?;
-    Some(sandbox::project(request, sandbox))
-}
-
 struct CodexAdapter {
     request: LaunchRequest,
-    sandbox: Option<Projection>,
     link: Link,
     sending: Option<Sending>,
     execution: Option<Execution>,
     /// The conversation's count so far, a fork's with its parent's. Unknown after a resume or a fork until
     /// Codex says it.
     total: Option<Usage>,
-    /// What a thread is to have of the user's, until it is opened.
-    mcp_servers: Map<String, Value>,
     permissions: BTreeMap<String, Permission>,
     phase: Phase,
     owed: Owed,
-    hand_back: HandBack,
     /// The person's own instructions, by their configuration.
     configured: Option<String>,
-}
-
-/// Before the end, a thread that ran under a policy gets permissions that a bare Codex has too.
-#[derive(Clone, Copy, PartialEq)]
-enum HandBack {
-    /// The CLI isn't to end yet, or this is over.
-    Idle,
-    /// Until the thread is open, which already gives it our permissions, and until no turn runs.
-    Due,
-    Asked,
 }
 
 enum Link {
@@ -368,7 +308,7 @@ impl CodexAdapter {
         let failure = line.get("error").filter(|error| !error.is_null());
         let error = failure.map(|error| text(error, "/message").unwrap_or("unnamed error"));
         match id {
-            INITIALIZE | REQUIREMENTS | CONFIG if error.is_some() => {
+            INITIALIZE | CONFIG if error.is_some() => {
                 self.give_up("handshake_failed", error.unwrap_or_default(), out);
             }
             INITIALIZE if !result.is_object() => {
@@ -376,29 +316,17 @@ impl CodexAdapter {
             }
             INITIALIZE => {
                 out.write(json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }));
-                if self.sandbox.is_some() {
-                    if let Err(why) = self.request.check_version(text(result, "/userAgent")) {
-                        return self.give_up("sandbox_unsafe", &why, out);
-                    }
-                    self.call(REQUIREMENTS, "configRequirements/read", json!({}), out);
-                } else if self.request.system_prompt.is_some() {
+                if self.request.system_prompt.is_some() {
                     self.read_config(out);
                 } else {
-                    self.find_thread(Map::new(), out);
+                    self.find_thread(out);
                 }
             }
-            REQUIREMENTS => self.on_requirements(result, out),
             CONFIG => self.on_config(result, out),
             PARENT => self.on_parent(result, error, out),
             THREAD => self.on_thread(result, error, out),
             NEW_INSTRUCTIONS => self.on_told(error, out),
             INTERRUPT => {}
-            HAND_BACK => {
-                self.hand_back = HandBack::Idle;
-                if failure.is_some() {
-                    out.report("thread/settings/update", line);
-                }
-            }
             _ => {
                 let is_refusal =
                     failure.is_some_and(|error| REFUSALS.iter().any(|code| error["code"] == *code));
@@ -407,56 +335,21 @@ impl CodexAdapter {
         }
     }
 
-    /// Whoever manages the machine or the account sets these, and no setting of ours is above them.
-    fn on_requirements(&mut self, result: &Value, out: &mut AdapterStep) {
-        let Some(sandbox) = &self.sandbox else {
-            return;
-        };
-        let Some(requirements) = result.get("requirements") else {
-            return self.give_up("protocol_changed", "no requirements in the reply", out);
-        };
-        if let Err(why) = sandbox.check_requirements(&requirements["network"]) {
-            return self.give_up("sandbox_unsafe", &why, out);
-        }
-        self.read_config(out);
-    }
-
     fn read_config(&mut self, out: &mut AdapterStep) {
         let params = config_params(&json!(self.request.cwd));
         self.call(CONFIG, "config/read", params, out);
     }
 
-    /// What a policy and our instructions need to know of the user's configuration, before a thread is there.
     fn on_config(&mut self, result: &Value, out: &mut AdapterStep) {
-        let servers = &result["config"]["mcp_servers"];
-        if !result["config"].is_object() || !(servers.is_null() || servers.is_object()) {
+        if !result["config"].is_object() {
             return self.give_up("protocol_changed", "config/read without config", out);
         }
         self.configured = text(&result["config"], INSTRUCTIONS).map(str::to_owned);
-        let Some(sandbox) = &self.sandbox else {
-            return self.find_thread(Map::new(), out);
-        };
-        let Some(layers) = result["layers"].as_array() else {
-            return self.give_up("protocol_changed", "config/read without layers", out);
-        };
-        if let Err(why) = sandbox.check_layers(layers, &self.request) {
-            return self.give_up("sandbox_unsafe", &why, out);
-        }
-        let proxy = &result["config"]["features"]["network_proxy"];
-        if let Err(why) = sandbox.check_proxy(proxy) {
-            return self.give_up("sandbox_unsafe", &why, out);
-        }
-        // Only the thread's own table can turn one off: it replaces the launch flags'.
-        let names = servers.as_object().into_iter().flat_map(Map::keys);
-        let off = names
-            .filter(|_| sandbox.without_servers)
-            .map(|name| (name.clone(), json!({ "enabled": false })));
-        self.find_thread(off.collect(), out);
+        self.find_thread(out);
     }
 
     /// A fork would run on the configured model and effort, so its parent is asked for its own first.
-    fn find_thread(&mut self, mcp_servers: Map<String, Value>, out: &mut AdapterStep) {
-        self.mcp_servers = mcp_servers;
+    fn find_thread(&mut self, out: &mut AdapterStep) {
         match &self.request.mode {
             SessionMode::Fork(parent) => {
                 let params = json!({ "threadId": parent, "includeTurns": false });
@@ -483,43 +376,10 @@ impl CodexAdapter {
     }
 
     fn open_thread(&mut self, out: &mut AdapterStep) {
-        if self.hand_back == HandBack::Due {
-            // Nobody is to use it any more, and a fork would stay behind.
-            self.hand_back = HandBack::Idle;
-            return;
-        }
-        let mut mcp_servers = std::mem::take(&mut self.mcp_servers);
         let request = &self.request;
         let mut params = json!({ "cwd": request.cwd });
         if let Some(model) = &request.model {
             params["model"] = json!(model);
-        }
-        let mut config = Map::new();
-        if let Some(sandbox) = &self.sandbox {
-            // A thread with a history otherwise keeps what it was saved with. Never `sandbox` too: it would undo these.
-            config.extend(sandbox.config.clone());
-            params["approvalPolicy"] = json!(sandbox.approval_policy);
-            params["approvalsReviewer"] = json!("user");
-        }
-        if let Some(server) = request.sandbox.as_ref().and_then(|it| it.server.as_ref()) {
-            // In a launch's flags it would be lost: these take the place of those.
-            let about = json!({
-                "enabled": true,
-                // Else the first request goes to the model without its tools, if it isn't up yet.
-                "required": true,
-                "command": server.program,
-                "args": server.args,
-                "env_vars": server.variables,
-                "default_tools_approval_mode": "approve",
-                "tool_timeout_sec": CALL_LIMIT_SECS,
-            });
-            mcp_servers.insert(server.name.clone(), about);
-        }
-        if !mcp_servers.is_empty() {
-            config.insert("mcp_servers".into(), json!(mcp_servers));
-        }
-        if !config.is_empty() {
-            params["config"] = json!(config);
         }
         if let Some(ours) = &request.system_prompt {
             add_instructions(&mut params, self.configured.as_deref(), ours);
@@ -548,12 +408,6 @@ impl CodexAdapter {
         };
         if let Some(why) = mode.rejects(id) {
             return self.give_up(failure, why, out);
-        }
-        if let Some(sandbox) = &self.sandbox
-            && text(result, "/activePermissionProfile/id") != Some(sandbox.profile)
-        {
-            let why = "Codex didn't take the permissions of this launch";
-            return self.give_up("sandbox_unsafe", why, out);
         }
         let native_id = id.to_owned();
         let changed = request
@@ -951,32 +805,11 @@ impl CodexAdapter {
         }
     }
 
-    /// The next step to it. A message on its way may still begin a turn.
-    fn hand_back(&mut self, out: &mut AdapterStep) {
-        match (&self.execution, &self.sending, &self.link) {
-            (Some(execution), ..) if execution.interrupting => {}
-            (Some(_), ..) => self.interrupt(out),
-            (None, None, Link::Ready(thread_id)) => {
-                let params = json!({
-                    "threadId": thread_id, "permissions": READ_ONLY, "approvalPolicy": "on-request",
-                });
-                self.hand_back = HandBack::Asked;
-                self.call(HAND_BACK, "thread/settings/update", params, out);
-            }
-            _ => {}
-        }
-    }
-
     fn is_opening(&self) -> bool {
         matches!(self.link, Link::Opening | Link::Telling(_))
     }
 
     fn owes(&self) -> Vec<(String, u64)> {
-        match self.hand_back {
-            HandBack::Idle => {}
-            HandBack::Due => return vec![("a thread without a turn".into(), REST_LIMIT_MS)],
-            HandBack::Asked => return vec![("a reply".into(), HAND_BACK_LIMIT_MS)],
-        }
         let mut owed = Vec::new();
         let execution = self.execution.as_ref();
         if self.is_opening() {
@@ -1024,9 +857,6 @@ impl CodexAdapter {
         if self.sending.is_none() {
             // Whether the turn carries that message was open only while there was one.
             self.announce(None, &mut out);
-        }
-        if self.hand_back == HandBack::Due {
-            self.hand_back(&mut out);
         }
         self.owed.update(self.owes());
         let asking = !self.permissions.is_empty();
@@ -1124,28 +954,9 @@ impl CliAdapter for CodexAdapter {
         self.finish(out)
     }
 
-    /// The saved thread names the profile it ran under, and without one of that name a bare Codex doesn't open it.
-    fn on_close(&mut self) -> AdapterStep {
-        if self.sandbox.is_some() && (self.is_opening() || matches!(self.link, Link::Ready(_))) {
-            self.hand_back = HandBack::Due;
-        }
-        self.finish(AdapterStep::default())
-    }
-
-    fn holds_open(&self) -> bool {
-        self.hand_back != HandBack::Idle && !matches!(self.link, Link::Broken(_))
-    }
-
     fn on_tick(&mut self, now_ms: u64) -> AdapterStep {
         let mut out = AdapterStep::default();
-        let overdue = self.owed.overdue(now_ms);
-        if self.hand_back != HandBack::Idle {
-            if let Some(owed) = overdue {
-                self.hand_back = HandBack::Idle;
-                let why = format!("{owed} never came, and the thread keeps its permissions");
-                out.report("thread/settings/update", &json!(why));
-            }
-        } else if let Some(owed) = overdue {
+        if let Some(owed) = self.owed.overdue(now_ms) {
             let why = format!("{owed} never came");
             self.give_up("protocol_changed", &why, &mut out);
         }

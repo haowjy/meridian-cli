@@ -16,7 +16,7 @@ const CODEX_IDS: [&str; 5] = [
 fn codex_opens_joins_and_loses_a_message_accepted_just_before_an_interrupt() {
     let [a, b, c, d, e] = CODEX_IDS;
     let recording = "codex/join-and-interrupt.txt";
-    let mut run = Run::new(HarnessKind::Codex, SessionMode::Fresh, true, recording);
+    let mut run = Run::new(HarnessKind::Codex, SessionMode::Fresh, recording);
     run.input(message(a, true));
     run.until("requestApproval");
     run.expect(&[
@@ -27,20 +27,9 @@ fn codex_opens_joins_and_loses_a_message_accepted_just_before_an_interrupt() {
     ]);
     let written = run.written();
     let methods: Vec<_> = written.iter().map(|line| &line["method"]).collect();
-    let handshake = [
-        "initialize",
-        "initialized",
-        "configRequirements/read",
-        "config/read",
-        "thread/start",
-    ];
-    assert_eq!(methods[..5], handshake);
-    assert_eq!(written[5]["id"], a);
-    let thread = &written[4]["params"];
-    assert_eq!(thread["approvalsReviewer"], "user");
-    assert_eq!(thread["config"]["default_permissions"], "meridian");
-    let servers = json!({ "theirs": { "enabled": false } });
-    assert_eq!(thread["config"]["mcp_servers"], servers);
+    let handshake = ["initialize", "initialized", "thread/start"];
+    assert_eq!(methods[..3], handshake);
+    assert_eq!(written[3]["id"], a);
     run.answer(true);
     assert_eq!(run.written()[0]["result"], json!({ "decision": "accept" }));
 
@@ -109,14 +98,14 @@ fn codex_message_refused_at_an_executions_end_starts_the_next() {
 #[test]
 fn codex_usage_is_each_calls_own_even_after_a_resume() {
     let mut run = Run::codex("codex/join-and-interrupt.txt");
-    // Without a policy there is no `config/read`, and its recorded reply changes nothing.
+    // There is no `config/read` here, and its recorded reply changes nothing.
     run.input(message(CODEX_IDS[0], true));
     run.until("turn/completed");
     assert_eq!(run.usage(), [(9466, 126), (170, 40), (66, 55)]);
 
     let id = "01a2afaf-eb05-7e43-b3ab-a0c3bb1d6817".to_owned();
     let mode = SessionMode::Resume(id);
-    let mut run = Run::new(HarnessKind::Codex, mode, false, "codex/resume.txt");
+    let mut run = Run::new(HarnessKind::Codex, mode, "codex/resume.txt");
     run.input(message("aaaaaaaa-3333-4111-8111-111111111111", true));
     run.rest();
     assert_eq!(run.usage(), [(3430, 5)]);
@@ -231,13 +220,12 @@ fn codex_message_it_needs_and_cannot_read_is_no_success() {
     run.feed(codex_end(json!({ "id": "t", "status": "completed" })));
     run.expect(&["error protocol_changed"]);
 
-    // Those servers would run unasked.
-    let mut run = Run::new(HarnessKind::Codex, SessionMode::Fresh, true, "");
+    let mut request = LaunchRequest::new(HarnessKind::Codex, SessionMode::Fresh, "/work".into());
+    request.system_prompt = Some("Be brief.".into());
+    let mut run = Run::of(&request, "");
     run.input(message("a", true));
     run.feed(json!({ "id": "engine:initialize", "result": {} }));
-    run.feed(json!({ "id": "engine:requirements", "result": { "requirements": null } }));
-    let servers = json!({ "config": { "mcp_servers": ["one"] } });
-    run.feed(json!({ "id": "engine:config", "result": servers }));
+    run.feed(json!({ "id": "engine:config", "result": {} }));
     run.expect(&["failed a"]);
 
     let mut run = Run::codex("");
@@ -343,7 +331,7 @@ fn codex_fork_has_its_own_id_and_none_of_its_parents_usage() {
     let message_id = "12a78dee-ad8d-430f-bd2f-c7075b314b6c";
     let parent = "01a2b98e-35bb-7073-a5a9-6ae742ce482f";
     let mode = SessionMode::Fork(parent.into());
-    let mut run = Run::new(HarnessKind::Codex, mode, false, "codex/fork.txt");
+    let mut run = Run::new(HarnessKind::Codex, mode, "codex/fork.txt");
     run.input(message(message_id, true));
     run.rest();
     let native_id = "01a2b98e-5ebf-7873-96e6-925a0e5a0012".to_owned();

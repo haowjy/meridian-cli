@@ -246,6 +246,21 @@ fn one_that_was_interrupted_ends_and_is_given_nothing_more() {
 }
 
 #[test]
+fn a_nested_onlooker_reads_a_report_without_taking_it_from_its_host() {
+    let home = Home::new();
+    let (lead, token) = home.lead(&[nested("ends", &[])]);
+    home.end("p2");
+    let env = [("MERIDIAN_NEXT_TOKEN", std::ffi::OsStr::new(&token))];
+    let answer = home.as_limited(&["spawn", "wait", "p2"], &env);
+    assert!(answer.contains("echo: ends"), "{answer}");
+    assert_eq!(home.count(&lead, "reports.given"), 0);
+    home.release();
+    home.wait_for_story(&lead, &["request", "rest", "reports"]);
+    home.release();
+    assert_eq!(home.end(&lead).status, Status::Ok);
+}
+
+#[test]
 fn a_wait_asked_again_gives_the_same_reports_and_proves_that_they_arrived() {
     let home = Home::new();
     let (lead, token) = home.lead(&[nested("ends", &[])]);

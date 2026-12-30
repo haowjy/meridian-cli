@@ -241,7 +241,6 @@ impl Server {
             cwd: Some(self.launch.cwd.clone()),
             env,
             mode: LaunchMode::Contained,
-            mount_points: Default::default(),
             own_files: None,
             stdin_piped: is_piped,
             stdout_piped: is_piped,
@@ -437,7 +436,6 @@ mod tests {
             daemon_image: path("meridian-next"),
             tui_server: true,
             proxy_secret: None,
-            confinement: None,
         };
         let record = Record {
             log: Log::create(&launch.log_path).unwrap(),

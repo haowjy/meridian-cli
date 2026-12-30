@@ -2,11 +2,10 @@
 
 use crate::contract::{
     AdapterStep, ChatClient, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan,
-    LaunchRequest, NewInstructions, Owed, Phase, ProjectFile, Readiness, SessionMode, Timer, Usage,
-    UsersPlace, cancelled, failed, text, withdrawn,
+    LaunchRequest, NewInstructions, Owed, Phase, Readiness, SessionMode, Timer, Usage, cancelled,
+    failed, text, withdrawn,
 };
 use crate::events::HarnessEvent;
-use crate::sandbox::{Approvals, EnforcementReport};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -77,7 +76,6 @@ impl Harness for Pi {
             reports_background: false,
             takes_skills: true,
             takes_extensions: true,
-            takes_server: false,
             needs_program: false,
             needs_whole_session_id: true,
             late_results_follow_the_screen: false,
@@ -95,18 +93,8 @@ impl Harness for Pi {
         model.is_some_and(|model| model.starts_with("openai") || model.contains("gpt"))
     }
 
-    fn project_files(&self) -> &'static [ProjectFile] {
-        &[(".pi", None), (".agents", None)]
-    }
-
-    fn users_places(&self) -> &'static [UsersPlace] {
-        &[(".pi", Some((ACCOUNT_VARIABLE, "")))]
-    }
-
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
         let effort = request.effort.as_deref();
-        let sandbox = request.sandbox.as_ref();
-        let asks = sandbox.is_some_and(|it| it.policy.approvals == Approvals::Confirm);
         for (setting, refused) in [
             (
                 "an effort other than off, minimal, low, medium, high, xhigh or max",
@@ -117,10 +105,6 @@ impl Harness for Pi {
                 "a system prompt file that wasn't read before the launch",
                 request.system_prompt_file.is_some() && request.system_prompt.is_none(),
             ),
-            (
-                "a policy that asks the host, without an extension that asks",
-                asks && request.extensions.is_empty(),
-            ),
         ] {
             if refused {
                 let cli = self.name();
@@ -128,18 +112,7 @@ impl Harness for Pi {
             }
         }
         let account_variable = Some(ACCOUNT_VARIABLE);
-        let mut plan = LaunchPlan::new(self, request, "pi", args(request), account_variable)?;
-        plan.enforcement = sandbox.map(|_| {
-            let why = "Pi has neither a sandbox nor permissions of its own";
-            if !asks {
-                return EnforcementReport::unsupported(why);
-            }
-            EnforcementReport::asks_at_most(
-                "only the extension of this launch asks, and nothing shows that it asks before every tool",
-                why,
-            )
-        });
-        Ok(plan)
+        LaunchPlan::new(self, request, "pi", args(request), account_variable)
     }
 
     fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter> {

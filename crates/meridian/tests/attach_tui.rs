@@ -161,7 +161,6 @@ fn a_screen_that_never_comes_leaves_the_spawn_as_it_was() {
     assert_eq!(record(&home), before);
 }
 
-/// Meridian can't hold a CLI's own screen to a sandbox, and an ACP agent has none.
 #[test]
 fn a_spawn_that_has_no_screen_to_open_says_so() {
     let home = Home::new();
@@ -183,28 +182,15 @@ fn a_spawn_that_has_no_screen_to_open_says_so() {
     // As a journal says it of one that had it.
     home.kill_daemon();
     let journal = String::from_utf8(record(&home)).unwrap();
-    for (from, to, why) in [
-        (
-            r#""harness":"fake""#,
-            r#""harness":"acp""#,
-            "has no screen of its own",
-        ),
-        (
-            r#""sandbox":"default""#,
-            r#""sandbox":"read-only""#,
-            "is held to the \"read-only\" sandbox",
-        ),
-    ] {
-        assert!(journal.contains(from), "{journal}");
-        std::fs::write(home.journal("p1"), journal.replace(from, to)).unwrap();
-        home.delete_index();
-        let refused = home.refusal(&["attach", "--tui", "p1"]);
-        assert!(
-            refused.contains(why) && refused.contains("meridian-next attach"),
-            "{refused}"
-        );
-        home.kill_daemon();
-    }
+    let (from, to) = (r#""harness":"fake""#, r#""harness":"acp""#);
+    assert!(journal.contains(from), "{journal}");
+    std::fs::write(home.journal("p1"), journal.replace(from, to)).unwrap();
+    home.delete_index();
+    let refused = home.refusal(&["attach", "--tui", "p1"]);
+    assert!(
+        refused.contains("has no screen of its own") && refused.contains("meridian-next attach"),
+        "{refused}"
+    );
 }
 
 /// Its TUI is a client of a server, which the daemon starts, and which asks what the conversation goes by.
@@ -256,7 +242,10 @@ fn a_spawn_opens_with_its_agents_instructions_of_today() {
     assert!(has().contains("Say COBALT."), "{}", has());
     // It was read for a chat, in which an agent may start spawns whatever its profile leaves out.
     let journal = std::fs::read_to_string(home.journal("c1")).unwrap();
-    assert!(journal.contains(r#""cap":{"may_spawn":true"#), "{journal}");
+    assert!(
+        journal.contains(r#""limits":{"may_spawn":true"#),
+        "{journal}"
+    );
     codex.chat.exit();
     // Its own last start was with the first ones.
     let (mut other, _) = Codex::start(&home, &CODEX);

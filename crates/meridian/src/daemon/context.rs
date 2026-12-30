@@ -266,11 +266,11 @@ fn read_standing(contexts: &Contexts, agent: Option<&str>, orders: &mut Standing
 }
 
 impl Daemon {
-    /// A sandboxed agent could name any repository in its project's own files, so for one only the user's
+    /// A caller that is held could name any repository in its project's own files, so for one only the user's
     /// count.
     fn contexts(&self, asked: &Asked, project: Project) -> Contexts {
         let config = &project.config;
-        let (config, provenance) = match asked.caller.is_limited() {
+        let (config, provenance) = match asked.caller.is_held() {
             true => (&config.user_config, None),
             false => (&config.effective_config, Some(config.provenance.clone())),
         };

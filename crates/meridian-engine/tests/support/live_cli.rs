@@ -15,7 +15,7 @@ mod driven_cli;
 
 pub use driven_cli::{DrivenCli, drain, ending};
 
-use meridian_engine::adapter::{HarnessKind, LaunchRequest, Sandbox, SandboxPolicy, SessionMode};
+use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode};
 use meridian_engine::{ResolvedCommand, resolve_executable};
 use serde_json::Value;
 use std::cell::Cell;
@@ -39,7 +39,6 @@ pub struct LiveCli {
     /// Where it saves sessions in the person's own account: a directory for each one that it worked in.
     pub projects: Option<PathBuf>,
     scratch: TempDir,
-    temp_place: TempDir,
     records: Cell<u32>,
 }
 
@@ -62,7 +61,6 @@ impl LiveCli {
             account: None,
             projects: None,
             scratch,
-            temp_place: driven_cli::temp_place(),
             records: Cell::new(0),
         };
         live.directory("work");
@@ -142,16 +140,6 @@ impl LiveCli {
         let path = self.scratch.path().join(name);
         fs::create_dir_all(&path).unwrap();
         path.canonicalize().unwrap()
-    }
-
-    /// It reads, and asks for everything else.
-    pub fn ask_first(&self) -> Option<Sandbox> {
-        Some(Sandbox {
-            policy: SandboxPolicy::read_and_ask(),
-            ledger: self.directory("ledger"),
-            temp_dir: driven_cli::real(&self.temp_place),
-            server: None,
-        })
     }
 
     /// The directory that the CLI works in.

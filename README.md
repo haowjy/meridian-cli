@@ -133,7 +133,6 @@ graph TB
 - [Getting Started](docs/getting-started.md) — prerequisites, harness setup, tool integration
 - [Delegating work](docs/spawning.md) — spawn, wait, read results, continue and fork
 - [Agents](docs/agents.md) — choose, change and write agents
-- [Sandbox an agent](docs/sandboxing.md) — with `meridian-next`, the unreleased rewrite
 - [Work items](docs/work.md) — work items, checkouts, shared context
 - [Messaging](docs/messaging.md) — sessions, people and machines
 - [Notifications](docs/notifications.md) and [hooks](docs/hooks.md)

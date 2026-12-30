@@ -5,20 +5,18 @@ pub mod config;
 pub mod daemon;
 pub mod files;
 pub mod git;
-pub mod grants;
 pub mod hub;
 pub mod image;
 pub mod limits;
 pub mod machine;
 mod mars;
-pub mod mars_settings;
 pub mod places;
 pub mod plain;
 pub mod registry;
-pub mod sandbox;
 pub mod service;
 pub mod shim;
 pub mod transport;
+mod version;
 pub mod wire;
 
 #[cfg_attr(unix, path = "platform/unix.rs")]

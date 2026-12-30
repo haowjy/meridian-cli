@@ -1,17 +1,16 @@
 //! Antigravity's CLI, as `agy -p` with stream-json both ways.
 
 pub(crate) mod rules;
-mod sandbox;
+mod task_dir;
 
+use crate::checkouts::UserFiles;
 use crate::contract::{
-    AcpProgram, AdapterStep, CALL_LIMIT_SECS, ChatClient, CliAdapter, Harness, HarnessCapabilities,
-    HarnessKind, LaunchError, LaunchPlan, LaunchRequest, NewInstructions, Owed, Phase, ProjectFile,
-    Readiness, SessionMode, Usage, UserFiles, UsersPlace, cancelled, failed, text, text_if_any,
+    AcpProgram, AdapterStep, ChatClient, CliAdapter, Harness, HarnessCapabilities, HarnessKind,
+    LaunchError, LaunchPlan, LaunchRequest, NewInstructions, Owed, Phase, Readiness, SessionMode,
+    Usage, cancelled, failed, text, text_if_any,
 };
 use crate::events::HarnessEvent;
 use crate::own_files::OwnFiles;
-use crate::sandbox::{Approvals, McpServer, UserSetup};
-use rules::Rest;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -23,6 +22,9 @@ const PROGRAM: &str = "agy";
 const START_LIMIT_MS: u64 = 120_000;
 /// How long it may take to exit after an interrupt or a failure.
 const EXIT_LIMIT_MS: u64 = 30_000;
+
+/// How long a call of the host's server may take. It may wait for other agents, and `agy`'s own limit is a few minutes.
+const CALL_LIMIT_SECS: u64 = 24 * 60 * 60;
 
 /// It has no count of what the cache wrote.
 const USAGE: [&str; 4] = [
@@ -58,7 +60,6 @@ impl Harness for Agy {
             reports_background: true,
             takes_skills: false,
             takes_extensions: false,
-            takes_server: true,
             needs_program: false,
             needs_whole_session_id: false,
             late_results_follow_the_screen: false,
@@ -70,21 +71,6 @@ impl Harness for Agy {
         }
     }
 
-    fn project_files(&self) -> &'static [ProjectFile] {
-        // It takes each of the four for the same.
-        &[
-            (".agents", None),
-            (".agent", None),
-            ("_agents", None),
-            ("_agent", None),
-            (".gemini", None),
-        ]
-    }
-
-    fn users_places(&self) -> &'static [UsersPlace] {
-        &[(".gemini", None)]
-    }
-
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
         let prompt = request.system_prompt.as_deref();
         let prompt = prompt.filter(|it| !it.is_empty());
@@ -94,60 +80,14 @@ impl Harness for Agy {
                 setting: "a system prompt without a directory of the conversation's own",
             });
         }
-        let sandbox = request.sandbox.as_ref();
-        let asks = sandbox.is_some_and(|it| it.policy.approvals == Approvals::Confirm);
-        let server = sandbox.and_then(|it| it.server.as_ref());
-        if server.is_some() && request.own_dir.is_none() {
-            return Err(LaunchError::SettingUnsupported {
-                cli: self.name(),
-                setting: "an MCP server without a directory of the conversation's own",
-            });
-        }
-        if server.is_some() && request.user.is_none() {
-            return Err(LaunchError::SettingUnsupported {
-                cli: self.name(),
-                setting: "an MCP server before the user's setup was read with it",
-            });
-        }
         let mut plan = LaunchPlan::new(self, request, PROGRAM, args(request), None)?;
-        plan.enforcement = sandbox.map(|it| sandbox::report(request, it));
         if let Some(directory) = &request.own_dir {
             // A conversation remembers the directory that it began with, so an old text would count again: all of it is replaced.
-            let mut files = Vec::new();
-            if let Some(prompt) = prompt {
-                let rest = match sandbox {
-                    None => Rest::In(directory),
-                    // Then it reads no file at all.
-                    Some(_) if asks => Rest::Lost,
-                    Some(it) => Rest::In(&it.temp_dir),
-                };
-                let rules = rules::rules(prompt, &rest);
-                let directory = Path::new(".agents/rules");
-                files.extend(within(directory, rules.files));
-                if let (Some(report), 1..) = (&mut plan.enforcement, rules.lost) {
-                    report.notes.push(format!(
-                        "agy can't be given all of this agent's instructions: {} lines in the middle are left out. Shorten them, \
-                         or let Claude or Codex do this.",
-                        rules.lost
-                    ));
-                }
-            }
-            match (server, &mut plan.enforcement) {
-                (Some(server), Some(report)) if asks => {
-                    let name = &server.name;
-                    report.notes.push(format!(
-                        "this agent can't reach Meridian: agy can't ask before a call, and so refuses every one of the \
-                         `{name}` server. Let Claude or Codex do this if it needs that."
-                    ));
-                }
-                (Some(server), _) => {
-                    let directory = Path::new(".agents/plugins").join(&server.name);
-                    files.extend(within(&directory, plugin_files(&server.name, server)));
-                }
-                (None, _) => {}
-            }
+            let files = prompt.map(|it| rules::rules(it, directory));
+            let files: Vec<_> =
+                within(Path::new(".agents/rules"), files.unwrap_or_default()).collect();
             if !files.is_empty() {
-                // It takes the rules and plugins of a directory that it is given, beside the person's and the project's.
+                // It takes the rules of a directory that it is given, beside the person's and the project's.
                 plan.args
                     .extend(["--add-dir".into(), directory.clone().into()]);
             }
@@ -175,11 +115,6 @@ impl Harness for Agy {
         server.extra_env.push(runner_marker());
         // They are for the process that resumes the fork.
         (server.model, server.effort) = (None, None);
-        if let Some(sandbox) = &mut server.sandbox {
-            sandbox.server = None;
-            // Nobody is there to be asked while a fork is made.
-            sandbox.policy.approvals = Approvals::Deny;
-        }
         Some(server)
     }
 
@@ -188,8 +123,12 @@ impl Harness for Agy {
         true
     }
 
-    fn read_setup(&self, request: &LaunchRequest, files: &UserFiles) -> Result<UserSetup, String> {
-        sandbox::read_setup(request, files)
+    fn task_dir_settings(
+        &self,
+        request: &LaunchRequest,
+        files: &UserFiles,
+    ) -> Result<Option<Value>, String> {
+        task_dir::settings(request, files)
     }
 
     fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter> {
@@ -197,16 +136,16 @@ impl Harness for Agy {
     }
 }
 
-/// A plugin with this server, since no flag or setting takes one: its files, by their names. `agy` calls the server by the names
+/// A plugin with this MCP server, since no flag or setting takes one: its files, by their names. `agy` calls the server by the names
 /// of both.
-pub(crate) fn plugin_files(name: &str, server: &McpServer) -> [(PathBuf, String); 2] {
+pub(crate) fn plugin_files(name: &str, server: &str, command: &[&str]) -> [(PathBuf, String); 2] {
     let plugin = json!({ "name": name, "version": "1.0.0" });
     let about = json!({
-        "command": server.program,
-        "args": server.args,
+        "command": command[0],
+        "args": command[1..],
         "timeoutSeconds": CALL_LIMIT_SECS,
     });
-    let servers = json!({ "mcpServers": { &server.name: about } });
+    let servers = json!({ "mcpServers": { server: about } });
     [("plugin.json", plugin), ("mcp_config.json", servers)]
         .map(|(name, text)| (name.into(), text.to_string()))
 }
@@ -248,14 +187,8 @@ fn args(request: &LaunchRequest) -> Vec<OsString> {
     if let Some(effort) = &request.effort {
         flag("--effort", effort);
     }
-    if let Some(sandbox) = &request.sandbox {
-        let settings = sandbox::settings(request, sandbox);
+    if let Some(settings) = &request.task_dir_settings {
         flag("--settings", &settings.to_string());
-        if sandbox.policy.approvals == Approvals::Deny {
-            args.push("--sandbox".into());
-        }
-    } else if let Some(carried) = request.user.as_ref().and_then(|it| it.carried.as_ref()) {
-        flag("--settings", &carried.settings.to_string());
     }
     args
 }
