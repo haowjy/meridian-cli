@@ -66,7 +66,7 @@ struct State {
     prompts: VecDeque<oneshot::Sender<Given>>,
     /// The conversation that the daemon was told of last.
     reported: Option<String>,
-    /// What need not be read again: what was asked, and of which files.
+    /// What need not be read again while [`Talk`] can read: what was asked, and of which files.
     read: Vec<(Look, saved::Stamp)>,
 }
 
@@ -317,7 +317,9 @@ impl Client {
             let stamp = saved::stamp(&self.database(&look.native_id));
             let now = (look, stamp);
             let (look, stamp) = &now;
-            let mut is_read = !stamp.is_there() || before.contains(&now);
+            // Whoever read last may have failed where this one hadn't, and files don't change by it that they can be read again.
+            let is_unreadable = self.state.borrow().talk.is_unreadable();
+            let mut is_read = !stamp.is_there() || before.contains(&now) && !is_unreadable;
             if is_over || !is_read {
                 let seen = self.see(look.clone()).await;
                 self.with(|talk| talk.saw(look, &seen, is_over));

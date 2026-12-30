@@ -5,9 +5,10 @@
 //! looked, so all count that ended since the last one that was told of, in their order ([`Look`]). An Esc runs no hook, and that the
 //! hook has printed a text proves nothing: `agy` may have stopped waiting for it.
 //!
-//! **The hook may be missed, and the end of its turn is told all the same**: it is looked for whether or not a turn is known to run. A new
-//! conversation counts from its first turn, and the one that `agy` was started with from what was saved before ([`Before`]). One that the
-//! person goes back to counts from the first look on: what ended before that nobody knows, and then the chat waits for the person.
+//! **The hook may be missed, and the end of its turn is told all the same**: it is looked for whether or not a turn is known to run. The
+//! conversation that `agy` was started with counts from what was saved before ([`Talk::goes_on`]), one of which nothing is saved yet from its
+//! first turn, and every other one from the first look on. Of what had ended by then nobody can say who began it, and the chat waits for the
+//! person.
 //!
 //! **A text waits in here for the turn that `agy` was asked to begin for it** ([`Talk::hold`]), and the first call of the model in that
 //! conversation takes it, whoever began that turn. Until then nobody else has it, so whatever ends the wait proves that it didn't arrive.
@@ -189,21 +190,13 @@ pub struct Talk {
     shown: Option<String>,
     /// How far that conversation is told of. None: nobody has read it since it is on the screen.
     told: Option<Told>,
-    before: Option<Before>,
+    /// The conversation that `agy` was started with, and how far that had come.
+    before: Option<(String, Told)>,
     /// What was said of it last, if anything was.
     is_unreadable: Option<bool>,
     held: Option<Gift>,
     open: Vec<Open>,
     news: Vec<News>,
-}
-
-/// What was saved when `agy` was about to be started.
-#[derive(Debug)]
-pub struct Before {
-    /// All conversations.
-    pub saved: BTreeSet<String>,
-    /// The one that it was started with, and what was read of that.
-    pub opened: Option<(String, Seen)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -246,9 +239,11 @@ impl Told {
 }
 
 impl Talk {
-    pub fn new(before: Before) -> Self {
+    /// `agy` is about to be started with this conversation, of which this was read.
+    pub fn goes_on(native_id: String, seen: &Seen) -> Self {
+        let ended = seen.ended.as_deref();
         Self {
-            before: Some(before),
+            before: ended.map(|it| (native_id, Told::after(it))),
             ..Self::default()
         }
     }
@@ -266,15 +261,11 @@ impl Talk {
         if self.is_shown(native_id) {
             return;
         }
-        self.told = match self.before.take() {
-            _ if !is_saved => Some(Told::NOTHING),
-            // A later one may be a fork, which has the turns of another.
-            Some(it) if !it.saved.contains(native_id) => Some(Told::NOTHING),
-            Some(Before {
-                opened: Some((opened, seen)),
-                ..
-            }) if opened == native_id => seen.ended.as_deref().map(Told::after),
-            _ => None,
+        // If they were elsewhere first, another `agy` may have gone on with it since.
+        let before = self.before.take().filter(|it| it.0 == native_id);
+        self.told = match is_saved {
+            true => before.map(|it| it.1),
+            false => Some(Told::NOTHING),
         };
         if let Some(gift) = self.held.take() {
             self.settle(gift.offer, Fate::NotArrived);
@@ -349,6 +340,11 @@ impl Talk {
         let left = self.open.iter().map(|it| &it.native_id);
         let conversations: BTreeSet<_> = self.shown.iter().chain(left).collect();
         conversations.into_iter().map(|it| self.look(it)).collect()
+    }
+
+    /// Whether the last of all who read the one on the screen couldn't. Until one can, somebody has to try.
+    pub fn is_unreadable(&self) -> bool {
+        self.is_unreadable == Some(true)
     }
 
     /// `is_over`: `agy` is gone, so nothing more is saved.

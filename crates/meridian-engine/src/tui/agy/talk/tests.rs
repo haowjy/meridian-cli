@@ -171,39 +171,31 @@ fn a_turn_whose_hook_was_missed_counts_from_what_was_known_before() {
     let next = [QUIET[0], (NEXT, End::Finished)];
     let told = ["wrote", "ended"];
     let read = |ended: &[(Mark, End)]| seen(&talk().look(HERE), ended, &[], Saved::No);
-    let before = |saved: &[&str], opened: Option<&str>| {
-        let mut talk = Talk::new(Before {
-            saved: saved.iter().map(|&it| it.to_owned()).collect(),
-            opened: opened.map(|it| (it.to_owned(), read(&QUIET))),
-        });
-        talk.show(HERE, true);
+    let shown = |mut talk: Talk, native_id: &str, is_saved| {
+        talk.show(native_id, is_saved);
         news(&mut talk);
         talk
     };
     // From what was saved before `agy` started with it,
-    let mut talk = before(&[HERE], Some(HERE));
+    let started = || Talk::goes_on(HERE.into(), &read(&QUIET));
+    let mut talk = shown(started(), HERE, true);
     assert_eq!(looks(&mut talk, &next, &[10], Saved::No), told);
-    // or else from the first look on, which itself says nothing of what was before: of one that they went back to first,
-    let mut talk = before(&[HERE], None);
-    assert!(looks(&mut talk, &QUIET, &[], Saved::No).is_empty());
-    assert_eq!(looks(&mut talk, &next, &[10], Saved::No), told);
-    // or later.
-    talk.show("b", true);
-    talk.show(HERE, true);
-    news(&mut talk);
-    assert!(looks(&mut talk, &next, &[10], Saved::No).is_empty());
-
-    // All that is in a new one counts: the first that `agy` has, whoever looks when,
+    // from its first turn if nothing of it is saved yet, or none has ended,
     let first = [(Mark { turn: 0, step: 1 }, End::Finished)];
-    for opened in [None, Some("b")] {
-        let mut talk = before(&["b"], opened);
-        assert_eq!(looks(&mut talk, &first, &[0], Saved::No), told);
-    }
-    // and a later one of which nothing was saved yet.
-    talk.show("c", false);
-    talk.show(HERE, false);
-    news(&mut talk);
+    let mut talk = shown(talk, "b", false);
+    talk = shown(talk, HERE, false);
     assert_eq!(looks(&mut talk, &first, &[0], Saved::No), told);
+    let mut talk = shown(Talk::default(), HERE, true);
+    assert!(looks(&mut talk, &[], &[0], Saved::No).is_empty());
+    assert_eq!(looks(&mut talk, &first, &[0], Saved::No), told);
+
+    // or else from the first look on, which itself says nothing of what was before: another `agy` may have had that turn.
+    let elsewhere = shown(started(), "b", true);
+    for talk in [Talk::default(), elsewhere] {
+        let mut talk = shown(talk, HERE, true);
+        assert!(looks(&mut talk, &QUIET, &[], Saved::No).is_empty());
+        assert_eq!(looks(&mut talk, &next, &[10], Saved::No), told);
+    }
 }
 
 /// By what was saved right before, as the hook of a turn may have been missed.
@@ -386,6 +378,7 @@ fn what_cant_be_read_is_said_until_it_can() {
         let news_then = news(&mut talk);
         assert_eq!(news_then[0], "unreadable");
         assert_eq!(news_then.last().unwrap(), "o NotArrived");
+        assert!(talk.is_unreadable());
         let look = talk.looks().remove(0);
         talk.saw(&look, &seen, false);
         assert!(
@@ -397,7 +390,7 @@ fn what_cant_be_read_is_said_until_it_can() {
             native_id: HERE.into(),
             is_so: false,
         };
-        assert!(talk.news().contains(&can_be_read));
+        assert!(talk.news().contains(&can_be_read) && !talk.is_unreadable());
     }
 }
 

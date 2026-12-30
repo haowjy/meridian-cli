@@ -3,8 +3,6 @@
 
 use meridian_engine::adapter::agy_tui::{self, End, Look, Mark, Open, Saved, Seen, read_end};
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params};
-use std::collections::BTreeSet;
-use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::thread::sleep;
@@ -25,24 +23,6 @@ const CHECKPOINT: i64 = 23;
 pub fn of(persons: &Path, native_id: &str) -> PathBuf {
     let directory = persons.join(agy_tui::CONVERSATIONS);
     directory.join(format!("{native_id}.db"))
-}
-
-/// The conversations that it has saved there.
-pub fn all(persons: &Path) -> io::Result<BTreeSet<String>> {
-    let files = match std::fs::read_dir(persons.join(agy_tui::CONVERSATIONS)) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
-        files => files?,
-    };
-    let mut all = BTreeSet::new();
-    for file in files {
-        let path = PathBuf::from(file?.file_name());
-        if path.extension() == Some(OsStr::new("db"))
-            && let Some(native_id) = path.file_stem().and_then(OsStr::to_str)
-        {
-            all.insert(native_id.to_owned());
-        }
-    }
-    Ok(all)
 }
 
 /// Whether something may have been saved since. `agy` writes all to a log beside the database first, which is there while somebody has that

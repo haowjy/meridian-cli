@@ -265,7 +265,7 @@
       "crates/meridian/src/shim/opencode/client.rs#Client::start_to_give": "1e3bb04c95cc6791bdf7d6356d17c5fc357a66f99677d6e67a5d2746005d3357",
       "crates/meridian/src/shim/opencode/client.rs#Client::give": "89b2ecda617723136f3937ba5350d13a9ca6d01b3016473288409c0697716fd6",
       "crates/meridian/src/shim/opencode/client.rs#Client::look_for": "6288668d5dd4b54edff42e45af3ad1227fb91a69e77746258e7a6116fbc2983a",
-      "crates/meridian-engine/src/tui/agy/talk.rs#Talk::show": "e94e7fc4c354efacd0e46b77e2b60b816f3e30e3d0bbd919a013d9a7f88e6b29",
+      "crates/meridian-engine/src/tui/agy/talk.rs#Talk::show": "6083f3af4631998b95190182c78c1f46398e93d0243f57dc25d0dd69ff22c0e3",
       "crates/meridian-engine/src/tui/agy/talk.rs#Talk::hold": "c48de8aa314976148c9a413ca0e479e7cc3c6f69dc00486be2dcabf5de1d7bac",
       "crates/meridian-engine/src/tui/agy/talk.rs#Talk::may_begin": "6b7453be2583c3405a94ef28639b431c73ad7d5a8677ddd77f5ddfac2f33e697",
       "crates/meridian-engine/src/tui/agy/talk.rs#Talk::give_up": "59ac4bec7072c973e19e46dcb568c04428dfaf52e7f0b808c2ce20e6afcbacf4",
@@ -282,7 +282,7 @@
       "crates/meridian/src/chat/agy/client.rs#Client::act": "eead3863bd2e07f8623bb22e3d0e73842281ca49df2992918fb2bfc5ec73c18a",
       "crates/meridian/src/chat/agy/client.rs#Client::wake": "5d7e458a681519e03a93c4cb9d867cf4aa664294414f19b939927af3cba07f7b",
       "crates/meridian/src/chat/agy/client.rs#Client::answer": "4bf05380bc0df4b84b8e977f53e20f6b6ef5a5e5fb49f1f28d4d18d5cb3bbfb0",
-      "crates/meridian/src/chat/agy/client.rs#Client::look_at_saved": "debe97f9e698fbc4c19425b8a1d699fdcba1ed306348ede741f2ed70a5710c69",
+      "crates/meridian/src/chat/agy/client.rs#Client::look_at_saved": "3e21198219ca5d60bcd532aaffab25b3af19ee3819c78b31f179c0b90e3ac5eb",
       "crates/meridian/src/chat/agy/saved.rs#read": "570ff43ffbcfd6c63d0419fc8c35b5d19837e82641aae9e23387fea834198c8e",
       "crates/meridian/src/chat/agy/saved.rs#look": "f50b4173fcf8a8e0f7d032d7bc058b5de1f8b71c901c8343611822680cc56fe2",
       "crates/meridian/src/chat/agy/saved.rs#ended": "01752ac960f14b1fc3be49d6e5d86774948aea55aea935966f944bf16ec938b5",
@@ -290,7 +290,7 @@
       "crates/meridian/src/chat/agy/saved.rs#of_offer": "ff0d9f8396d45879564a5acb52e5a8138e08941cc35e6244ab33a592e7b3dc39",
       "crates/meridian/src/chat/agy/saved.rs#find": "09b1990b187902a662f4c3ac32f56eeeb48da1420fcab1e1a72cccf4e46c97b6"
     },
-    "fingerprint": "c482c445aea977722f6dd6b900a5ca4f7d865b6d22f02aa3d26f7e31a32617c4",
+    "fingerprint": "b4e81b13d49136a937bccbfa3e2af1af6b5f1c0bba763ff0c1d38ba1de6bfba2",
     "specFingerprint": "a52d53c72d16e116cb89719ed67797f42c22d5cce267089a0d73388af419dd32"
   }
 }

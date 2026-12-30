@@ -383,6 +383,7 @@ impl<'a> Lead<'a> {
             chat: Chat::start_with(command),
             asked: VecDeque::new(),
         };
+        // Its client has seen it before anything is saved, so that turn counts whoever answers its hook.
         lead.show("a");
         lead.turn("hello");
         lead
@@ -855,27 +856,45 @@ fn stop(process: u32, does: bool) {
 #[test]
 fn a_turn_that_an_agy_chats_client_missed_brings_the_person_back() {
     let person = Person::new();
-    let mut chat = None;
-    // From its start on, so that all of the turn is over when it looks for the first time, or later.
-    let turns = [
-        (Some(&AGY[..]), true),
-        (None, true),
-        (None, false),
-        (Some(&["--continue", "c1"]), true),
-    ];
-    for (number, (started, is_over)) in turns.into_iter().enumerate() {
-        if let Some(args) = started {
-            chat.take().into_iter().for_each(|it: Lead| it.chat.exit());
-            chat = Some(Lead {
-                home: &person.home,
-                chat: person.chat(args),
-                asked: VecDeque::new(),
-            });
+    let start = |args: &[&str]| Lead {
+        home: &person.home,
+        chat: person.chat(args),
+        asked: VecDeque::new(),
+    };
+    let fails = |lead: &mut Lead| {
+        lead.enter("end fail");
+        lead.wait_settled();
+        wait_for(|| lead.held_up() == Some(HeldUp::WaitsForPerson));
+    };
+    // In a new chat nobody can say that this turn wasn't another's, so it waits for the next prompt and says so.
+    let mut lead = start(&AGY);
+    let client = lead.chat.next.id();
+    stop(client, true);
+    lead.enter("show a");
+    lead.turn("hello");
+    lead.close();
+    lead.home.run(&["message", "c1", "a word"]);
+    stop(client, false);
+    wait_for(|| lead.held_up() == Some(HeldUp::WaitsForPerson));
+    let asked = lead.prompt("go on");
+    assert!(
+        asked[0] == "go on" && asked[1].contains("a word"),
+        "{asked:?}"
+    );
+    fails(&mut lead);
+
+    for (number, (is_new, is_over)) in [(false, true), (false, false), (true, true)]
+        .into_iter()
+        .enumerate()
+    {
+        // From its start on, so that all of the turn is over when it looks for the first time.
+        if is_new {
+            lead.chat.exit();
+            lead = start(&["--continue", "c1"]);
         }
-        let lead = chat.as_mut().unwrap();
         let client = lead.chat.next.id();
         stop(client, true);
-        if started.is_some() {
+        if is_new {
             lead.enter("show a");
         }
         assert_eq!(lead.prompt("go on"), ["go on"]);
@@ -896,11 +915,34 @@ fn a_turn_that_an_agy_chats_client_missed_brings_the_person_back() {
             asked[0].contains(&word) && !is_marked(&asked[0]),
             "{asked:?}"
         );
-        lead.enter("end fail");
-        lead.wait_settled();
-        wait_for(|| lead.held_up() == Some(HeldUp::WaitsForPerson));
+        fails(&mut lead);
     }
-    chat.unwrap().chat.exit();
+    lead.chat.exit();
+}
+
+/// It finds so only as it is about to begin a turn, and nothing changes in the file when it can be read once more.
+#[cfg(unix)]
+#[test]
+fn an_agy_chat_takes_reports_again_once_it_can_read_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let person = Person::new();
+    let mut lead = Lead::new(&person);
+    let saved = person
+        .own
+        .join(".gemini/antigravity-cli/conversations/a.db");
+    let allow = |mode| fs::set_permissions(&saved, fs::Permissions::from_mode(mode)).unwrap();
+    wait_for(|| lead.home.run(&["live"]).contains(" idle"));
+    // Nobody looks into it from time to time by then.
+    std::thread::sleep(Duration::from_secs(13));
+    allow(0o000);
+    lead.home.run(&["message", "c1", "a word"]);
+    wait_for(|| lead.held_up() == Some(HeldUp::NotWithThisCli));
+    allow(0o600);
+    wait_for(|| lead.held_up() != Some(HeldUp::NotWithThisCli));
+    assert!(lead.model()[0].contains("a word"));
+    lead.enter("end normal");
+    lead.wait_settled();
+    lead.chat.exit();
 }
 
 /// It is asked for one while it stands still, so all that it knows then is from before that turn.
