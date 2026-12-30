@@ -490,7 +490,7 @@ impl Daemon {
         let shown = plain_path(place);
         let shown = shown.display();
         let why = format!(
-            "no agent starts by its profile in {shown}: a sandboxed agent has worked there, and this can say what agents are held to and \
+            "no agent starts by its profile or with --skills in {shown}: a sandboxed agent has worked there, and this can say what agents are held to and \
              may be its doing: {}. `meridian-next config confirm` in {shown} shows it to its user at a terminal, and asks",
             listed(changes.names().into_iter())
         );

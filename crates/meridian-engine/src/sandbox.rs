@@ -193,7 +193,7 @@ pub struct SymlinkPattern {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum NetworkPolicy {
     Off,
     /// Only these hosts, less the denied ones. `*.example.com` stands for every host below it.

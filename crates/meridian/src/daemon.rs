@@ -88,8 +88,9 @@ type Shared = Rc<RefCell<Thread>>;
 /// was given, and a build of then takes one that does for damaged. In 3 a CLI started where its agent worked, and a
 /// build of then knows nothing of a task directory. In 4 no chat was offered anything, and a build of then would never
 /// settle an offer. In 5 a process had one `workspace` and no grants, and a build of then takes these for damaged.
-/// In 6 no limited agent was started, and a build of then would skip its policy.
-const STATE_VERSION: u32 = 7;
+/// In 6 no limited agent was started, and a build of then would skip its policy. In 7 a thread's limits said what its profile
+/// allows too, and a build of then would start an agent without the sandbox of its profile, or without its skills.
+const STATE_VERSION: u32 = 8;
 
 /// Of a thread outside of any project.
 const PROJECT: &str = "default";

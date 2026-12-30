@@ -188,7 +188,7 @@ impl Daemon {
         if process.cancelling {
             return Err(refused("this session was cancelled"));
         }
-        let caller = |handle| Caller::thread(handle, recipe.limits.clone());
+        let caller = |handle| Caller::thread(handle, recipe.limits());
         let Some(origin) = origin else {
             return Ok(caller(thread.handle.clone()));
         };
@@ -641,7 +641,7 @@ impl Daemon {
         let handle = thread.handle.clone();
         recipe.resume = Some(native_id.clone());
         let project = beside.project.clone();
-        let created = Created::new(handle.clone(), project, recipe.limits.clone());
+        let created = Created::new(handle.clone(), project, recipe.given.clone());
         let created = Fact::ThreadCreated(Box::new(Created {
             task_dir: Some(recipe.places.task_dir.clone()),
             cwd: Some(recipe.places.cwd.clone()),

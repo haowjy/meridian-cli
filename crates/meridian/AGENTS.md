@@ -20,8 +20,11 @@ is said at its head: read that before you change it.
 - **Only the log events in that promise may decide an outcome**, so a build can skip any other that it doesn't know. A
   CLI's shim takes the commands in `COMMANDS`, that of a server only `SERVER_COMMANDS`; check `ShimHello::commands`
   before sending any other.
-- **A field that an older build must not overlook needs a new operation.** An unknown operation is refused with the
-  advice to upgrade; an unknown field is skipped, as everywhere on the wire.
+- **A build refuses a start that it can't read all of**, from a program on its own machine and from another one: `NewSpawn`,
+  `ChatStartRequest` and what else a start is made of have `deny_unknown_fields`, and so has every type inside them, as it doesn't reach into those. Leave out a new field there where it has no value
+  (`skip_serializing_if`), or an older build refuses every start. Starts are journaled too, so raise
+  `STATE_VERSION` where an older build would misread one that has the new field. Everywhere else on the wire an unknown field is skipped: what an older
+  build must not overlook there needs a new operation.
 - **A code belongs in `Refusal`, not only in the text** (`wire::refused_as`). A refused request is journaled in the
   thread that asked (`Daemon::note_refusal`), and for that its error has to be `PermissionDenied`, as
   `limits::refused` makes it, or one with a code.
@@ -224,8 +227,9 @@ does that.
   a spawn or a chat then starts with is settled in one place (`Daemon::settle`). A recipe therefore says what was chosen:
   `harness_chosen`, `model_override`. An agent in it always was. `recipe.model` doesn't say it: that may come from a profile. A new
   option of a launch goes into the recipe, `Chosen` and `Inherited`.
-- **Limits, `--program` and `--arg` are never taken over.** Those are the caller's, as for any new thread.
-- **With an agent, Mars decides what of it is used**, and what it skipped isn't recorded as chosen (`Profile::inherited`).
+- **Limits, `--program` and `--arg` are never taken over.** Those are the caller's, as for any new thread. Nor are `--skills`: they are
+  for the one session that they were named for.
+- **With an agent or skills, Mars decides what of it is used**, and what it skipped isn't recorded as chosen (`Profile::inherited`).
 - **A chat gets its account as a held message** (`HeldMessage::handoff`), with its person's first prompt if that comes within
   `HELD_DAYS`: a later one would be misled by it. A spawn gets it ahead of its task.
 - **Every directory outside of a project has the same project ID, so equal IDs don't mean one project.** Ask `Project::is_of`
@@ -260,6 +264,14 @@ does that.
   isn't its user speaking.
 - **Only a limited agent is held to its grants and its network** (`Caller::is_limited`: a sandbox of `workspace-write` or
   less). In a wider one its shell does all that the user can, so a check there would only be in its way.
+- **An agent starts spawns only where its profile or its skills say so** (`mars::gives_spawns`, the rule of the released Meridian). What they
+  say is in `Recipe::cap`, with the sandbox and the network of the profile. A thread with no profile may spawn, unlike in the
+  released Meridian.
+- **What the caller gave and what the profile allows are kept apart, and only `Recipe::limits` puts the two together.** `Recipe::given` and
+  `State::granted` never have the cap in them. So a profile that is read anew (`config reload --force`, which is the owner's alone)
+  can allow more than the one before, as a new session would get, and never more than the caller gave.
+- **An agent that a build before the cap started is held to the limits of its last process** (`Recipe::with_cap`), and so may start spawns
+  until its profile is read anew.
 - **A limited agent says what is to be done and never how it is run.** It names no program and no argument
   (`Caller::may_say_how`), and nothing that it starts, wakes or has asked, Mars included, gets its environment: take that from
   `Environment::of`, never from the request. Each of the three would run what it likes outside of its sandbox. A new field
@@ -295,7 +307,7 @@ does that.
 - **A secret goes in `secrets/`**, which every sandbox closes. The daemon's key, which signs every token and every shim's
   key, is there, and only the daemon reads it (`DaemonKey`).
 - **No environment is written to disk or to a log**, nor are a chat's token and proxy secret, though the answer to
-  `chat_start` is journaled. An environment goes from the caller to the shim's stdin, and `[env]` only into processes
+  `chat.begin` is journaled. An environment goes from the caller to the shim's stdin, and `[env]` only into processes
   that are being started.
 - **An enrollment token stays on the machine that enrolls.** Never send it or suggest it as an argument, and print it
   only in `token create`.
@@ -338,7 +350,7 @@ and its CLI's own sandbox holds it to that.
   against every agent that runs.
 - **What works in a linked worktree may also read the main checkout** (`grants_around` in `limits.rs`): git's own files are there, and
   without that grant nobody could commit, nor give its child what it needs to.
-- **A sandbox without a word about the network has none**, also under a caller that has one (`Profile::network`). What a profile names
+- **A sandbox without a word about the network has none**, also under a caller that has one (`network_of` in `daemon/launch.rs`). What a profile names
   only narrows what the caller has.
 - **An agent may be given less than its caller has, never more**: `Grants::and` narrows, and `covers` is defined by it.
   `Limits::new` makes every grant one to read where the sandbox only reads, so nothing else has to.
@@ -352,7 +364,9 @@ and its CLI's own sandbox holds it to that.
 - **Whatever a launch takes from a place that an agent can write is held by something, or has a reason not to be**:
   [.context/launch-inputs.md](.context/launch-inputs.md) lists all of it. Read it before a launch reads something new, or a project may set
   something new. `whatever_a_project_sets_is_judged_by_what_an_agent_could_do_with_it` in `tests/config.rs` fails for a key nobody has judged.
-- **Mars is asked by `Daemon::ask_mars` alone** (`daemon/launch.rs`), which compares what Mars reads with what the owner has
+- **What skills bring along is Mars's to say, and its text is passed on as it is** (`prompt_surface.system_instruction` has the skills in it
+  already). A recipe has them as they were asked for (`Recipe::skills`), so that Mars says it anew when a thread is built again.
+- **Mars is asked by `Daemon::ask_mars` alone** (`daemon/launch.rs`), for an agent and for skills alike. It compares what Mars reads with what the owner has
   confirmed. `ONLY_AT_A_SYNC` in `mars_settings.rs` names what needs no confirming. When Mars reads something else at a launch, change that list.
 - **A `meridian.local.toml` that git tracks is ignored whole** (`git::tracks`, asked by `config/load.rs`): a clone brought it. That is the one
   place where git is run, without what the repository's settings would have it run. Git's answer isn't among what is watched

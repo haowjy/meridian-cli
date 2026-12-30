@@ -1,5 +1,5 @@
-//! As much of `mars build launch-bundle` as a launch reads. An agent's instructions are what the file `agent.md` in the
-//! project's root holds at that moment, and `policy.json` beside it, if it is there, says what it may do. The sandbox that
+//! As much of `mars build launch-bundle` as a launch reads. An agent's profile is the file `agent.md` in the project's root as it
+//! is at that moment, a skill the file `NAME.skill.md` there, and `policy.json` beside it, if it is there, says what it may do. The sandbox that
 //! `mars.toml` names for the agent goes before that, as with the real one. An agent has the fake harness, and `tester` a
 //! model too. What is inherited goes before that only where the rank says so.
 
@@ -26,7 +26,8 @@ pub fn command() {
     std::process::exit(7);
 }
 
-pub fn launch_bundle(value: impl Fn(&str) -> Option<String>) -> Value {
+pub fn launch_bundle(values: impl Fn(&str) -> Vec<String>) -> Value {
+    let value = |name: &str| values(name).into_iter().next();
     let root = value("--root").unwrap();
     let is_above = value("--inherited-rank").is_some_and(|it| it == "above-profile");
     let choose = |name: &str, own: &str| {
@@ -41,12 +42,29 @@ pub fn launch_bundle(value: impl Fn(&str) -> Option<String>) -> Value {
     let is_tester = value("--agent").is_some_and(|it| it == "tester");
     let own = if is_tester { "its-own" } else { "" };
     let (model, model_source) = choose("model", own);
-    let told = std::fs::read_to_string(Path::new(&root).join("agent.md")).unwrap();
+    let read = |name: &str| std::fs::read_to_string(Path::new(&root).join(name)).ok();
+    let file = value("--agent").map(|_| Path::new(&root).join("agent.md"));
+    let profile = file.as_ref().map(|_| read("agent.md").unwrap());
+    let mut missing = Vec::new();
+    let skills = values("--skill").into_iter().filter_map(|it| {
+        let found = read(&format!("{it}.skill.md"));
+        found.or_else(|| {
+            missing.push(it);
+            None
+        })
+    });
+    let parts = profile.into_iter().chain(skills);
+    let parts: Vec<_> = parts.map(|it| mars_schema::agent::read(&it)).collect();
+    let told = parts.iter().filter_map(|it| it.body.as_deref());
+    let told = told.collect::<Vec<_>>().join("\n");
+    let subagents = parts.into_iter().filter_map(|it| it.fields);
+    let subagents: Vec<_> = subagents.flat_map(|it| it.subagents).collect();
     let nothing: [Value; 0] = [];
     let mut bundle = json!({
         "version": 5,
         "root": { "kind": "project", "path": root },
         "agent": value("--agent"),
+        "agent_source_path": file,
         "routing": {
             "model": model, "model_token": model, "harness": harness, "harness_model": model,
             "provider_constraint": null, "selection_kind": "fixed", "match_evidence": "passthrough",
@@ -72,8 +90,8 @@ pub fn launch_bundle(value: impl Fn(&str) -> Option<String>) -> Value {
         "tools": {
             "rules": nothing, "capability_natives": {}, "allowed": nothing, "disallowed": nothing, "mcp": nothing,
         },
-        "skills": { "loaded": nothing, "available": nothing, "missing": nothing },
-        "subagents": nothing,
+        "skills": { "loaded": nothing, "available": nothing, "missing": missing },
+        "subagents": subagents,
         "provenance": { "harness_source": harness_source, "model_source": model_source },
         "warnings": nothing,
     });

@@ -1,24 +1,25 @@
-//! What a process is started with beyond what its caller says: an agent's profile, which Mars works out, and
+//! What a process is started with beyond what its caller says: an agent's profile and skills, which Mars works out, and
 //! the settings that say what may be started at all.
 //!
-//! **Mars is asked only for a thread with an agent**, in the environment that the CLI gets (`environment.rs`) and never the daemon's
+//! **Mars is asked only for a thread with an agent or skills**, in the environment that the CLI gets (`environment.rs`) and never the daemon's
 //! (`daemon/launch.rs`). It may take seconds: afterwards the caller is identified, and a repeated request looked for,
 //! again. What it answers is kept in `inputs/` and stays the same until the model changes or `config reload --force`
 //! has asked for a new one, so that the prompt cache survives. The harness and the conversation never change with it.
 //!
-//! **An agent's sandbox narrows its limits for good, and one that can't be enforced is refused.** What else of its
+//! **A profile narrows what the caller gives, and a sandbox that can't be enforced is refused.** What else of its
 //! profile isn't applied yet is said in `Accepted::warnings`: take a name off that list once it is.
 
 use super::confirmed::mars_directory;
+use super::from::Chosen;
 use super::requests::{Asked, invalid};
 use super::settings::Project;
 use super::state::{CallerRecord, Recipe};
 use super::thread::Thread;
 use super::{Daemon, Shared};
-use crate::config::schema::{MeridianConfig, SkillDelivery};
-use crate::limits::{Claim, Sandbox, as_it_was, is_meridians, refused};
+use crate::config::schema::MeridianConfig;
+use crate::limits::{Cap, Claim, Sandbox, as_it_was, is_meridians, refused};
 use crate::mars::{
-    Inherited, LaunchBundle, LaunchBundleArgs, MarsError, compose_system_prompt, harnesses_that,
+    Inherited, LaunchBundle, LaunchBundleArgs, MarsError, gives_spawns, harnesses_that,
     models_equivalent, run_launch_bundle,
 };
 use crate::places::Places;
@@ -36,17 +37,17 @@ const LONGEST_NAME: usize = 200;
 /// Of asking Mars, when its files change meanwhile.
 const TRIES: usize = 3;
 
-/// An agent by its profile, as Mars resolved it for one launch.
+/// An agent by its profile, or one that is nothing but some skills, as Mars resolved it for one launch.
 pub struct Profile {
-    agent: String,
+    agent: Option<String>,
+    skills: Vec<String>,
     pub harness: HarnessKind,
     model_override: Option<String>,
     harness_chosen: bool,
     /// What of the thread that this one starts `--from` it goes by.
     inherited: Vec<String>,
-    sandbox: Sandbox,
+    cap: Cap,
     bundle: LaunchBundle,
-    system_prompt: String,
 }
 
 /// The large texts that a recipe names by their hash. They go to `inputs/` once a launch by it is let through.
@@ -67,54 +68,60 @@ impl Texts {
 
 /// What to ask Mars for.
 pub struct Wanted {
-    pub agent: String,
-    pub harness: Option<HarnessKind>,
-    pub model: Option<String>,
+    pub chosen: Chosen,
+    pub skills: Vec<String>,
+    /// And not only what it has already, or starts in by default.
+    pub harness_chosen: bool,
     pub mode: LaunchMode,
     pub inherited: Inherited,
 }
 
-impl Profile {
-    /// Of its sandbox. Without a word of it there is none.
-    fn network(&self) -> NetworkPolicy {
-        let network = &self.bundle.execution_policy.network;
-        // The two that Mars writes as `**.x`.
-        let hosts = |all: &[NetworkHost]| {
-            let all = all.iter().map(NetworkHost::as_str);
-            let each = all.flat_map(|it| match it.strip_prefix("**.") {
-                Some(domain) => vec![domain.to_owned(), format!("*.{domain}")],
-                None => vec![it.to_owned()],
-            });
-            each.collect()
-        };
-        match network.mode {
-            Some(network::NetworkPolicy::Allow) => NetworkPolicy::Open,
-            Some(network::NetworkPolicy::Allowlist) => NetworkPolicy::Filtered {
-                allow_hosts: hosts(&network.allow),
-                deny_hosts: hosts(&network.deny),
-            },
-            Some(network::NetworkPolicy::Deny) => NetworkPolicy::Off,
-            None => self.sandbox.network(),
-        }
-    }
+/// What a text calls it.
+fn name_of(agent: Option<&String>) -> &str {
+    agent.map_or("the agent", String::as_str)
+}
 
+/// Of a profile's sandbox. Without a word of it there is none.
+fn network_of(bundle: &LaunchBundle, sandbox: Sandbox) -> NetworkPolicy {
+    let network = &bundle.execution_policy.network;
+    // The two that Mars writes as `**.x`.
+    let hosts = |all: &[NetworkHost]| {
+        let all = all.iter().map(NetworkHost::as_str);
+        let each = all.flat_map(|it| match it.strip_prefix("**.") {
+            Some(domain) => vec![domain.to_owned(), format!("*.{domain}")],
+            None => vec![it.to_owned()],
+        });
+        each.collect()
+    };
+    match network.mode {
+        Some(network::NetworkPolicy::Allow) => NetworkPolicy::Open,
+        Some(network::NetworkPolicy::Allowlist) => NetworkPolicy::Filtered {
+            allow_hosts: hosts(&network.allow),
+            deny_hosts: hosts(&network.deny),
+        },
+        Some(network::NetworkPolicy::Deny) => NetworkPolicy::Off,
+        None => sandbox.network(),
+    }
+}
+
+impl Profile {
     /// Whether it says something of the network that nothing holds it to, as there is no sandbox.
     fn has_loose_network(&self) -> bool {
-        self.bundle.execution_policy.network.mode.is_some() && !self.sandbox.is_limited()
+        self.bundle.execution_policy.network.mode.is_some() && !self.cap.sandbox.is_limited()
     }
 
     /// A sandbox opens everything or some hosts, but not all but some.
     fn open_though_denied(&self) -> Option<String> {
         let rules = &self.bundle.execution_policy.network;
         let is_open = rules.mode == Some(network::NetworkPolicy::Allow);
-        if !is_open || rules.deny.is_empty() || !self.sandbox.is_limited() {
+        if !is_open || rules.deny.is_empty() || !self.cap.sandbox.is_limited() {
             return None;
         }
         let hosts: Vec<_> = rules.deny.iter().map(NetworkHost::as_str).collect();
         Some(format!(
             "{} can reach every host, also what its `network-deny` names ({}): beside `network: allow` that isn't held. Set \
              `network: allowlist` and name the hosts that it needs in `network-allow`",
-            self.agent,
+            name_of(self.agent.as_ref()),
             hosts.join(", ")
         ))
     }
@@ -123,17 +130,18 @@ impl Profile {
         self.inherited.clone()
     }
 
-    /// Into the recipe, whose limits it narrows.
+    /// Into the recipe, whose cap it brings.
     pub fn apply(&self, recipe: &mut Recipe, texts: &mut Texts) {
-        // Also what is continued later has these.
-        let limits = recipe.limits.clone();
-        recipe.limits = limits.capped_with(self.sandbox, self.network());
+        recipe.cap = Some(self.cap.clone());
         let bundle = &self.bundle;
         let policy = json!({ "execution": bundle.execution_policy, "tools": bundle.tools });
         let name = |text: &String| Some(text.clone()).filter(|it| !it.is_empty());
         recipe.policy_hash = Some(texts.add(policy.to_string()));
-        give_instructions(recipe, texts, name(&self.system_prompt));
-        recipe.agent = Some(self.agent.clone());
+        // What is appended and the skills' texts are in there, though the bundle has them by themselves too.
+        let told = bundle.prompt_surface.system_instruction.trim();
+        give_instructions(recipe, texts, name(&told.to_owned()));
+        recipe.agent = self.agent.clone();
+        recipe.skills = self.skills.clone();
         recipe.model = name(&bundle.routing.model);
         recipe.harness_model = name(&bundle.routing.harness_model);
         recipe.model_override = self.model_override.clone();
@@ -166,10 +174,18 @@ impl Profile {
         let notices = self.bundle.diagnostics.iter();
         warnings.extend(notices.map(|it| it.message.clone()));
         warnings.extend(self.open_though_denied());
+        let missing = &self.bundle.skills.missing;
+        if !missing.is_empty() {
+            warnings.push(format!(
+                "{} starts without these skills, which aren't installed: {}",
+                name_of(self.agent.as_ref()),
+                missing.join(", ")
+            ));
+        }
         if !ignored.is_empty() {
             warnings.push(format!(
                 "this build doesn't apply {}'s {} yet",
-                self.agent,
+                name_of(self.agent.as_ref()),
                 ignored.join(", ")
             ));
         }
@@ -258,7 +274,7 @@ fn mars_failed(problem: MarsError) -> io::Error {
     };
     let hint = match &problem {
         MarsError::NotInstalled => {
-            ". It works out what --agent means; without that, name a --harness"
+            ". It works out what --agent and --skills mean; without those, name a --harness"
         }
         _ => "",
     };
@@ -266,7 +282,7 @@ fn mars_failed(problem: MarsError) -> io::Error {
 }
 
 impl Daemon {
-    /// Ask Mars, in the environment that the CLI gets, for an agent of this project's. Its answer may take seconds, so
+    /// Ask Mars, in the environment that the CLI gets, for an agent or skills of this project's. Its answer may take seconds, so
     /// whoever calls this has to look again at who asks and at what it acts on.
     pub async fn profile(
         &self,
@@ -279,17 +295,25 @@ impl Daemon {
         self.takes_new_work()?;
         let config = &project.config.effective_config;
         let Wanted {
-            agent,
-            harness,
-            model,
+            chosen:
+                Chosen {
+                    agent,
+                    harness,
+                    model,
+                },
+            skills,
+            harness_chosen,
             mode,
             inherited,
         } = wanted;
-        check_name("an agent", &agent)?;
+        let named = agent.iter().map(|it| ("an agent", it));
+        let mut named = named.chain(skills.iter().map(|it| ("a skill", it)));
+        named.try_for_each(|(what, it)| check_name(what, it))?;
         let is_here = |name: &str| HarnessKind::named(name).is_some();
         let is_denied = |name: &str| mode == LaunchMode::Contained && denies_headless(config, name);
         let args = LaunchBundleArgs {
             agent: agent.clone(),
+            skills: skills.clone(),
             model: model.clone(),
             harness: harness.map(|it| it.name().to_owned()),
             excluded_harnesses: harnesses_that(|name| !is_here(name) || is_denied(name)),
@@ -301,19 +325,18 @@ impl Daemon {
         env.push(("MERIDIAN_MANAGED".to_owned(), "1".to_owned()));
         let root = project.root.clone();
         let root = root.unwrap_or_else(|| mars_directory(directory));
-        let bundle = self.ask_mars(root, args, env).await?;
-        let has_skills_inline = config.spawn.skill_delivery == SkillDelivery::Inline;
-        let system_prompt = compose_system_prompt(&bundle, has_skills_inline);
+        let (bundle, may_spawn) = self.ask_mars(root, args, mode, env).await?;
+        let name = name_of(agent.as_ref());
         let routed = HarnessKind::named(&bundle.routing.harness);
         let routed = routed.ok_or_else(|| {
             invalid(format!(
-                "{agent} runs in {}, which this build can't start",
+                "{name} runs in {}, which this build can't start",
                 bundle.routing.harness
             ))
         })?;
         if let Some(wanted) = harness.filter(|it| *it != routed) {
             return Err(invalid(format!(
-                "Mars picked {} for {agent}, not {}",
+                "Mars picked {} for {name}, not {}",
                 routed.name(),
                 wanted.name()
             )));
@@ -323,9 +346,9 @@ impl Daemon {
             .sandbox
             .as_deref()
             .unwrap_or("default");
-        let sandbox = serde_json::from_value(json!(sandbox)).map_err(|_| {
+        let sandbox: Sandbox = serde_json::from_value(json!(sandbox)).map_err(|_| {
             // Whatever it means, the agent couldn't be held to it.
-            refused(format!("{agent}'s sandbox is {sandbox}, which is unknown"))
+            refused(format!("{name}'s sandbox is {sandbox}, which is unknown"))
         })?;
         let is_inherited = |what: &str| {
             let source = bundle.provenance.get(what);
@@ -337,26 +360,36 @@ impl Daemon {
         let used = [named("harness", &from_harness), named("model", &from_model)];
         Ok(Profile {
             agent,
+            skills,
             harness: routed,
-            harness_chosen: harness.is_some() || from_harness.is_some(),
+            harness_chosen: harness_chosen || from_harness.is_some(),
             inherited: used.into_iter().flatten().collect(),
             model_override: model.or(from_model),
-            sandbox,
+            cap: Cap {
+                may_spawn,
+                sandbox,
+                network: network_of(&bundle, sandbox),
+            },
             bundle,
-            system_prompt,
         })
     }
 
+    /// With whether that gives the right to start spawns.
     /// **What it goes by has to be what the owner has confirmed, also at the moment when it reads that** (`confirmed.rs`).
     async fn ask_mars(
         &self,
         root: PathBuf,
         args: LaunchBundleArgs,
+        mode: LaunchMode,
         env: Vec<(String, String)>,
-    ) -> io::Result<LaunchBundle> {
+    ) -> io::Result<(LaunchBundle, bool)> {
         let mut before = self.confirmed_for_mars(&root)?;
         let ask = Arc::new(move || {
             let answer = run_launch_bundle(Path::new("mars"), &root, &args, &env);
+            let answer = answer.map(|it| {
+                let may_spawn = gives_spawns(&it, mode);
+                (it, may_spawn)
+            });
             (answer, root.clone())
         });
         for _ in 0..TRIES {
@@ -374,11 +407,12 @@ impl Daemon {
     }
 
     /// The profile that an ended thread's next process needs anew: after `config reload --force`, or for
-    /// another model. Everything else about it stays, above all its harness and conversation.
+    /// another model. `mode` is that of the next process. Everything else about it stays, above all its harness and conversation.
     pub async fn profile_again(
         &self,
         thread: &Shared,
         project: &Project,
+        mode: LaunchMode,
         model: Option<&str>,
         env: &[(String, String)],
     ) -> io::Result<Option<Profile>> {
@@ -391,25 +425,26 @@ impl Daemon {
             let is_due = state.rebuild_recipe_on_next_start;
             (recipe, is_due)
         };
-        let recorded = recipe.clone();
         let model = model.filter(|it| !is_model_of(&recipe, it));
-        let Some(agent) = recipe.agent.clone().filter(|_| is_due || model.is_some()) else {
+        let has_one = recipe.agent.is_some() || !recipe.skills.is_empty();
+        if !has_one || !(is_due || model.is_some()) {
             return Ok(None);
-        };
+        }
         let wanted = Wanted {
-            agent,
-            harness: Some(recipe.harness),
-            model: model.map(str::to_owned).or(recipe.model_override),
-            mode: recipe.mode,
+            chosen: Chosen {
+                agent: recipe.agent.clone(),
+                harness: Some(recipe.harness),
+                model: model.map(str::to_owned).or(recipe.model_override.clone()),
+            },
+            skills: recipe.skills.clone(),
+            harness_chosen: recipe.harness_chosen,
+            mode,
             inherited: Inherited::default(),
         };
-        let mut profile = self
-            .profile(project, &recipe.places.cwd, wanted, env)
-            .await?;
-        // It was named here only because it stays.
-        profile.harness_chosen = recorded.harness_chosen;
+        let profile = self.profile(project, &recipe.places.cwd, wanted, env);
+        let profile = profile.await?;
         // Another name for the model it has is no reason to give up its cache.
-        let is_same = !is_due && is_model_of(&recorded, &profile.bundle.routing.model);
+        let is_same = !is_due && is_model_of(&recipe, &profile.bundle.routing.model);
         Ok((!is_same).then_some(profile))
     }
 

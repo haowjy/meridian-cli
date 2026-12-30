@@ -25,14 +25,17 @@ use std::cell::Cell;
 use std::io;
 use std::path::Path;
 
+/// Of a start that says nothing of what to run.
+pub const NOTHING_TO_RUN: &str = "name an --agent, a --harness or --skills";
 const MOST_SOURCES: usize = 8;
 /// Of all accounts together: they go into one offer to a chat (`deliver::MOST_IN_CHAT`), with something beside them.
 const LONGEST: usize = 56 << 10;
 /// Of a field that is one line.
 const LONGEST_LINE: usize = 1 << 10;
 
-/// What was asked for by name. What a profile or a default says is never in here. An option of a launch that is to be taken over
-/// has its place here, in [`State::chosen`] and in [`Inherited`].
+/// What was asked for by name. What a profile or a default says is never in here, and neither are `--skills`, which are for the
+/// one session that they are named for. An option of a launch that is to be taken over has its place here, in
+/// [`State::chosen`] and in [`Inherited`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Chosen {
     /// Empty where there is to be none.
@@ -97,10 +100,11 @@ pub struct Handoff {
 /// How a new session is to be started, of what was asked for now and what was chosen for the first source.
 #[derive(Default)]
 pub struct Choice {
-    pub agent: Option<String>,
-    pub harness: Option<HarnessKind>,
-    pub model: Option<String>,
-    /// For Mars to decide on. Empty without an agent.
+    pub chosen: Chosen,
+    pub skills: Vec<String>,
+    /// What it starts in where nothing says another.
+    default: Option<HarnessKind>,
+    /// For Mars to decide on. Empty where it isn't asked.
     inherited: Inherited,
     /// What is known to be the source's.
     taken: Vec<String>,
@@ -108,15 +112,25 @@ pub struct Choice {
 }
 
 impl Choice {
-    /// What to ask Mars for, where there is an agent.
-    fn wanted(&self, mode: LaunchMode) -> Option<Wanted> {
-        Some(Wanted {
-            agent: self.agent.clone()?,
-            harness: self.harness,
-            model: self.model.clone(),
+    pub fn asks_mars(&self) -> bool {
+        self.chosen.agent.is_some() || !self.skills.is_empty()
+    }
+
+    fn wanted(&self, mode: LaunchMode) -> Wanted {
+        let mut chosen = self.chosen.clone();
+        let Inherited { harness, model, .. } = &self.inherited;
+        // An agent has a harness and a model of its own, and each model runs somewhere.
+        let decides = [&chosen.agent, &chosen.model, harness, model];
+        if decides.iter().all(|it| it.is_none()) {
+            chosen.harness = chosen.harness.or(self.default);
+        }
+        Wanted {
+            chosen,
+            skills: self.skills.clone(),
+            harness_chosen: self.chosen.harness.is_some(),
             mode,
             inherited: self.inherited.clone(),
-        })
+        }
     }
 }
 
@@ -127,13 +141,19 @@ impl Handoff {
     }
 
     /// `default` is the harness that it starts in when nobody says one.
-    pub fn choose(&self, asked: Chosen, default: Option<HarnessKind>) -> Choice {
+    pub fn choose(
+        &self,
+        mut asked: Chosen,
+        skills: Vec<String>,
+        default: Option<HarnessKind>,
+    ) -> Choice {
         let is_named = |it: &String| !it.is_empty();
         let Some((source, chosen)) = self.first() else {
+            asked.agent = asked.agent.filter(is_named);
             return Choice {
-                agent: asked.agent.filter(is_named),
-                harness: asked.harness,
-                model: asked.model,
+                chosen: asked,
+                skills,
+                default,
                 ..Choice::default()
             };
         };
@@ -143,14 +163,14 @@ impl Handoff {
             taken.push(format!("agent {agent}"));
         }
         let agent = asked.agent.or_else(|| chosen.agent.clone());
-        let agent = agent.filter(is_named);
+        asked.agent = agent.filter(is_named);
         let harness = chosen.harness.filter(|_| asked.harness.is_none());
         let model = chosen.model.clone().filter(|_| asked.model.is_none());
-        if agent.is_some() {
+        if asked.agent.is_some() || !skills.is_empty() {
             return Choice {
-                agent,
-                harness: asked.harness,
-                model: asked.model,
+                chosen: asked,
+                skills,
+                default,
                 inherited: Inherited {
                     harness: harness.map(|it| it.name().to_owned()),
                     model,
@@ -175,12 +195,14 @@ impl Handoff {
             format!("{name}'s model {it} isn't taken over, as that was for {harness}. Name one with --model")
         });
         Choice {
-            agent,
-            harness: goes_to,
-            model: asked.model.or(model),
-            inherited: Inherited::default(),
+            chosen: Chosen {
+                agent: None,
+                harness: goes_to,
+                model: asked.model.or(model),
+            },
             taken,
             warnings: left_out.into_iter().collect(),
+            ..Choice::default()
         }
     }
 
@@ -196,7 +218,7 @@ impl Handoff {
 
     /// Why there is nothing to start it with.
     pub fn nothing_to_run(&self, program: &str) -> io::Error {
-        let problem = "name an --agent or a --harness";
+        let problem = NOTHING_TO_RUN;
         invalid(match self.sources.first() {
             None => problem.to_owned(),
             Some(it) if it.chosen.is_none() => format!(
@@ -415,7 +437,7 @@ impl Daemon {
         Ok(handoff)
     }
 
-    /// What a new thread starts with, once it is chosen whom that is from. With an agent, Mars has the last word.
+    /// What a new thread starts with, once it is chosen whom that is from. With an agent or skills, Mars has the last word.
     pub async fn settle(
         &self,
         handoff: &Handoff,
@@ -424,11 +446,14 @@ impl Daemon {
         mode: LaunchMode,
         env: &[(String, String)],
     ) -> io::Result<Settled> {
-        let profile = match choice.wanted(mode) {
-            Some(wanted) => Some(self.profile(project, directory, wanted, env).await?),
-            None => None,
+        let profile = match choice.asks_mars() {
+            true => {
+                let profile = self.profile(project, directory, choice.wanted(mode), env);
+                Some(profile.await?)
+            }
+            false => None,
         };
-        let (harness, model) = (choice.harness, choice.model.clone());
+        let Chosen { harness, model, .. } = choice.chosen.clone();
         let mut warnings = handoff.notes(choice, profile.as_ref());
         warnings.extend(profile.iter().flat_map(Profile::warnings));
         Ok(Settled {
@@ -538,7 +563,37 @@ impl Daemon {
 
 #[cfg(test)]
 mod tests {
-    use super::{harmless, one_line};
+    use super::{Chosen, Handoff, Source, harmless, one_line};
+    use meridian_engine::LaunchMode;
+    use meridian_engine::adapter::HarnessKind;
+    use serde_json::json;
+
+    /// A source for which nothing was chosen changes nothing, though its agent would rank above another's profile.
+    #[test]
+    fn skills_alone_keep_the_default_harness_unless_the_source_says_more() {
+        let state = json!({"handle": "p1", "assignment": "x", "status": "ok", "report": "", "unfinished_text": "",
+            "ended": true, "permissions": [], "waiting_for": [], "undelivered": [], "leftovers": [],
+            "leftovers_may_be_incomplete": false, "cursor": {"proc_num": 1, "line": 1}});
+        let harness = |model: Option<&str>| {
+            let source = Source {
+                id: "p1".to_owned(),
+                state: serde_json::from_value(state.clone()).unwrap(),
+                chosen: Some(Chosen {
+                    model: model.map(str::to_owned),
+                    ..Chosen::default()
+                }),
+                work: None,
+            };
+            let handoff = Handoff {
+                sources: vec![source],
+            };
+            let skills = vec!["testing".to_owned()];
+            let choice = handoff.choose(Chosen::default(), skills, Some(HarnessKind::Claude));
+            choice.wanted(LaunchMode::NativeTui).chosen.harness
+        };
+        assert_eq!(harness(None), Some(HarnessKind::Claude));
+        assert_eq!(harness(Some("big")), None);
+    }
 
     #[test]
     fn no_text_of_a_source_ends_its_block_or_begins_a_line() {

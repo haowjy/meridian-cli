@@ -229,7 +229,7 @@ impl Daemon {
                 // The owner here may have shut the machine out that it is for while its shim was starting.
                 if let (Some(started_for), Some(limits)) =
                     (thread.state.runs_for(proc_num), process.limits())
-                    && let Err(why) = self.may_run_for(started_for, limits)
+                    && let Err(why) = self.may_run_for(started_for, &limits)
                 {
                     thread.given_up.insert(proc_num, Some(why.to_string()));
                     thread.wake();

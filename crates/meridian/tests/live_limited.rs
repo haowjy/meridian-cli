@@ -54,6 +54,11 @@ struct Scene {
     its: ScriptedModel,
 }
 
+/// Of an agent that may have others do something.
+fn profile(text: &str) -> String {
+    format!("---\nsubagents: [helper]\n---\n{text}")
+}
+
 fn write(file: &Path, text: &str) {
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(file, text).unwrap();
@@ -85,7 +90,7 @@ impl Scene {
     fn of(cli: Cli, mut person: Person) -> Self {
         let around = person.around.path().canonicalize().unwrap();
         let main = person.home.work.path();
-        person.home.define_agent(main, "Help.");
+        person.home.define_agent(main, &profile("Help."));
         // What Mars says of an agent is closed to one in truth.
         write(
             &main.join(".git/info/exclude"),
@@ -371,7 +376,10 @@ fn live_each_start_of_a_sandboxed_agent_and_of_its_own_is_held() {
         };
         for (how, args) in steps("p1") {
             if how == "woken" {
-                scene.person.home.define_agent(main, "Help better.");
+                scene
+                    .person
+                    .home
+                    .define_agent(main, &profile("Help better."));
                 scene.run(&["config", "reload", "--force"]);
             }
             scene.owners.then(vec![scene.tries()]);
@@ -386,7 +394,7 @@ fn live_each_start_of_a_sandboxed_agent_and_of_its_own_is_held() {
         // p3 is the first of p1's own.
         for (how, args) in steps("p3") {
             if how == "woken" {
-                scene.person.home.define_agent(main, "Help best.");
+                scene.person.home.define_agent(main, &profile("Help best."));
                 scene.run(&["config", "reload", "--force"]);
             }
             let handle = if how == "forked" { "p4" } else { "p3" };

@@ -77,8 +77,10 @@ impl<'a> Lead<'a> {
     /// What the thread's file has of Meridian's.
     fn given(&self) -> Vec<String> {
         let file = self.home.root.path().join(format!("{}.jsonl", self.thread));
-        let lines = std::fs::read_to_string(file).unwrap_or_default();
-        let lines = lines.lines().map(|it| serde_json::from_str(it).unwrap());
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        // The last one may be half written.
+        let lines = text.split_inclusive('\n').filter(|it| it.ends_with('\n'));
+        let lines = lines.map(|it| serde_json::from_str(it).unwrap());
         let outputs =
             lines.filter_map(|it: Value| Some(it["payload"]["output"].as_str()?.to_owned()));
         outputs.collect()

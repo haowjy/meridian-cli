@@ -211,7 +211,8 @@ fn a_spawn_that_has_no_screen_to_open_says_so() {
 #[test]
 fn a_codex_spawn_opens_with_its_history_and_its_own_name() {
     let home = Home::new();
-    home.define_agent(home.work.path(), "Say RUBY.");
+    let agent = "---\nsubagents: [other]\n---\nSay RUBY.";
+    home.define_agent(home.work.path(), agent);
     let begin = ["spawn", "--bg", "--harness", "codex", "--program", CODEX[3]];
     home.run(&[&begin[..], &["--agent", "probe", "--prompt", "go"]].concat());
     let id = home.end("p1").native_id.unwrap();
@@ -253,6 +254,9 @@ fn a_spawn_opens_with_its_agents_instructions_of_today() {
     reload();
     let (codex, _) = Codex::start(&home, &OPEN);
     assert!(has().contains("Say COBALT."), "{}", has());
+    // It was read for a chat, in which an agent may start spawns whatever its profile leaves out.
+    let journal = std::fs::read_to_string(home.journal("c1")).unwrap();
+    assert!(journal.contains(r#""cap":{"may_spawn":true"#), "{journal}");
     codex.chat.exit();
     // Its own last start was with the first ones.
     let (mut other, _) = Codex::start(&home, &CODEX);
