@@ -73,8 +73,8 @@ Meridian requires `mars-agents==0.57.0`, installed automatically with Meridian.
   4. If the project has Codex hooks, each person opens Codex once and runs `/hooks` to review and
      trust them. Their commands changed, and Codex skips them until then.
 - **Going back.** An older Meridian works in every project that hasn't switched. In a switched one,
-  put the old `min_mars_version` back, delete `mars.lock`, and run `meridian mars sync`; every
-  package version is then picked again.
+  put the old `min_mars_version` back (or take the line out if there was none), delete `mars.lock`,
+  and run `meridian mars sync`; every package version is then picked again.
 
 See [Share a project with your team](getting-started.md#share-a-project-with-your-team).
 
