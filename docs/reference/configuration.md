@@ -94,20 +94,23 @@ with `meridian.toml` or `mars.toml` has a **committed identity**, stable across 
 clones and worktrees when `meridian.toml` is committed; a `mars.toml`-only project gets its ID
 written to `meridian.toml` on the next Meridian write.
 
-When Meridian creates a new `[project] id`:
+When Meridian creates a new `[project] id`, it uses lowercase ASCII letters, digits, and `-` (no
+`/`):
 
 - In a git repository with a usable remote (`origin`, or the sole configured remote when there is no
-  `origin`), the ID comes from the remote URL's owner and repository path (`haowjy-meridian-cli`, or
-  all group segments such as `org-team-app` for nested groups), stripping `.git` and any URL
-  credentials. A project in a subdirectory below the repository root appends its repo-relative path
-  (`acme-monorepo-apps-web` vs `acme-monorepo-packages-web`), so two folders with the same name in
-  one repository get distinct IDs while independent clones share one ID. An ID over 64
-  characters, or one whose path has characters an ID can't show (`bindings/c++`, a Japanese folder
-  name), ends in a short hash of the full path, the same in every clone.
+  `origin` — a URL with an owner/repo path, not a local path or remote-helper syntax), the ID comes
+  from the remote URL's owner and repository path (`haowjy-meridian-cli`, or all group segments such
+  as `org-team-app` for nested groups), stripping `.git` and any URL credentials. A project in a
+  subdirectory below the repository root appends its repo-relative path (`acme-monorepo-apps-web` vs
+  `acme-monorepo-packages-web`), so two folders with the same name in one repository get distinct
+  IDs. If the slug would exceed 64 characters or lose characters outside letters, digits, accents,
+  and separators (`bindings/c++`, a Japanese folder name), Meridian shortens it and appends a 7-hex
+  hash of the normalized segments, the same in every clone.
 - Outside git, when there is no usable remote (no remote, multiple non-`origin` remotes, or a local
   path), or when `git` is unavailable, the ID is `<folder>-<7-hex>` from a lowercase ASCII slug of
-  the folder name (or the main checkout's or bare repository's name for a linked git worktree,
-  falling back to `project`) and 7 random hex characters chosen to avoid existing local project IDs.
+  the folder name (or the main checkout's or bare repository's name for a linked git worktree; if
+  that name yields no slug, `project` is used) and 7 random hex characters chosen to avoid existing
+  local project IDs.
 
 An existing `[project] id` in `meridian.toml` is never rewritten, so renaming or transferring a
 repository later does not change it. An ID you set by hand is one or
