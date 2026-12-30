@@ -99,7 +99,21 @@ from the new name. A done item keeps its checkout for agents still using it.
 `project_identity.py` is the only identity reader and writer. Its named minting
 seam atomically writes init scaffolds with their committed identity. A root
 containing `meridian.toml` or `mars.toml` uses committed identity, whose ID may
-be absent until a write. A committed ID outside `core/refs.is_project_id_form` is
+be absent until a write. `generate_committed_project_id` first checks for a
+usable git remote (stripping `GIT_*` repo-override env vars): `origin`, or the
+sole remote when there is no `origin`. `_parse_remote_segments` accepts only
+`http`/`https`/`ssh`/`git` scheme URLs with a host or single-colon SCP URLs
+with at least two path segments (`owner/repo`, or nested groups), stripping
+`.git` and never letting userinfo, host, port, query, fragment, local paths, or
+remote helpers (`::`) reach the ID. At repo root the ID is the hyphen-joined
+lowercase ASCII slug (`haowjy-meridian-cli`); in a subdirectory it appends the
+repo-relative path segments (`haowjy-monorepo-apps-web`), capping IDs over 64
+chars or with non-ASCII-only segments with a 7-hex SHA-256 of the normalized
+segments. This deterministic remote branch skips the local existence check so
+independent clones share the ID. Otherwise (outside git, no usable remote, or
+`git` fails) it builds `<folder-slug>-<7-random-hex>` (using `main_checkout` /
+`worktree_common_dir` for linked worktrees, fallback `project`) checked against
+existing `projects/` and `context/` entries. A committed ID outside `core/refs.is_project_id_form` is
 refused when read, because `runtime_root_project_id` reads the ID back from the root's
 path and `a//b` would come back as `a/b`, and because Meridian's own entries under
 `projects/` are dot-names (`.locks`), which no ID component may start with. A marker-less root gets a stable `adhoc.<slug>.<hash>` ID

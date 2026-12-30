@@ -642,9 +642,9 @@ it runs in the session's project wherever the shell is, except `meridian mars`
 `meridian.toml`) and means `-C <the folder this machine holds that project in>`:
 
 ```bash
-meridian work list --project mellow-hollow-brood
-meridian --project mellow-hollow-brood                       # start a session there
-meridian spawn list --project mellow-hollow-brood --machine jimyao-homebox
+meridian work list --project haowjy-meridian-cli
+meridian --project haowjy-meridian-cli                       # start a session there
+meridian spawn list --project haowjy-meridian-cli --machine jimyao-homebox
 ```
 
 - Meridian knows a folder once a command that reads or writes the project's state has run in

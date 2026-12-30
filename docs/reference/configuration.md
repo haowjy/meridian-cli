@@ -84,7 +84,7 @@ Meridian looks for configuration.
 ```toml
 # managed by meridian — do not edit
 [project]
-id = "calm-river-stone"
+id = "acme-billing"
 name = "Billing service"             # optional display name
 ```
 
@@ -92,10 +92,28 @@ The ID keys all mutable state outside the repository: `~/.meridian/projects/<id>
 locks, caches) and `~/.meridian/context/<id>/` (default work, archive and KB roots). A directory
 with `meridian.toml` or `mars.toml` has a **committed identity**, stable across moves and shared by
 clones and worktrees when `meridian.toml` is committed; a `mars.toml`-only project gets its ID
-written to `meridian.toml` on the next Meridian write. An ID you set by hand is one or more
-components joined by `/` (`team/proj`), each printable, none empty or starting with `.`, at most 255
-characters in all, and not starting with `adhoc.`; any command in a project whose ID breaks that
-fails with an error naming the file and the value.
+written to `meridian.toml` on the next Meridian write.
+
+When Meridian creates a new `[project] id`:
+
+- In a git repository with a usable remote (`origin`, or the sole configured remote when there is no
+  `origin`), the ID comes from the remote URL's owner and repository path (`haowjy-meridian-cli`, or
+  all group segments such as `org-team-app` for nested groups), stripping `.git` and any URL
+  credentials. A project in a subdirectory below the repository root appends its repo-relative path
+  (`acme-monorepo-apps-web` vs `acme-monorepo-packages-web`), so two folders with the same name in
+  one repository get distinct IDs while independent clones share one ID. Very long IDs (over 64
+  characters) or path segments with no ASCII letters or digits are capped with a short deterministic
+  hash.
+- Outside git, when there is no usable remote (no remote, multiple non-`origin` remotes, or a local
+  path), or when `git` is unavailable, the ID is `<folder>-<7-hex>` from a lowercase ASCII slug of
+  the folder name (or the main checkout's or bare repository's name for a linked git worktree,
+  falling back to `project`) and 7 random hex characters chosen to avoid existing local project IDs.
+
+An existing `[project] id` in `meridian.toml` is never rewritten, so renaming or transferring a
+repository later does not change it. An ID you set by hand is one or
+more components joined by `/` (`team/proj`), each printable, none empty or starting with `.`, at
+most 255 characters in all, and not starting with `adhoc.`; any command in a project whose ID
+breaks that fails with an error naming the file and the value.
 
 `name` is the display name shown beside the ID (`project_name` in `meridian context --json`, in
 every `spawn list --json` row and in inbox output). It need not be unique and resolves nothing

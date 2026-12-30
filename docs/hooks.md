@@ -118,12 +118,12 @@ field never carries a stale spawn or work item. The payload (`schema_version` 4)
   "event_id": "2bd5e40f-8282-52a6-bfdb-28c456300e53",
   "timestamp": "2026-10-18T18:42:00+00:00",
   "project_root": "/home/me/code/example",
-  "runtime_root": "/home/me/.meridian/projects/mellow-hollow-brood",
+  "runtime_root": "/home/me/.meridian/projects/acme-example",
   "spawn": {
     "id": "p12", "status": "success", "agent": "coder", "kind": "child",
     "model": "claude-haiku-4-5", "duration_secs": 4.2, "cost_usd": 0.01, "error": null
   },
-  "work": {"id": "hook-event-names", "dir": "~/.meridian/context/mellow-hollow-brood/work/hook-event-names"},
+  "work": {"id": "hook-event-names", "dir": "~/.meridian/context/acme-example/work/hook-event-names"},
   "notification": null,
   "inbox_message": null
 }
