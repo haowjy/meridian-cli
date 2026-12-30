@@ -78,10 +78,19 @@ impl Home {
         let programs = Path::new(env!("CARGO_BIN_EXE_fake_agent"))
             .parent()
             .unwrap();
+        // A start by a plain name must not reach a real CLI, with the accounts of whoever runs these tests.
+        let is_live = env!("CARGO_CRATE_NAME").starts_with("live_");
+        let has_real_one = |directory: &PathBuf| {
+            let mut names = ["claude", "codex", "opencode", "agy", "pi"].iter();
+            let suffix = std::env::consts::EXE_SUFFIX;
+            names.any(|it| {
+                directory.join(it).exists() || directory.join(format!("{it}{suffix}")).exists()
+            })
+        };
         let path = std::env::var_os("PATH").unwrap_or_default();
         let path = [self.mars(), programs.to_owned()]
             .into_iter()
-            .chain(std::env::split_paths(&path));
+            .chain(std::env::split_paths(&path).filter(|it| is_live || !has_real_one(it)));
         command
             .env("PATH", std::env::join_paths(path).unwrap())
             .args(args)
