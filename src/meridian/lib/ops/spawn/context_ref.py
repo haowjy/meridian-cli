@@ -16,16 +16,17 @@ from meridian.lib.core.refs import (
     is_spawn_id,
     parse_ref,
 )
-from meridian.lib.harness.session_detection import infer_harness_from_untracked_session_ref
 from meridian.lib.inbox.fields import visible
 from meridian.lib.machines.ask import ask_machine
 from meridian.lib.machines.caller import WorkEntry, machine_call_caller, machine_label
 from meridian.lib.machines.resolve import MachineError, other_machine
 from meridian.lib.ops.locate import Located, SpawnHit, Untracked, chat_spawn, locate
 from meridian.lib.ops.runtime import resolve_runtime_root_for_read
+from meridian.lib.ops.session_target import untracked_target
 from meridian.lib.ops.work_attachment import resolve_active_work_id
 from meridian.lib.state import session_store, spawn_store, work_store
 from meridian.lib.state.caller import same_runtime_root
+from meridian.lib.state.native_identity import NativeSessionUnavailable
 from meridian.lib.state.paths import LaunchPaths, resolve_project_paths
 from meridian.lib.state.project_identity import resolve_project_identity, state_id
 from meridian.lib.state.saved_machines import SavedMachine
@@ -101,7 +102,7 @@ def resolve_context_ref(project_root: Path, ref: str, *, label: str = "--from") 
     A spawn ref (or selector) names that spawn's report; a chat ref, a primary's
     spawn ref or a native ID names that chat's session, with the report of the spawn
     that ran it when it has one. A native ID with no record names the harness's own
-    session, when a harness holds it for this project. ``<machine>/<id>`` for another
+    session, when its transcript can be read here. ``<machine>/<id>`` for another
     machine is resolved there, by ``meridian spawn context``.
     """
 
@@ -414,15 +415,16 @@ def _session_context_ref(
 
 
 def _untracked_context_ref(project_root: Path, native_id: str) -> SessionContextRef:
-    harness = infer_harness_from_untracked_session_ref(project_root, native_id)
-    if harness is None:
-        raise RefNotFound(native_id, "native")
+    try:
+        source = untracked_target(project_root=project_root, session_ref=native_id).source
+    except (NativeSessionUnavailable, FileNotFoundError) as exc:
+        raise RefNotFound(native_id, "native") from exc
     return SessionContextRef(
         chat_id=None,
         status="unknown",
         agent="",
         model="",
-        harness=str(harness),
+        harness=source.harness or "",
         harness_session_id=native_id,
     )
 
