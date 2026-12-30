@@ -531,6 +531,8 @@ def _main_impl(argv: Sequence[str] | None, env_scope: ExitStack) -> None:
     # Decide the machine before local project setup: the sender must not chdir to a remote path.
     with invocation_scope(options), project_named_scope(options.project_named):
         parsed = forward_or_parse(raw_args, resolution, descriptor)
+        if parsed is not None and parsed.machine_is_here:
+            options = options.model_copy(update={"machine_is_here": True})
         # Like `git -C`, a directory that isn't there fails: ignored, a typo would act in the
         # directory the command started in, which on a call from another machine is its home.
         if options.project_root is not None and not options.project_root.is_dir():

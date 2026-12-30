@@ -17,7 +17,7 @@ from meridian.cli.invocation import get_global_options
 from meridian.cli.params import Carried, ForwardInHandler, Stdin, Target
 from meridian.lib.inbox.filing import FilingOptions
 from meridian.lib.machines.caller import is_machine_call, read_parameter_text
-from meridian.lib.message.address import is_session_address
+from meridian.lib.message.address import answers_here
 from meridian.lib.message.recovery import recover_for_sender
 from meridian.lib.message.result import Failed, MessageResult, Receiver, print_result
 from meridian.lib.message.send import send_message
@@ -26,8 +26,11 @@ from meridian.lib.state.caller import caller_spawn_id
 MESSAGE_ADDRESS_HELP: Final = (
     "Required. Where the message goes: a session's spawn ID or chat ID (that chat's "
     "session), `<machine>/<id>` for a session on a saved machine (`meridian machine list`), "
+    "`<project>/<role>` for the primary session running that agent in that project, on any "
+    "saved machine (`<machine>/<project>/<role>` or `--machine` looks on one), "
     "`@person` for a person, or `inbox` to leave it in this machine's inbox for a session to "
-    "take (`<machine>/inbox` for a saved machine's). A new ID works from any directory; "
+    "take (`<machine>/inbox` for a saved machine's). Part of a project's or role's name lists "
+    "what it finds and sends nothing. A new ID works from any directory; "
     "`-C <project>` reaches an ID issued before "
     "machine-wide IDs in another project. For an old ID on another machine: "
     "`--machine <name> -C <path on that machine>`, after the address."
@@ -114,6 +117,7 @@ def run_message(
                 filing=filing,
                 machine=forwarding.machine if forwarding is not None else None,
                 machine_options=forwarding.options if forwarding is not None else (),
+                here_only=options.machine_is_here,
                 on_wait=None if is_machine_call() else _print_wait,
             )
         )
@@ -121,7 +125,13 @@ def run_message(
             result = recover_for_sender(
                 result,
                 text,
-                machine=forwarding.machine.name if forwarding is not None else None,
+                machine=(
+                    result.search.machine
+                    if result.search is not None
+                    else forwarding.machine.name
+                    if forwarding is not None
+                    else None
+                ),
                 prompt_path=prompt_path,
             )
     raise SystemExit(print_result(result, json_mode=json_mode))
@@ -132,7 +142,7 @@ def cmd_message(
     ref: Annotated[
         str,
         Target,
-        ForwardInHandler(is_session_address),
+        ForwardInHandler(answers_here),
         Parameter(show_default=False, help=MESSAGE_ADDRESS_HELP),
     ] = "",
     message: Annotated[str, Stdin, Parameter(help=MESSAGE_TEXT_HELP)] = "",

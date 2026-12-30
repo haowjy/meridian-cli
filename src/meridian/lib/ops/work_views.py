@@ -47,11 +47,11 @@ from meridian.lib.state.project_identity import (
     project_folder,
     resolve_project_identity,
 )
-from meridian.lib.state.runtime_root import runtime_root_project_id
+from meridian.lib.state.runtime_root import project_runtime_roots, runtime_root_project_id
 from meridian.lib.state.spawn.model import SpawnRecord
 from meridian.lib.state.spawn_status import overlay_derived
 from meridian.lib.state.spawn_tree import iter_ancestor_ids
-from meridian.lib.state.user_paths import get_project_home, get_user_home
+from meridian.lib.state.user_paths import get_project_home
 from meridian.lib.state.work_state import validate_work_slug
 
 # "All projects" reads the most recently active ones until either bound is reached: reading
@@ -110,15 +110,7 @@ def _project_dirs() -> list[tuple[str, Path]]:
                 newest = max(newest, (root / name).stat().st_mtime)
         return newest
 
-    try:
-        roots = [
-            path
-            for path in (get_user_home() / "projects").iterdir()
-            if path.is_dir() and not path.name.startswith(".")
-        ]
-    except FileNotFoundError:
-        return []
-    roots.sort(key=activity, reverse=True)
+    roots = sorted(project_runtime_roots(), key=activity, reverse=True)
     return [(runtime_root_project_id(root) or root.name, root) for root in roots]
 
 

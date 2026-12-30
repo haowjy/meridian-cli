@@ -15,7 +15,7 @@ import os
 import stat
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import UnionType
 from typing import (
@@ -69,6 +69,8 @@ class ParsedCommand:
         default_factory=lambda: dict[str, tuple[str, ...]]()
     )
     handler_forwards: bool = False
+    machine_is_here: bool = False
+    """``--machine`` named this machine."""
 
 
 def request_argv(raw_args: Sequence[str], output_format: str, render_mode: RenderMode) -> list[str]:
@@ -136,7 +138,7 @@ def forward_or_parse(
     except MachineError as exc:
         refuse(descriptor, exc.kind, exc.text)
     if target is None:
-        return parsed
+        return replace(parsed, machine_is_here=named is not None)
     if descriptor is not None and descriptor.authorizes_caller and has_session_env(os.environ):
         refuse(
             descriptor,

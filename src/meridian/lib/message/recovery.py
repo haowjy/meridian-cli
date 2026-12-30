@@ -16,7 +16,7 @@ from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.registry import get_default_harness_registry, get_process_ports
 from meridian.lib.idle.deadline import cache_deadline, cache_ttl, launch_cache_env
 from meridian.lib.machines.caller import command_for_reader, is_machine_call
-from meridian.lib.message.result import Failed, Recovery, Retry
+from meridian.lib.message.result import Failed, Recovery, Retry, Search
 from meridian.lib.message.wake import continue_refusal, idle_policy, spawn_refusal
 from meridian.lib.ops.locate import RunTarget
 from meridian.lib.ops.reference import ResolvedSessionReference, resolve_session_reference
@@ -133,6 +133,8 @@ def _render(retry: Retry, path: Path | None, machine: str | None = None) -> Reco
     route = ["--from", retry.source] if retry.source else []
     if machine is not None:
         route += ["--task-dir", "."]
+    if retry.agent is not None:
+        route += ["--agent", retry.agent]
     boundary = launcher_boundary()
     if boundary is not None and boundary.is_floored:
         # Without it the new spawn asks for more than this session may give.
@@ -294,15 +296,33 @@ def recover_for_sender(
     failure: Failed, text: str, *, machine: str | None, prompt_path: Path | None
 ) -> Failed:
     retry = failure.retry
-    if retry is None:
+    search = failure.search
+    candidates = search.matches if search is not None and search.chosen is None else ()
+    if retry is None and not candidates:
         return failure
     try:
         path = _write_sender(text, prompt_path)
     except (OSError, ValueError, PublishedArtifactUnavailable):
-        return replace(
-            failure,
-            text=f"{failure.text} The message could not be saved.",
-            recovery=_render(retry, None, machine),
-            retry=None,
-        )
-    return replace(failure, recovery=_render(retry, path, machine), retry=None)
+        path = None
+        failure = replace(failure, text=f"{failure.text} The message could not be saved.")
+    if retry is not None:
+        return replace(failure, recovery=_render(retry, path, machine), retry=None)
+    assert search is not None
+    return _render_choice(failure, search, path)
+
+
+def _render_choice(failure: Failed, search: Search, path: Path | None) -> Failed:
+    """The command that sends to each session the search found, for the sender to pick from."""
+
+    body = f"--prompt-file {shlex.quote(str(path))}" if path is not None else '"<message>"'
+
+    def message(address: str) -> str:
+        return command_for_reader(f"meridian message {address} {body}")
+
+    matches = tuple(replace(match, command=message(match.address)) for match in search.matches)
+    only = matches[0].address if len(matches) == 1 else "<address>"
+    return replace(
+        failure,
+        search=replace(search, matches=matches),
+        recovery=Recovery(str(path) if path is not None else None, message(only)),
+    )

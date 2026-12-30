@@ -26,6 +26,29 @@ def root_has_runtime_state(runtime_root: Path) -> bool:
     )
 
 
+def project_runtime_roots() -> list[Path]:
+    """Every project's runtime root on this machine, sorted. A project ID may hold a slash, so a
+    root can sit in a folder of its own: one that has the ``.locks`` its projects' lifetime
+    locks are in (``project_lifetime_lock_path``)."""
+
+    roots: list[Path] = []
+    pending = [get_user_home() / "projects"]
+    while pending:
+        try:
+            entries = [entry.path for entry in os.scandir(pending.pop()) if entry.is_dir()]
+        except FileNotFoundError:
+            continue
+        for path in map(Path, entries):
+            if path.name.startswith("."):
+                continue
+            holds_projects = (path / ".locks").is_dir()
+            if holds_projects:
+                pending.append(path)
+            if not holds_projects or root_has_runtime_state(path):
+                roots.append(path)
+    return sorted(roots)
+
+
 def derive_runtime_root_from_project(
     project_root: Path,
     *,
@@ -96,6 +119,7 @@ def runtime_root_project_id(runtime_root: Path) -> str | None:
 __all__ = [
     "derive_runtime_root_from_project",
     "environment_runtime_root",
+    "project_runtime_roots",
     "root_has_runtime_state",
     "runtime_override_root",
     "runtime_root_project_id",

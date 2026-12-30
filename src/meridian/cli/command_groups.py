@@ -332,7 +332,15 @@ COMMAND_GROUP_SPECS: dict[str, CommandGroupSpec] = {
         help=_GROUP_HELP["spawn"],
         agent_root_description="Hand a task to a subagent. Runs in the background; you keep working\nand collect the result later. (`subagents`, `--bg`, `wait`, `report`)",
         # Internal plumbing, a removed alias, and reads `show` covers.
-        agent_hidden_subcommands=("collect", "ack", "context", "log", "status", "stats"),
+        agent_hidden_subcommands=(
+            "collect",
+            "ack",
+            "context",
+            "last-held",
+            "log",
+            "status",
+            "stats",
+        ),
         advanced_help=True,
         human_root_order=0,
         registration_bucket="spawn",

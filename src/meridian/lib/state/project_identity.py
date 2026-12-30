@@ -503,6 +503,17 @@ class ProjectNames:
             self._names[root] = name if name and _name_problem(name) is None else ""
         return self._names[root] or project_id or ""
 
+    def known(self, project_id: str) -> tuple[str, ...]:
+        """Every name a person may know *project_id* by here: its display name, its ID, and the
+        names of the folders that hold it or once did. For finding a project, never for
+        showing one."""
+
+        folders = _known_folders(project_id)
+        paths = (*folders.live, *folders.gone)
+        return tuple(
+            dict.fromkeys((self.of(project_id, None), project_id, *(path.name for path in paths)))
+        )
+
     def _holds(self, project_id: str | None, root: Path) -> bool:
         if project_id is None:
             return True

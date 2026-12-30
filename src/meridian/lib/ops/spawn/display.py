@@ -20,7 +20,7 @@ def agent_label(entry: SpawnListEntry) -> str:
     return entry.agent or entry.model or "-"
 
 
-def _age(since: str, now: datetime) -> str:
+def age(since: str, now: datetime) -> str:
     start = datetime.fromisoformat(since.replace("Z", "+00:00"))
     seconds = max(0, int((now - start).total_seconds()))
     if seconds < 60:
@@ -66,7 +66,7 @@ def primary_status(entry: SpawnListEntry, now: datetime) -> PrimaryStatus:
     state: PrimaryState
     warm = False
     if entry.idle is not None:
-        state, words = "idle", f"idle {_age(entry.idle.since, now)}"
+        state, words = "idle", f"idle {age(entry.idle.since, now)}"
         if entry.idle.warm_until is not None:
             warm = now < datetime.fromisoformat(entry.idle.warm_until.replace("Z", "+00:00"))
             words += " (warm)" if warm else " (COLD)"

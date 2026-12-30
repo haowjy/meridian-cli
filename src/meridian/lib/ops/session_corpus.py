@@ -5,7 +5,7 @@ from typing import NamedTuple
 
 from meridian.lib.config.workspace import get_projectable_roots, resolve_workspace_snapshot
 from meridian.lib.ops.runtime import resolve_runtime_authority_for_read
-from meridian.lib.state.user_paths import get_user_home
+from meridian.lib.state.runtime_root import project_runtime_roots
 
 
 class SessionCorpusScope(NamedTuple):
@@ -42,14 +42,8 @@ def _workspace_scopes(current_project_root: Path) -> tuple[SessionCorpusScope, .
 
 
 def _global_runtime_scopes() -> tuple[SessionCorpusScope, ...]:
-    projects_root = get_user_home() / "projects"
-    if not projects_root.is_dir():
-        return ()
-
     scopes: list[SessionCorpusScope] = []
-    for runtime_root in sorted(projects_root.iterdir()):
-        if not runtime_root.is_dir():
-            continue
+    for runtime_root in project_runtime_roots():
         if not _runtime_has_session_data(runtime_root):
             continue
         scopes.append(
