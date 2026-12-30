@@ -14,8 +14,8 @@ reads. Statuses, spawn references (`@latest` and the others) and exit codes are 
 | `--machine NAME` | Run the command on a saved machine as if typed there ([Messaging](../messaging.md)). Goes after the command words, but before `mars` (`meridian --machine NAME mars list`) |
 
 ```bash
-meridian work list --project mellow-hollow-brood
-meridian spawn list --project mellow-hollow-brood --machine jimyao-homebox
+meridian work list --project haowjy-meridian-cli
+meridian spawn list --project haowjy-meridian-cli --machine jimyao-homebox
 ```
 
 `--project` and `-C` together are a usage error. How Meridian finds the folder of a project, what
@@ -303,7 +303,7 @@ the session restarts.
 The inbox commands print one object per outcome in `--json`, with the same exit rule:
 
 ```json
-{"ok": true, "messages": [{"id": "m412", "received": "2026-11-26T21:04:11Z", "from": {"kind": "terminal", "machine": "homebox", "machine_id": "9f2c41d07a3e"}, "project": "mellow-hollow-brood", "via": {"program": "meridian-comms", "ref": "C1/1731.0002", "sender": "alice"}, "size": 312, "preview": "…", "offered": [{"to": "c20417", "at": "…"}]}]}
+{"ok": true, "messages": [{"id": "m412", "received": "2026-11-26T21:04:11Z", "from": {"kind": "terminal", "machine": "homebox", "machine_id": "9f2c41d07a3e"}, "project": "haowjy-meridian-cli", "via": {"program": "meridian-comms", "ref": "C1/1731.0002", "sender": "alice"}, "size": 312, "preview": "…", "offered": [{"to": "c20417", "at": "…"}]}]}
 {"ok": true, "id": "m412", "received": "…", "from": {…}, "text": "…", "size": 312, "taken": {"by": {"kind": "session", "machine": "homebox", "machine_id": "9f2c41d07a3e", "id": "c20417"}, "at": "…"}, "offered": [], "reply_to": "homebox/c20417", "reply_command": "meridian message homebox/c20417 \"…\""}
 {"ok": true, "id": "m412", "to": {"spawn_id": "p20417", "chat_id": "c20417"}, "delivery": "posted"}
 {"ok": false, "error": {"kind": "taken", "text": "m412 is taken by homebox/c20417 since …"}}

@@ -23,7 +23,7 @@ you leave open. Two useful variants:
 
 ```bash
 meridian dashboard --port 0 --open                 # a free port, opened in your browser
-meridian --project mellow-hollow-brood dashboard   # opens on one project instead of all
+meridian --project haowjy-meridian-cli dashboard   # opens on one project instead of all
 ```
 
 The server listens on `127.0.0.1` only. Any user on the machine can reach it, and nothing

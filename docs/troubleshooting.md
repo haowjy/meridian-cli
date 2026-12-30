@@ -387,7 +387,7 @@ size and `prunable: yes|no`; `--prune --global` deletes only the `yes` ones, wit
 ## Where a spawn's files live
 
 `meridian doctor` prints the project's runtime root as `runtime_root`, under
-`~/.meridian/projects/<project-id>/`. The project ID is a name such as `light-ember-artifact`, not
+`~/.meridian/projects/<project-id>/`. The project ID is a name such as `haowjy-meridian-cli`, not
 a UUID. A spawn's files are in `<runtime_root>/spawns/<spawn-id>/`. Prefer the commands to reading
 paths: `meridian spawn show ID`, `meridian spawn report show ID`, `meridian session log ID`.
 

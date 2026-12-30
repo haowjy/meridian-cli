@@ -7,6 +7,8 @@ import hashlib
 import logging
 import os
 import re
+import secrets
+import subprocess
 import time
 import tomllib
 import unicodedata
@@ -15,6 +17,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
+from urllib.parse import unquote, urlparse
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -23,7 +26,12 @@ from meridian.lib.config.preserving_edit import (
     project_config_transaction,
     set_project_id,
 )
-from meridian.lib.config.project_root import git_layout, has_project_marker, main_checkout
+from meridian.lib.config.project_root import (
+    git_layout,
+    has_project_marker,
+    main_checkout,
+    worktree_common_dir,
+)
 from meridian.lib.core.logging import warn_once
 from meridian.lib.core.refs import PROJECT_ID_FORM, is_project_id_form
 from meridian.lib.platform.atomic import atomic_write_text
@@ -34,11 +42,29 @@ from meridian.lib.state.user_paths import (
     get_user_home,
     project_lifetime_lock_path,
 )
-from meridian.lib.state.wordgen import generate_project_id
 
 ADHOC_PROJECT_ID_PREFIX = "adhoc."
 ADHOC_TOUCH_INTERVAL_SECONDS = 60 * 60
 _SLUG_PATTERN = re.compile(r"[^a-z0-9]+")
+_SEPARATOR_CHARS = frozenset("-_.~ ")
+_COMMITTED_ID_MAX_CHARS = 64
+_COMMITTED_SLUG_MAX_CHARS = 48
+_COMMITTED_SUFFIX_CHARS = 7
+_COMMITTED_FALLBACK_SLUG = "project"
+_REMOTE_SCHEMES = frozenset({"http", "https", "ssh", "git"})
+_SCP_RESERVED_HOSTS = frozenset({"file", "http", "https", "ssh", "git", "ftp"})
+_SCP_HOST_RE = re.compile(r"^(?:[^/@:\s]+@)?([^/@:\s]{2,})$")
+_GIT_REPO_ENV_VARS = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_SUPER_PREFIX",
+    }
+)
 _logger = logging.getLogger(__name__)
 
 
@@ -219,10 +245,184 @@ def nearest_ancestor_project_marker(project_root: Path) -> Path | None:
     return next((ancestor for ancestor in root.parents if has_project_marker(ancestor)), None)
 
 
-def generate_committed_project_id(user_home: Path) -> str:
+def _slug_part(text: str) -> str:
+    ascii_text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
+    return _SLUG_PATTERN.sub("-", ascii_text.lower()).strip("-")
 
+
+def _slug_drops_text(text: str) -> bool:
+    """Whether the slug loses more than case, accents and separators, so that two names
+    (``c`` and ``c++``) can share it."""
+
+    return any(
+        not (char.isascii() and char.isalnum())
+        and char not in _SEPARATOR_CHARS
+        and not unicodedata.combining(char)
+        for char in unicodedata.normalize("NFKD", text)
+    )
+
+
+def _slugify_project_name(name: str) -> str:
+    slug = _slug_part(name)[:_COMMITTED_SLUG_MAX_CHARS].rstrip("-")
+    return slug or _COMMITTED_FALLBACK_SLUG
+
+
+def _project_folder_name(project_root: Path) -> str:
+    """The folder name a fallback committed ID starts with: the main checkout's (or bare
+    repo's) name for a linked worktree root, else *project_root*'s own name."""
+
+    main = main_checkout(project_root)
+    if main is not None:
+        return main.name
+    common = worktree_common_dir(project_root)
+    if common is not None:
+        if common.name.startswith("."):
+            return common.parent.name or project_root.name
+        return common.name.removesuffix(".git") or project_root.name
+    return project_root.name
+
+
+def _run_git(project_root: Path, *args: str) -> str | None:
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_REPO_ENV_VARS}
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(project_root), *args],
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
+        return None
+    return result.stdout if result.returncode == 0 else None
+
+
+def _git_remote_url(project_root: Path) -> str | None:
+    origin = _run_git(project_root, "remote", "get-url", "origin")
+    if origin is not None:
+        return origin.strip() or None
+    raw_remotes = _run_git(project_root, "remote")
+    if raw_remotes is None:
+        return None
+    remotes = [line.strip() for line in raw_remotes.splitlines() if line.strip()]
+    if len(remotes) != 1:
+        return None
+    url = _run_git(project_root, "remote", "get-url", remotes[0])
+    return url.strip() or None if url is not None else None
+
+
+def _parse_remote_segments(url: str) -> list[str] | None:
+    """Extract repository path segments (``[owner, ..., repo]``) from a git remote URL.
+
+    Never returns credentials, hosts, ports, queries, fragments, or local paths.
+    Returns ``None`` for anything that is not a recognized remote URL with at least
+    two path segments (owner and repo).
+    """
+
+    raw = url.strip()
+    if not raw or "::" in raw:
+        return None
+
+    if "://" in raw:
+        try:
+            parsed = urlparse(raw)
+            hostname = parsed.hostname
+        except ValueError:
+            return None
+        if parsed.scheme.lower() not in _REMOTE_SCHEMES or not hostname or "\\" in parsed.path:
+            return None
+        path = unquote(parsed.path)
+    else:
+        host_part, colon, path = raw.partition(":")
+        if not colon or ":" in path or "\\" in path or "?" in path or "#" in path:
+            return None
+        match = _SCP_HOST_RE.fullmatch(host_part)
+        if match is None:
+            return None
+        host = match.group(1)
+        if "@" not in host_part and host.lower() in _SCP_RESERVED_HOSTS:
+            return None
+
+    # A malformed URL (`user:token@host/owner/repo`, an unescaped `/` in a password) leaves
+    # its credentials in the path.
+    if "@" in path:
+        return None
+    cleaned = path.strip("/")
+    if not cleaned:
+        return None
+    parts = [part for part in cleaned.split("/") if part]
+    if any(part in {".", ".."} for part in parts):
+        return None
+    if parts[-1].lower().endswith(".git"):
+        parts[-1] = parts[-1][:-4]
+    if not parts[-1] or len(parts) < 2:
+        return None
+    return parts
+
+
+def _format_remote_project_id(remote_parts: list[str], rel_parts: list[str]) -> str | None:
+    all_raw = [*remote_parts, *rel_parts]
+    slug_parts = [_slug_part(part) for part in all_raw]
+    non_empty = [part for part in slug_parts if part]
+    joined = "-".join(non_empty)
+    if (
+        all(slug_parts)
+        and not any(map(_slug_drops_text, all_raw))
+        and len(joined) <= _COMMITTED_ID_MAX_CHARS
+    ):
+        return joined
+
+    normalized_parts = [
+        *(unicodedata.normalize("NFC", part).lower() for part in remote_parts),
+        *(unicodedata.normalize("NFC", part) for part in rel_parts),
+    ]
+    try:
+        payload = "\0".join(normalized_parts).encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    digest = hashlib.sha256(payload).hexdigest()[:_COMMITTED_SUFFIX_CHARS]
+    max_prefix = _COMMITTED_ID_MAX_CHARS - 1 - _COMMITTED_SUFFIX_CHARS
+    prefix = joined[:max_prefix].rstrip("-") or _COMMITTED_FALLBACK_SLUG
+    return f"{prefix}-{digest}"
+
+
+def _git_remote_project_id(project_root: Path) -> str | None:
+    """Deterministic ID from a git repo's remote (``<owner>-<repo>``, plus the repo-relative
+    path when below the repo root), or ``None`` outside git or without a usable remote."""
+
+    inside = _run_git(project_root, "rev-parse", "--is-inside-work-tree")
+    if inside is None or inside.strip() != "true":
+        return None
+    raw_toplevel = _run_git(project_root, "rev-parse", "--show-toplevel")
+    if raw_toplevel is None:
+        return None
+    toplevel_text = raw_toplevel.rstrip("\r\n")
+    if not toplevel_text:
+        return None
+    toplevel = Path(toplevel_text).resolve()
+    if not project_root.is_relative_to(toplevel):
+        return None
+    remote_url = _git_remote_url(project_root)
+    if remote_url is None:
+        return None
+    remote_parts = _parse_remote_segments(remote_url)
+    if remote_parts is None:
+        return None
+    rel_parts = [] if project_root == toplevel else list(project_root.relative_to(toplevel).parts)
+    return _format_remote_project_id(remote_parts, rel_parts)
+
+
+def generate_committed_project_id(project_root: Path, user_home: Path) -> str:
+    root = project_root.expanduser().resolve()
+    remote_id = _git_remote_project_id(root)
+    if remote_id is not None:
+        return remote_id
+
+    slug = _slugify_project_name(_project_folder_name(root))
     for _ in range(10):
-        candidate = generate_project_id()
+        candidate = f"{slug}-{secrets.token_hex(4)[:_COMMITTED_SUFFIX_CHARS]}"
         if (
             not (user_home / "context" / candidate).exists()
             and not (user_home / "projects" / candidate).exists()
@@ -246,7 +446,7 @@ def mint_committed_identity(
         if existing is not None:
             return Committed(id=existing)
 
-        candidate = generate_committed_project_id(user_home)
+        candidate = generate_committed_project_id(project_root, user_home)
 
         config_path = project_root / "meridian.toml"
         try:
