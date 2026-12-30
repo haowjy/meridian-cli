@@ -1,5 +1,6 @@
 //! `spawn wait`. While one is open, the reports that it waits for don't come to its caller by themselves, and those in
-//! its answer never do, once the client has said that it printed them.
+//! its answer never do, once the client has said that it printed them. A caller that may only look never takes a report
+//! or acknowledges an unreachable machine, even when it has the handle of the thread it runs inside.
 //!
 //! **A wait is as live as its connection.** What it was about to take is owed as before when that ends early. Once the
 //! answer is journaled and nobody says that it was printed, nobody can tell whether the agent has it, so the reports in
@@ -102,7 +103,10 @@ struct Answer {
 impl Daemon {
     /// Before anything is awaited, so that none of it is sent meanwhile.
     fn claim(self: &Rc<Self>, asked: &Asked, wanted: &Wanted) -> io::Result<Option<Claim>> {
-        let Some(caller) = asked.caller.handle().filter(|_| wanted.takes) else {
+        if !wanted.takes || asked.caller.may_act().is_err() {
+            return Ok(None);
+        }
+        let Some(caller) = asked.caller.handle() else {
             return Ok(None);
         };
         let key = asked.key();
@@ -237,7 +241,7 @@ impl Daemon {
         self.admit(asked)?;
         let (states, left) = self.fitting(asked, &wanted.of, because)?;
         let mut out_of_reach = Vec::new();
-        if matches!(reason, WaitEnd::Unreachable) {
+        if matches!(reason, WaitEnd::Unreachable) && asked.caller.may_act().is_ok() {
             for state in &states {
                 if self.thread(&state.handle)?.borrow().is_out_of_reach() {
                     out_of_reach.push(state.handle.clone());

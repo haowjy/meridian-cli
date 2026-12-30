@@ -1331,6 +1331,10 @@ fn a_wait_says_once_that_the_machine_cannot_be_reached() {
     desk.leave(&laptop);
     // Nobody waits by the time that it is to be told, so whoever comes next is.
     std::thread::sleep(Duration::from_secs(2));
+    let seen = laptop.as_limited(&["spawn", "wait", "p2", "--json"], &[]);
+    let seen: Value = serde_json::from_str(&seen).unwrap();
+    assert_eq!(seen["wait"], "unreachable");
+    assert_eq!(count(&laptop.said("p2"), "there.told"), 0);
     let waited = laptop.json(&["spawn", "wait", "p2"]);
     assert_eq!(
         (&waited["wait"], &waited["ended"]),

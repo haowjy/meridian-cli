@@ -111,7 +111,8 @@ is said at its head: read that before you change it.
 - **`follow_up` runs after every change**, so it may cost only what is still open: `Index::owed_to` keeps the reports that
   aren't over in memory, and reads the others once.
 - **A message has arrived once it is saved** (`Message::is_saved`), and not when an execution begins with it.
-- **An open `spawn wait` goes first** (`waits.rs`). It claims its reports before its first `await`, journals them before
+- **An open `spawn wait` goes first** (`waits.rs`). A caller that can only look takes no reports and acknowledges no
+  unreachable machine. Otherwise a wait claims its reports before its first `await`, journals them before
   it answers, and counts them as given once the client says `Printed`. A command that prints reports calls
   `Reply::confirm` when it is done, or they are sent again.
 - **Only the person answers permission requests** (`thread.answer` is `CallerPolicy::Owner` in `registry.rs`): in `attach`
