@@ -9,6 +9,7 @@ use crate::wire::{
     AsksPerson, ChatAnswer, ChatWord, ClientResponse, Opening, ShimOf, duration, now_ms,
 };
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 use tokio::sync::Notify;
@@ -16,7 +17,7 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::task::spawn_local;
 use tokio::time::{sleep, timeout};
 
-/// Between two tries to reach a daemon. The shim itself starts one if there is none.
+/// Between two tries to reach a daemon.
 const FIRST_WAIT: Duration = Duration::from_millis(250);
 const LONGEST_WAIT: Duration = Duration::from_secs(8);
 /// How long the daemon has to take down what became of the last offers, once the server has ended.
@@ -41,8 +42,28 @@ struct State {
 }
 
 impl Client {
+    /// In a shim, which itself starts a daemon if there is none.
     pub fn start(
         home: Home,
+        shim: ShimOf,
+        hand_over: impl Fn(&mut Chat, Act) + 'static,
+    ) -> Rc<Self> {
+        Self::launch(home, None, shim, hand_over)
+    }
+
+    /// Without a shim around it: it starts a daemon from `image` if there is none, as nobody else would.
+    pub fn start_alone(
+        home: Home,
+        image: PathBuf,
+        shim: ShimOf,
+        hand_over: impl Fn(&mut Chat, Act) + 'static,
+    ) -> Rc<Self> {
+        Self::launch(home, Some(image), shim, hand_over)
+    }
+
+    fn launch(
+        home: Home,
+        image: Option<PathBuf>,
         shim: ShimOf,
         hand_over: impl Fn(&mut Chat, Act) + 'static,
     ) -> Rc<Self> {
@@ -58,7 +79,7 @@ impl Client {
             hand_over: Box::new(hand_over),
         });
         spawn_local(client.clone().keep_time());
-        spawn_local(client.clone().follow(home, shim));
+        spawn_local(client.clone().follow(home, image, shim));
         client
     }
 
@@ -119,11 +140,15 @@ impl Client {
     }
 
     /// The daemon, for good: it connects again whenever it is gone.
-    async fn follow(self: Rc<Self>, home: Home, shim: ShimOf) {
+    async fn follow(self: Rc<Self>, home: Home, image: Option<PathBuf>, shim: ShimOf) {
         let hello = Opening::Chat(shim);
         let mut wait = FIRST_WAIT;
         while !self.state.borrow().is_over {
-            if let Ok(mut daemon) = home.connect().await
+            let daemon = match &image {
+                None => home.connect().await,
+                Some(image) => home.connect_or_start(image).await,
+            };
+            if let Ok(mut daemon) = daemon
                 && daemon.send(&hello).await.is_ok()
                 && matches!(daemon.receive().await, Ok(Some(ClientResponse::Done)))
             {

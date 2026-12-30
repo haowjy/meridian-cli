@@ -1,20 +1,23 @@
-//! A person's Antigravity, with a stand-in for it: whose conversation is whose, and what a chat leaves of itself among the
-//! person's files. `live_agy_chat.rs` asks the real one.
+//! A person's Antigravity, with a stand-in for it: whose conversation is whose, what a chat leaves of itself among the
+//! person's files, and how reports and messages get in. `live_agy_chat.rs` asks the real one.
 
 #[path = "support/chats.rs"]
 mod chats;
-#[expect(dead_code, reason = "the other tests need more of it")]
 #[path = "support/home.rs"]
 mod home;
+#[path = "support/spawning.rs"]
+mod spawning;
 
 use chats::Chat;
-use home::{Home, text};
+use home::{Home, kill, text};
 use meridian::wire::HeldUp;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use spawning::wait_for;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 const AGY: [&str; 4] = [
     "--harness",
@@ -145,11 +148,6 @@ fn an_agy_chat_is_followed_from_one_conversation_to_the_next() {
     assert_eq!(tool(&mut chat, "b", &SPAWN), ("p2".to_owned(), true));
     let parents = ["p1", "p2"].map(|it| home.show(it).parent.unwrap());
     assert_eq!(parents, ["c1", "c2"]);
-    // Until agy's chats can be given something, it says so.
-    home.wait_until("c2", |it| {
-        let reports = it.chat_reports.as_ref();
-        reports.is_some_and(|it| it.held_up == Some(HeldUp::NotWithThisCli))
-    });
     chat.enter("env _MERIDIAN_AGY_RUNNER");
     assert_eq!(
         chat.json(),
@@ -231,6 +229,8 @@ fn an_agy_chat_leaves_a_persons_files_as_they_are() {
         fs::remove_file(person.own.join(".gemini").join(path)).unwrap();
     }
     fs::remove_dir(person.own.join(".gemini/config/projects")).unwrap();
+    // Where `agy` writes how to reach it, but on Linux.
+    let _ = fs::remove_dir_all(person.own.join(".gemini/antigravity-cli/daemon"));
     assert_eq!(person.files(), before);
 
     // Whoever clears it away deletes nothing of theirs.
@@ -363,4 +363,601 @@ fn an_agy_chat_goes_by_its_agents_instructions_as_they_are_now() {
         "{now}"
     );
     chat.exit();
+}
+
+/// A chat whose person had a turn in the conversation `a`, which has ended.
+struct Lead<'a> {
+    home: &'a Home,
+    chat: Chat,
+    /// What the model was asked while something else was read: the new texts of each call.
+    asked: VecDeque<Vec<String>>,
+}
+
+impl<'a> Lead<'a> {
+    fn new(person: &'a Person) -> Self {
+        Self::with(person, person.command(&AGY))
+    }
+
+    fn with(person: &'a Person, command: Command) -> Self {
+        let mut lead = Self {
+            home: &person.home,
+            chat: Chat::start_with(command),
+            asked: VecDeque::new(),
+        };
+        lead.show("a");
+        lead.turn("hello");
+        lead
+    }
+
+    fn again(person: &'a Person) -> Self {
+        let mut lead = Self {
+            home: &person.home,
+            chat: person.chat(&["--continue", "c1"]),
+            asked: VecDeque::new(),
+        };
+        lead.show("a");
+        lead
+    }
+
+    fn enter(&mut self, line: &str) {
+        self.chat.enter(line);
+    }
+
+    fn show(&mut self, conversation: &str) {
+        self.enter(&format!("show {conversation}"));
+        wait_for(|| {
+            ["c1", "c2"].iter().any(|it| {
+                self.home.threads().join(it).exists() && {
+                    let state = self.home.show(it);
+                    state.native_id.as_deref() == Some(conversation) && state.moved_to.is_none()
+                }
+            })
+        });
+    }
+
+    /// The texts that are new to the model in its next call.
+    fn model(&mut self) -> Vec<String> {
+        if let Some(asked) = self.asked.pop_front() {
+            return asked;
+        }
+        let line = self.chat.line();
+        let asked = line.strip_prefix("MODEL ");
+        serde_json::from_str(asked.unwrap_or_else(|| panic!("{line}"))).unwrap()
+    }
+
+    fn was_left_unread(&mut self) {
+        assert_eq!(self.chat.line(), "UNREAD");
+    }
+
+    fn prompt(&mut self, text: &str) -> Vec<String> {
+        self.enter(&format!("prompt {text}"));
+        self.model()
+    }
+
+    fn turn(&mut self, text: &str) -> Vec<String> {
+        let asked = self.prompt(text);
+        self.enter("end normal");
+        asked
+    }
+
+    /// Its agent has started a spawn that has reported this. A turn runs meanwhile.
+    fn spawn(&mut self, report: &str) {
+        let args = json!({ "args": ["spawn", "--bg", "--harness", "fake", "--prompt", report] });
+        self.enter(&format!("tool a {args}"));
+        let (said, done) = self.chat.tool_answer();
+        assert!(done, "{said}");
+        self.home.end(said.split_whitespace().next().unwrap());
+    }
+
+    /// In a turn of the person's that ends so.
+    fn work(&mut self, report: &str, how: &str) {
+        self.prompt("work");
+        self.spawn(report);
+        self.enter(&format!("end {how}"));
+    }
+
+    fn held_up(&self) -> Option<HeldUp> {
+        self.home.show("c1").chat_reports.unwrap().held_up
+    }
+
+    fn wait_settled(&self) {
+        wait_for(|| {
+            self.home
+                .show("c1")
+                .chat_reports
+                .unwrap()
+                .on_their_way
+                .is_empty()
+        });
+    }
+}
+
+fn is_marked(text: &str) -> bool {
+    text.contains("may have had this report before")
+}
+
+const WAKE: &str = "[Meridian] Wake signal.";
+
+#[test]
+fn a_report_begins_a_turn_of_its_own_in_agy() {
+    let person = Person::new();
+    let mut lead = Lead::new(&person);
+    lead.work("the work", "normal");
+    let asked = lead.model();
+    assert!(
+        asked[0].contains("echo: the work") && !is_marked(&asked[0]),
+        "{asked:?}"
+    );
+    assert!(!asked[0].contains("pressed Esc"), "{asked:?}");
+    assert!(asked[1].starts_with(WAKE) && asked.len() == 2, "{asked:?}");
+    wait_for(|| !lead.home.run(&["live"]).contains(" idle"));
+    lead.enter("end normal");
+    lead.wait_settled();
+    wait_for(|| lead.home.run(&["live"]).contains(" idle"));
+
+    // After an Esc too, and then it says so, once.
+    lead.work("more", "esc");
+    let asked = lead.model();
+    assert!(asked[0].contains("pressed Esc") && asked[0].contains("echo: more"));
+    lead.enter("end normal");
+    lead.home.run(&["message", "c1", "a word"]);
+    let asked = lead.model();
+    assert!(asked[0].contains("a word") && !asked[0].contains("pressed Esc"));
+    lead.enter("end normal");
+    // It names no spawn that is on its way.
+    wait_for(|| lead.home.count("c1", "reports.confirmed") == 3);
+    lead.chat.exit();
+}
+
+#[test]
+fn a_report_goes_along_with_the_prompt_for_which_agy_waits() {
+    let person = Person::new();
+    let mut lead = Lead::new(&person);
+    lead.work("the work", "fail");
+    wait_for(|| lead.held_up() == Some(HeldUp::WaitsForPerson));
+    // The summary would swallow it.
+    assert_eq!(lead.prompt("/compact").len(), 1);
+    lead.enter("end compact");
+    assert!(
+        lead.model()[0].contains("echo: the work"),
+        "it comes after that"
+    );
+    lead.enter("end fail");
+    lead.wait_settled();
+
+    lead.work("more", "fail");
+    let asked = lead.turn("go on");
+    assert!(
+        asked[0] == "go on" && asked[1].contains("echo: more"),
+        "{asked:?}"
+    );
+    assert!(!is_marked(&asked[1]));
+    lead.wait_settled();
+
+    // A prompt that came before the message takes what that was for.
+    lead.enter("unread");
+    lead.home.run(&["message", "c1", "a word"]);
+    lead.was_left_unread();
+    let asked = lead.turn("again");
+    assert!(asked[1].contains("a word"), "{asked:?}");
+    lead.wait_settled();
+    assert_eq!(lead.home.count("c1", "reports.lost"), 0);
+    lead.chat.exit();
+}
+
+/// It is said to have arrived only if it did, and what would fail again waits for the person.
+#[test]
+fn a_report_that_agy_never_took_comes_with_the_next_prompt() {
+    let person = Person::new();
+    let mut lead = Lead::new(&person);
+    lead.enter("lose");
+    lead.work("the work", "normal");
+    let asked = lead.model();
+    assert!(asked[0].starts_with(WAKE) && asked.len() == 1, "{asked:?}");
+    lead.enter("end normal");
+    wait_for(|| lead.held_up() == Some(HeldUp::WaitsForPerson));
+    let asked = lead.turn("go on");
+    assert!(
+        asked[1].contains("echo: the work") && !is_marked(&asked[1]),
+        "{asked:?}"
+    );
+    lead.wait_settled();
+
+    // No turn came for the message, as after an Esc in the wrong instant.
+    lead.enter("unread");
+    lead.work("more", "normal");
+    lead.was_left_unread();
+    let began = Instant::now();
+    wait_for(|| lead.held_up() == Some(HeldUp::WaitsForPerson));
+    assert!(began.elapsed() > Duration::from_secs(8));
+    let asked = lead.turn("again");
+    assert!(
+        asked[1].contains("echo: more") && !is_marked(&asked[1]),
+        "{asked:?}"
+    );
+    lead.wait_settled();
+    lead.chat.exit();
+}
+
+#[test]
+fn a_report_that_agy_may_have_summed_up_comes_once_more() {
+    let person = Person::new();
+    let mut lead = Lead::new(&person);
+    lead.enter("summarize");
+    lead.work("the work", "normal");
+    assert!(lead.model().is_empty(), "the model has only the summary");
+    lead.enter("end normal");
+    let asked = lead.model();
+    assert!(
+        asked[0].contains("echo: the work") && is_marked(&asked[0]),
+        "{asked:?}"
+    );
+    lead.enter("end normal");
+    lead.wait_settled();
+    lead.chat.exit();
+}
+
+/// The last line of a text is looked for, so no cut goes through that: with these lengths it would be in its midst.
+#[test]
+fn a_long_text_that_agy_took_arrived() {
+    let person = Person::new();
+    let mut lead = Lead::new(&person);
+    lead.work(&"X".repeat(46_920), "normal");
+    assert!(lead.model().len() > 2, "it goes in as parts");
+    lead.enter("end normal");
+    lead.wait_settled();
+    assert_eq!(lead.home.count("c1", "reports.confirmed"), 1);
+    lead.home.run(&["message", "c1", &"é".repeat(23_450)]);
+    assert!(lead.model().len() > 2);
+    lead.enter("end normal");
+    wait_for(|| lead.home.count("c1", "reports.confirmed") == 2);
+    assert_eq!(lead.turn("go on"), ["go on"]);
+    lead.chat.exit();
+}
+
+/// The message comes too late for its report, which a prompt took. That prompt's turn fails, and the empty one begins before
+/// anybody has looked.
+#[test]
+fn a_failed_turn_counts_though_the_next_begins_at_once() {
+    let person = Person::new();
+    let mut lead = Lead::new(&person);
+    lead.enter("later");
+    lead.work("the work", "normal");
+    assert_eq!(lead.chat.line(), "LATER");
+    assert!(lead.prompt("go on")[1].contains("echo: the work"));
+    lead.enter("end fail");
+    assert!(lead.model()[0].starts_with(WAKE));
+    lead.enter("end normal");
+    lead.wait_settled();
+    wait_for(|| lead.held_up() == Some(HeldUp::WaitsForPerson));
+    lead.home.run(&["message", "c1", "a word"]);
+    // Nothing begins for that: this is the next that the model is asked.
+    std::thread::sleep(Duration::from_secs(5));
+    let asked = lead.turn("again");
+    assert!(
+        asked[0] == "again" && asked[1].contains("a word"),
+        "{asked:?}"
+    );
+    lead.chat.exit();
+}
+
+/// A new `agy` may keep the texts in another way than the ends of the turns.
+#[test]
+fn a_report_that_nobody_can_look_for_doesnt_stay_on_its_way() {
+    let person = Person::new();
+    let mut lead = Lead::new(&person);
+    lead.work("the work", "normal");
+    assert!(lead.model()[0].contains("echo: the work"));
+    lead.enter("rename steps step_payload content");
+    lead.enter("end normal");
+    lead.wait_settled();
+    wait_for(|| lead.held_up() == Some(HeldUp::NotWithThisCli));
+    assert_eq!(lead.home.count("c1", "reports.lost"), 1);
+    // It isn't given again and again.
+    assert_eq!(lead.turn("go on"), ["go on"]);
+    assert_eq!(lead.turn("again"), ["again"]);
+    assert_eq!(lead.home.count("c1", "reports.given"), 1);
+    lead.enter("rename steps content step_payload");
+    let asked = lead.model();
+    assert!(
+        asked[0].contains("echo: the work") && is_marked(&asked[0]),
+        "{asked:?}"
+    );
+    assert_eq!(lead.held_up(), None);
+    lead.enter("end normal");
+    lead.wait_settled();
+    // Nor is anything given while it can't be known whether the person has written.
+    lead.enter("rename steps step_type kind");
+    assert_eq!(lead.turn("once more"), ["once more"]);
+    wait_for(|| lead.held_up() == Some(HeldUp::NotWithThisCli));
+    lead.enter("rename steps kind step_type");
+    wait_for(|| lead.held_up() != Some(HeldUp::NotWithThisCli));
+    lead.chat.exit();
+}
+
+/// Whether a turn runs may be unknown then, and is not made up.
+#[test]
+fn a_chat_that_cant_read_the_turns_says_so_whatever_runs() {
+    let person = Person::new();
+    let mut lead = Lead::new(&person);
+    let takes_nothing = |lead: &Lead| {
+        let live = lead.home.run(&["live"]);
+        lead.held_up() == Some(HeldUp::NotWithThisCli)
+            && live.contains("open, takes no reports or messages")
+            && !live.contains(" idle")
+            && !live.contains("running")
+    };
+    for (table, column) in [("executor_metadata", "data"), ("steps", "step_type")] {
+        let hide = format!("rename {table} {column} other");
+        let show = format!("rename {table} other {column}");
+        // During a turn, whose end nobody may ever read.
+        lead.prompt("work");
+        lead.spawn("the work");
+        lead.enter(&hide);
+        wait_for(|| takes_nothing(&lead));
+        lead.enter(&show);
+        wait_for(|| lead.held_up().is_none());
+        wait_for(|| !lead.home.run(&["live"]).contains("takes no"));
+        lead.enter(&hide);
+        lead.enter("end normal");
+        wait_for(|| lead.held_up() == Some(HeldUp::NotWithThisCli));
+        lead.home.kill_daemon();
+        wait_for(|| lead.held_up() == Some(HeldUp::NotWithThisCli));
+        assert!(
+            !lead
+                .home
+                .show("c1")
+                .chat_reports
+                .unwrap()
+                .come_by_themselves
+        );
+        lead.enter(&show);
+        let asked = lead.model();
+        assert!(asked[0].contains("echo: the work"), "{asked:?}");
+        assert!(!is_marked(&asked[0]));
+        lead.enter("end normal");
+        lead.wait_settled();
+
+        // At rest it is noticed by the next turn.
+        wait_for(|| lead.home.run(&["live"]).contains(" idle"));
+        lead.enter(&hide);
+        lead.home.run(&["message", "c1", "a word"]);
+        let asked = lead.model();
+        assert!(asked[0].starts_with(WAKE) && asked.len() == 1, "{asked:?}");
+        wait_for(|| takes_nothing(&lead));
+        lead.enter("end normal");
+        assert_eq!(lead.turn("go on"), ["go on"]);
+        wait_for(|| lead.held_up() == Some(HeldUp::NotWithThisCli));
+        lead.enter(&show);
+        assert!(lead.model()[0].contains("a word"));
+        lead.enter("end normal");
+        lead.wait_settled();
+        wait_for(|| lead.held_up().is_none());
+
+        // Nor does the end of a turn that failed say that none runs now.
+        lead.prompt("work");
+        lead.enter("end fail");
+        wait_for(|| lead.held_up() == Some(HeldUp::WaitsForPerson));
+        lead.enter(&hide);
+        lead.prompt("go on");
+        wait_for(|| takes_nothing(&lead));
+        lead.enter("end normal");
+        lead.enter(&show);
+        wait_for(|| lead.held_up() != Some(HeldUp::NotWithThisCli));
+        lead.turn("again");
+        wait_for(|| lead.held_up().is_none());
+    }
+    lead.chat.exit();
+}
+
+/// Whoever goes on with the conversation has it once, whichever program was killed and when.
+#[test]
+fn a_report_survives_the_end_of_agy_of_its_client_and_of_the_daemon() {
+    for (dies, was_taken) in [("agy", true), ("agy", false), ("client", true)] {
+        let person = Person::new();
+        let mut lead = Lead::new(&person);
+        if !was_taken {
+            lead.enter("lose");
+        }
+        lead.work("the work", "normal");
+        assert_eq!(lead.model()[0].contains("echo: the work"), was_taken);
+        if dies == "client" {
+            lead.chat.next.kill().unwrap();
+        }
+        kill(lead.chat.tui);
+        let _ = lead.chat.next.wait();
+        wait_for(|| lead.home.count("c1", "process.ended") == 1);
+        let mut lead = Lead::again(&person);
+        if dies == "client" {
+            // It is asked what became of that, and finds it.
+            wait_for(|| lead.home.count("c1", "reports.confirmed") == 1);
+        }
+        let asked = lead.turn("go on").concat();
+        assert_eq!(asked.contains("echo: the work"), !was_taken, "{dies}");
+        assert!(!is_marked(&asked));
+        lead.wait_settled();
+        assert_eq!(lead.home.count("c1", "reports.confirmed"), 1);
+        lead.chat.exit();
+    }
+    let person = Person::new();
+    let mut lead = Lead::new(&person);
+    lead.work("the work", "normal");
+    lead.model();
+    lead.home.kill_daemon();
+    lead.enter("end normal");
+    lead.wait_settled();
+    lead.home.run(&["message", "c1", "a word"]);
+    assert!(lead.model()[0].contains("a word"));
+    lead.enter("end normal");
+    // It names no spawn that is on its way.
+    wait_for(|| lead.home.count("c1", "reports.confirmed") == 2);
+    lead.chat.exit();
+}
+
+#[test]
+fn a_report_stays_with_the_agy_conversation_that_it_is_for() {
+    let person = Person::new();
+    let mut lead = Lead::new(&person);
+    lead.enter("unread");
+    lead.work("the work", "normal");
+    lead.was_left_unread();
+    lead.show("b");
+    lead.wait_settled();
+    assert_eq!(lead.turn("another matter").len(), 1);
+    lead.show("a");
+    let asked = lead.turn("go on");
+    assert!(
+        asked[1].contains("echo: the work") && !is_marked(&asked[1]),
+        "{asked:?}"
+    );
+    lead.wait_settled();
+    lead.chat.exit();
+}
+
+/// What was held when the last `agy` was killed comes after that turn.
+#[test]
+fn a_prompt_that_agy_saves_after_its_hook_brings_the_person_back() {
+    let person = Person::new();
+    let mut lead = Lead::new(&person);
+    lead.enter("unread");
+    lead.work("the work", "normal");
+    lead.was_left_unread();
+    kill(lead.chat.tui);
+    let _ = lead.chat.next.wait();
+    let mut lead = Lead::again(&person);
+    lead.enter("late go on");
+    assert_eq!(lead.model(), ["go on"]);
+    lead.enter("end normal");
+    assert!(lead.model()[0].contains("echo: the work"));
+    lead.enter("end normal");
+    lead.wait_settled();
+    lead.chat.exit();
+}
+
+/// Reports then go along with prompts, and whoever asks reads so.
+#[test]
+fn an_agy_that_nobody_can_reach_is_woken_by_nobody() {
+    let person = Person::new();
+    let mut command = person.command(&AGY);
+    command.env("FAKE_UNREACHABLE", "1");
+    let mut lead = Lead::with(&person, command);
+    lead.work("the work", "normal");
+    wait_for(|| lead.held_up() == Some(HeldUp::OnlyWithPrompts));
+    let live = lead.home.run(&["live"]);
+    assert!(live.contains("only with its person's prompts"), "{live}");
+    assert!(lead.turn("go on")[1].contains("echo: the work"));
+    lead.wait_settled();
+    lead.chat.exit();
+}
+
+/// All that is in this directory.
+#[cfg(target_os = "linux")]
+fn texts(directory: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut texts = Vec::new();
+    let mut directories = vec![directory.to_owned()];
+    while let Some(directory) = directories.pop() {
+        for entry in fs::read_dir(directory).unwrap() {
+            let entry = entry.unwrap();
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                directories.push(entry.path());
+            } else if kind.is_file()
+                && let Ok(text) = fs::read(entry.path())
+            {
+                texts.push((entry.path(), text));
+            }
+        }
+    }
+    texts
+}
+
+/// What opens `agy`'s server is known to nobody but that and the program that started it.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_token_of_an_agy_is_written_nowhere() {
+    let variable = |process: u32, name: &str| {
+        let all = fs::read(format!("/proc/{process}/environ")).unwrap();
+        let all = text(&all);
+        let named = all
+            .split('\0')
+            .find_map(|it| it.strip_prefix(name)?.strip_prefix('='));
+        named.map(str::to_owned)
+    };
+    const TOKEN: &str = "ANTIGRAVITY_SERVER_CSRF_TOKEN";
+    let person = Person::new();
+    let mut command = person.command(&AGY);
+    for name in [TOKEN, "ANTIGRAVITY_CSRF_TOKEN", "ANTIGRAVITY_LS_ADDRESS"] {
+        command.env(name, "of-another-agy");
+    }
+    let mut lead = Lead::with(&person, command);
+    let tui = lead.chat.tui;
+    let token = variable(tui, TOKEN).unwrap();
+    assert!(meridian::transport::is_random_id(&token), "{token}");
+    for name in ["ANTIGRAVITY_CSRF_TOKEN", "ANTIGRAVITY_LS_ADDRESS"] {
+        assert_eq!(variable(tui, name), None, "{name}");
+    }
+    lead.work("the work", "normal");
+    lead.model();
+    lead.enter("end normal");
+    lead.wait_settled();
+    assert!(!lead.chat.given.contains(&token));
+    let arguments = fs::read(format!("/proc/{}/cmdline", lead.chat.next.id())).unwrap();
+    assert!(!text(&arguments).contains(&token));
+    assert_eq!(variable(lead.home.daemon(), TOKEN), None);
+    let home = lead.home;
+    lead.chat.exit();
+    for directory in [home.root.path(), home.work.path()] {
+        for (path, saved) in texts(directory) {
+            for secret in [token.as_str(), "of-another-agy"] {
+                let has = saved
+                    .windows(secret.len())
+                    .any(|it| it == secret.as_bytes());
+                assert!(!has, "{secret} in {}", path.display());
+            }
+        }
+    }
+    // Each launch has its own.
+    let again = person.chat(&["--continue", "c1"]);
+    assert_ne!(variable(again.tui, TOKEN), Some(token));
+    again.exit();
+}
+
+/// It gets at most what is there for that conversation, and that isn't said to have arrived.
+#[test]
+fn whoever_asks_in_the_place_of_agys_hook_gets_no_report_out_of_the_way() {
+    let person = Person::new();
+    let mut lead = Lead::new(&person);
+    let hooks = person.links("c1", 1);
+    let hooks = hooks.join(".meridian-next/meridian-next-chat/hooks.json");
+    let hooks: Value = serde_json::from_slice(&fs::read(hooks).unwrap()).unwrap();
+    let hook = hooks["meridian-next-chat"]["PreInvocation"][0]["command"].as_str();
+    let chat = hook.unwrap().rsplit(' ').next().unwrap();
+    let chat = chat.trim_matches(['\'', '"']);
+    let ask = |conversation: &str| {
+        let payload = json!({
+            "conversationId": conversation, "rootConversationId": conversation, "lastUserInput": "",
+        });
+        let mut hook = person.command(&["hook", "agy", chat]);
+        hook.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut hook = hook.spawn().unwrap();
+        std::io::Write::write_all(
+            &mut hook.stdin.take().unwrap(),
+            payload.to_string().as_bytes(),
+        )
+        .unwrap();
+        text(&hook.wait_with_output().unwrap().stdout)
+    };
+    lead.enter("unread");
+    lead.work("the work", "normal");
+    lead.was_left_unread();
+    assert_eq!(ask("b"), "");
+    assert!(ask("a").contains("echo: the work"));
+    assert_eq!(ask("a"), "", "it is given once");
+    let asked = lead.turn("go on").concat();
+    assert!(!asked.contains("echo: the work"), "{asked}");
+    wait_for(|| lead.held_up() == Some(HeldUp::WaitsForPerson));
+    assert_eq!(lead.home.count("c1", "reports.confirmed"), 0);
+    assert!(lead.turn("again")[1].contains("echo: the work"));
+    lead.wait_settled();
+    lead.chat.exit();
 }
