@@ -235,9 +235,10 @@ is said at its head: read that before you change it.
   brings one too, and no list of harmless variables is ever complete. The config layer reads it into `CompiledConfig::project_env` and nowhere
   else, and `Daemon::configuration` alone merges it, by the record of `daemon/confirmed.rs`. So read a configuration from there, and never
   one from `ConfigStore` for a project.
-- **The question at a terminal is a convenience, and nothing rests on it** (`Daemon::review_before`, `src/review.rs`). It comes before a request does anything,
-  and the client makes the same request again after the answer. A new request that starts something gets its line in `starts_in`; without one it
-  still starts without the variables, and says so. **A value goes into `ProjectReview` and into no error, warning or log.**
+- **A start asks its owner where it would refuse or go without, and nothing foresees that** (`unanswered` in `daemon/confirmed.rs`): `confirmed_for_mars`,
+  `check_project` and `Daemon::clear`. The error becomes a question about that one part of that one place (`ask_instead`), and the client
+  makes the same request again after the answer. **So nothing lasting may be done before one of the three has let a start through**: no line in a journal, no
+  handle, no request key. **A value goes into `PartReview` and into no error, warning or log.**
 - **Configuration comes from `Daemon::project_for`, or `Daemon::project_of` for a thread.** Take it once for each
   request, and never keep it across one: that is how a setting applies live. The caller's `MERIDIAN_*` variables go on
   top for that request alone (`Project::with_variables`).

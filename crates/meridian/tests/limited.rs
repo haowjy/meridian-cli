@@ -389,11 +389,11 @@ fn the_id_of_each_project_that_it_works_in_is_kept_from_before() {
     let kept = its.person.home.state().join("confirmed.json");
     let kept: Value = serde_json::from_slice(&std::fs::read(kept).unwrap()).unwrap();
     for (name, id) in ids {
-        let known = &kept["projects"][around.join(name).to_str().unwrap()];
-        assert_eq!(known["id"], json!(id), "{kept}");
+        let known = &kept["ids"][around.join(name).to_str().unwrap()];
+        assert_eq!(*known, json!(id), "{kept}");
     }
     // It was started from here, but can write nothing here.
-    assert_eq!(kept["projects"].as_object().unwrap().len(), 2, "{kept}");
+    assert_eq!(kept["ids"].as_object().unwrap().len(), 2, "{kept}");
 }
 
 /// Whoever was started there, and what is there by then asks nothing.
@@ -567,7 +567,10 @@ fn a_change_to_what_mars_goes_by_starts_nobody_until_its_owner_confirms_it() {
     );
     let planted = home.output_in(&below, &start);
     let planted = home::text(&planted.stderr);
-    assert!(planted.contains("mars.toml (it is new)"), "{planted}");
+    assert!(
+        planted.contains("mars.toml (it is new, and was "),
+        "{planted}"
+    );
 }
 
 /// It isn't known here before it asks for something, and may have written both files by then.

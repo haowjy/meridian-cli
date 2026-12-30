@@ -13,7 +13,7 @@ use crate::limits::{Caller, Limits, is_variable};
 use crate::transport::error;
 use crate::wire::{
     ClientResponse, ConfigNotice, ConfigReloaded, ConfigSetting, ConfigShown, ForcedRebuild,
-    ProjectReview, now_ms,
+    PartReview, ProjectReview, now_ms,
 };
 use meridian_engine::adapter::{HarnessKind, capabilities};
 use std::io;
@@ -154,8 +154,7 @@ impl Daemon {
     /// in use. Elsewhere a file that has only just changed is left alone, as it may still be being written: this is for
     /// a person's request about the very settings it holds.
     pub fn reread_user_configuration(&self) -> io::Result<Arc<CompiledConfig>> {
-        let read = self.config.borrow_mut().reload(None);
-        read.map_err(|problem| unusable(&problem))?;
+        self.reread(None)?;
         self.configuration(None)
     }
 
@@ -168,7 +167,11 @@ impl Daemon {
     /// The project of a directory, with its configuration as the files have it now. For whoever asks, that is
     /// [`project_for`](Self::project_for).
     pub fn project_at(&self, directory: &Path) -> io::Result<Project> {
-        let root = resolve_project_root(directory);
+        self.project_in(resolve_project_root(directory))
+    }
+
+    /// The project with this root.
+    pub fn project_in(&self, root: Option<PathBuf>) -> io::Result<Project> {
         let config = self.configuration(root.as_deref())?;
         Ok(Project::new(root, config))
     }
@@ -230,7 +233,7 @@ impl Daemon {
             (report.generation, report.diff, report.warnings)
         };
         let unconfirmed = match directory.and_then(|it| it.canonicalize().ok()) {
-            Some(it) => self.unconfirmed(&self.project_at(&it)?, &it)?,
+            Some(it) => self.review(&self.project_at(&it)?, &it)?.parts,
             None => Vec::new(),
         };
         let forced = match force {
@@ -252,34 +255,21 @@ impl Daemon {
                 .map(|it| notice(it, &asked.caller))
                 .collect(),
             forced,
-            unconfirmed,
+            unconfirmed: unconfirmed.iter().flat_map(PartReview::open).collect(),
         }))
     }
 
-    /// The project of this directory, as its files are at this moment.
-    fn reread_project(&self, directory: &Path) -> io::Result<(Project, PathBuf)> {
-        let directory = directory.canonicalize()?;
-        let root = resolve_project_root(&directory);
-        let read = self.config.borrow_mut().reload(root.as_deref());
-        read.map_err(|problem| unusable(&problem))?;
-        Ok((self.project_at(&directory)?, directory))
+    /// With this root's files as they are at this moment.
+    pub fn reread(&self, root: Option<&Path>) -> io::Result<()> {
+        let read = self.config.borrow_mut().reload(root);
+        read.map_err(|problem| unusable(&problem)).map(drop)
     }
 
     pub fn review_project(&self, directory: Option<PathBuf>) -> io::Result<ProjectReview> {
         let directory = directory.ok_or_else(|| invalid("no directory says which project"))?;
-        let (project, directory) = self.reread_project(&directory)?;
-        self.review(&project, &directory)
-    }
-
-    pub fn confirm_project(
-        &self,
-        directory: &Path,
-        seen: &str,
-        changed: bool,
-        env: Option<bool>,
-    ) -> io::Result<()> {
-        let (project, directory) = self.reread_project(directory)?;
-        self.confirm(&project, &directory, seen, changed, env)
+        let directory = directory.canonicalize()?;
+        self.reread(resolve_project_root(&directory).as_deref())?;
+        self.review(&self.project_at(&directory)?, &directory)
     }
 
     /// Have each spawn whose process runs or whose cache may be warm start by the new configuration next

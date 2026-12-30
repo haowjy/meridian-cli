@@ -402,7 +402,9 @@ impl Command {
         };
         let name = name.to_owned();
         let mut args = Args::new(args.split_off(length));
-        let json = args.flag("--json") || preferences.json;
+        // It asks a person, so only who runs it says that a program reads it.
+        let prefers_json = preferences.json && name != "config confirm";
+        let json = args.flag("--json") || prefers_json;
         let mut machine = args.value("--machine")?;
         let action = match name.as_str() {
             "spawn" => parse_spawn(args, machine.is_some())?,

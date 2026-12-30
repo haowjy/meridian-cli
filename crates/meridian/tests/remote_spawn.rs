@@ -248,12 +248,27 @@ fn a_person_is_asked_about_a_changed_id_before_it_goes_to_another_machine() {
     let file = laptop.work.path().join("meridian.toml");
     std::fs::write(file, "[project]\nid = \"aaa\"\n").unwrap();
     std::thread::sleep(Duration::from_secs(1));
-    let (started, start) = (laptop.spawns(), start("one", &[]));
+    // The directory there says all, so the ID isn't sent.
+    let place = desk.work.path().canonicalize().unwrap();
+    let start = start("one", &[]);
+    let there = [&start[..], &["--task-dir", place.to_str().unwrap()]].concat();
+    let (done, shown) = terminal::Terminal::run(laptop.command(&there)).end();
+    assert!(done && !shown.contains("Type yes or no"), "{shown}");
+    let mut at = terminal::Terminal::run(laptop.command(&["config", "confirm"]));
+    at.sees("", "Type yes or no");
+    at.enter("no");
+    let (done, shown) = at.end();
+    assert!(
+        done && shown.contains("no other machine starts anything here by it"),
+        "{shown}"
+    );
+    assert!(!shown.contains("profile"), "{shown}");
+    let started = laptop.spawns();
     for (answer, goes) in [("no", false), ("yes", true)] {
         let mut at = terminal::Terminal::run(laptop.command(&start));
         let shown = at.sees("", "Type yes or no");
         assert!(
-            shown.contains("`[project] id` in meridian.toml: aaa, was both"),
+            shown.contains("`[project] id` in meridian.toml: \"aaa\", was \"both\""),
             "{shown}"
         );
         at.enter(answer);

@@ -10,7 +10,7 @@ use meridian::config::load::resolve_project_identity;
 use meridian::limits::{Claim, Origin};
 use meridian::transport;
 use meridian::wire::{
-    ClientHello, ClientRequest, ClientResponse, LogEvent, LogLine, Opening, ThreadState,
+    ClientHello, ClientRequest, ClientResponse, LogEvent, LogLine, Opening, Part, ThreadState,
 };
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -292,15 +292,27 @@ impl Home {
         let ClientResponse::ConfigReview(review) = self.ask(Claim::Owner, None, review) else {
             panic!("it can't be looked at");
         };
-        let confirm = ClientRequest::ConfigConfirm {
-            project_root: review.project_root,
-            seen: review.seen,
-            changed: true,
-            env,
-        };
-        let answer = self.ask(Claim::Owner, None, confirm);
-        assert!(matches!(answer, ClientResponse::Done), "{answer:?}");
-        review.changed.into_iter().map(|it| it.name).collect()
+        let mut changed = Vec::new();
+        for it in review.parts {
+            let part = it.part();
+            let counts = match part {
+                Part::Env => env,
+                Part::Id | Part::Mars => {
+                    changed.extend(it.open());
+                    Some(true)
+                }
+            };
+            let Some(counts) = counts else { continue };
+            let confirm = ClientRequest::ConfigConfirm {
+                place: it.place,
+                part,
+                seen: it.seen,
+                counts,
+            };
+            let answer = self.ask(Claim::Owner, None, confirm);
+            assert!(matches!(answer, ClientResponse::Done), "{answer:?}");
+        }
+        changed
     }
 
     pub fn daemon(&self) -> u32 {

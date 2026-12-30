@@ -1,44 +1,51 @@
 //! `meridian-next config confirm`: whoever is at the terminal looks at what counts of a project's files, also at what they answered before.
 
 use crate::client::{Client, unexpected};
-use crate::review::{Answers, ask, shown, visible};
-use meridian::config::load::EnvStanding;
-use meridian::git::PROJECT_FILE;
-use meridian::plain::aside;
-use meridian::wire::{ClientRequest, ClientResponse, ProjectReview, refusal};
+use crate::review::{shown, visible};
+use meridian::wire::{ClientRequest, ClientResponse, Part, PartReview, ProjectReview, refusal};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub async fn confirm(client: &Client, directory: PathBuf) -> io::Result<String> {
-    loop {
-        let request = ClientRequest::ConfigReview {
-            project_root: Some(directory.clone()),
-        };
-        let review = match client.ask(request).await? {
-            ClientResponse::ConfigReview(review) => review,
-            other => return Err(unexpected(&other)),
-        };
-        let root = shown(&review.project_root);
-        if !client.asks_person {
-            return without_a_person(&review, &root);
+    let review = look(client, &directory).await?;
+    let root = shown(&review.project_root);
+    if !client.asks_person {
+        return without_a_person(&review, &root);
+    }
+    let mut said = Vec::new();
+    for part in review.parts {
+        let kind = part.part();
+        let mut next = Some(part);
+        while let Some(part) = next.take() {
+            match client.settle(&part).await? {
+                Some(counts) => said.push(outcome(kind, counts)),
+                None => {
+                    let now = look(client, &directory).await?;
+                    next = now.parts.into_iter().find(|it| it.part() == kind);
+                }
+            }
         }
-        if review.changed.is_empty() && review.env.is_none() {
-            return Ok(format!("There is nothing to confirm in {root}."));
-        }
-        let answers = ask(&review)?;
-        if client.keep(answers.to(review)).await? {
-            return Ok(said(&answers));
-        }
-        aside("The files have changed since they were shown. This is what they say now.\n");
+    }
+    Ok(match said.is_empty() {
+        true => format!("There is nothing to confirm in {root}."),
+        false => said.join("\n"),
+    })
+}
+
+async fn look(client: &Client, directory: &Path) -> io::Result<ProjectReview> {
+    let project_root = Some(directory.to_owned());
+    match client
+        .ask(ClientRequest::ConfigReview { project_root })
+        .await?
+    {
+        ClientResponse::ConfigReview(review) => Ok(review),
+        other => Err(unexpected(&other)),
     }
 }
 
 fn without_a_person(review: &ProjectReview, root: &str) -> io::Result<String> {
-    let mut names: Vec<_> = review.changed.iter().map(|it| visible(&it.name)).collect();
-    let env = review.env.as_ref();
-    let open = env.filter(|it| it.standing == EnvStanding::Unanswered);
-    let variables = open.into_iter().flat_map(|it| &it.variables);
-    names.extend(variables.map(|it| format!("`[env] {}` in {PROJECT_FILE}", visible(&it.name))));
+    let names = review.parts.iter().flat_map(PartReview::open);
+    let names: Vec<_> = names.map(|it| visible(&it)).collect();
     if names.is_empty() {
         return Ok(format!("There is nothing left to confirm in {root}."));
     }
@@ -49,15 +56,20 @@ fn without_a_person(review: &ProjectReview, root: &str) -> io::Result<String> {
     Err(refusal(message, Some("not_confirmed".to_owned())))
 }
 
-fn said(answers: &Answers) -> String {
-    let changed = answers.changed.map(|it| match it {
-        true => "What changed is confirmed.",
-        false => "What changed isn't confirmed, so no agent starts by its profile here.",
-    });
-    let env = answers.env.map(|it| match it {
-        true => "The variables count for every agent that starts in this project, until one of them changes.",
-        false => "Agents start without the variables. You are asked again when one of them changes.",
-    });
-    let lines: Vec<_> = changed.into_iter().chain(env).collect();
-    lines.join("\n")
+fn outcome(part: Part, counts: bool) -> &'static str {
+    match (part, counts) {
+        (Part::Mars, true) => "What agents are held to here is confirmed.",
+        (Part::Mars, false) => "That isn't confirmed, so no agent starts by its profile here.",
+        (Part::Id, true) => "The project's ID is confirmed.",
+        (Part::Id, false) => {
+            "The project's ID isn't confirmed, so no sandboxed agent starts anything on another machine from here, and no other machine \
+             starts anything here by it. You are asked again when you start something there."
+        }
+        (Part::Env, true) => {
+            "The variables count for every agent that starts in this project, until one of them changes."
+        }
+        (Part::Env, false) => {
+            "Agents start without the variables. You are asked again when one of them changes."
+        }
+    }
 }

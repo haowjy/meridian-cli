@@ -138,11 +138,17 @@ git diff mars.toml meridian.toml
 meridian-next config confirm
 ```
 
-It shows each setting that changed, with what it was before, and asks. When you start an agent from a terminal you needn't
-run it first: the start shows the same and asks. With no, nothing starts, and the next start asks again.
+It shows each setting that changed, with what it was before, and asks. Where the whole `mars.toml` is new or has moved, it shows every
+setting in it that counts, those of `mars.local.toml` and `mars.lock` too. When you start an agent from a terminal you needn't run it
+first: a start that would be refused shows the same and asks. With no, nothing starts, and the next such start asks again.
 
-`config confirm` needs a terminal, and answers only to you: an agent that runs it is refused. What you say yes to is
-what you were shown. If a file changes while you read, Meridian shows it again.
+`mars.toml`, the `project.id` and [the variables](#variables-that-a-project-sets) are a question each, one after the other, and an
+answer to one is kept whatever you say to the next. A start asks only about what it needs: `mars.toml` for an `--agent`, the
+`project.id` for another machine.
+
+`config confirm` needs a terminal, and answers only to you: an agent that runs it is refused. It asks there also when your settings
+have `[output] format = "json"`, but not with `--json`. What you say yes to is what you were shown. If a file changes while you
+read, Meridian says so and shows it again.
 
 - **A project where no such agent has worked never asks about these.** An agent without a sandbox can do all that you
   can, so asking you would stop nothing, and a `read-only` one can't change the files.
@@ -196,13 +202,16 @@ Use them? Type yes or no:
 - **You are asked when you start an agent or a chat from a terminal**, or continue or message one that has ended. To look at them
   before that, or to change your answer, run `meridian-next config confirm` in the project.
 - **Both answers hold for exactly these variables in this project.** When one is added, changed or removed you are
-  asked again, and see which.
+  asked again, and see which. When all of them are taken out and the same ones come back, your answer still holds.
+- **A no is to the project's values.** A variable of the same name in your own `config.toml` or `meridian.local.toml` still counts.
+- **In a linked worktree the main checkout's `meridian.toml` counts**, and so does the answer you gave there.
 - **After a yes, every agent that starts there gets them**, also one that another agent starts. A variable that is set in the shell
   you start from goes before the project's.
 - **Without a terminal, or with `--json`, nothing waits for you.** The agent starts without the variables, and a warning names them
   and the command. The same goes for a start on another machine: each asks its own user, so run the command there.
-- **The values are shown at your terminal and nowhere else.** Meridian keeps only a hash of each one, and its warnings give the
-  names alone. The agents that get the variables can of course repeat them.
+- **Only you are shown the values**: when you are asked, and by `config show` and `config get`, as with the variables in your own
+  settings. An agent that runs those gets the names alone, and so do warnings and logs. Meridian keeps only a hash of each value. The
+  agents that get the variables can of course repeat them.
 
 What only you need goes in `meridian.local.toml`, which a sandboxed agent can't write, or in your own `config.toml`: nobody
 is asked about those. Variables of Meridian's own (`MERIDIAN_*`) are ignored in every file.

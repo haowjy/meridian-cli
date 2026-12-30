@@ -11,7 +11,7 @@
 //! and whoever asked hears what doesn't hold. The policy goes into the journal, so that a daemon that starts later knows it too.
 
 use super::Daemon;
-use super::confirmed::open_env;
+use super::confirmed::{open_env, unanswered};
 use super::instructions::Renewal;
 use super::launch::Texts;
 use super::requests::Asked;
@@ -21,7 +21,7 @@ use super::thread::Thread;
 use crate::limits::{Caller, child_environment, refused, with_configured};
 use crate::sandbox::{Bounds, Confinement, temporary, version};
 use crate::transport::other_homes;
-use crate::wire::ClientResponse;
+use crate::wire::{ClientResponse, Part};
 use meridian_engine::LaunchMode;
 use meridian_engine::adapter::{Axis, HarnessKind, NewInstructions, capabilities};
 use meridian_engine::plain_path;
@@ -36,7 +36,7 @@ pub struct Launching {
     texts: Texts,
     /// Of whoever asks, with the `[env]` of its project.
     env: Vec<(String, String)>,
-    /// Which variables of its project it goes without, for want of an answer.
+    /// Which variables of its project it goes without, for want of an answer. With somebody to give one it doesn't start.
     open_env: Option<String>,
     /// Of its project. A CLI finds there what the project gives it to run.
     root: Option<PathBuf>,
@@ -203,6 +203,11 @@ impl Daemon {
                 Seen::Answer(answer) => return Ok(Seen::Answer(answer)),
                 Seen::Launch(launching, found) => (launching, found),
             };
+            if let (Some(why), Some(root)) = (&launching.open_env, &launching.root)
+                && asked.has_person()
+            {
+                return Err(unanswered(root, Part::Env, why.clone()));
+            }
             if !checked.is_needed(&launching) {
                 return Ok(Seen::Launch(self.let_through(launching, checked)?, found));
             }

@@ -527,7 +527,7 @@ mod tests {
             {"op": "standing.show", "work": "x"},
             {"op": "config.reload", "force": true},
             {"op": "config.review", "project_root": "/"},
-            {"op": "config.confirm", "project_root": "/", "seen": "x", "changed": true, "env": true},
+            {"op": "config.confirm", "place": "/", "part": "env", "seen": "x", "counts": true},
             {"op": "config.show", "all": true},
             {"op": "config.get", "key": "x"},
             {"op": "schema.show", "op_name": "x"},

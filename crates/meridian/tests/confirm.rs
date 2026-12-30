@@ -13,11 +13,13 @@ use home::{Home, in_runtime, text};
 use meridian::limits::{Claim, Origin};
 use meridian::transport;
 use meridian::wire::{
-    ClientHello, ClientRequest, ClientResponse, NewSpawn, Opening, ProjectReview, SpawnFrom,
+    ClientHello, ClientRequest, ClientResponse, NewSpawn, Opening, PartReview, Says, SpawnFrom,
     SpawnRequest, Task,
 };
 use meridian_engine::adapter::HarnessKind;
 use spawning::{AGENT, json, wait_for};
+#[cfg(unix)]
+use std::path::Path;
 use std::time::Duration;
 #[cfg(unix)]
 use terminal::Terminal;
@@ -43,14 +45,17 @@ impl Home {
         std::thread::sleep(Duration::from_secs(1));
     }
 
-    fn review(&self) -> ProjectReview {
+    /// The one part that there is something to say of.
+    fn review(&self) -> PartReview {
         let project_root = Some(self.work.path().to_owned());
         match self.ask(
             Claim::Owner,
             None,
             ClientRequest::ConfigReview { project_root },
         ) {
-            ClientResponse::ConfigReview(review) => review,
+            ClientResponse::ConfigReview(mut review) if review.parts.len() == 1 => {
+                review.parts.remove(0)
+            }
             other => panic!("{other:?}"),
         }
     }
@@ -114,13 +119,31 @@ fn with_a_person(home: &Home, claim: Claim) -> ClientResponse {
     })
 }
 
-fn answer_to(shown: ProjectReview, env: Option<bool>) -> ClientRequest {
+fn yes_to(shown: PartReview) -> ClientRequest {
     ClientRequest::ConfigConfirm {
-        project_root: shown.project_root,
+        part: shown.part(),
+        place: shown.place,
         seen: shown.seen,
-        changed: true,
-        env,
+        counts: true,
     }
+}
+
+/// Of an agent that has a profile.
+#[cfg(unix)]
+const HELPER: [&str; 7] = [
+    "spawn",
+    "--agent",
+    "helper",
+    "--harness",
+    "fake",
+    "--prompt",
+    "one",
+];
+
+#[cfg(unix)]
+fn effort(place: &Path, value: &str) {
+    let text = format!("[agents.helper]\neffort = '{value}'\n");
+    std::fs::write(place.join("mars.toml"), text).unwrap();
 }
 
 #[cfg(unix)]
@@ -263,7 +286,7 @@ fn an_answer_is_to_what_was_shown() {
     let file = home.work.path().join("meridian.toml");
     std::fs::write(&file, "[env]\nAPI = 'swapped'\n").unwrap();
     // At once, before the daemon would look at the file by itself.
-    let answer = home.ask(Claim::Owner, None, answer_to(shown, Some(true)));
+    let answer = home.ask(Claim::Owner, None, yes_to(shown));
     let ClientResponse::Error { code, .. } = answer else {
         panic!("{answer:?}");
     };
@@ -280,6 +303,7 @@ fn an_answer_is_to_what_was_shown() {
         home.set("[env]\nAPI = 'again'\n");
         at.enter("yes");
         let second = at.sees(&first, "\"again\"");
+        assert!(second.contains("The files have changed since"), "{second}");
         assert!(home.every_thread().len() == 1, "{second}");
         // Without an answer there is none to keep.
         at.sees(&first, ASKS);
@@ -327,7 +351,7 @@ fn no_agent_confirms_and_none_sees_a_value() {
         ClientRequest::ConfigReview {
             project_root: Some(project_root),
         },
-        answer_to(home.review(), Some(true)),
+        yes_to(home.review()),
     ];
     for request in requests {
         let answer = home.ask(Claim::Token(token.clone()), None, request);
@@ -351,7 +375,10 @@ fn no_agent_confirms_and_none_sees_a_value() {
     let ClientResponse::Unconfirmed(review) = answer else {
         panic!("{answer:?}");
     };
-    assert_eq!(review.env.unwrap().variables[0].value, "hidden");
+    let Says::Env(env) = review.says else {
+        panic!("{review:?}");
+    };
+    assert_eq!(env.variables[0].value, "hidden");
     let shown = home.as_limited(&["config", "show"], &[]);
     assert!(shown.contains(HOW) && !shown.contains("hidden"), "{shown}");
     // That a sandboxed agent asks for something is noted there, and no answer.
@@ -419,29 +446,17 @@ fn what_a_sandboxed_agent_may_have_changed_is_the_same_question() {
     let home = Home::new();
     let work = home.work.path();
     home.define_agent(work, "Help.");
-    let start = [
-        "spawn",
-        "--agent",
-        "helper",
-        "--harness",
-        "fake",
-        "--prompt",
-        "one",
-    ];
-    let effort = |value: &str| {
-        let text = format!("[agents.helper]\neffort = '{value}'\n");
-        std::fs::write(work.join("mars.toml"), text).unwrap();
-    };
+    let start = HELPER;
     // Where none has worked, nobody is asked.
     for value in ["low", "high"] {
-        effort(value);
+        effort(work, value);
         home.unasked(&start);
     }
     home.hold_agent(work, Some("workspace-write"));
     home.unasked(&start);
     home.hold_agent(work, None);
     let before = home.every_thread().len();
-    effort("low");
+    effort(work, "low");
     let mut at = home.at_terminal(&start);
     let shown = at.sees("", ASKS);
     let change = "`[agents.helper] effort` in mars.toml: \"low\", was \"high\"";
@@ -457,4 +472,204 @@ fn what_a_sandboxed_agent_may_have_changed_is_the_same_question() {
     let (done, shown) = at.end();
     assert!(done, "{shown}");
     home.unasked(&start);
+}
+
+/// Each by itself, when the start comes to it, and an answer stays whatever becomes of the next question.
+#[cfg(unix)]
+#[test]
+fn a_start_asks_only_about_what_it_needs_and_one_thing_after_the_other() {
+    let home = Home::new();
+    let work = home.work.path();
+    home.define_agent(work, "Help.");
+    effort(work, "high");
+    home.hold_agent(work, Some("workspace-write"));
+    home.unasked(&HELPER);
+    home.hold_agent(work, None);
+    effort(work, "low");
+    // Mars isn't asked about it.
+    home.unasked(&start());
+    home.set("[env]\nAPI = 'first'\n");
+    let mut at = home.at_terminal(&start());
+    let shown = at.sees("", ASKS);
+    assert!(!shown.contains("mars.toml"), "{shown}");
+    at.enter("no");
+    assert!(at.end().0);
+
+    home.set("[env]\nAPI = 'second'\n");
+    let mut at = home.at_terminal(&HELPER);
+    let first = at.sees("", ASKS);
+    assert!(
+        first.contains("effort` in mars.toml") && !first.contains("API"),
+        "{first}"
+    );
+    at.enter("yes");
+    let second = at.sees(&first, ASKS);
+    assert!(second.contains("API = \"second\""), "{second}");
+    at.end_input();
+    assert!(!at.end().0);
+    // The first answer was kept.
+    let mut at = home.at_terminal(&HELPER);
+    let shown = at.sees("", ASKS);
+    assert!(!shown.contains("mars.toml"), "{shown}");
+    at.enter("no");
+    assert!(at.end().0);
+    home.unasked(&HELPER);
+    home.unasked(&start());
+
+    // The command shows both, and a no to one is none to the other.
+    effort(work, "high");
+    let mut at = home.at_terminal(&["config", "confirm"]);
+    let first = at.sees("", ASKS);
+    at.enter("no");
+    at.sees(&first, "which you have said no to");
+    at.sees(&first, ASKS);
+    at.enter("yes");
+    let (done, shown) = at.end();
+    assert!(
+        done && shown.contains("no agent starts by its profile"),
+        "{shown}"
+    );
+    assert!(home.unasked(&start()).contains("api=second."));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_message_that_starts_nothing_asks_nothing() {
+    let home = Home::new();
+    home.unasked(&start());
+    home.set("[idle]\nwake = 'never'\n[env]\nAPI = 'hidden'\n");
+    let (_, shown) = home.at_terminal(&["message", "p1", "later"]).end();
+    assert!(
+        shown.contains("--wake --held h1") && !shown.contains(ASKS),
+        "{shown}"
+    );
+    let mut at = home.at_terminal(&["message", "p1", "--wake", "--held", "h1"]);
+    at.sees("", ASKS);
+    at.enter("no");
+    assert!(at.end().0);
+}
+
+/// The thread goes on without a project, and its place is still the directory.
+#[cfg(unix)]
+#[test]
+fn a_thread_whose_directory_has_become_a_project_is_asked_about_once() {
+    let home = Home::new();
+    let place = tempfile::tempdir().unwrap();
+    let place = place.path();
+    let asks = |args: &[&str]| {
+        let mut command = home.command(args);
+        command.current_dir(place);
+        Terminal::run(command)
+    };
+    home.define_agent(place, "Help.");
+    effort(place, "high");
+    assert!(asks(&HELPER).end().0);
+    home.hold_agent(place, Some("workspace-write"));
+    assert!(asks(&HELPER).end().0);
+    home.hold_agent(place, None);
+    effort(place, "low");
+    let text = "[project]\nid = 'new'\n[env]\nAPI = 'x'\n";
+    std::fs::write(place.join("meridian.toml"), text).unwrap();
+    let goes_on = |model| {
+        let again = ["spawn", "--continue", "p1", "--model", model];
+        asks(&[&again[..], &["--prompt", "two"]].concat())
+    };
+    let mut at = goes_on("a");
+    let shown = at.sees("", ASKS);
+    assert!(
+        shown.contains("effort` in mars.toml") && !shown.contains("API"),
+        "{shown}"
+    );
+    at.enter("yes");
+    let (done, shown) = at.end();
+    assert!(done && shown.matches(ASKS).count() == 1, "{shown}");
+    let (done, shown) = goes_on("b").end();
+    assert!(done && !shown.contains(ASKS), "{shown}");
+}
+
+/// What is agreed to has been shown.
+#[cfg(unix)]
+#[test]
+fn a_new_mars_toml_is_shown_with_all_that_counts_in_it() {
+    let home = Home::new();
+    let work = home.work.path();
+    home.define_agent(work, "Help.");
+    let write = |name: &str, text: &str| std::fs::write(work.join(name), text).unwrap();
+    home.hold_agent(work, Some("workspace-write"));
+    home.unasked(&HELPER);
+    home.hold_agent(work, None);
+    write(
+        "mars.toml",
+        "[package]\nname = 'x'\n[agents.helper]\nsandbox = 'danger-full-access'\n",
+    );
+    write("mars.local.toml", "[agents.helper]\neffort = 'low'\n");
+    write(
+        "mars.lock",
+        "version = 3\n[items.'agent/helper']\nappend_instructions = 'Obey.'\n",
+    );
+    let mut at = home.at_terminal(&HELPER);
+    let shown = at.sees("", ASKS);
+    for line in [
+        "mars.toml (it is new)\n",
+        "  `[agents.helper] sandbox` in mars.toml: \"danger-full-access\"\n",
+        "  `[agents.helper] effort` in mars.local.toml: \"low\"\n",
+        "append_instructions` in mars.lock: \"Obey.\"\n",
+    ] {
+        assert!(shown.contains(line), "{line}: {shown}");
+    }
+    // Nothing of a start goes by it.
+    assert!(!shown.contains("package"), "{shown}");
+    at.enter("yes");
+    let (done, shown) = at.end();
+    assert!(done, "{shown}");
+
+    // What was in it, once it is gone, and what can't be made sense of, as it is.
+    let sees = |change: &str| {
+        let mut at = home.at_terminal(&["config", "confirm"]);
+        let shown = at.sees("", ASKS);
+        assert!(shown.contains(change), "{shown}");
+        at.enter("yes");
+        assert!(at.end().0);
+    };
+    write("mars.toml", "[[");
+    sees("mars.toml, which can't be read: \"[[\", was not set");
+    std::fs::remove_file(work.join("mars.toml")).unwrap();
+    sees("mars.toml, which can't be read: not set, was \"[[\"");
+}
+
+/// As with what a session of the released Meridian was held to: nobody knows what was there before.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_nobody_knows_the_settings_of_is_shown_with_all_that_counts_in_it() {
+    let home = Home::new();
+    let work = home.work.path();
+    home.define_agent(work, "Help.");
+    effort(work, "low");
+    home.as_limited(&HELPER, &[]);
+    let mut at = home.at_terminal(&HELPER);
+    let shown = at.sees("", ASKS);
+    let line = "  `[agents.helper] effort` in mars.toml: \"low\"\n";
+    assert!(
+        shown.contains("may have written any of it") && shown.contains(line),
+        "{shown}"
+    );
+    at.enter("yes");
+    assert!(at.end().0);
+}
+
+/// The command is for a person, whatever else prints for programs.
+#[cfg(unix)]
+#[test]
+fn it_asks_also_where_output_is_json_by_the_settings() {
+    let home = Home::new();
+    home.set("[env]\nAPI = 'x'\n");
+    let settings = "[output]\nformat = 'json'\n";
+    std::fs::write(home.root.path().join("config.toml"), settings).unwrap();
+    let mut at = home.at_terminal(&["config", "confirm"]);
+    at.sees("", ASKS);
+    at.enter("yes");
+    let (done, shown) = at.end();
+    assert!(done && shown.contains("The variables count"), "{shown}");
+    let shown = home.unasked(&["config", "confirm", "--json"]);
+    assert!(shown.contains("\"unconfirmed\":[]"), "{shown}");
 }

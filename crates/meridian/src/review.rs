@@ -8,52 +8,20 @@
 use crate::person;
 use meridian::config::load::EnvStanding;
 use meridian::git::PROJECT_FILE;
-use meridian::mars_settings::SettingChange;
-use meridian::wire::{ClientRequest, EnvChange, EnvReview, EnvVariable, ProjectReview};
+use meridian::mars_settings::{SettingChange, SettingChanges};
+use meridian::wire::{EnvChange, EnvReview, EnvVariable, PartReview, Says};
 use meridian_engine::plain_path;
 use std::io;
 use std::path::Path;
 
-/// What they have said. `None` of what they weren't asked.
-pub struct Answers {
-    pub changed: Option<bool>,
-    pub env: Option<bool>,
-}
-
-impl Answers {
-    /// To have them kept, for just what was shown.
-    pub fn to(&self, review: ProjectReview) -> ClientRequest {
-        ClientRequest::ConfigConfirm {
-            project_root: review.project_root,
-            seen: review.seen,
-            changed: self.changed == Some(true),
-            env: self.env,
-        }
-    }
-}
-
-/// Before something starts. What there is to keep then, or an error, which means that nothing is to start.
-pub fn before_start(review: ProjectReview) -> io::Result<ClientRequest> {
-    let answers = ask(&review)?;
-    // Else its next look would ask about the same again.
-    if answers.changed == Some(false) {
-        return Err(io::Error::other(format!(
-            "nothing was started, as you didn't confirm what changed. Undo it, or run `meridian-next config confirm` in {} once it is \
-             right",
-            shown(&review.project_root)
-        )));
-    }
-    Ok(answers.to(review))
-}
-
-pub fn ask(review: &ProjectReview) -> io::Result<Answers> {
-    let root = &review.project_root;
-    let changed =
-        (!review.changed.is_empty()).then(|| yes_or_no(&about_changes(root, &review.changed)));
-    let changed = changed.transpose()?;
-    let env = review.env.as_ref();
-    let env = env.map(|it| yes_or_no(&about_env(root, it))).transpose()?;
-    Ok(Answers { changed, env })
+/// Whether it is to count.
+pub fn ask(review: &PartReview) -> io::Result<bool> {
+    let place = &review.place;
+    yes_or_no(&match &review.says {
+        Says::Id(change) => about_id(place, change),
+        Says::Mars(changes) => about_mars(place, changes),
+        Says::Env(env) => about_env(place, env),
+    })
 }
 
 fn yes_or_no(question: &str) -> io::Result<bool> {
@@ -69,21 +37,49 @@ fn yes_or_no(question: &str) -> io::Result<bool> {
     }
 }
 
-fn about_changes(root: &Path, changes: &[SettingChange]) -> String {
-    let mut text = format!(
-        "In {} a sandboxed agent has worked, and it may have changed this since:\n\n",
-        shown(root)
+/// What a sandboxed agent may have written.
+fn about_change(place: &Path, lines: &str, means: &str) -> String {
+    format!(
+        "In {} a sandboxed agent has worked, and it may have changed this since:\n\n{lines}\n{means}\nIs this right? Type yes or no: ",
+        shown(place)
+    )
+}
+
+fn about_id(place: &Path, SettingChange { name, before, now }: &SettingChange) -> String {
+    let value = |it: &Option<String>, none: &str| {
+        let shown = it.as_ref().map(|it| visible(&format!("{it:?}")));
+        shown.unwrap_or(none.to_owned())
+    };
+    let (now, before) = (
+        value(now, "not set"),
+        value(before, "none that you confirmed"),
     );
-    let value = |it: &Option<String>| it.as_deref().map_or("not set".to_owned(), visible);
-    for it in changes {
-        let name = visible(&it.name);
-        text += &match (&it.before, &it.now) {
-            (None, None) => format!("  {name}\n"),
-            (before, now) => format!("  {name}: {}, was {}\n", value(now), value(before)),
+    about_change(
+        place,
+        &format!("  {}: {now}, was {before}\n", visible(name)),
+        "It says which project this is on your other machines.",
+    )
+}
+
+fn about_mars(place: &Path, changes: &SettingChanges) -> String {
+    let file = changes.file.iter().map(|it| format!("  {}\n", visible(it)));
+    let mut lines: String = file.collect();
+    for SettingChange { name, before, now } in &changes.settings {
+        let was = match (before, now) {
+            (before, now) if before == now => String::new(),
+            (Some(before), _) => format!(", was {}", visible(before)),
+            // It is new with its file, which the first line says.
+            (None, _) if changes.file.is_some() => String::new(),
+            (None, _) => ", was not set".to_owned(),
         };
+        let now = now.as_deref().map_or("not set".to_owned(), visible);
+        lines += &format!("  {}: {now}{was}\n", visible(name));
     }
-    text + "\nThese settings say what your agents may do, and which project this is on your other machines.\n\
-            Are they right? Type yes or no: "
+    about_change(
+        place,
+        &lines,
+        "It says what your agents may do and what they are told.",
+    )
 }
 
 fn about_env(root: &Path, env: &EnvReview) -> String {

@@ -1,15 +1,16 @@
 //! Asking the daemon, for the command line, the hooks and the MCP server.
 
-use crate::review::before_start;
+use crate::review;
 use meridian::config::load::{CompiledConfig, load, resolve_project_root};
 use meridian::config::schema::{OutputFormat, ReadBy};
 use meridian::image::Image;
 use meridian::limits::{Audience, Claim, Origin};
+use meridian::plain::aside;
 use meridian::registry::lookup;
 use meridian::transport::{ClientStream, Connection, Home, error, random_id};
 use meridian::wire::{
-    BUILD, ClientHello, ClientRequest, ClientResponse, Opening, Refusal, SpawnFrom, ThreadState,
-    refusal,
+    BUILD, ClientHello, ClientRequest, ClientResponse, Opening, Part, PartReview, Refusal,
+    SpawnFrom, ThreadState, refusal,
 };
 use std::io;
 use std::sync::Arc;
@@ -111,25 +112,46 @@ impl Client {
     pub async fn ask(&self, request: ClientRequest) -> io::Result<ClientResponse> {
         loop {
             match self.ask_surely(request.clone()).await? {
-                // What has changed meanwhile, the next look shows.
-                ClientResponse::Unconfirmed(review) => _ = self.keep(before_start(review)?).await?,
+                ClientResponse::Unconfirmed(review) => {
+                    let counts = self.settle(&review).await?;
+                    // It goes without its `[env]`. For anything else there would be the same question again.
+                    if counts == Some(false) && review.part() != Part::Env {
+                        return Err(io::Error::other(format!(
+                            "nothing was started, as you didn't confirm what changed. Undo it, or run `meridian-next config confirm` in \
+                             {} once it is right",
+                            review::shown(&review.place)
+                        )));
+                    }
+                }
                 answer => return Ok(answer),
             }
         }
     }
 
-    /// Have an answer of its person's kept, by this machine also where what starts is to run on another one. Whether the files still said
-    /// what was shown.
-    pub async fn keep(&self, answer: ClientRequest) -> io::Result<bool> {
+    /// Ask its person about this and have the answer kept, by this machine also where what starts is to run on another one. `None` when
+    /// the files say something else by now: then there is no answer to that.
+    pub async fn settle(&self, shown: &PartReview) -> io::Result<Option<bool>> {
+        let counts = review::ask(shown)?;
         let here = Self {
             origin: self.origin.clone(),
             machine: None,
             asks_person: self.asks_person,
         };
+        let answer = ClientRequest::ConfigConfirm {
+            place: shown.place.clone(),
+            part: shown.part(),
+            seen: shown.seen.clone(),
+            counts,
+        };
         match here.ask_surely(answer).await {
-            Ok(ClientResponse::Done) => Ok(true),
+            Ok(ClientResponse::Done) => Ok(Some(counts)),
             Ok(other) => Err(unexpected(&other)),
-            Err(why) if code_of(&why) == "changed_meanwhile" => Ok(false),
+            Err(why) if code_of(&why) == "changed_meanwhile" => {
+                aside(
+                    "The files have changed since they were shown, so your answer isn't kept. This looks at them again.\n",
+                );
+                Ok(None)
+            }
             Err(why) => Err(why),
         }
     }
