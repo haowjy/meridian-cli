@@ -227,7 +227,6 @@ const JUDGED: [(&str, &[&str]); 5] = [
         "it gives no right: it says when something is done, how long it may take, how it is shown, or what it costs",
         &[
             "spawn.auto_bg",
-            "spawn.skill_delivery",
             "primary.effort",
             "primary.autocompact",
             "primary.autocompact_pct",
@@ -496,7 +495,7 @@ fn a_projects_context_stays_inside_it() {
 fn older_names_still_work() {
     let files = Files::new();
     files.user(
-        "retention_days = 9\ndefaults.max_depth = 5\nexperimental.skill_delivery = 'named'\n\
+        "retention_days = 9\ndefaults.max_depth = 5\n\
          spawn.deny_headless_harnesses = ['pi']\n\
          timeouts.kill_grace_minutes = 0.03333333333333333\ntimeouts.startup_minutes = 0\n\
          wait_timeout_minutes = 1.01\ntimeouts.resident_deadline_seconds = 90.0\n\
@@ -516,7 +515,7 @@ fn older_names_still_work() {
     assert!(values.harness["claude"].allow_native_subagents);
     assert_eq!(values.harness["pi"].load_all_extensions, Some(true));
     assert_eq!(values.harness["pi"].managed_bash, Some(false));
-    assert_eq!(config.warnings.len(), 12);
+    assert_eq!(config.warnings.len(), 11);
     assert!(config.warnings.iter().all(|w| w.code == "deprecated_key"));
 
     // The present name counts, whatever the older one says.
