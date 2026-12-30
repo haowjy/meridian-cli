@@ -6,6 +6,19 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.46.4] - 2026-12-30
+
+### Added
+- `meridian mars add OWNER/REPO --link claude` installs a package and links a harness in one step, in a project that already has a `mars.toml`. The harnesses it already links stay. A new project still starts with `meridian init --add`.
+
+### Changed
+- Mars 0.57.3 is included.
+
+### Fixed
+- `meridian init --add PACKAGE` without `--link`, in a project that already has a `.claude/` folder, sets Claude up fully: it names the folder it linked and installs the package's Claude agents.
+- `meridian mars remove` and `meridian mars unlink` no longer delete a config file you had before Mars wrote to it, such as a committed `.mcp.json` holding `{}`. One that an earlier version created also stays when emptied; delete it by hand if you don't want it.
+- `meridian mars check` works on a plugin repo whose `marketplace.json` lists the repo's own folder.
+
 ## [0.46.3] - 2026-12-30
 
 ### Fixed
