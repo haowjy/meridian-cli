@@ -123,7 +123,7 @@ _GROUP_HELP: dict[str, GroupHelp] = {
     ),
     "work": GroupHelp(
         summary="Work item dashboard and coordination.",
-        long_help="Group related runs under a work item — a shared id that keeps spawns, sessions, and scratch artifacts together so you can find them later. This view lists active runs grouped by work item; unassigned spawns appear under '(no work)'.",
+        long_help="Group related runs under a work item — a shared id that keeps spawns, sessions, and notes together so you can find them later. This view lists active runs grouped by work item; unassigned spawns appear under '(no work)'.",
         agent_notes="`meridian work path prompts/<name>.md` prints an absolute path to write a brief to and pass to `spawn --prompt-file`.\n\nFor when to start, update, finish or archive a work item, read `meridian skills work__meridian`.",
     ),
     "statusline": GroupHelp(
@@ -156,6 +156,18 @@ _GROUP_HELP: dict[str, GroupHelp] = {
             ("meridian dashboard", "serve on port 42021"),
             ("meridian dashboard --port 0 --open", "a free port, opened in your browser"),
         ),
+    ),
+    "scratch": GroupHelp(
+        summary="Print this session's folder for throwaway files.",
+        long_help="Create this session's folder under the system temp directory if it is missing, and print its absolute path. Put probes, clones, logs, dumps, builds and test data there instead of in the work directory, which is kept and may be synced through git.\n\nEvery session on the same work item gets the same folder, whichever harness it runs in. A session with no work item gets one of its own, so give its spawns the printed path if they need it.\n\nThe system clears temp: files left unused for some days are deleted, and on many machines so is everything at a reboot. Meridian keeps no copy. Move anything worth keeping out as soon as it exists.\n\nIf the folder can't be written from here, for example in a read-only sandbox, the command says so and exits 1.",
+        examples=(
+            ("meridian scratch", "print the folder"),
+            (
+                'dir=$(meridian scratch) && git clone URL "$dir/repo"',
+                "stops if it can't be written",
+            ),
+        ),
+        agent_notes="Run it in your shell, not through a Meridian tool: only your shell shows whether you can write there.",
     ),
     "standing": GroupHelp(
         summary="Show standing orders and current work.",
@@ -373,6 +385,13 @@ COMMAND_GROUP_SPECS: dict[str, CommandGroupSpec] = {
     "context": CommandGroupSpec(
         help=_GROUP_HELP["context"],
         agent_root_description="Show the folders (as env vars) where shared files and project\nknowledge live, so you read and write them in the right place.",
+        registration_bucket="misc",
+        has_group_app=True,
+    ),
+    "scratch": CommandGroupSpec(
+        help=_GROUP_HELP["scratch"],
+        agent_root_description="Print the folder for throwaway files: probes, clones, logs, builds.",
+        human_root_order=30,
         registration_bucket="misc",
         has_group_app=True,
     ),

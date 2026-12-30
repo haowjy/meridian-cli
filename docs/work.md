@@ -1,6 +1,6 @@
 # Organize work: items, checkouts, shared context
 
-A work item groups the spawns, sessions and scratch files of one effort, so the effort
+A work item groups the spawns, sessions and notes of one effort, so the effort
 survives compaction, a restart and a handoff.
 
 ```bash
@@ -30,7 +30,7 @@ With `--json`, it prints `null` instead. An explicit slug that does not exist is
 
 ## What a work item holds
 
-- **A directory** for scratch artifacts: briefs, plans, reports, notes. It lives under
+- **A directory** for briefs, plans, reports and notes. It lives under
   `~/.meridian/context/<project id>/work/<slug>` (`meridian work root` prints the parent), or
   wherever `[context.work]` points. Meridian never creates a `.work` directory in your repo.
 - **A checkout** (the task directory), when you set one.
@@ -50,7 +50,7 @@ With `--json`, it prints `null` instead. An explicit slug that does not exist is
 | `work rename [OLD] NEW` | Rename; with one argument, renames this session's item |
 | `work done [SLUG]` | Mark done and archive the directory |
 | `work reopen SLUG` | Move it back from the archive |
-| `work delete [SLUG]` | Delete the item. It fails when scratch artifacts exist unless you add `--force` |
+| `work delete [SLUG]` | Delete the item. It fails when the directory holds files unless you add `--force` |
 | `work list`, `work show`, `work sessions`, `work root` | Read |
 
 Commands that act on an item default to the session's own, and `current` names it anywhere
@@ -63,6 +63,35 @@ keeps it, and `work switch` to a done item reopens it. `work rename` moves the d
 the live executions attached to it onto the new name; an interrupted rename finishes when you
 run it again with the same two names. A move never deletes either copy: if the directory
 exists in both places, Meridian refuses and names both paths.
+
+## Throwaway files go in the scratch folder
+
+Probes, clones, logs, dumps, builds and test data don't belong in the work directory. It is kept,
+and when it [syncs through git](#share-context-through-git) every one of those files goes to every
+machine: a few large ones slow each sync down, and a cloned repo inside it can stop the sync. Put
+them in the folder `meridian scratch` prints:
+
+```bash
+dir=$(meridian scratch) && git clone https://github.com/example/lib "$dir/lib"
+echo "$dir"      # /tmp/meridian-1000/my-repo-a1b2c3/auth-fix
+```
+
+Keep the `&&`: when the command fails, `$dir` is empty and `"$dir/lib"` would mean `/lib`.
+
+The path is made of your user ID, the project ID and the work item, so a session and its spawns on
+one item get the same folder in every harness, even where a harness sets its own `TMPDIR`. A
+session with no item gets a folder named for its chat, and a bare terminal gets `no-session`. On
+macOS the folder is under your own temp directory in `/var/folders`. Only your user can open it.
+If another user already holds the `meridian-<uid>` name, the command refuses instead of using it.
+
+**Everything in it is temporary.** The system deletes temp files that go unused for some days, and
+many machines empty temp at a reboot. Meridian keeps no record of the folder and never deletes it;
+run the command again if it is gone. `work rename` starts a new folder and leaves the old one where
+it was. Move what you want to keep as soon as you have it: findings into the work directory, a
+script or research into its repo, large data onto a disk outside git.
+
+A session in a sandbox that can't write there gets an error and exit code 1. Meridian doesn't widen
+the sandbox for it.
 
 ## Why: stable paths for a moving target
 

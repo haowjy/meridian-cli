@@ -653,6 +653,9 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
     ),
     _author_project(("config", "reset"), "Reset config value."),
     _read_project(("context",), "Show context paths.", effect="none"),
+    # Not in the tool: it runs outside the sandbox, so it would print a folder that the
+    # session's own shell may not be able to write.
+    _read_runtime(("scratch",), "Create and print the throwaway folder.", agent_route="shell-only"),
     _read_runtime(("standing",), "Show standing orders and current work.", effect="none"),
     _read_runtime(
         ("live",),

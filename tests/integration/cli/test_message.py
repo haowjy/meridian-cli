@@ -27,13 +27,13 @@ from meridian.lib.message import send as message_cli
 from meridian.lib.message.reply import local_sender
 from meridian.lib.message.result import Delivered, Failed
 from meridian.lib.ops import locate as locate_module
+from meridian.lib.platform.temp import ensure_private_directory
 from meridian.lib.state import spawn_store
 from meridian.lib.state.machine_ids import allocate, claim_root
 from meridian.lib.streaming.control_socket import (
     ControlSocketServer,
     control_socket_path,
     fallback_socket_directory,
-    prepare_socket_directory,
 )
 from tests.conftest import posix_only
 from tests.support.launch_paths import launch_paths
@@ -114,7 +114,7 @@ async def test_claude_primary_message_reaches_published_inbox(
 
     # The child sender is reachable only while its control socket exists.
     child_socket = control_socket_path(tmp_path, "p2")
-    prepare_socket_directory(child_socket.parent)
+    ensure_private_directory(child_socket.parent)
     child_socket.touch()
 
     try:
@@ -167,7 +167,7 @@ def running_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live_launch
     monkeypatch.setattr(message_cli, "resolve_runtime_root_for_read", lambda _root: tmp_path)
     monkeypatch.setattr(locate_module, "resolve_runtime_root_for_read", lambda _root: tmp_path)
     path = control_socket_path(tmp_path, "p1")
-    prepare_socket_directory(path.parent)
+    ensure_private_directory(path.parent)
     return path
 
 
