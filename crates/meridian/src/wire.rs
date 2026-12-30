@@ -561,6 +561,9 @@ pub enum ClientRequest {
     /// other's. Its request key names it for good, so that asking again is safe.
     #[serde(rename = "remote.start")]
     RemoteStart(Box<RemoteStart>),
+    /// The same for a start that names skills. A build that doesn't know them refuses this, and would start the other without them.
+    #[serde(rename = "remote.start_with_skills")]
+    RemoteStartWithSkills(Box<RemoteStart>),
     /// Answered with how it stands once the cancel is on disk, or with an error of the code [`NEVER_STARTED`].
     #[serde(rename = "remote.cancel")]
     RemoteCancel {
@@ -697,6 +700,7 @@ impl ClientRequest {
             Self::HubDrain { .. } => "hub.drain",
             Self::HubCancelDrain => "hub.cancel_drain",
             Self::RemoteStart(_) => "remote.start",
+            Self::RemoteStartWithSkills(_) => "remote.start_with_skills",
             Self::RemoteCancel { .. } => "remote.cancel",
             Self::RemoteKnown { .. } => "remote.known",
             Self::RemoteReport { .. } => "remote.report",
@@ -772,6 +776,10 @@ pub struct NewSpawn {
     pub task_dir: Option<PathBuf>,
     /// One of the project's agents, which Mars knows.
     pub agent: Option<String>,
+    /// Skills of the project's, beside those of the agent. Mars adds what these bring along. To another machine they go with
+    /// [`ClientRequest::RemoteStartWithSkills`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
     /// A directory on the machine that is to run it, when that is another one. Without it, the one that is to the project
     /// there what the task directory is to it here.
     #[serde(rename = "cwd_there")]
@@ -827,6 +835,9 @@ pub struct ChatStartRequest {
     pub env: Vec<(String, String)>,
     #[serde(default)]
     pub agent: Option<String>,
+    /// As in [`NewSpawn`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
     /// As in [`NewSpawn`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub from: Vec<ThreadRef>,

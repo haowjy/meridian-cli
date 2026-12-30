@@ -135,10 +135,10 @@ sandbox = "danger-full-access"
 ```
 
 So Meridian remembers what a project's settings were when an agent with `sandbox: workspace-write` was
-first started there. After a change no agent starts there by its profile, whoever asks, until you say that the change is right:
+first started there. After a change no agent starts there by its profile or with `--skills`, whoever asks, until you say that the change is right:
 
 ```
-meridian-next: no agent starts by its profile in /code/app: a sandboxed agent has worked there, and this can
+meridian-next: no agent starts by its profile or with --skills in /code/app: a sandboxed agent has worked there, and this can
 say what agents are held to and may be its doing: `[agents.triage] sandbox` in mars.toml. ...
 ```
 
@@ -154,7 +154,7 @@ setting in it that counts, those of `mars.local.toml` and `mars.lock` too. When 
 first: a start that would be refused shows the same and asks. With no, nothing starts, and the next such start asks again.
 
 `mars.toml`, the `project.id` and [the variables](#variables-that-a-project-sets) are a question each, one after the other, and an
-answer to one is kept whatever you say to the next. A start asks only about what it needs: `mars.toml` for an `--agent`, the
+answer to one is kept whatever you say to the next. A start asks only about what it needs: `mars.toml` for an `--agent` or `--skills`, the
 `project.id` for another machine.
 
 `config confirm` needs a terminal, and answers only to you: an agent that runs it is refused. It asks there also when your settings
@@ -167,7 +167,7 @@ read, Meridian says so and shows it again.
   first `mars.toml` of the project, and a change that came with `git pull` or with switching branches.
 - **What only `mars sync` reads needs no confirming**: versions, packages, `[skills]`. A sync doesn't ask
   either, so [look before you run one](#what-it-doesnt-stop).
-- Agents that run already go on, and `spawn --continue` and a start without `--agent` work as before.
+- Agents that run already go on, and `spawn --continue` and a start without `--agent` and `--skills` work as before.
 - **After a sandboxed session of the released `meridian` has used `meridian-next`, all of `mars.toml` and the
   `project.id` need confirming once**, if no sandboxed agent of `meridian-next` worked there before. The refusal then
   names the file, though you may not have changed it: such a session can write both, and Meridian
@@ -189,7 +189,7 @@ read, Meridian says so and shows it again.
 | `an argument of its own for the CLI (--arg) could undo that` | Leave out `--arg`. |
 | `a sandboxed agent can't write in ...: what is in ... decides what you run yourself` | Don't give it your home directory or `~/.config`. Give it the checkout of one project. |
 | `either it or p7, which runs now, could put a link in the place of ...` | Wait for `p7`, or keep the worktree beside the checkout and not inside it. |
-| `no agent starts by its profile in ...` | [Look at the change it names](#confirm-what-changed-in-a-projects-settings), then run `meridian-next config confirm` there. |
+| `no agent starts by its profile or with --skills in ...` | [Look at the change it names](#confirm-what-changed-in-a-projects-settings), then run `meridian-next config confirm` there. |
 | `these variables in [env] of ... don't count until the user has looked at them` | Run `meridian-next config confirm` there, [look at them](#variables-that-a-project-sets) and say yes or no. |
 | `this session may not spawn` | Name the agents it needs under `subagents` in its profile, [or in `mars.toml`](agents.md#let-an-agent-start-other-agents). Where the profile has `capabilities.spawn: false`, take that out. An agent that runs already gets it when you run `meridian-next config reload --force` and continue it. |
 | `mars.toml is a link` | Put the file itself there. A sandboxed agent has worked in this project, and where a link leads can change while Meridian reads it. |

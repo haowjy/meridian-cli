@@ -111,6 +111,9 @@ pub struct Recipe {
     pub cache_ttl_seconds: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// As they were asked for, without what they bring along: that may be something else the next time that Mars is asked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
 }
@@ -194,6 +197,7 @@ impl Recipe {
             account: None,
             cache_ttl_seconds: None,
             agent: None,
+            skills: Vec::new(),
             effort: None,
         }
     }

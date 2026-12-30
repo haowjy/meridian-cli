@@ -465,32 +465,41 @@ fn what_a_sandboxed_agent_may_have_changed_is_the_same_question() {
     let home = Home::new();
     let work = home.work.path();
     home.define_agent(work, "Help.");
-    let start = HELPER;
+    std::fs::write(work.join("testing.skill.md"), "Test.").unwrap();
     // Where none has worked, nobody is asked.
     for value in ["low", "high"] {
         effort(work, value);
-        home.unasked(&start);
+        home.unasked(&HELPER);
     }
     home.hold_agent(work, Some("workspace-write"));
-    home.unasked(&start);
+    home.unasked(&HELPER);
     home.hold_agent(work, None);
-    let before = home.every_thread().len();
-    effort(work, "low");
-    let mut at = home.at_terminal(&start);
-    let shown = at.sees("", ASKS);
-    let change = "`[agents.helper] effort` in mars.toml: \"low\", was \"high\"";
-    assert!(shown.contains(change), "{shown}");
-    at.enter("no");
-    let (done, shown) = at.end();
-    assert!(!done && shown.contains("nothing was started"), "{shown}");
-    assert_eq!(home.every_thread().len(), before);
-    // That one isn't kept: it is asked again.
-    let mut at = home.at_terminal(&start);
-    at.sees("", ASKS);
-    at.enter("yes");
-    let (done, shown) = at.end();
-    assert!(done, "{shown}");
-    home.unasked(&start);
+    let with_skills = ["spawn", "--skills", "testing", "--harness", "fake"];
+    let with_skills = [&with_skills[..], &["--prompt", "one"]].concat();
+    for (start, [was, is]) in [
+        (&HELPER[..], ["high", "low"]),
+        (&with_skills, ["low", "high"]),
+    ] {
+        effort(work, is);
+        let refused = home.refusal(start);
+        assert!(refused.contains("config confirm"), "{refused}");
+        let before = home.every_thread().len();
+        let mut at = home.at_terminal(start);
+        let shown = at.sees("", ASKS);
+        let change = format!("`[agents.helper] effort` in mars.toml: \"{is}\", was \"{was}\"");
+        assert!(shown.contains(&change), "{shown}");
+        at.enter("no");
+        let (done, shown) = at.end();
+        assert!(!done && shown.contains("nothing was started"), "{shown}");
+        assert_eq!(home.every_thread().len(), before);
+        // That one isn't kept: it is asked again.
+        let mut at = home.at_terminal(start);
+        at.sees("", ASKS);
+        at.enter("yes");
+        let (done, shown) = at.end();
+        assert!(done, "{shown}");
+        home.unasked(start);
+    }
 }
 
 /// Each by itself, when the start comes to it, and an answer stays whatever becomes of the next question.

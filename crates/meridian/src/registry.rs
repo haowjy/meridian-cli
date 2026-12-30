@@ -317,6 +317,14 @@ pub static OPERATIONS: &[OperationSpec] = &[
         .by(CallerPolicy::Machine)
         .remotely(RemoteScope::Spawn)
         .repeatable(),
+    internal(
+        "remote.start_with_skills",
+        "remote.start_with_skills",
+        &["accepted"],
+    )
+    .by(CallerPolicy::Machine)
+    .remotely(RemoteScope::Spawn)
+    .repeatable(),
     internal("remote.cancel", "remote.cancel", &["thread"])
         .by(CallerPolicy::Machine)
         .remotely(RemoteScope::Agreed)
@@ -546,6 +554,8 @@ mod tests {
         let between_machines = json!([
             {"op": "remote.start", "handle": "p1", "project": "x", "limits": null, "task": {"prompt": "x"},
                 "spawn": {"args": [], "task_dir": "."}},
+            {"op": "remote.start_with_skills", "handle": "p1", "project": "x", "limits": null, "task": {"prompt": "x"},
+                "spawn": {"args": [], "task_dir": ".", "skills": ["testing"]}},
             {"op": "remote.cancel", "start": "x"},
             {"op": "remote.known", "start": "x"},
             {"op": "remote.report", "handle": "p1", "start": "x", "state": {

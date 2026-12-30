@@ -1159,6 +1159,21 @@ fn nothing_that_is_said_too_late_is_believed() {
     assert_eq!(answer["error"]["code"], "unknown_operation", "{answer}");
     assert!(laptop.show("p3").ended);
     desk.hears_nothing();
+
+    // One that knows no skills would leave them out, so with some it is another request.
+    let with_skills = [
+        &start("one", &[])[..],
+        &["--skills", "a,b", "--bg", "--json"],
+    ]
+    .concat();
+    let asked = laptop.in_background(&with_skills);
+    let first = desk.next();
+    let ClientRequest::RemoteStartWithSkills(start) = &first.request else {
+        panic!("{:?}", first.request);
+    };
+    assert_eq!(start.spawn.skills, ["a", "b"]);
+    first.answer(error("unknown_operation"));
+    assert_eq!(answer_of(asked)["error"]["code"], "unknown_operation");
 }
 
 /// `GiveUpKept` and `GiveUpCancels`.

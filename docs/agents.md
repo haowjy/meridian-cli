@@ -308,6 +308,34 @@ apply on top: a project can still drop what a package added. The rules for names
 packages extending one agent are under "Extend a dependency's agent" in Mars's
 `config/mars-toml.md`, in the docs folder `meridian mars -h` prints.
 
+### Give a skill to one run
+
+To try a skill, or for a task that needs one this once, name it when you start the agent instead of changing the agent:
+
+```bash
+meridian spawn -a coder --skills house-style,testing -p "Add the export button"
+```
+
+The agent starts with the full text of these skills after its own, as if its profile had them under `load`.
+The next run doesn't have them. `--skills` can be given more than once, and `meridian --skills house-style` starts a session of
+your own with it.
+
+**In `meridian-next`**, the rewrite that isn't released yet, `--skills` works without an agent too:
+
+```bash
+meridian-next spawn --skills testing --prompt "Which of these tests are slow, and why?"
+meridian-next --skills house-style
+```
+
+- The first starts an agent that has nothing but the skill, in whichever harness Mars picks. Name one with `--harness`. The
+  second is a chat with Claude.
+- Each skill brings along the skills that its own `skills:` names, and the agents under its `subagents:`, which also give the
+  right to [start other agents](#let-an-agent-start-other-agents).
+- A skill that isn't installed is left out, with a warning. That goes for [the bundled ones](#the-bundled-skills) too, which
+  `meridian-next` doesn't have yet.
+- A continued spawn or chat keeps its skills, and a fork has its parent's, so `--continue` and `--fork` take no `--skills`. A
+  session that starts `--from` another gets none of that one's: name them again.
+
 ## Let an agent start other agents
 
 An agent whose profile lists no `subagents` can't start other agents when it runs as a spawn. To

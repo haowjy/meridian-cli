@@ -6,7 +6,7 @@ use super::clearance::{Before, Cleared, Launching, Seen};
 use super::converse::{Delivery, Takeover, conversation, first_message};
 use super::environment::Environment;
 use super::fork::Copied;
-use super::from::{Chosen, Handoff};
+use super::from::{Chosen, Handoff, NOTHING_TO_RUN};
 use super::instructions::price;
 use super::launch::{
     Profile, Texts, check_description, check_headless, give_instructions, is_model_of,
@@ -155,7 +155,7 @@ pub enum Source {
 fn input_hash(request: &ClientRequest, runs_on: Option<&str>) -> io::Result<String> {
     // Its key is random and only ever means one input. Either machine may have another build by the time that it is asked
     // for again, which could write the same input in another way.
-    if let ClientRequest::RemoteStart(_) = request {
+    if let ClientRequest::RemoteStart(_) | ClientRequest::RemoteStartWithSkills(_) = request {
         return Ok(String::new());
     }
     let mut request = serde_json::to_value(request)?;
@@ -446,7 +446,9 @@ impl Daemon {
         request: ClientRequest,
     ) -> io::Result<ClientResponse> {
         // It looks for what became of it by itself: an error here would be taken for its end.
-        if let ClientRequest::RemoteStart(start) = request {
+        if let ClientRequest::RemoteStart(start) | ClientRequest::RemoteStartWithSkills(start) =
+            request
+        {
             return self.start_for(asked, *start).await;
         }
         if asked.operation.needs_log
@@ -728,6 +730,7 @@ impl Daemon {
                 state,
             } => self.take_report(asked, &handle, &start, &state),
             ClientRequest::RemoteStart(_)
+            | ClientRequest::RemoteStartWithSkills(_)
             | ClientRequest::Attach { .. }
             | ClientRequest::Wait { .. }
             | ClientRequest::DaemonStop
@@ -957,8 +960,8 @@ impl Daemon {
             harness: new.harness,
             model: new.model.take(),
         };
-        let choice = handoff.choose(asked, None);
-        if choice.agent.is_none() && choice.harness.is_none() {
+        let choice = handoff.choose(asked, std::mem::take(&mut new.skills), None);
+        if choice.wanted(LaunchMode::Contained).is_none() && choice.harness.is_none() {
             return Err(handoff.nothing_to_run(caller.program()));
         }
         new.harness = choice.harness;
@@ -974,6 +977,12 @@ impl Daemon {
             return Err(invalid(format!(
                 "an agent brings its own instructions, and this is to be {agent}. `--agent \"\"` starts it without one"
             )));
+        }
+        if !choice.skills.is_empty() && new.system_prompt.is_some() {
+            return Err(invalid(
+                "skills are part of what an agent is instructed with, so they can't be combined with a system prompt. Put that \
+                 into the prompt",
+            ));
         }
         let settled = self.settle(
             &handoff,
@@ -1032,7 +1041,7 @@ impl Daemon {
         let harness = match source {
             Source::New(new, profile) => {
                 let harness = profile.as_ref().map(|it| it.harness).or(new.harness);
-                harness.ok_or_else(|| invalid("name an --agent or a --harness"))?
+                harness.ok_or_else(|| invalid(NOTHING_TO_RUN))?
             }
             Source::Copy(copied) => copied.recipe.harness,
         };
@@ -1192,7 +1201,8 @@ impl Daemon {
                     harness: request.harness,
                     model: request.model.take(),
                 };
-                let choice = handoff.choose(asked, Some(DEFAULT_HARNESS));
+                let skills = std::mem::take(&mut request.skills);
+                let choice = handoff.choose(asked, skills, Some(DEFAULT_HARNESS));
                 let directory = place.as_ref().map_or(Path::new(""), Place::path);
                 let settled = self.settle(
                     &handoff,
@@ -1324,7 +1334,7 @@ impl Daemon {
         recipe.harness_chosen = request.harness.is_some();
         let mut texts = Texts::default();
         change_by(&mut recipe, request, profile, &mut texts);
-        if recipe.agent.is_none() {
+        if profile.is_none() {
             give_instructions(&mut recipe, &mut texts, None);
         }
         let native_id = takes_new_session_id(harness)

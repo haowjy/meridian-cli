@@ -581,8 +581,8 @@ fn main() {
         return show("99.0.0 (a stand-in)");
     }
     if options.has("launch-bundle") {
-        let value = |name: &str| options.value(name).map(str::to_owned);
-        return show(&fake_mars::launch_bundle(value).to_string());
+        let values = |name: &str| options.values(name).map(str::to_owned).collect();
+        return show(&fake_mars::launch_bundle(values).to_string());
     }
     if options.0.get(1).is_some_and(|it| it == "app-server") {
         if options.has("--stdio") {

@@ -60,7 +60,9 @@ fn without_a_person(review: &ProjectReview, here: &str) -> io::Result<String> {
 fn outcome(part: Part, counts: bool) -> &'static str {
     match (part, counts) {
         (Part::Mars, true) => "What agents are held to here is confirmed.",
-        (Part::Mars, false) => "That isn't confirmed, so no agent starts by its profile here.",
+        (Part::Mars, false) => {
+            "That isn't confirmed, so no agent starts by its profile or with --skills here."
+        }
         (Part::Id, true) => "The project's ID is confirmed.",
         (Part::Id, false) => {
             "The project's ID isn't confirmed, so no sandboxed agent starts anything on another machine from here, and no other machine \

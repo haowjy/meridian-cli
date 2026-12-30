@@ -212,8 +212,9 @@ does that.
   a spawn or a chat then starts with is settled in one place (`Daemon::settle`). A recipe therefore says what was chosen:
   `harness_chosen`, `model_override`. An agent in it always was. `recipe.model` doesn't say it: that may come from a profile. A new
   option of a launch goes into the recipe, `Chosen` and `Inherited`.
-- **Limits, `--program` and `--arg` are never taken over.** Those are the caller's, as for any new thread.
-- **With an agent, Mars decides what of it is used**, and what it skipped isn't recorded as chosen (`Profile::inherited`).
+- **Limits, `--program` and `--arg` are never taken over.** Those are the caller's, as for any new thread. Nor are `--skills`: they are
+  for the one session that they were named for.
+- **With an agent or skills, Mars decides what of it is used**, and what it skipped isn't recorded as chosen (`Profile::inherited`).
 - **A chat gets its account as a held message** (`HeldMessage::handoff`), with its person's first prompt if that comes within
   `HELD_DAYS`: a later one would be misled by it. A spawn gets it ahead of its task.
 - **Every directory outside of a project has the same project ID, so equal IDs don't mean one project.** Ask `Project::is_of`
@@ -340,7 +341,9 @@ and its CLI's own sandbox holds it to that.
 - **Whatever a launch takes from a place that an agent can write is held by something, or has a reason not to be**:
   [.context/launch-inputs.md](.context/launch-inputs.md) lists all of it. Read it before a launch reads something new, or a project may set
   something new. `whatever_a_project_sets_is_judged_by_what_an_agent_could_do_with_it` in `tests/config.rs` fails for a key nobody has judged.
-- **Mars is asked by `Daemon::ask_mars` alone** (`daemon/launch.rs`), which compares what Mars reads with what the owner has
+- **What skills bring along is Mars's to say, and its text is passed on as it is** (`prompt_surface.system_instruction` has the skills in it
+  already). A recipe has them as they were asked for (`Recipe::skills`), so that Mars says it anew when a thread is built again.
+- **Mars is asked by `Daemon::ask_mars` alone** (`daemon/launch.rs`), for an agent and for skills alike. It compares what Mars reads with what the owner has
   confirmed. `ONLY_AT_A_SYNC` in `mars_settings.rs` names what needs no confirming. When Mars reads something else at a launch, change that list.
 - **A `meridian.local.toml` that git tracks is ignored whole** (`git::tracks`, asked by `config/load.rs`): a clone brought it. That is the one
   place where git is run, without what the repository's settings would have it run. Git's answer isn't among what is watched

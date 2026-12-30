@@ -110,7 +110,9 @@ pub fn models_equivalent(recorded: &str, requested: &str) -> bool {
 /// Arguments of `mars build launch-bundle`.
 #[derive(Debug, Clone)]
 pub struct LaunchBundleArgs {
-    pub agent: String,
+    pub agent: Option<String>,
+    /// It adds those that these bring along.
+    pub skills: Vec<String>,
     pub model: Option<String>,
     pub harness: Option<String>,
     pub excluded_harnesses: Vec<String>,
@@ -118,7 +120,7 @@ pub struct LaunchBundleArgs {
 }
 
 /// What was chosen for the thread that this one starts `--from`. Mars leaves out what can't run, and says so.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Inherited {
     pub harness: Option<String>,
     pub model: Option<String>,
@@ -134,7 +136,8 @@ impl LaunchBundleArgs {
             "build".into(),
             "launch-bundle".into(),
         ];
-        let agent = std::iter::once(("--agent", &self.agent));
+        let agent = self.agent.iter().map(|it| ("--agent", it));
+        let skills = self.skills.iter().map(|it| ("--skill", it));
         let model = self.model.iter().map(|it| ("--model", it));
         let harness = self.harness.iter().map(|it| ("--harness", it));
         let excluded = self.excluded_harnesses.iter();
@@ -154,7 +157,11 @@ impl LaunchBundleArgs {
             };
             args.extend(["--inherited-rank".into(), rank.into()]);
         }
-        let own = agent.chain(model).chain(harness).chain(excluded);
+        let own = agent
+            .chain(skills)
+            .chain(model)
+            .chain(harness)
+            .chain(excluded);
         for (option, value) in own.chain(from) {
             args.extend([option.into(), value.into()]);
         }
@@ -532,7 +539,8 @@ mod tests {
         let missing = Path::new("/nonexistent/meridian-test-mars-binary");
         let root = Path::new(".");
         let args = LaunchBundleArgs {
-            agent: "coder".to_owned(),
+            agent: Some("coder".to_owned()),
+            skills: Vec::new(),
             model: None,
             harness: None,
             excluded_harnesses: Vec::new(),
@@ -545,7 +553,8 @@ mod tests {
     #[test]
     fn launch_bundle_cli_args_encode_expected_flags() {
         let args = LaunchBundleArgs {
-            agent: "coder".to_owned(),
+            agent: Some("coder".to_owned()),
+            skills: ["testing", "git"].map(str::to_owned).to_vec(),
             model: Some("sonnet".to_owned()),
             harness: Some("claude".to_owned()),
             excluded_harnesses: vec!["codex".to_owned()],
@@ -566,6 +575,10 @@ mod tests {
                 "launch-bundle",
                 "--agent",
                 "coder",
+                "--skill",
+                "testing",
+                "--skill",
+                "git",
                 "--model",
                 "sonnet",
                 "--harness",

@@ -15,9 +15,7 @@ use meridian::ShimLock;
 use meridian::wire::Status;
 #[cfg(unix)]
 use person::Person;
-use serde_json::Value;
-#[cfg(unix)]
-use serde_json::json;
+use serde_json::{Value, json};
 use spawning::AGENT;
 #[cfg(unix)]
 use spawning::ShimByHand;
@@ -604,6 +602,37 @@ fn what_a_new_profile_takes_away_stays_away() {
         limits.collect::<Vec<_>>(),
         [("default", true), narrow, narrow]
     );
+}
+
+/// Mars is asked again for what was asked for, whatever that brought along before.
+#[test]
+fn skills_are_asked_for_again_as_they_were_named() {
+    let home = Home::new();
+    let work = home.work.path();
+    home.define_agent(work, "");
+    let skill = work.join("testing.skill.md");
+    std::fs::write(&skill, "---\nsubagents: [other]\n---\nTest.").unwrap();
+    let start = [&spawning::spawn("one", &[])[..], &["-s", "testing,gone"]].concat();
+    let handle = home.run(&start);
+    home.end(&handle);
+    std::fs::write(&skill, "Test more.").unwrap();
+    for words in ["two", "three"] {
+        home.run(&["config", "reload", "--force"]);
+        home.message(&handle, words);
+        home.end(&handle);
+    }
+    let starts = home.starts(&handle);
+    let recipes = starts.iter().map(|it| &it["recipe"]);
+    let found = recipes.map(|it| {
+        assert_eq!(it["skills"], json!(["testing", "gone"]));
+        assert!(it["agent"].is_null(), "{it}");
+        let told = it["system_prompt"].as_str().unwrap();
+        let told = std::fs::read_to_string(home.project().join("inputs").join(told)).unwrap();
+        (told, it["limits"]["may_spawn"] == true)
+    });
+    let first = ("Test.".to_owned(), true);
+    let then = ("Test more.".to_owned(), false);
+    assert_eq!(found.collect::<Vec<_>>(), [first, then.clone(), then]);
 }
 
 /// It isn't known here before it asks for something, and may have written both files by then.
