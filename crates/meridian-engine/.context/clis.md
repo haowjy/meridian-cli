@@ -96,8 +96,6 @@ What `clients/claude/register.ts` rests on, 2.1.358:
 - **After a TUI's connection broke off, the server asks it again** what it was asked before, under the same ID, once it has opened the
   conversation anew. Items that came meanwhile aren't repeated, and a resume may leave the turns out: `thread/turns/list` with
   `itemsView: "full"` has the running one with all of its items, also the prompts' `clientId`.
-- **The TUI shows an item of a turn that it doesn't know**, if it has every field that Codex requires, such as `completedAtMs`. A `warning`
-  is only counted below the prompt and read with F2. In Markdown a backslash before a bracket begins a formula, so `escaped` writes entities.
 - **`codex app-server` picks its own port and says so on stderr** (`tui_server_port`). One that Meridian
   picked could be taken before Codex binds it.
 - **Codex doesn't notice a message sent twice**, even with the same `clientId`. So one that it may have is never sent

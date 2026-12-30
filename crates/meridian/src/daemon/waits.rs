@@ -5,9 +5,8 @@
 //! answer is journaled and nobody says that it was printed, nobody can tell whether the agent has it, so the reports in
 //! it are sent once more.
 
-use super::permissions::asks_of;
 use super::requests::{Asked, LOOK_AGAIN, Reader, invalid};
-use super::state::{Ask, Debt, Fact, State};
+use super::state::{Debt, Fact, State};
 use super::thread::Thread;
 use super::{Daemon, Shared};
 use crate::transport::Connection;
@@ -70,13 +69,6 @@ impl Waits {
         open.any(|it| it.debts.contains(debt))
     }
 
-    /// Whether it gets what this spawn asks for from a wait.
-    pub fn is_waited_on(&self, caller: &str, spawn: &str) -> bool {
-        let open = self.open.borrow();
-        let mut open = open.values().filter(|it| it.caller == caller);
-        open.any(|it| it.debts.iter().any(|debt| debt.spawn == spawn))
-    }
-
     /// Whether the client of this one is still there.
     pub fn is_open(&self, caller: &str, intent: &str) -> bool {
         let open = self.open.borrow();
@@ -103,8 +95,6 @@ struct Answer {
     response: ClientResponse,
     /// It gives the caller reports, under the intent of the wait.
     gives: bool,
-    /// It tells the caller of these.
-    asks: Vec<Ask>,
     /// The spawns whose machines it says can't be reached.
     out_of_reach: Vec<String>,
 }
@@ -174,26 +164,20 @@ impl Daemon {
             // Not before: if this daemon is killed first, the wait that is asked again has to hear it.
             self.note_told(&answer.out_of_reach)?;
         }
-        if let Some(claim) = claim.filter(|_| answer.gives || !answer.asks.is_empty()) {
+        if let Some(claim) = claim.filter(|_| answer.gives) {
             let is_printed =
                 sent.is_ok() && matches!(connection.receive::<Printed>().await, Ok(Some(_)));
             let id = claim.intent.clone();
-            let mut facts = Vec::new();
-            if answer.gives {
-                facts.push(match is_printed {
-                    true => Fact::ReportsConfirmed { id },
-                    false => Fact::ReportsLost {
-                        id,
-                        never_arrived: false,
-                    },
-                });
-            }
-            if is_printed && !answer.asks.is_empty() {
-                facts.push(Fact::PermissionsTold { asks: answer.asks });
-            }
+            let fact = match is_printed {
+                true => Fact::ReportsConfirmed { id },
+                false => Fact::ReportsLost {
+                    id,
+                    never_arrived: false,
+                },
+            };
             let caller = self.thread(&claim.caller)?;
             // When this can't be written, `follow_up` counts it as lost.
-            if let Err(error) = caller.borrow_mut().record(facts) {
+            if let Err(error) = caller.borrow_mut().record(vec![fact]) {
                 super::daemon_log!("can't write {}'s journal: {error}", claim.caller);
             }
         }
@@ -245,7 +229,6 @@ impl Daemon {
             return Ok(Answer {
                 response: answer_with(reason, states.collect::<io::Result<_>>()?, left)?,
                 gives: true,
-                asks: Vec::new(),
                 out_of_reach: Vec::new(),
             });
         }
@@ -264,7 +247,6 @@ impl Daemon {
         let moved = self.has_moved(asked);
         let mut on_their_way = Vec::new();
         let mut gives = false;
-        let mut asks = Vec::new();
         if let Some(claim) = claim.filter(|_| !moved) {
             // Its process may have ended or been cancelled meanwhile.
             self.identify_again(asked)?;
@@ -273,7 +255,6 @@ impl Daemon {
                     |it: &ThreadState| it.handle == debt.spawn && it.assignment == debt.assignment;
                 states.iter().any(|it| is_it(it) && it.status.is_over())
             };
-            asks = self.asks_in(&claim.caller, &states)?;
             let caller = self.thread(&claim.caller)?;
             let owed = self.all_owed_to(&caller.borrow().state)?.into_iter();
             // One that is being cancelled shows as over only once it is.
@@ -310,20 +291,8 @@ impl Daemon {
         Ok(Answer {
             response,
             gives,
-            asks,
             out_of_reach,
         })
-    }
-
-    /// The permission requests in these states that are for this agent to answer.
-    fn asks_in(&self, agent: &str, states: &[ThreadState]) -> io::Result<Vec<Ask>> {
-        let mut asks = Vec::new();
-        for state in states.iter().filter(|it| !it.permissions.is_empty()) {
-            let spawn = self.thread(&state.handle)?;
-            let open = self.to_decide(agent, &spawn.borrow())?.into_iter();
-            asks.extend(open.map(|it| (state.handle.clone(), it)));
-        }
-        Ok(asks_of(&asks))
     }
 
     fn awaited(&self, asked: &Asked, it: &Awaited) -> io::Result<ThreadState> {
@@ -418,11 +387,9 @@ impl Daemon {
                     continue;
                 }
                 are_over = false;
-                let is_asked = match asked.caller.handle() {
-                    _ if wanted.through_permissions => false,
-                    Some(agent) => !self.to_decide(agent, &thread)?.is_empty(),
-                    None => asked.caller.is_owner() && !thread.permissions().is_empty(),
-                };
+                let is_asked = !wanted.through_permissions
+                    && asked.caller.is_owner()
+                    && !thread.permissions().is_empty();
                 if is_asked {
                     return Ok((WaitEnd::Permission, Some(at)));
                 }

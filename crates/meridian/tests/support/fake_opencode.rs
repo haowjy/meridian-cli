@@ -52,9 +52,42 @@ fn read(stream: &TcpStream) -> (String, String, Value) {
     (first, headers, body)
 }
 
+/// A body that comes in chunks, whose borders say nothing about where a line ends.
+struct Chunks {
+    from: BufReader<TcpStream>,
+    left: usize,
+}
+
+impl Read for Chunks {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        while self.left == 0 {
+            let mut size = String::new();
+            if self.from.read_line(&mut size)? == 0 {
+                return Ok(0);
+            }
+            // The end of the chunk before it.
+            if size.trim().is_empty() {
+                continue;
+            }
+            match usize::from_str_radix(size.trim(), 16) {
+                Ok(size) if size > 0 => self.left = size,
+                _ => return Ok(0),
+            }
+        }
+        let most = into.len().min(self.left);
+        let count = self.from.read(&mut into[..most])?;
+        self.left -= count;
+        Ok(count)
+    }
+}
+
 /// Prints what one stream of events brings. The first one stops there at `join`, and goes at `leave`.
 fn print_events(stream: TcpStream, is_first: bool, connected: &Sender<()>) {
-    for line in BufReader::new(stream).lines().map_while(Result::ok) {
+    let mut from = BufReader::new(stream);
+    let mut header = String::new();
+    while from.read_line(&mut header).is_ok_and(|it| it > 2) {}
+    let events = BufReader::new(Chunks { from, left: 0 });
+    for line in events.lines().map_while(Result::ok) {
         while is_first && IS_JOINED.load(Ordering::Relaxed) {
             if HAS_LEFT.load(Ordering::Relaxed) {
                 return;

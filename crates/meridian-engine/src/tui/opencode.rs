@@ -177,37 +177,8 @@ pub fn from_tui<'a>(method: &str, path: &'a str) -> FromTui<'a> {
 /// The stream of all that happens in the server.
 const EVENTS: &str = "/api/event";
 
-/// Whether a TUI asks for it.
-pub fn is_event_stream(method: &str, path: &str) -> bool {
-    (method, path) == ("GET", EVENTS)
-}
-
 pub fn ask_for_events() -> HttpRequest {
     ask_server(EVENTS)
-}
-
-/// The directory of a tab, which the TUI names in most of its requests.
-pub fn directory(query: &str) -> Option<String> {
-    let mut given = query.split('&').filter_map(|it| it.split_once('='));
-    let (_, directory) = given.find(|(name, _)| decoded(name) == "location[directory]")?;
-    Some(decoded(directory))
-}
-
-fn decoded(text: &str) -> String {
-    let mut bytes = Vec::new();
-    let mut rest = text.as_bytes();
-    while let [first, after @ ..] = rest {
-        let hex = after.get(..2).and_then(|it| std::str::from_utf8(it).ok());
-        let byte = hex.and_then(|it| u8::from_str_radix(it, 16).ok());
-        let (byte, after) = match (first, byte) {
-            (b'%', Some(byte)) => (byte, &after[2..]),
-            (b'+', _) => (b' ', after),
-            _ => (*first, after),
-        };
-        bytes.push(byte);
-        rest = after;
-    }
-    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 pub fn ask_for_plugins() -> HttpRequest {
@@ -280,18 +251,6 @@ fn request(method: &str, native_id: &str, rest: &str, body: Option<Value>) -> Ht
         path: format!("/api/session/{}{rest}", encoded(native_id)),
         body,
     }
-}
-
-/// An event that has the TUI show these lines in a corner, until the time is over or the next one comes. It does so only if the
-/// tab in front belongs to this directory.
-pub fn notice(directory: &str, lines: &str, now_ms: u64, for_ms: u64) -> Value {
-    json!({
-        "id": format!("evt_meridian_{now_ms}"),
-        "created": now_ms,
-        "type": "tui.toast.show",
-        "location": { "directory": directory },
-        "data": { "message": lines, "variant": "warning", "duration": for_ms },
-    })
 }
 
 /// In the form of an error of OpenCode's own, whose message the TUI shows.

@@ -13,7 +13,7 @@ use super::launch::{
     where_a_chat_works,
 };
 use super::live::Look;
-use super::permissions::Decision;
+use super::permissions::{Decision, keep_from_agents};
 use super::plugins;
 use super::process::{SERVER_ENDED, Start, tui_attempt};
 use super::remote::Via;
@@ -326,6 +326,7 @@ impl Daemon {
         if matches!(asked.via, Via::Local) {
             self.name_threads(response, None);
         }
+        keep_from_agents(asked, response);
     }
 
     /// Whether the caller may ask for this at all, by the registry. Nothing may `await` between this and what

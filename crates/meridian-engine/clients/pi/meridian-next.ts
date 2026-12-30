@@ -54,12 +54,6 @@ export default function (pi: ExtensionAPI): void {
 			},
 			shown: () => ctx.sessionManager.getSessionId(),
 			find: (offer) => find(ctx, offer),
-			// A notice of Pi's would be one entry more in what scrolls away, and a status is one line of the footer.
-			show(lines) {
-				const { theme } = ctx.ui;
-				const styled = lines.map(({ text, isFirst }) => (isFirst ? theme.fg("warning", text) : text));
-				ctx.ui.setWidget(TYPE, styled.length > 0 ? styled : undefined);
-			},
 		};
 		const copy = new Chat(cli, ctx.sessionManager.getSessionId());
 		chat = copy;

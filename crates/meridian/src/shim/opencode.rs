@@ -26,7 +26,6 @@ use super::proxy::Asker;
 use super::server::Record;
 use crate::transport::{error, hash};
 use crate::wire::LogEvent;
-use events::Events;
 use http_body_util::{BodyExt, Either, Full};
 use hyper::body::{Body, Bytes, Incoming};
 use hyper::header::{
@@ -39,7 +38,7 @@ use hyper_util::rt::TokioIo;
 use meridian_engine::adapter::Telling;
 use meridian_engine::adapter::opencode_tui::{
     Asks, FromTui, REST_LIMIT_MS, Rest, Said, ask_for_session, choose_model, conversation,
-    directory, from_tui, grant, has_ticket, instruct, is_event_stream, read_session, refusal,
+    from_tui, grant, has_ticket, instruct, read_session, refusal,
 };
 use meridian_engine::events::HarnessEvent;
 use serde_json::Value;
@@ -61,7 +60,7 @@ const OF_ONE_HOP: [HeaderName; 5] = [CONNECTION, TE, TRAILER, TRANSFER_ENCODING,
 /// Between two looks at what still runs in the server.
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
 
-type Answer = Response<Either<Incoming, Either<Full<Bytes>, Events>>>;
+type Answer = Response<Either<Incoming, Full<Bytes>>>;
 
 /// Between the TUI and its server.
 pub struct Link {
@@ -174,22 +173,9 @@ impl Link {
 
     async fn pass_on(self: &Rc<Self>, request: Request<Incoming>) -> io::Result<Answer> {
         let (path, method) = (request.uri().path().to_owned(), request.method().clone());
-        if let Some(directory) = request.uri().query().and_then(directory) {
-            self.client.is_in(directory);
-        }
         let to = conversation(method.as_str(), &path);
         let telling = match from_tui(method.as_str(), &path) {
-            FromTui::Pass => {
-                let response = self.pass(to, request).await?;
-                let is_followed =
-                    is_event_stream(method.as_str(), &path) && response.status() == StatusCode::OK;
-                return Ok(response.map(|body| match body {
-                    Either::Left(events) if is_followed => {
-                        Either::Right(Either::Right(self.follow(events)))
-                    }
-                    body => body,
-                }));
-            }
+            FromTui::Pass => return self.pass(to, request).await,
             FromTui::Use { native_id, asks } => {
                 return self.pass_to(native_id, asks, request).await;
             }
@@ -491,8 +477,8 @@ async fn gathered(request: Request<Incoming>) -> io::Result<Request<Bytes>> {
     Ok(Request::from_parts(head, body))
 }
 
-fn whole<A, C>(body: Bytes) -> Either<A, Either<Full<Bytes>, C>> {
-    Either::Right(Either::Left(Full::new(body)))
+fn whole<A>(body: Bytes) -> Either<A, Full<Bytes>> {
+    Either::Right(Full::new(body))
 }
 
 fn say(status: StatusCode, why: &str) -> Answer {

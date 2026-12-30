@@ -13,7 +13,6 @@ use super::chats::{self, Process};
 use super::held::HeldMessage;
 use super::offers::ChatOffer;
 use super::openings::{Opening, OpeningKind, Taker};
-use super::permissions::{self, asks_of};
 use super::receipts::Receipts;
 use super::room::Rest;
 use super::state::{Debt, Fact, Message, Outcome, State};
@@ -22,10 +21,10 @@ use super::waits::is_of_wait;
 use super::{Daemon, Shared};
 use crate::limits::Caller;
 use crate::transport::random_id;
-use crate::wire::{Awaited, Permission, Status, ThreadState};
+use crate::wire::{Awaited, Status, ThreadState};
 use serde_json::json;
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 
 /// In one message.
@@ -58,8 +57,6 @@ enum Step {
 /// What a thread is given at once, each in its order. Only an offer has more than one kind.
 #[derive(Default)]
 struct Given {
-    /// What its spawns ask permission for.
-    asks: Vec<(String, Permission)>,
     /// The messages that were held for it: their IDs and texts. Only a chat has any.
     held: (Vec<String>, Vec<String>),
     reports: Vec<Debt>,
@@ -69,7 +66,7 @@ struct Given {
 
 impl Given {
     fn is_empty(&self) -> bool {
-        self.asks.is_empty() && self.held.0.is_empty() && self.reports.is_empty()
+        self.held.0.is_empty() && self.reports.is_empty()
     }
 }
 
@@ -374,7 +371,6 @@ impl Daemon {
             }
         }
         self.look_at_chats(&note);
-        self.show_asks(&note);
         let mut more = true;
         while std::mem::take(&mut more) {
             for (thread, step) in self.next_steps(&note) {
@@ -413,13 +409,11 @@ impl Daemon {
     /// Of every thread that comes to one now.
     fn next_steps(&self, note: &dyn Fn(&str, &io::Error)) -> Vec<(Shared, Step)> {
         let all = self.in_memory();
-        let asks = |it: &&Shared| !it.borrow().permissions().is_empty();
-        let asking: Vec<_> = all.iter().filter(asks).cloned().collect();
         let mut in_memory = self.owed_in_memory();
         let steps = all.into_iter().filter_map(|thread| {
             let handle = thread.borrow().handle.clone();
             let owed = in_memory.remove(&handle);
-            let step = self.next_step(&thread, owed, &asking);
+            let step = self.next_step(&thread, owed);
             let step = step.unwrap_or_else(|error| {
                 note(&handle, &error);
                 None
@@ -430,14 +424,9 @@ impl Daemon {
     }
 
     /// **The one place that decides what a thread is sent and when its assignment ends**, the first that applies: one that
-    /// went wrong or was interrupted ends; then come what its spawns ask for, what is held for it, and the reports that
-    /// it is owed; and when none of that is left it ends well. A chat's conversation has no assignment, and so no end.
-    fn next_step(
-        &self,
-        thread: &Shared,
-        in_memory: Option<Vec<Owed>>,
-        asking: &[Shared],
-    ) -> io::Result<Option<Step>> {
+    /// went wrong or was interrupted ends; then come what is held for it and the reports that it is owed; and when none of
+    /// that is left it ends well. A chat's conversation has no assignment, and so no end.
+    fn next_step(&self, thread: &Shared, in_memory: Option<Vec<Owed>>) -> io::Result<Option<Step>> {
         let it = thread.borrow();
         let state = &it.state;
         let opening = match state.open_assignment() {
@@ -461,7 +450,7 @@ impl Daemon {
         };
         let went_wrong = matches!(ending, Some((Outcome::Failed | Outcome::Cancelled, _)));
         if let Some(opening) = opening.filter(|_| !went_wrong) {
-            let given = self.next_given(thread, &opening, owed, asking)?;
+            let given = self.next_given(thread, &opening, owed)?;
             if !given.is_empty() && !self.is_shared(&it.handle) {
                 return Ok(Some(Step::Give(opening, given)));
             }
@@ -470,20 +459,11 @@ impl Daemon {
     }
 
     /// Of the first kind that there is any of.
-    fn next_given(
-        &self,
-        thread: &Shared,
-        opening: &Opening,
-        owed: Vec<Owed>,
-        asking: &[Shared],
-    ) -> io::Result<Given> {
+    fn next_given(&self, thread: &Shared, opening: &Opening, owed: Vec<Owed>) -> io::Result<Given> {
         let mut given = Given {
-            asks: self.next_asks(&thread.borrow(), opening, asking)?,
+            held: self.next_held(thread, opening)?,
             ..Given::default()
         };
-        if given.is_empty() {
-            given.held = self.next_held(thread, opening)?;
-        }
         if given.is_empty() {
             (given.reports, given.open) = self.next_reports(&thread.borrow(), opening, owed);
         }
@@ -505,12 +485,9 @@ impl Daemon {
             if it.behind || it.state.open_assignment().is_some() || self.is_shared(&it.handle) {
                 return Ok(false);
             }
-            let asking = self.in_memory().into_iter();
-            let asking = asking.filter(|it| !it.borrow().permissions().is_empty());
             let owed = self.all_owed_to(&it.state)?;
             let (reports, open) = self.next_reports(&it, opening, owed);
             Given {
-                asks: self.next_asks(&it, opening, &asking.collect::<Vec<_>>())?,
                 held: self.next_held(thread, opening)?,
                 reports,
                 open,
@@ -540,7 +517,6 @@ impl Daemon {
             proc_num: process.1,
             native_id: thread.borrow().state.native_id.clone().unwrap_or_default(),
             held: given.held.0,
-            asks: asks_of(&given.asks),
         };
         thread.borrow_mut().record(vec![Fact::ReportsGiven {
             id: id.clone(),
@@ -556,7 +532,7 @@ impl Daemon {
         Ok(true)
     }
 
-    /// What of this has room, its text, and its lines for the person: requests and held messages whole, then reports.
+    /// What of this has room, its text, and its lines for the person: held messages whole, then reports.
     fn fitted(
         &self,
         thread: &Thread,
@@ -574,9 +550,6 @@ impl Daemon {
             }
             left.is_some()
         };
-        while !given.asks.is_empty() && !add(&permissions::text_of(&given.asks)) {
-            given.asks.pop();
-        }
         let (ids, texts) = &mut given.held;
         let fitting = texts.iter().take_while(|it| add(it)).count();
         ids.truncate(fitting);
@@ -590,14 +563,11 @@ impl Daemon {
             text += &put_together(&parts[..fitting], &open, left);
             text += BETWEEN;
         }
-        let asks = given.asks.iter().map(|(spawn, _)| spawn);
-        let asks = asks.collect::<BTreeSet<_>>().into_iter();
-        let asks = asks.map(|spawn| format!("**{spawn}** asks for a permission."));
         let held = &thread.state.held;
         let messages = given.held.0.iter().filter_map(|id| held.named(id));
         let messages = messages.map(HeldMessage::line);
         let reports = parts[..fitting].iter().map(|it| it.shown.clone());
-        let shown: Vec<_> = asks.chain(messages).chain(reports).collect();
+        let shown: Vec<_> = messages.chain(reports).collect();
         (given, text, shown.join("\n\n"))
     }
 
@@ -641,18 +611,8 @@ impl Daemon {
 
     fn message_of(&self, thread: &Thread, given: Given) -> Message {
         let id = thread.state.next_id();
-        let Given {
-            asks,
-            reports,
-            open,
-            ..
-        } = given;
-        if !asks.is_empty() {
-            Message::of_permissions(id, asks_of(&asks), permissions::text_of(&asks))
-        } else {
-            let text = self.reports_text(thread, &reports, &open);
-            Message::of_reports(id, reports, text)
-        }
+        let text = self.reports_text(thread, &given.reports, &given.open);
+        Message::of_reports(id, given.reports, text)
     }
 
     fn reports_text(&self, thread: &Thread, given: &[Debt], open: &[Debt]) -> String {

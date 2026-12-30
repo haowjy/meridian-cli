@@ -134,16 +134,6 @@ pub trait Harness: Sync {
     /// Most of it is [`LaunchPlan::new`]'s.
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError>;
     fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter>;
-    /// Whether this CLI, started with these arguments of its user's, may ask before it does something or refuse to. By
-    /// their own settings all of them may.
-    fn may_hold_back(&self, _args: &[String]) -> bool {
-        true
-    }
-    /// The fields of a permission's detail that say what is to be done. The model fills others too, and must not be able to
-    /// push these out of sight.
-    fn asked_fields(&self) -> &'static [&'static str] {
-        &[]
-    }
     /// How many seconds its provider keeps the prompt cache, where what it is started with says so.
     fn cache_lifetime(&self, _env: &[(OsString, OsString)]) -> Option<u64> {
         None

@@ -48,10 +48,6 @@ impl Harness for Acp {
         "acp"
     }
 
-    fn asked_fields(&self) -> &'static [&'static str] {
-        &["rawInput"]
-    }
-
     /// The protocol names none, and each agent has its own.
     fn session_variable(&self) -> Option<&'static str> {
         None

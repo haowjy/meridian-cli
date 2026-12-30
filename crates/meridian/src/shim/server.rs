@@ -328,8 +328,7 @@ impl Server {
                 let url = name.url(listener.local_addr()?);
                 let server = Rc::new(opencode::Server::new(port, &server)?);
                 server.is_ready().await;
-                let directory = &self.launch.cwd;
-                let client = opencode::Client::start(home, shim, server.clone(), directory);
+                let client = opencode::Client::start(home, shim, server.clone());
                 let link =
                     opencode::Link::new(name, server, &secret, telling, daemon, record, client)?;
                 let link = Rc::new(link);

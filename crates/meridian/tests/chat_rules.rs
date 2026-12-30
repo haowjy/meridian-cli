@@ -2,7 +2,7 @@
 //! that file, and with those that `cargo xtask check-clients` makes up.
 
 use meridian::shim::chat::{Act, Chat};
-use meridian::wire::{AsksPerson, ChatAnswer, ChatWord, Fate, HeldUp};
+use meridian::wire::{ChatAnswer, ChatWord, Fate, HeldUp};
 use serde_json::{Value, json};
 
 const CASES: &str = include_str!("../../meridian-engine/clients/cases.json");
@@ -62,17 +62,6 @@ impl Played {
                     _ => Fate::Unknown,
                 },
             ),
-            "permissions" => chat.hear(ChatAnswer::Permissions {
-                native_id: Some(text(1)),
-                open: vec![AsksPerson {
-                    spawn: text(2),
-                    tool: String::new(),
-                    detail: String::new(),
-                    answer: String::new(),
-                    until_ms: 0,
-                }],
-                others: 0,
-            }),
             "refused" => chat.hear(ChatAnswer::Refused {
                 message: String::new(),
             }),
@@ -116,10 +105,6 @@ impl Played {
                 };
                 return self.chat.settle(offer, fate);
             }
-            Act::Show { open, .. } => match open.first() {
-                Some(first) => vec![json!("shows"), json!(first.spawn)],
-                None => return,
-            },
             Act::End => return,
             Act::Say(word) => self.said(&word),
         };

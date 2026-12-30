@@ -206,8 +206,7 @@ impl Client {
                     client.chat.run(|chat| chat.settle(offer, fate));
                 });
             }
-            // There is no place on its screen for that outside of the conversation. `live` and `spawn show` have it.
-            Act::Show { .. } | Act::Say(_) | Act::End => {}
+            Act::Say(_) | Act::End => {}
         }
     }
 

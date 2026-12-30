@@ -9,7 +9,7 @@
 //! It has no clock, no file and no connection: each call says what has happened, and [`Chat::acts`] what is to be done
 //! about it. Whoever runs it calls [`Chat::tick`] at the time that [`Chat::next`] says.
 
-use crate::wire::{AsksPerson, ChatAnswer, ChatWord, Fate, HeldUp};
+use crate::wire::{ChatAnswer, ChatWord, Fate, HeldUp};
 use std::collections::BTreeMap;
 
 /// With this a prompt is held up for less than 500 ms in all.
@@ -30,12 +30,6 @@ pub enum Act {
     Find {
         native_id: String,
         offer: String,
-    },
-    /// The person is asked to permit these, and as many more after them, in the conversation on the screen. If there are none,
-    /// what was shown counts no more.
-    Show {
-        open: Vec<AsksPerson>,
-        others: usize,
     },
     /// The daemon wants nothing more of this client.
     End,
@@ -93,15 +87,6 @@ struct Waiting {
     until_ms: u64,
 }
 
-/// What the daemon last said that the person is asked to permit.
-#[derive(Debug)]
-struct Asks {
-    /// Where it belongs. An older daemon doesn't say.
-    native_id: Option<String>,
-    open: Vec<AsksPerson>,
-    others: usize,
-}
-
 #[derive(Debug)]
 pub struct Chat {
     /// Of this copy, for the words' IDs.
@@ -121,7 +106,6 @@ pub struct Chat {
     /// What can't be done with the conversation on the screen, besides waiting for the person. If it takes nothing of ours, no
     /// prompt waits for an offer, whatever the daemon knows of that. Otherwise no turn of ours starts there.
     lacks: Option<HeldUp>,
-    asks: Option<Asks>,
     acts: Vec<Act>,
 }
 
@@ -143,7 +127,6 @@ impl Chat {
             waiting: None,
             offers: BTreeMap::new(),
             lacks: None,
-            asks: None,
             acts: Vec::new(),
         }
     }
@@ -189,13 +172,6 @@ impl Chat {
     }
 
     pub fn disconnected(&mut self) {
-        // Whoever knows whether it still counts is gone.
-        if self.asks.take().is_some() {
-            self.acts.push(Act::Show {
-                open: Vec::new(),
-                others: 0,
-            });
-        }
         (self.is_connected, self.is_answering) = (false, false);
         self.unsay();
         if self.waiting.is_some() {
@@ -281,7 +257,6 @@ impl Chat {
         if self.waiting.is_some() {
             self.let_go(None);
         }
-        self.show_asks();
         self.look_soon(LOOK_AGAIN);
     }
 
@@ -346,18 +321,6 @@ impl Chat {
                 {
                     *it = Offer::Settled(fate);
                 }
-            }
-            ChatAnswer::Permissions {
-                native_id,
-                open,
-                others,
-            } => {
-                self.asks = Some(Asks {
-                    native_id,
-                    open,
-                    others,
-                });
-                self.show_asks();
             }
             ChatAnswer::Refused { .. } => {
                 self.disconnected();
@@ -426,18 +389,6 @@ impl Chat {
 
     fn is_shown(&self, native_id: &str) -> bool {
         self.shown.as_deref() == Some(native_id)
-    }
-
-    /// The daemon may not have heard yet which conversation came on the screen.
-    fn show_asks(&mut self) {
-        if let Some(asks) = &self.asks {
-            let fits = asks.native_id.is_none() || asks.native_id == self.shown;
-            let (open, others) = match fits {
-                true => (asks.open.clone(), asks.others),
-                false => (Vec::new(), 0),
-            };
-            self.acts.push(Act::Show { open, others });
-        }
     }
 
     /// Without a connection it is lost. What still counts is said on the next one.

@@ -9,7 +9,7 @@ use meridian::daemon::held::HeldMessage;
 use meridian::daemon::offers::ChatOffer;
 use meridian::daemon::receipts::Receipts;
 use meridian::daemon::state::{
-    Ask, Debt, Entry, Fact, Message, MessageState, Outcome, Position, ProcessEnd, Purpose, Recipe,
+    Debt, Entry, Fact, Message, MessageState, Outcome, Position, ProcessEnd, Purpose, Recipe,
     State, first_message_id,
 };
 use meridian::grants::Grants;
@@ -335,16 +335,11 @@ impl World {
                 let debts = debts.unwrap_or_default();
                 let (held, _) = self.state.held.for_chat();
                 let id = format!("{THREAD}.offer{}", self.offers.len());
-                let ask = Ask {
-                    spawn: "t2".to_owned(),
-                    id: id.clone(),
-                };
                 let offer = ChatOffer {
                     thread: "t9".to_owned(),
                     proc_num: 1,
                     native_id: "native".to_owned(),
                     held: held.clone(),
-                    asks: vec![ask],
                 };
                 self.record(vec![Fact::ReportsGiven {
                     id: id.clone(),
@@ -869,7 +864,7 @@ fn view(state: &State, sent: u64) -> String {
             ),
             (state.process.read, state.process.background),
             permissions(state).collect::<Vec<_>>(),
-            (&state.offers, &state.told, held.collect::<Vec<_>>()),
+            (&state.offers, held.collect::<Vec<_>>()),
         )
     )
 }

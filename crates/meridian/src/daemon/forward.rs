@@ -4,6 +4,7 @@
 use super::hub_problems::{failed, invalid, problem};
 use super::link::Phase;
 use super::peers::{Known, TrustedPeer};
+use super::permissions::keep_from_agents;
 use super::remote::{Via, finish};
 use super::requests::{Asked, Reader, goes_to_runner, may_control};
 use super::state::Fact;
@@ -328,6 +329,7 @@ impl Daemon {
                     }
                     let from = spawn.is_none().then_some(machine);
                     self.name_threads(&mut response, from);
+                    keep_from_agents(&asked, &mut response);
                     if let Some(handle) = &messaged {
                         let id = format!("{}/{handle}", machine.machine_id);
                         let spawn = spawn.as_ref().map(|it| it.borrow());
@@ -501,9 +503,6 @@ impl Daemon {
         }
         if is_own && !caller.is_owner() {
             may_control(caller, &spawn)?;
-        }
-        if name == "thread.answer" {
-            self.must_decide(asked, &spawn)?;
         }
         Ok(match process.remote() {
             Some(remote) if is_own && !caller.is_owner() => remote.asked.who.clone(),

@@ -77,10 +77,6 @@ impl Harness for Codex {
         "codex"
     }
 
-    fn asked_fields(&self) -> &'static [&'static str] {
-        &["networkApprovalContext", "command", "changes"]
-    }
-
     fn session_variable(&self) -> Option<&'static str> {
         Some("CODEX_SESSION_ID")
     }

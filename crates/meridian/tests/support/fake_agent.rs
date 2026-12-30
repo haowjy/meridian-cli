@@ -3,8 +3,7 @@
 //!
 //! `--hold-ms N` keeps each execution open that long, using no CPU, and `--hold-until FILE` until this file is there,
 //! which it then deletes. `--alloc-mb N` holds that much
-//! memory. `--permission` asks in the middle of each execution, `--ask-after-ms N` that long after it began, `--ask-for TOOL` and
-//! `--ask-path PATH` for something else than to write `/etc/hosts`. `--background-ms N` runs work of its own
+//! memory. `--permission` asks in the middle of each execution to write `/etc/hosts`. `--background-ms N` runs work of its own
 //! after the first execution, then says so in one of its own. `--lose-messages` never says that it read
 //! one, and `--save-nothing` that it wrote one down. `--interrupt-ms N` takes that long to stop when it is interrupted, and `--linger-ms N` keeps it
 //! running that long after stdin closes.
@@ -12,7 +11,6 @@
 //! What it does in each execution needs no shell, so that it is the same on every system.
 //! `--run-meridian [...]` runs the `meridian` on its `PATH` with these arguments, a JSON array, and adds what
 //! that prints; several run one after the other. Not when it is told something by Meridian, or it would start spawns for ever.
-//! `--allow-spawns` then allows what its spawns ask for, with the commands that it is told.
 //! `--set-env NAME=VALUE` is for those. `--meridian-tool [...]` gives
 //! them to the `meridian` tool instead, and adds what that answers. `--run-shell LINE` has the system's shell run
 //! this, which the test then writes for each system, and adds what that prints. `--show-env` adds the
@@ -152,17 +150,10 @@ impl Agent {
         say(&text);
         let mut asking = self.options.has("--permission").then(|| "ask-1".to_owned());
         if let Some(id) = asking.clone() {
-            std::thread::sleep(self.options.duration("--ask-after-ms"));
             emit(&HarnessEvent::PermissionOpened {
                 id,
-                tool: self
-                    .options
-                    .value("--ask-for")
-                    .unwrap_or("Write")
-                    .to_owned(),
-                detail: serde_json::json!({
-                    "path": self.options.value("--ask-path").unwrap_or("/etc/hosts"),
-                }),
+                tool: "Write".to_owned(),
+                detail: serde_json::json!({ "path": "/etc/hosts" }),
             });
         }
         let commands = |name| self.options.values(name).filter(|_| !is_told);
@@ -170,18 +161,6 @@ impl Agent {
             let part = format!("\n{}", self.run_meridian(args));
             say(&part);
             text += &part;
-        }
-        if is_told && self.options.has("--allow-spawns") {
-            let lines: Vec<_> = text.lines().map(str::to_owned).collect();
-            let allow = |line: &String| {
-                line.starts_with("meridian spawn answer") && line.ends_with("--allow")
-            };
-            for line in lines.iter().filter(|it| allow(it)) {
-                let words: Vec<_> = line.split(' ').skip(1).collect();
-                let part = format!("\n{}", self.run_meridian(&json!(words).to_string()));
-                say(&part);
-                text += &part;
-            }
         }
         for line in commands("--run-shell") {
             let part = format!("\n{}", run_shell(line));
