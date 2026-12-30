@@ -27,7 +27,13 @@ class ScratchOutput(BaseModel):
         return self.path
 
 
-def _scratch_path(user_root: Path) -> Path:
+def _require_path_segment(value: str, *, label: str) -> str:
+    if not value or value in {".", ".."} or "/" in value or "\\" in value or "\0" in value:
+        raise ValueError(f"Invalid {label} for scratch folder: {value!r}")
+    return value
+
+
+def _scratch_segments() -> tuple[str, str]:
     authority = resolve_runtime_authority_for_read()
     if authority.project_id is None:
         raise ValueError("Project has no identity; run `meridian init` to give it one.")
@@ -36,21 +42,31 @@ def _scratch_path(user_root: Path) -> Path:
         explicit_runtime_root=authority.runtime_root,
         backend=IndexedContextBackend(),
     )
-    return user_root / authority.project_id / (resolved.work_id or resolved.chat_id or _NO_SESSION)
+    project = _require_path_segment(authority.project_id, label="project ID")
+    scope = _require_path_segment(
+        resolved.work_id or resolved.chat_id or _NO_SESSION,
+        label="session or work ID",
+    )
+    return project, scope
 
 
 def scratch_sync() -> ScratchOutput:
-    user_root = system_temp_dir() / user_temp_dir_name()
-    path = _scratch_path(user_root)
+    project, scope = _scratch_segments()
+    path: Path | None = None
     try:
+        user_root = system_temp_dir() / user_temp_dir_name()
+        project_dir = user_root / project
+        path = project_dir / scope
         ensure_private_directory(user_root)
-        path.mkdir(parents=True, exist_ok=True)
+        ensure_private_directory(project_dir)
+        ensure_private_directory(path)
         # A sandbox can refuse writes in a directory that exists and that this user owns.
         with NamedTemporaryFile(dir=path):
             pass
     except OSError as exc:
+        target = f" {path}" if path is not None else ""
         raise OSError(
-            f"Can't write to the scratch folder {path}: {exc.strerror or exc}. "
+            f"Can't write to the scratch folder{target}: {exc.strerror or exc}. "
             "If this session runs in a sandbox, the sandbox may not allow it. Use another temp "
             "folder you can write to, such as $TMPDIR; don't put throwaway files in the work "
             "directory."
