@@ -184,6 +184,13 @@ the shim's own. `tool.rs` has the `meridian` tool of its agent, which goes by th
 permission rule goes with it. `tests/live_opencode_chat.rs` in `crates/meridian` asks the real server for
 what that rests on, in a home of its own and with a scripted model. Run it after each update of OpenCode.
 
+A person's `agy` has no server that a shim could hold, so `meridian-next chat` itself gives its chat the reports (`chat/agy/` there), and `tui/agy.rs`
+has the arguments and files that open it. `tui/agy/talk.rs` says when `agy` may be woken and what became of a text, by its hook before
+each call of the model and by what it has saved. `tests/live_agy_chat.rs` in `crates/meridian` asks the real one, also with a scripted model. Run
+it after each update of `agy`.
+
+`tests/live_attach_tui.rs` in `crates/meridian` opens a spawn's conversation in each of the five real TUIs. Run it after an update of any.
+
 ## Starting and cleaning up
 
 - **An attempt's file is permanent.** `record.rs` links one file into place, a CLI's record or a
