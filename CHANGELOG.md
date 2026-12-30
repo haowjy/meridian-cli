@@ -6,6 +6,14 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.46.8] - 2026-12-30
+
+### Added
+- `meridian scratch` creates and prints a folder for throwaway files (probes, clones, logs, builds) under the system temp folder: one per project and work item, the same in every harness, and readable only by your user. Meridian records nothing about it and never deletes it; the system's own temp cleanup does.
+
+### Changed
+- Sessions are told to keep notes in the work directory and to put throwaway files in the folder `meridian scratch` prints. The docs no longer call the work directory a place for scratch files.
+
 ## [0.46.7] - 2026-12-30
 
 ### Changed
