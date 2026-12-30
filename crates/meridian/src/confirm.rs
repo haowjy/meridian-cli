@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 
 pub async fn confirm(client: &Client, directory: PathBuf) -> io::Result<String> {
     let review = look(client, &directory).await?;
-    let root = shown(&review.project_root);
+    let here = shown(&directory);
     if !client.asks_person {
-        return without_a_person(&review, &root);
+        return without_a_person(&review, &here);
     }
     let mut said = Vec::new();
     for part in review.parts {
@@ -20,6 +20,7 @@ pub async fn confirm(client: &Client, directory: PathBuf) -> io::Result<String> 
             match client.settle(&part).await? {
                 Some(counts) => said.push(outcome(kind, counts)),
                 None => {
+                    // Its place may be another one by now, further in.
                     let now = look(client, &directory).await?;
                     next = now.parts.into_iter().find(|it| it.part() == kind);
                 }
@@ -27,7 +28,7 @@ pub async fn confirm(client: &Client, directory: PathBuf) -> io::Result<String> 
         }
     }
     Ok(match said.is_empty() {
-        true => format!("There is nothing to confirm in {root}."),
+        true => format!("There is nothing to confirm in {here}."),
         false => said.join("\n"),
     })
 }
@@ -43,14 +44,14 @@ async fn look(client: &Client, directory: &Path) -> io::Result<ProjectReview> {
     }
 }
 
-fn without_a_person(review: &ProjectReview, root: &str) -> io::Result<String> {
+fn without_a_person(review: &ProjectReview, here: &str) -> io::Result<String> {
     let names = review.parts.iter().flat_map(PartReview::open);
     let names: Vec<_> = names.map(|it| visible(&it)).collect();
     if names.is_empty() {
-        return Ok(format!("There is nothing left to confirm in {root}."));
+        return Ok(format!("There is nothing left to confirm in {here}."));
     }
     let message = format!(
-        "a person has to look at this, at a terminal and without --json: {}. Run `meridian-next config confirm` in {root} there",
+        "a person has to look at this, at a terminal and without --json: {}. Run `meridian-next config confirm` in {here} there",
         names.join(", ")
     );
     Err(refusal(message, Some("not_confirmed".to_owned())))

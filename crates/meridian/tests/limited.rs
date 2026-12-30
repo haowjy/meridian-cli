@@ -673,6 +673,24 @@ fn in_a_worktree_what_mars_goes_by_is_that_of_the_main_checkout() {
     assert!(!started && said.contains("mars.toml (it is new)"), "{said}");
     its.person.home.confirm(Path::new(tree), None);
     assert!(its.by_owner(&start).0);
+    // Also for a start outside of any project.
+    // The other directories here may be below a home that is one.
+    let elsewhere = tempfile::tempdir_in("/tmp").unwrap();
+    let outside = || {
+        let mut command = its.person.command(&start);
+        command.current_dir(elsewhere.path());
+        person::said(command)
+    };
+    let (started, said) = outside();
+    assert!(started, "{said}");
+    std::fs::write(work.join("mars.toml"), format!("{overlay}effort = 'low'\n")).unwrap();
+    let named = work.canonicalize().unwrap();
+    let named = format!("`meridian-next config confirm` in {} ", named.display());
+    let (started, said) = outside();
+    assert!(!started && said.contains(&named), "{said}");
+    its.person.home.confirm(Path::new(tree), None);
+    let (started, said) = outside();
+    assert!(started, "{said}");
 }
 
 /// Nothing there is held to all of an agent's limits.

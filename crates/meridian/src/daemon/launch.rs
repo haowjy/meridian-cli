@@ -9,6 +9,7 @@
 //! **An agent's sandbox narrows its limits for good, and one that can't be enforced is refused.** What else of its
 //! profile isn't applied yet is said in `Accepted::warnings`: take a name off that list once it is.
 
+use super::confirmed::mars_directory;
 use super::requests::{Asked, invalid};
 use super::settings::Project;
 use super::state::{CallerRecord, Recipe};
@@ -288,7 +289,7 @@ impl Daemon {
         env.retain(|(name, _)| !is_meridians(name));
         env.push(("MERIDIAN_MANAGED".to_owned(), "1".to_owned()));
         let root = project.root.clone();
-        let root = root.unwrap_or_else(|| directory.to_owned());
+        let root = root.unwrap_or_else(|| mars_directory(directory));
         let bundle = self.ask_mars(root, args, env).await?;
         let has_skills_inline = config.spawn.skill_delivery == SkillDelivery::Inline;
         let system_prompt = compose_system_prompt(&bundle, has_skills_inline);

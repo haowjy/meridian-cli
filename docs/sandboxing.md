@@ -131,7 +131,7 @@ meridian-next: no agent starts by its profile in /code/app: a sandboxed agent ha
 say what agents are held to and may be its doing: `[agents.triage] sandbox` in mars.toml. ...
 ```
 
-Look at the change, undo it if it isn't yours, and confirm the rest from your own shell in that project:
+Look at the change, undo it if it isn't yours, and confirm the rest from your own shell in the directory that the message names:
 
 ```bash
 git diff mars.toml meridian.toml
@@ -161,8 +161,10 @@ read, Meridian says so and shows it again.
   `project.id` need confirming once**, if no sandboxed agent of `meridian-next` worked there before. The refusal then
   names the file, though you may not have changed it: such a session can write both, and Meridian
   first hears of it when it asks for something.
-- In a linked worktree the main checkout's `mars.toml` counts, so look and confirm there. A sandboxed agent
-  in a worktree counts as one in the main checkout, since its commits end up there.
+- **A subdirectory with a `mars.toml` of its own has its own answer.** `config confirm` there asks about that file, and in the project's
+  root about the root's. All directories that go by the same file share one answer.
+- In a linked worktree the main checkout's `mars.toml` counts, also when you start the agent from outside the project, so look and
+  confirm there. A sandboxed agent in a worktree counts as one in the main checkout, since its commits end up there.
 - After a change of `project.id` alone, agents start here as before. Only a
   sandboxed agent's helpers don't start from that checkout on another machine, or from another machine in it.
 

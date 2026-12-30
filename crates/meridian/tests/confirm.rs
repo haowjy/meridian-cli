@@ -13,12 +13,12 @@ use home::{Home, in_runtime, text};
 use meridian::limits::{Claim, Origin};
 use meridian::transport;
 use meridian::wire::{
-    ClientHello, ClientRequest, ClientResponse, NewSpawn, Opening, PartReview, Says, SpawnFrom,
-    SpawnRequest, Task,
+    ClientHello, ClientRequest, ClientResponse, NewSpawn, Opening, Part, PartReview, Says,
+    SpawnFrom, SpawnRequest, Task,
 };
 use meridian_engine::adapter::HarnessKind;
-use spawning::{AGENT, json, wait_for};
-#[cfg(unix)]
+use serde_json::{Value, json};
+use spawning::{AGENT, json as line, wait_for};
 use std::path::Path;
 use std::time::Duration;
 #[cfg(unix)]
@@ -47,15 +47,19 @@ impl Home {
 
     /// The one part that there is something to say of.
     fn review(&self) -> PartReview {
+        let mut parts = self.parts();
+        assert_eq!(parts.len(), 1, "{parts:?}");
+        parts.remove(0)
+    }
+
+    fn parts(&self) -> Vec<PartReview> {
         let project_root = Some(self.work.path().to_owned());
         match self.ask(
             Claim::Owner,
             None,
             ClientRequest::ConfigReview { project_root },
         ) {
-            ClientResponse::ConfigReview(mut review) if review.parts.len() == 1 => {
-                review.parts.remove(0)
-            }
+            ClientResponse::ConfigReview(review) => review.parts,
             other => panic!("{other:?}"),
         }
     }
@@ -64,6 +68,20 @@ impl Home {
     #[cfg(unix)]
     fn at_terminal(&self, args: &[&str]) -> Terminal {
         Terminal::run(self.command(args))
+    }
+
+    #[cfg(unix)]
+    fn at_terminal_in(&self, directory: &Path, args: &[&str]) -> Terminal {
+        let mut command = self.command(args);
+        command.current_dir(directory);
+        Terminal::run(command)
+    }
+
+    /// Whether it starts with nobody to ask, and what it says then.
+    #[cfg(unix)]
+    fn starts_alone_in(&self, directory: &Path, args: &[&str]) -> (bool, String) {
+        let output = self.output_in(directory, args);
+        (output.status.success(), text(&output.stderr))
     }
 
     /// One that asks nothing.
@@ -324,7 +342,7 @@ fn no_agent_confirms_and_none_sees_a_value() {
         true => "echo token=%MERIDIAN_NEXT_TOKEN%",
         false => "echo token=$MERIDIAN_NEXT_TOKEN",
     };
-    let confirm = json(&["config", "confirm"]);
+    let confirm = line(&["config", "confirm"]);
     let options = [
         "--run-meridian",
         &confirm,
@@ -427,7 +445,7 @@ fn once_confirmed_they_count_for_what_an_agent_starts() {
     let home = Home::new();
     home.set("[env]\nAPI = 'shared'\n");
     home.run(&["config", "show"]);
-    let its_own = json(&start());
+    let its_own = line(&start());
     let agent = ["--run-meridian", its_own.as_str()];
     let before = home.report("one", &agent);
     assert!(
@@ -556,11 +574,7 @@ fn a_thread_whose_directory_has_become_a_project_is_asked_about_once() {
     let home = Home::new();
     let place = tempfile::tempdir().unwrap();
     let place = place.path();
-    let asks = |args: &[&str]| {
-        let mut command = home.command(args);
-        command.current_dir(place);
-        Terminal::run(command)
-    };
+    let asks = |args: &[&str]| home.at_terminal_in(place, args);
     home.define_agent(place, "Help.");
     effort(place, "high");
     assert!(asks(&HELPER).end().0);
@@ -672,4 +686,156 @@ fn it_asks_also_where_output_is_json_by_the_settings() {
     assert!(done && shown.contains("The variables count"), "{shown}");
     let shown = home.unasked(&["config", "confirm", "--json"]);
     assert!(shown.contains("\"unconfirmed\":[]"), "{shown}");
+}
+
+/// Of that one alone, once, and wherever below it is asked for.
+#[cfg(unix)]
+#[test]
+fn the_command_that_a_refusal_names_confirms_what_it_is_about() {
+    let home = Home::new();
+    let work = home.work.path().canonicalize().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let elsewhere = elsewhere.path();
+    let sub = work.join("sub");
+    let deep = sub.join("deep");
+    std::fs::create_dir_all(&deep).unwrap();
+    for place in [&work, &sub, &deep] {
+        home.define_agent(place, "Help.");
+    }
+    effort(&work, "high");
+    home.hold_agent(&work, Some("workspace-write"));
+    home.unasked(&HELPER);
+    home.hold_agent(&work, None);
+    home.set("[env]\nAPI = 'x'\n");
+    effort(&sub, "low");
+    let start = |place: &Path| {
+        let args = [&HELPER[..], &["--task-dir", place.to_str().unwrap()]].concat();
+        home.starts_alone_in(elsewhere, &args)
+    };
+    let named = format!("`meridian-next config confirm` in {} ", sub.display());
+    for place in [&sub, &deep] {
+        let (started, said) = start(place);
+        assert!(!started && said.contains(&named), "{said}");
+    }
+    let mut at = home.at_terminal_in(&sub, &["config", "confirm"]);
+    let first = at.sees("", ASKS);
+    assert!(first.contains("\"low\", was \"high\""), "{first}");
+    at.enter("yes");
+    let second = at.sees(&first, ASKS);
+    assert!(second.contains("API = \"x\""), "{second}");
+    at.enter("no");
+    let (done, shown) = at.end();
+    assert!(done && shown.matches(ASKS).count() == 2, "{shown}");
+    for place in [&sub, &deep, &work] {
+        let (started, said) = start(place);
+        assert!(started, "{said}");
+    }
+
+    // Further in, and gone again.
+    effort(&deep, "low");
+    assert!(start(&sub).0 && !start(&deep).0);
+    home.confirm(&deep, None);
+    assert!(start(&deep).0);
+    std::fs::remove_file(deep.join("mars.toml")).unwrap();
+    assert!(start(&sub).0 && !start(&deep).0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_directory_whose_parent_has_become_a_project_is_confirmed_by_its_own_name() {
+    let home = Home::new();
+    let parent = tempfile::tempdir().unwrap();
+    let place = parent.path().join("place");
+    std::fs::create_dir(&place).unwrap();
+    home.define_agent(&place, "Help.");
+    effort(&place, "high");
+    assert!(home.at_terminal_in(&place, &HELPER).end().0);
+    home.hold_agent(&place, Some("workspace-write"));
+    assert!(home.at_terminal_in(&place, &HELPER).end().0);
+    home.hold_agent(&place, None);
+    effort(&place, "low");
+    std::fs::write(parent.path().join("meridian.toml"), "").unwrap();
+    let again = ["spawn", "--continue", "p1", "--model", "a"];
+    let again = [&again[..], &["--prompt", "two"]].concat();
+    assert!(!home.starts_alone_in(&place, &again).0);
+    let mut at = home.at_terminal_in(&place, &["config", "confirm"]);
+    at.sees("", "\"low\", was \"high\"");
+    at.enter("yes");
+    assert!(at.end().0);
+    let (started, said) = home.starts_alone_in(&place, &again);
+    assert!(started, "{said}");
+}
+
+fn at(place: &Path) -> &str {
+    place.to_str().unwrap()
+}
+
+/// Two projects that go by one file are one question.
+#[test]
+fn a_file_that_a_project_further_in_goes_by_too_is_confirmed_for_both() {
+    let home = Home::new();
+    let work = home.work.path().canonicalize().unwrap();
+    let inner = work.join("inner");
+    std::fs::create_dir(&inner).unwrap();
+    std::fs::write(inner.join("meridian.toml"), "").unwrap();
+    let has = |value: &str| {
+        let text = format!("[agents.helper]\neffort = '{value}'\n");
+        std::fs::write(work.join("mars.toml"), text).unwrap();
+    };
+    has("high");
+    let file = home.state().join("confirmed.json");
+    let settings = json!({ "`[agents.helper] effort` in mars.toml": "\"high\"" });
+    let known = json!({ "root": work, "settings": settings, "locked": {} });
+    let kept = json!({ "ids": { at(&work): null, at(&inner): null }, "mars": { at(&work): known, at(&inner): known }, "env": {} });
+    // Its daemon makes the directory.
+    home.run(&["config", "show"]);
+    std::fs::write(file, kept.to_string()).unwrap();
+    assert!(home.confirm(&inner, None).is_empty());
+    for (value, place, other) in [("low", &work, &inner), ("high", &inner, &work)] {
+        has(value);
+        assert_eq!(home.confirm(place, None).len(), 1);
+        assert!(home.confirm(other, None).is_empty());
+    }
+    std::fs::remove_file(work.join("mars.toml")).unwrap();
+    assert_eq!(home.confirm(&work, None).len(), 1);
+    assert!(home.confirm(&inner, None).is_empty());
+}
+
+/// As the build before `[env]` was asked about wrote it.
+#[test]
+fn what_an_older_build_kept_is_still_known() {
+    let home = Home::new();
+    let work = home.work.path().canonicalize().unwrap();
+    // Its daemon makes the directory.
+    home.run(&["config", "show"]);
+    let file = home.state().join("confirmed.json");
+    let known = json!({ "id": "old", "mars": { "root": null, "settings": {}, "locked": null } });
+    let kept = json!({ at(&work): known, "/never/known": { "id": null, "mars": null } });
+    std::fs::write(&file, kept.to_string()).unwrap();
+    std::fs::write(work.join("mars.toml"), "[agents.helper]\neffort = 'low'\n").unwrap();
+    home.set("[project]\nid = 'new'\n[env]\nAPI = 'x'\n");
+    let asked = || home.refusal(&["config", "confirm"]);
+    let both = |said: &str| said.contains("mars.toml (it is new)") && said.contains("[project] id");
+    let said = asked();
+    assert!(both(&said) && said.contains("API"), "{said}");
+    // An answer to something else writes the file anew.
+    let env = home.parts().into_iter().find(|it| it.part() == Part::Env);
+    let answer = home.ask(Claim::Owner, None, yes_to(env.unwrap()));
+    assert!(matches!(answer, ClientResponse::Done), "{answer:?}");
+    let now: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(now["mars"].as_object().unwrap().len(), 2, "{now}");
+    assert!(now["mars"]["/never/known"].is_null(), "{now}");
+    home.kill_daemon();
+    let said = asked();
+    assert!(both(&said) && !said.contains("API"), "{said}");
+
+    // One of a build that isn't there yet isn't taken for an empty one, and stays.
+    let newer = json!({ "ids": {}, "mars": {}, "env": {}, "more": {} }).to_string();
+    std::fs::write(&file, &newer).unwrap();
+    let said = asked();
+    assert!(
+        said.contains("a form that this build doesn't know"),
+        "{said}"
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), newer);
 }

@@ -35,7 +35,7 @@ There are three ways to hold one. Take the first that fits:
 | `AGENTS.md`, `CLAUDE.md` and other texts that a CLI reads | what the next agent is told, also one without a sandbox | nothing; `docs/sandboxing.md` says so. It grants nothing |
 | `.git/config`, hooks and what else has git run something | a program that runs as the user | kept by the sandbox |
 | `.git/HEAD`, the index, refs and objects | which files are checked out, so also a committed `mars.toml` | writable, or nobody could commit. A `mars.toml` that was checked out is compared with what is confirmed like one that was edited |
-| a linked worktree's own `mars.toml` | nothing: Mars goes by the main checkout | not needed. Merged there, its owner confirms it |
+| a linked worktree's own `mars.toml` | nothing: Mars goes by the main checkout, also for a start from outside of any project (`mars_directory`) | not needed. Merged there, its owner confirms it |
 | the task directory | where the CLI may write | it lies in what the caller was given (`limits.rs`), and a CLI starts at the project's root |
 
 ## While Mars reads

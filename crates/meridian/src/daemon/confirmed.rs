@@ -24,17 +24,20 @@
 //! nobody saw. The values themselves can be secret: they go to the owner's terminal, and into no log, journal, warning or answer to an
 //! agent.
 //!
+//! **An answer about `mars.toml` is one for all directories that Mars reads the same for** ([`mars_place`]). So the refusal, its question
+//! and `config confirm` in any of them mean the same place.
+//!
 //! **Whatever else a launch takes from a place that an agent can write belongs here too, or has a reason not to**: they are listed in
 //! `.context/launch-inputs.md`, and the settings of `meridian.toml` in `JUDGED` in `tests/config.rs`.
 
 use super::Daemon;
 use super::requests::Asked;
 use super::settings::Project;
-use crate::config::load::{CompiledConfig, EnvStanding, resolve_project_root};
+use crate::config::load::{CompiledConfig, EnvStanding, place_in_project, resolve_project_root};
 use crate::git::PROJECT_FILE;
 use crate::limits::{Claim, Limits, refused};
 use crate::mars_settings::{MarsSettings, Reading, SettingChange, root_for};
-use crate::transport::{hash, replace_private};
+use crate::transport::{error, hash, replace_private};
 use crate::wire::{
     ClientResponse, EnvChange, EnvReview, EnvVariable, Part, PartReview, ProjectReview, Refusal,
     Says, refused_as,
@@ -42,6 +45,7 @@ use crate::wire::{
 use meridian_engine::adapter::RootMode;
 use meridian_engine::plain_path;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -55,18 +59,43 @@ const CHANGED_MEANWHILE: &str = "changed_meanwhile";
 /// By root, or by the directory where that is in no project.
 type By<T> = BTreeMap<PathBuf, T>;
 
-/// The file, for all projects of this home. Each part is by itself, as its answers are.
+/// The file, for all projects of this home. Each part is by itself, as its answers are. **No field has a default**: a file of another
+/// form would pass for an empty one, and the next answer would write that down.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Record {
     /// Only where a limited agent could write, as the next. `None` where it had none, or one that isn't its owner's word.
-    #[serde(default)]
     ids: By<Option<String>>,
     /// `None` where whatever is there isn't its owner's word.
-    #[serde(default)]
     mars: By<Option<MarsSettings>>,
     /// By root, whoever has worked there.
-    #[serde(default)]
     env: By<EnvAnswer>,
+}
+
+/// What the file had for each place before `[env]` was asked about.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Before {
+    // Without this one that is missing would be `None` too.
+    #[serde(deserialize_with = "Option::deserialize")]
+    id: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    mars: Option<MarsSettings>,
+}
+
+impl Record {
+    /// `None` for a form that this build doesn't know.
+    fn read(found: Value) -> Option<Self> {
+        if let Ok(record) = Self::deserialize(&found) {
+            return Some(record);
+        }
+        let mut record = Self::default();
+        for (place, Before { id, mars }) in By::<Before>::deserialize(found).ok()? {
+            record.ids.insert(place.clone(), id);
+            record.mars.insert(place, mars);
+        }
+        Some(record)
+    }
 }
 
 /// To the `[env]` of a project's `meridian.toml`, for exactly these variables.
@@ -110,6 +139,37 @@ fn known<'a, T>(all: &'a By<T>, place: &Path) -> Option<(&'a Path, &'a T)> {
         .map(|(root, known)| (root.as_path(), known))
 }
 
+/// Where Mars is asked about an agent whose start belongs to no project, by the directory it works in. For a linked worktree that is the
+/// main checkout, as for a project's own agents. A real path, as the record has them: by a link's an answer wouldn't be found.
+pub fn mars_directory(directory: &Path) -> PathBuf {
+    let real = directory.canonicalize();
+    let directory = real.unwrap_or_else(|_| directory.to_owned());
+    match place_in_project(&directory) {
+        Some((root, below)) if root.join(&below) != directory => root,
+        _ => directory,
+    }
+}
+
+/// The place that stands for this directory, with what its owner knows there: the deeper one of where Mars finds its `mars.toml` and of
+/// the nearest that is known. From there on Mars reads the same, and the same is known. `None` as in [`known`].
+fn mars_place<'a>(
+    all: &'a By<Option<MarsSettings>>,
+    directory: &'a Path,
+) -> Option<(&'a Path, Option<&'a MarsSettings>)> {
+    let (at, known) = known(all, directory)?;
+    let found = root_for(directory).filter(|it| it.starts_with(at));
+    Some((found.unwrap_or(at), known.as_ref()))
+}
+
+/// What the owner has said of these variables.
+fn standing_of(answer: Option<&EnvAnswer>, now: &Hashes) -> EnvStanding {
+    match answer.filter(|it| it.variables == *now) {
+        Some(it) if it.counts => EnvStanding::Counts,
+        Some(_) => EnvStanding::Declined,
+        None => EnvStanding::Unanswered,
+    }
+}
+
 /// The ID that the owner knows a root by. The outer `None` where no limited agent could write yet.
 fn known_id<'a>(all: &'a By<Option<String>>, root: &Path) -> Option<Option<&'a str>> {
     let (at, id) = known(all, root)?;
@@ -126,13 +186,10 @@ pub fn unanswered(place: &Path, part: Part, message: String) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, refusal)
 }
 
-/// `last` is what the last answer was about.
-fn env_review(
-    standing: EnvStanding,
-    variables: BTreeMap<String, String>,
-    last: Option<&Hashes>,
-) -> EnvReview {
+fn env_review(variables: BTreeMap<String, String>, answer: Option<&EnvAnswer>) -> EnvReview {
     let hashes = hashes(&variables);
+    let standing = standing_of(answer, &hashes);
+    let last = answer.map(|it| &it.variables);
     let gone = last.into_iter().flat_map(BTreeMap::keys);
     let gone = gone.filter(|it| !variables.contains_key(*it));
     let gone = gone.cloned().collect();
@@ -183,12 +240,27 @@ impl Daemon {
         self.home.root.join("state/confirmed.json")
     }
 
-    /// One that can't be read is as good as none: each root is known by its next start, and each `[env]` is asked about again.
+    /// One that is damaged is as good as none: each root is known by its next start, and each `[env]` is asked about again. One that a
+    /// newer build wrote is not, as what it knows would be lost.
     fn confirmed(&self) -> io::Result<Record> {
-        match std::fs::read(self.confirmed_path()) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Record::default()),
-            text => Ok(serde_json::from_slice(&text?).unwrap_or_default()),
-        }
+        let path = self.confirmed_path();
+        let text = match std::fs::read(&path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Record::default()),
+            text => text?,
+        };
+        let Ok(found) = serde_json::from_slice(&text) else {
+            return Ok(Record::default());
+        };
+        Record::read(found).ok_or_else(|| {
+            error(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "{} has what the user has confirmed of each project, in a form that this build doesn't know. Run the build that wrote \
+                     it. Without that file, what is in each project now would count as confirmed",
+                    plain_path(&path).display()
+                ),
+            )
+        })
     }
 
     fn write_confirmed(&self, record: &Record) -> io::Result<()> {
@@ -269,23 +341,32 @@ impl Daemon {
         Ok(match part {
             Part::Mars => Now::Mars(MarsSettings::read(place)?),
             Part::Id => {
-                let project = self.project_in(Some(place.to_owned()))?;
-                Now::Id(project.shared_id().map(str::to_owned))
+                let config = self.unanswered_configuration(Some(place))?;
+                let identity = config.project_identity.as_ref();
+                Now::Id(identity.filter(|it| it.shared).map(|it| it.id.clone()))
             }
             Part::Env => {
-                let config = self.configuration(Some(place))?;
+                let config = self.unanswered_configuration(Some(place))?;
                 Now::Env(config.project_env.variables.clone())
             }
         })
     }
 
     /// `None` where there is nothing to ask.
-    fn review_part(&self, place: &Path, part: Part) -> io::Result<Option<PartReview>> {
-        let record = self.confirmed()?;
-        // What is wrong with its files is of no concern there.
-        if part == Part::Mars && known(&record.mars, place).is_none() {
-            return Ok(None);
-        }
+    fn review_part(
+        &self,
+        record: &Record,
+        directory: &Path,
+        part: Part,
+    ) -> io::Result<Option<PartReview>> {
+        let (place, known_mars) = match part {
+            Part::Id | Part::Env => (directory, None),
+            Part::Mars => match mars_place(&record.mars, directory) {
+                Some(found) => found,
+                // What is wrong with its files is of no concern there.
+                None => return Ok(None),
+            },
+        };
         let now = self.now(place, part)?;
         let seen = now.seen(place)?;
         let says = match now {
@@ -298,16 +379,12 @@ impl Daemon {
                         now: id,
                     })
                 }),
-            Now::Mars(mars) => known(&record.mars, place)
-                .map(|(_, known)| mars.changes_since(known.as_ref()))
-                .filter(|it| !it.is_empty())
-                .map(Says::Mars),
-            Now::Env(variables) if variables.is_empty() => None,
-            Now::Env(variables) => {
-                let standing = self.configuration(Some(place))?.project_env.standing;
-                let last = record.env.get(place).map(|it| &it.variables);
-                Some(Says::Env(env_review(standing, variables, last)))
+            Now::Mars(mars) => {
+                let changes = mars.changes_since(known_mars);
+                (!changes.is_empty()).then_some(Says::Mars(changes))
             }
+            Now::Env(variables) if variables.is_empty() => None,
+            Now::Env(variables) => Some(Says::Env(env_review(variables, record.env.get(place)))),
         };
         Ok(says.map(|says| PartReview {
             place: place.to_owned(),
@@ -316,17 +393,18 @@ impl Daemon {
         }))
     }
 
-    /// All parts, also those that have an answer to take back. For its owner alone, or its names for anyone.
+    /// What a start in this directory could be asked about: `mars.toml` as Mars finds it from there, and the ID and `[env]` of its project.
+    /// Also what has an answer to take back. For its owner alone, or its names for anyone.
     pub fn review(&self, project: &Project, directory: &Path) -> io::Result<ProjectReview> {
-        let (place, parts) = match &project.root {
-            Some(root) => (root.as_path(), &[Part::Mars, Part::Id, Part::Env][..]),
-            None => (directory, &[Part::Mars][..]),
-        };
-        let parts = parts.iter().map(|part| self.review_part(place, *part));
-        let parts: io::Result<Vec<_>> = parts.collect();
+        let record = self.confirmed()?;
+        let mut parts = vec![self.review_part(&record, &mars_directory(directory), Part::Mars)?];
+        if let Some(root) = &project.root {
+            for part in [Part::Id, Part::Env] {
+                parts.push(self.review_part(&record, root, part)?);
+            }
+        }
         Ok(ProjectReview {
-            project_root: place.to_owned(),
-            parts: parts?.into_iter().flatten().collect(),
+            parts: parts.into_iter().flatten().collect(),
         })
     }
 
@@ -337,7 +415,7 @@ impl Daemon {
         let Some((place, part)) = unanswered.filter(|_| asked.has_person()) else {
             return Err(why);
         };
-        match self.review_part(place, *part)? {
+        match self.review_part(&self.confirmed()?, place, *part)? {
             Some(review) => Ok(ClientResponse::Unconfirmed(review)),
             // It was put right just now.
             None => Err(why),
@@ -365,7 +443,18 @@ impl Daemon {
             }
             _ if !counts => return Ok(()),
             Now::Id(id) => drop(record.ids.insert(place, id)),
-            Now::Mars(mars) => drop(record.mars.insert(place, Some(mars))),
+            Now::Mars(mars) => {
+                let before = known(&record.mars, &place).map(|(_, it)| it.as_ref());
+                let before = before.map(|it| it.map(|it| it.root().map(Path::to_owned)));
+                // Who has gone by the same file, and finds the same one now, would be asked the same.
+                for (other, known) in &mut record.mars {
+                    let root = known.as_ref().map(|it| it.root().map(Path::to_owned));
+                    if before == Some(root) && root_for(other) == mars.root() {
+                        *known = Some(mars.clone());
+                    }
+                }
+                record.mars.insert(place, Some(mars));
+            }
         }
         self.write_confirmed(&record)
     }
@@ -380,34 +469,34 @@ impl Daemon {
         let Some(root) = root.filter(|_| !variables.is_empty()) else {
             return Ok(config);
         };
-        let record = self.confirmed()?;
-        let answer = record.env.get(root);
-        let Some(answer) = answer.filter(|it| it.variables == hashes(variables)) else {
+        let standing = standing_of(self.confirmed()?.env.get(root), &hashes(variables));
+        if standing == EnvStanding::Unanswered {
             return Ok(config);
-        };
+        }
         let mut config = CompiledConfig::clone(&config);
-        match answer.counts {
-            true => config.count_project_env(),
-            false => config.project_env.standing = EnvStanding::Declined,
+        match standing {
+            EnvStanding::Counts => config.count_project_env(),
+            other => config.project_env.standing = other,
         }
         Ok(Arc::new(config))
     }
 
     /// What Mars goes by when it is asked at this place, if that is what the owner has confirmed. `None` where nobody has to.
-    pub fn confirmed_for_mars(&self, place: &Path) -> io::Result<Option<Reading>> {
+    pub fn confirmed_for_mars(&self, directory: &Path) -> io::Result<Option<Reading>> {
         let all = self.confirmed()?.mars;
-        let Some((root, confirmed)) = known(&all, place) else {
+        let Some((root, confirmed)) = known(&all, directory) else {
             return Ok(None);
         };
         let from = match confirmed.as_ref().and_then(MarsSettings::root) {
             Some(above) if root.starts_with(above) => above,
             _ => root,
         };
-        let reading = MarsSettings::read_to_compare(place, from)?;
+        let reading = MarsSettings::read_to_compare(directory, from)?;
         let changes = reading.settings.changes_since(confirmed.as_ref());
         if changes.is_empty() {
             return Ok(Some(reading));
         }
+        let place = mars_place(&all, directory).map_or(directory, |(place, _)| place);
         let shown = plain_path(place);
         let shown = shown.display();
         let why = format!(

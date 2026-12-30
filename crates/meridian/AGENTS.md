@@ -238,7 +238,7 @@ is said at its head: read that before you change it.
 - **A start asks its owner where it would refuse or go without, and nothing foresees that** (`unanswered` in `daemon/confirmed.rs`): `confirmed_for_mars`,
   `check_project` and `Daemon::clear`. The error becomes a question about that one part of that one place (`ask_instead`), and the client
   makes the same request again after the answer. **So nothing lasting may be done before one of the three has let a start through**: no line in a journal, no
-  handle, no request key. **A value goes into `PartReview` and into no error, warning or log.**
+  handle, no request key. What `mars.toml` an answer is about is worked out in `mars_place` alone, for the start and for `config confirm`. **A value goes into `PartReview` and into no error, warning or log.**
 - **Configuration comes from `Daemon::project_for`, or `Daemon::project_of` for a thread.** Take it once for each
   request, and never keep it across one: that is how a setting applies live. The caller's `MERIDIAN_*` variables go on
   top for that request alone (`Project::with_variables`).

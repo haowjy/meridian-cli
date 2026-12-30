@@ -190,8 +190,13 @@ impl Daemon {
 
     /// The configuration for one of a project's roots, or for outside of any.
     pub fn configuration(&self, root: Option<&Path>) -> io::Result<Arc<CompiledConfig>> {
+        self.with_project_env(root, self.unanswered_configuration(root)?)
+    }
+
+    /// The same, but whatever its owner has said of the project's own variables, none of them counts. **Nothing starts by this one.**
+    pub fn unanswered_configuration(&self, root: Option<&Path>) -> io::Result<Arc<CompiledConfig>> {
         let config = self.config.borrow_mut().fresh(root);
-        self.with_project_env(root, config.map_err(|problem| unusable(&problem))?)
+        config.map_err(|problem| unusable(&problem))
     }
 
     /// Take in what was changed meanwhile, so that what applies at once does so even when nobody asks.

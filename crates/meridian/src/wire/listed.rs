@@ -210,8 +210,7 @@ pub struct ConfigReloaded {
 /// What a project's files say that counts only once its owner has confirmed it.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ProjectReview {
-    /// Or the directory, in no project.
-    pub project_root: PathBuf,
+    /// Of each [`Part`] one at most.
     pub parts: Vec<PartReview>,
 }
 
@@ -219,7 +218,7 @@ pub struct ProjectReview {
 /// shows it nowhere but at their terminal.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PartReview {
-    /// The root that it is about, or the directory where that is in no project. Goes back with the answer.
+    /// The project's root, or where its `mars.toml` counts from. Goes back with the answer.
     pub place: PathBuf,
     /// Goes back with the answer too: it is about this and nothing later.
     pub seen: String,
