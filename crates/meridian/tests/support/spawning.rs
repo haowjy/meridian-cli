@@ -120,10 +120,12 @@ pub fn is_free(log: &Path) -> bool {
     ShimLock::is_free(log).unwrap()
 }
 
+/// The panic names the caller's line, where the condition is.
+#[track_caller]
 pub fn wait_for(mut check: impl FnMut() -> bool) {
     let start = Instant::now();
     while !check() {
-        assert!(start.elapsed() < LIMIT);
+        assert!(start.elapsed() < LIMIT, "it never came");
         std::thread::sleep(Duration::from_millis(20));
     }
 }

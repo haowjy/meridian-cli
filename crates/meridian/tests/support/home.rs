@@ -13,9 +13,10 @@ use meridian::wire::{
     ClientHello, ClientRequest, ClientResponse, LogEvent, LogLine, Opening, Part, ThreadState,
 };
 use std::ffi::OsStr;
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
-use std::sync::mpsc::channel;
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
 /// Only what hangs takes so long. On a loaded machine every process that writes a file can stand still for many seconds.
@@ -372,6 +373,63 @@ pub fn output_of(child: Child) -> Output {
     match within_limit(child) {
         Ok(output) => output,
         Err(hung) => panic!("it hangs: {hung:?}"),
+    }
+}
+
+/// What a command says, once it has ended. In the place of `Command::output`, which waits for ever.
+#[allow(dead_code, reason = "not every test needs one")]
+#[track_caller]
+pub fn said_by(command: &mut Command) -> Output {
+    let child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    match within_limit(child.unwrap()) {
+        Ok(output) => output,
+        Err(hung) => panic!("{:?} hangs: {hung:?}", command.get_args()),
+    }
+}
+
+/// How it ended. In the place of `Child::wait`, which waits for ever. `after` is what should have ended it.
+#[allow(dead_code, reason = "not every test needs one")]
+#[track_caller]
+pub fn end_of(child: &mut Child, after: &str) -> ExitStatus {
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        if start.elapsed() > LIMIT {
+            let pid = child.id();
+            let _ = child.kill();
+            panic!("the process {pid} still runs {LIMIT:?} after {after}");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The lines that a program says, each of which has to come in time.
+pub struct Lines(Receiver<io::Result<String>>);
+
+#[allow(dead_code, reason = "not every test reads some")]
+impl Lines {
+    pub fn of(program: impl Read + Send + 'static) -> Self {
+        let (say, lines) = channel();
+        std::thread::spawn(move || {
+            let mut lines = BufReader::new(program).lines();
+            while lines.next().is_some_and(|it| say.send(it).is_ok()) {}
+        });
+        Self(lines)
+    }
+
+    /// `None` at the end of all. `after` is what the line should answer.
+    #[track_caller]
+    pub fn next(&self, after: &str) -> Option<String> {
+        match self.0.recv_timeout(LIMIT) {
+            Ok(line) => Some(line.unwrap()),
+            Err(RecvTimeoutError::Disconnected) => None,
+            Err(RecvTimeoutError::Timeout) => panic!("no line within {LIMIT:?} after {after}"),
+        }
     }
 }
 

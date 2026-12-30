@@ -4,7 +4,7 @@
 #[path = "support/home.rs"]
 mod home;
 
-use home::{Home, kill, text};
+use home::{Home, kill, said_by, text};
 use meridian::wire::{Accepted, Status, ThreadState};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -222,7 +222,7 @@ fn fork_slowly(home: &Home, parent: &str, hold_ms: &str) -> String {
     let mut command = home.command(&[
         "spawn", "--bg", "--fork", parent, "--prompt", "two", "--json",
     ]);
-    let output = command.env("FAKE_FORK_MS", hold_ms).output().unwrap();
+    let output = said_by(command.env("FAKE_FORK_MS", hold_ms));
     let accepted: Accepted = serde_json::from_slice(&output.stdout).unwrap();
     assert!(
         accepted.warnings[0].contains("without its parent's prompt cache"),

@@ -2,7 +2,7 @@
 //! shell, which the system's list of users names. Here the daemon is told another user, or a test would reach the real accounts of
 //! whoever runs it. **A daemon that this isn't loaded into must never start something for a limited caller.**
 
-use super::home::{Home, in_runtime};
+use super::home::{Home, in_runtime, said_by};
 use meridian::transport;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -168,7 +168,7 @@ pub fn outside_of_tmp() {
 }
 
 pub fn said(mut command: Command) -> (bool, String) {
-    let output = command.output().unwrap();
+    let output = said_by(&mut command);
     let said = super::home::text(&output.stdout) + &super::home::text(&output.stderr);
     (output.status.success(), said)
 }
