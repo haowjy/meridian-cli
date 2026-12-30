@@ -8,7 +8,7 @@ mod machines;
 #[path = "support/hub.rs"]
 mod serving;
 
-use home::{Home, LIMIT, output_of};
+use home::{Home, LIMIT, Lines, output_of};
 use machines::{Relay, call_it, machine};
 use meridian::hub::frame::{HubFrame, MachineFrame, Named, Names, Peer, Status, Tombstone};
 use meridian::hub::keys::{Identity, Kind, Nonce, Session, SigningKey, Token};
@@ -16,7 +16,7 @@ use meridian::hub::socket;
 use meridian::{ShimLock, service, transport};
 use serde_json::{Value, json};
 use serving::Hub;
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -960,7 +960,7 @@ impl Home {
                 screen.write_all(answers.as_bytes()).unwrap();
             }
         }
-        let output = child.wait_with_output().unwrap();
+        let output = output_of(child);
         let answer = serde_json::from_slice(&output.stdout).unwrap();
         let shown = String::from_utf8(shown).unwrap();
         (output.status.code().unwrap(), answer, shown)
@@ -1069,9 +1069,8 @@ fn joining_and_leaving_wait_for_each_other() {
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
-    let mut said = String::new();
-    let stderr = leave.stderr.take().unwrap();
-    BufReader::new(stderr).read_line(&mut said).unwrap();
+    let said = Lines::of(leave.stderr.take().unwrap());
+    let said = said.next("its start").unwrap();
     assert!(said.contains("someone"), "{said}");
     assert!(leave.try_wait().unwrap().is_none());
     drop(turn);

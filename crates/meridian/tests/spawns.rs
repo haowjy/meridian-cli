@@ -5,7 +5,7 @@ mod home;
 #[path = "support/spawning.rs"]
 mod spawning;
 
-use home::{Home, LIMIT, kill, kill_all, output_of, text};
+use home::{Home, LIMIT, end_of, kill, kill_all, output_of, said_by, text};
 use meridian::ShimLock;
 use meridian::config::load::resolve_project_identity;
 use meridian::limits::Claim;
@@ -91,7 +91,7 @@ impl Attached {
     /// Closes its input, and waits until it ends with the spawn.
     fn finish(mut self) -> (bool, String) {
         drop(self.child.stdin.take());
-        let status = self.child.wait().unwrap();
+        let status = end_of(&mut self.child, "the end of its input");
         self.seen.extend(self.lines.iter());
         (status.success(), self.seen)
     }
@@ -350,7 +350,7 @@ fn a_home_that_is_python_meridians_is_refused_and_left_alone() {
             .env("LOCALAPPDATA", user.path().join("local"))
             .env("MERIDIAN_HOME", &other)
             .env("MERIDIAN_NEXT_HOME", next);
-        let output = command.current_dir(user.path()).output().unwrap();
+        let output = said_by(command.current_dir(user.path()));
         assert_eq!(output.status.code(), Some(1));
         let problem = text(&output.stderr);
         assert!(problem.contains("Python Meridian's home"), "{problem}");
@@ -900,7 +900,7 @@ fn an_agents_own_spawns_stay_within_its_limits() {
     command.env("MERIDIAN_SPAWN_ID", "p99");
     command.env("_MERIDIAN_DEPTH", "0");
     command.env("MERIDIAN_SECRET_KEY", "hush");
-    let env = text(&command.output().unwrap().stdout);
+    let env = text(&said_by(&mut command).stdout);
     let names = match cfg!(target_os = "linux") {
         true => {
             "MERIDIAN_ATTEMPT_ID MERIDIAN_NEXT_HOME MERIDIAN_NEXT_PID_NAMESPACE MERIDIAN_NEXT_TOKEN"
@@ -1065,7 +1065,7 @@ fn a_session_of_python_meridian_is_held_to_its_limits() {
         command.env("_MERIDIAN_DEPTH", depth);
         command.env("MERIDIAN_SPAWN_ID", "p7");
         command.env("MERIDIAN_PROJECT_DIR", home.work.path());
-        let output = command.output().unwrap();
+        let output = said_by(&mut command);
         text(&output.stdout) + &text(&output.stderr)
     };
     let free = python_boundary().to_string();
@@ -1108,7 +1108,7 @@ fn a_session_of_python_meridian_starts_spawns_where_it_was_told_that_it_works() 
         command.env("MERIDIAN_SPAWN_ID", "p7");
         command.env("MERIDIAN_PROJECT_DIR", project);
         command.env("MERIDIAN_TASK_DIR", task);
-        let output = command.current_dir(&other).output().unwrap();
+        let output = said_by(command.current_dir(&other));
         text(&output.stdout) + &text(&output.stderr)
     };
     assert_eq!(run(&project, &task), "p1");
@@ -1474,7 +1474,7 @@ fn the_users_own_contexts_may_be_anywhere() {
     let look = |args: &[&str]| {
         let mut command = home.command(args);
         command.env("HOME", person).env("USERPROFILE", person);
-        text(&command.output().unwrap().stdout)
+        text(&said_by(&mut command).stdout)
     };
     let work = person.join("work");
     for (path, item) in [

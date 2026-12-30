@@ -2,12 +2,12 @@
 
 #![allow(dead_code, reason = "not every test needs all of it")]
 
-use super::home::Home;
+use super::home::{Home, Lines, end_of};
 use meridian::wire::{ClientRequest, ClientResponse};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader, Lines, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::io::Write;
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 
 /// A chat with a stand-in for Claude that runs the hooks and the MCP server Meridian gives it.
 pub struct Chat {
@@ -17,7 +17,9 @@ pub struct Chat {
     /// Its arguments, as JSON. The stand-in for Codex doesn't say them.
     pub given: String,
     pub stdin: ChildStdin,
-    pub lines: Lines<BufReader<ChildStdout>>,
+    lines: Lines,
+    /// The last that was typed: what a line that never comes would have answered.
+    entered: String,
     /// What its client was told while something else was read.
     told: VecDeque<Value>,
 }
@@ -54,11 +56,13 @@ impl Chat {
         Self::start_with(home.command(args))
     }
 
+    #[track_caller]
     pub fn start_with(mut command: Command) -> Self {
         command.stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut next = command.spawn().unwrap();
-        let mut lines = BufReader::new(next.stdout.take().unwrap()).lines();
-        let first = lines.next().unwrap().unwrap();
+        let lines = Lines::of(next.stdout.take().unwrap());
+        let entered = "its start".to_owned();
+        let first = lines.next(&entered).unwrap();
         let first = first.strip_prefix("READY ").unwrap();
         let (tui, given) = first.split_once(' ').unwrap_or((first, ""));
         let (tui, given) = (tui.parse().unwrap(), given.to_owned());
@@ -70,17 +74,20 @@ impl Chat {
             given,
             stdin,
             lines,
+            entered,
             told,
         }
     }
 
     pub fn enter(&mut self, line: &str) {
+        line.clone_into(&mut self.entered);
         writeln!(self.stdin, "{line}").unwrap();
     }
 
+    #[track_caller]
     pub fn line(&mut self) -> String {
         loop {
-            let line = self.lines.next().unwrap().unwrap();
+            let line = self.lines.next(&self.entered).unwrap();
             match line.strip_prefix("client: ") {
                 Some(told) => self.told.push_back(serde_json::from_str(told).unwrap()),
                 None => return line,
@@ -99,15 +106,17 @@ impl Chat {
     }
 
     /// The next that a client is told.
+    #[track_caller]
     pub fn told(&mut self) -> Value {
         if let Some(told) = self.told.pop_front() {
             return told;
         }
-        let line = self.lines.next().unwrap().unwrap();
+        let line = self.lines.next(&self.entered).unwrap();
         let told = line.strip_prefix("client: ");
         serde_json::from_str(told.unwrap_or_else(|| panic!("{line}"))).unwrap()
     }
 
+    #[track_caller]
     pub fn json(&mut self) -> Value {
         serde_json::from_str(&self.line()).unwrap()
     }
@@ -159,9 +168,16 @@ impl Chat {
         (text.to_owned(), result["isError"] == false)
     }
 
+    #[track_caller]
     pub fn exit(mut self) {
         self.enter("exit 0");
-        assert!(self.next.wait().unwrap().success());
+        assert!(self.end().success());
+    }
+
+    /// How `meridian-next` ended, once what was done to it or its CLI has had that effect.
+    #[track_caller]
+    pub fn end(&mut self) -> ExitStatus {
+        end_of(&mut self.next, &self.entered)
     }
 }
 

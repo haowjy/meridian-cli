@@ -1,9 +1,9 @@
 //! A real `hub serve` in a directory of its own.
 
+use super::home::{Lines, said_by};
 use meridian::hub::keys::{HubId, Token};
 use serde_json::Value;
 use std::fs::File;
-use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 
@@ -84,7 +84,7 @@ impl Hub {
 
     pub fn admin(&self, args: &[&str]) -> Value {
         let args: Vec<_> = ["hub"].iter().chain(args).copied().collect();
-        let output = command(&self.data, &args).output().unwrap();
+        let output = said_by(&mut command(&self.data, &args));
         assert!(output.status.success(), "{args:?}: {output:?}");
         serde_json::from_slice(&output.stdout).unwrap()
     }
@@ -131,9 +131,8 @@ fn serve(data: &tempfile::TempDir, listen: &str, tls: bool) -> (Process, String,
         .open(data.path().join("log"));
     command.stdout(Stdio::piped()).stderr(log.unwrap());
     let mut process = Process(command.spawn().unwrap());
-    let mut line = String::new();
-    let stdout = process.0.stdout.take().unwrap();
-    BufReader::new(stdout).read_line(&mut line).unwrap();
+    let said = Lines::of(process.0.stdout.take().unwrap());
+    let line = said.next("its start").expect("the hub starts");
     let ready: Value = serde_json::from_str(&line).expect("the hub starts");
     let listen = ready["listen"].as_str().unwrap().to_owned();
     (

@@ -635,7 +635,7 @@ fn a_report_survives_the_end_of_opencode_and_of_the_shim() {
         }
         wait_for(|| home.count("c1", "server.ended") == 1);
         lead.chat.chat.enter("exit 0");
-        let _ = lead.chat.chat.next.wait();
+        lead.chat.chat.end();
         wait_for(|| home.count("c1", "process.ended") == 1);
         assert_eq!(lead.given().len(), was_saved, "{dies}");
 
