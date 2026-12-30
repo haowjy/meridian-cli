@@ -10,7 +10,7 @@ mod machines;
 mod serving;
 
 use chats::{Chat, FAKE};
-use home::{Home, LIMIT, kill, output_of, text};
+use home::{Home, LIMIT, kill, output_of, said_by, text};
 use machines::{Relay, error_of, machine, trusting, until};
 use meridian::limits::{Claim, Origin, Who};
 use meridian::wire::{ClientRequest, ClientResponse, Status};
@@ -165,7 +165,7 @@ fn shared(home: &Home) -> PathBuf {
 }
 
 fn within(home: &Home, directory: &Path, args: &[&str]) -> String {
-    let output = home.command(args).current_dir(directory).output().unwrap();
+    let output = said_by(home.command(args).current_dir(directory));
     assert!(output.status.success(), "{output:?}");
     text(&output.stdout)
 }

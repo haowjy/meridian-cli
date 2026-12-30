@@ -8,7 +8,7 @@ mod machines;
 #[path = "support/hub.rs"]
 mod serving;
 
-use home::{Home, LIMIT, output_of};
+use home::{Home, LIMIT, Lines, output_of};
 use machines::{Relay, call_it, machine};
 use meridian::hub::frame::{HubFrame, MachineFrame, Named, Names, Peer, Status, Tombstone};
 use meridian::hub::keys::{Identity, Kind, Nonce, Session, SigningKey, Token};
@@ -16,7 +16,7 @@ use meridian::hub::socket;
 use meridian::{ShimLock, service, transport};
 use serde_json::{Value, json};
 use serving::Hub;
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -24,7 +24,6 @@ use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 use tokio::task::{LocalSet, spawn_local};
-use tokio::time::sleep;
 
 const AGENT: &str = env!("CARGO_BIN_EXE_fake_agent");
 
@@ -580,10 +579,6 @@ struct Late {
     came: Receiver<&'static str>,
     may_answer: Arc<Semaphore>,
     /// For what it says later to whoever is connected.
-    #[cfg_attr(
-        windows,
-        expect(dead_code, reason = "only a test at a terminal needs it")
-    )]
     may_go_on: Arc<Semaphore>,
 }
 
@@ -679,10 +674,6 @@ async fn lie(
             let welcome = HubFrame::Welcome(named(names));
             socket.sender.send(&welcome).await.unwrap();
             for frame in &frames {
-                if *frame == HubFrame::PeersEnd {
-                    // A hub with many machines, or a slow one, takes its time until here.
-                    sleep(Duration::from_millis(300)).await;
-                }
                 socket.sender.send(frame).await.unwrap();
             }
             let (sender, receiver) = (&mut socket.sender, &mut socket.receiver);
@@ -960,7 +951,7 @@ impl Home {
                 screen.write_all(answers.as_bytes()).unwrap();
             }
         }
-        let output = child.wait_with_output().unwrap();
+        let output = output_of(child);
         let answer = serde_json::from_slice(&output.stdout).unwrap();
         let shown = String::from_utf8(shown).unwrap();
         (output.status.code().unwrap(), answer, shown)
@@ -1036,25 +1027,51 @@ fn nobody_is_told_of_a_connection_before_all_machines_are_named() {
         let identity = Identity::sign(&SigningKey::generate(), id, Kind::Machine);
         peer(identity, name)
     };
-    let (url, token) = lying_hub(vec![
-        peer("aaaaaaaaaaaa", "desk"),
-        peer("bbbbbbbbbbbb", "box"),
-        HubFrame::PeersEnd,
-    ]);
+    let machines = vec![peer("aaaaaaaaaaaa", "desk"), peer("bbbbbbbbbbbb", "box")];
+    // It says that these are all only once this test lets it.
+    let (url, token, late) = hub_calling(None, machines, vec![HubFrame::PeersEnd]);
+    let next = || late.came.recv_timeout(LIMIT).unwrap();
     let home = machine("laptop");
-    let count = |answer: &Value| answer["machines"].as_array().unwrap().len();
-    home.join_with(&url, &token);
-    assert_eq!(count(&home.hub(&["list"])), 2);
+    let list = |connection: &str, count: usize| {
+        let list = home.hub(&["list"]);
+        let machines = list["machines"].as_array().unwrap();
+        assert_eq!(
+            (&list["connection"], machines.len()),
+            (&json!(connection), count),
+            "{list}"
+        );
+    };
+    let start = |args: &[&str]| {
+        let mut command = home.command(args);
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        command.spawn().unwrap()
+    };
+    let token = token.text();
+    let mut join = start(&["hub", "join", &url, "--token", &token, "--no-service"]);
+    assert_eq!(next(), "hello");
+    list("connecting", 0);
+    assert!(join.try_wait().unwrap().is_none(), "it said that it joined");
+    late.may_go_on.add_permits(1);
+    assert!(output_of(join).status.success());
+    list("connected", 2);
+
     home.kill_daemon();
-    let list = home.hub(&["list"]);
-    assert!(
-        list["connection"] == "connecting" && count(&list) == 0,
-        "{list}"
-    );
+    list("connecting", 0);
+    assert_eq!(next(), "hello");
     let refused = home.hub_refusal(&["trust", "--all"]);
     assert!(refused.contains("only being made"), "{refused}");
-    home.hub(&["reconnect"]);
-    assert_eq!(count(&home.hub(&["list"])), 2);
+    let mut reconnect = start(&["hub", "reconnect"]);
+    // Another connection, in the place of the one that is only being made.
+    assert_eq!(next(), "hello");
+    list("connecting", 0);
+    assert!(
+        reconnect.try_wait().unwrap().is_none(),
+        "it said that it is there"
+    );
+    // The hub may still have the one before.
+    late.may_go_on.add_permits(2);
+    assert!(output_of(reconnect).status.success());
+    list("connected", 2);
 }
 
 #[test]
@@ -1069,9 +1086,8 @@ fn joining_and_leaving_wait_for_each_other() {
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
-    let mut said = String::new();
-    let stderr = leave.stderr.take().unwrap();
-    BufReader::new(stderr).read_line(&mut said).unwrap();
+    let said = Lines::of(leave.stderr.take().unwrap());
+    let said = said.next("its start").unwrap();
     assert!(said.contains("someone"), "{said}");
     assert!(leave.try_wait().unwrap().is_none());
     drop(turn);

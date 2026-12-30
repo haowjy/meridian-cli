@@ -9,7 +9,7 @@ mod home;
 mod spawning;
 
 use chats::Chat;
-use home::{Home, kill, text};
+use home::{Home, kill, output_of, said_by, text};
 use meridian::wire::HeldUp;
 use serde_json::{Value, json};
 use spawning::wait_for;
@@ -52,7 +52,7 @@ impl Person {
     }
 
     fn refusal(&self, args: &[&str]) -> String {
-        let output = self.command(args).output().unwrap();
+        let output = said_by(&mut self.command(args));
         assert!(!output.status.success(), "{args:?} was taken");
         text(&output.stderr)
     }
@@ -100,12 +100,9 @@ impl Person {
 /// What the person reads once it is over.
 fn end(mut chat: Chat) -> String {
     chat.enter("exit 0");
-    let mut chat = chat.next;
-    let mut said = String::new();
-    let mut stderr = chat.stderr.take().unwrap();
-    std::io::Read::read_to_string(&mut stderr, &mut said).unwrap();
-    assert!(chat.wait().unwrap().success());
-    said
+    let output = output_of(chat.next);
+    assert!(output.status.success());
+    String::from_utf8(output.stderr).unwrap()
 }
 
 fn given(chat: &Chat) -> Vec<String> {
@@ -292,7 +289,7 @@ fn agy_moves_a_persons_files_only_in_their_own_home() {
     person.save("antigravity-cli/hooks.json", "a hook");
     let mut command = person.command(&AGY);
     command.env("FAKE_NEVER_SET_UP", "1");
-    let refused = text(&command.output().unwrap().stderr);
+    let refused = text(&said_by(&mut command).stderr);
     assert!(refused.contains("Start agy once by itself"), "{refused}");
     assert!(!person.links("c1", 1).exists(), "it was made all the same");
     assert_eq!(end(person.chat_heard(&AGY)), "");
@@ -765,7 +762,7 @@ fn a_report_survives_the_end_of_agy_of_its_client_and_of_the_daemon() {
             lead.chat.next.kill().unwrap();
         }
         kill(lead.chat.tui);
-        let _ = lead.chat.next.wait();
+        lead.chat.end();
         wait_for(|| lead.home.count("c1", "process.ended") == 1);
         let mut lead = Lead::again(&person);
         if dies == "client" {
@@ -823,7 +820,7 @@ fn a_prompt_that_agy_saves_after_its_hook_brings_the_person_back() {
     lead.work("the work", "normal");
     lead.was_left_unread();
     kill(lead.chat.tui);
-    let _ = lead.chat.next.wait();
+    lead.chat.end();
     let mut lead = Lead::again(&person);
     lead.enter("late go on");
     assert_eq!(lead.model(), ["go on"]);
@@ -945,7 +942,7 @@ fn whoever_asks_in_the_place_of_agys_hook_gets_no_report_out_of_the_way() {
             payload.to_string().as_bytes(),
         )
         .unwrap();
-        text(&hook.wait_with_output().unwrap().stdout)
+        text(&output_of(hook).stdout)
     };
     lead.enter("unread");
     lead.work("the work", "normal");

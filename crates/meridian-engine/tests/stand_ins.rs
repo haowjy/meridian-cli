@@ -3,6 +3,10 @@
 
 #![cfg(target_os = "linux")]
 
+#[path = "support/limit.rs"]
+mod limit;
+
+use limit::in_time;
 use meridian_engine::adapter::{MountPoints, StandIn};
 use meridian_engine::{
     AttemptFile, AttemptSpec, CliStdio, EngineError, LaunchMode, RunningCli, cleanup_attempt,
@@ -283,7 +287,12 @@ fn a_killed_shim_leaves_its_cli_what_it_needs() {
         .arg(scene.at("exit"));
     let mut shim = shim.stdout(Stdio::piped()).spawn().unwrap();
     let mut lines = BufReader::new(shim.stdout.take().unwrap()).lines();
-    assert!(lines.nth(1).unwrap().unwrap().starts_with("READY"));
+    assert!(
+        in_time("READY", || lines.nth(1))
+            .unwrap()
+            .unwrap()
+            .starts_with("READY")
+    );
     shim.kill().unwrap();
     shim.wait().unwrap();
 
