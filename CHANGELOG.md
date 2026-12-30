@@ -6,6 +6,12 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.46.3] - 2026-12-30
+
+### Fixed
+- `--from` with text that isn't a session ID (spaces, quotes, tags) always says "not found". If a transcript file had such a name, the text went unescaped into the new agent's prompt and commands.
+- `--from` no longer accepts an old OpenCode session whose transcript is gone, which gave the new agent a `session log` command that failed.
+
 ## [0.46.2] - 2026-12-30
 
 ### Upgrade notes
