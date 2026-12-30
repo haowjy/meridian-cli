@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.46.5] - 2026-12-30
+
+### Changed
+- New projects now get a committed `[project] id` from their git remote (`<owner>-<repo>`, such as `haowjy-meridian-cli`, plus the repo-relative path for subdirectories in a repository) instead of three random words. Folders outside git or without a usable remote (no `origin` or sole remote with an owner/repo URL, or a local path/remote helper) use `<folder>-<7-hex>` with a random suffix, using the repository's folder name rather than the branch name for a linked git worktree. Existing `[project] id` values in `meridian.toml` never change.
+
 ## [0.46.4] - 2026-12-30
 
 ### Added
