@@ -12,9 +12,9 @@ There are three ways to hold one. Take the first that fits:
 1. **The sandbox keeps the file as it is** (`Harness::project_files`, `UNTRACKED` in `config/load.rs`, git's own list in `sandbox.rs`).
    For what no agent has a reason to change.
 2. **Its owner confirms each change** (`daemon/confirmed.rs`, one record and one command, `config confirm`). For what an agent does change
-   for its owner, in a file they both work on. What says which project it is, or what an agent is held to, is known from when a limited agent
-   that may write there is first started, and a change of it is refused; before that nothing is kept or compared. What runs a program (`[env]`)
-   waits for a first yes in every project, since a clone brings it too, and until then a start goes without it.
+   for its owner, in a file they both work on. `project.id` and what `mars.toml` holds agents to are known from when a limited agent
+   that may write there is first started, and a change of them is refused; before that nothing is kept or compared. What runs a program (`[env]`)
+   counts only after a yes in every project, since a clone brings it too. Until then, and after a no, a start goes without it.
 3. **Only the user can set it** (`UserOnly` and `UserAndLocal` in `config/schema.rs`). For what no project has to say.
 
 | Input | What it can change of a later launch | What holds it |

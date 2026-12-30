@@ -770,34 +770,32 @@ fn at(place: &Path) -> &str {
     place.to_str().unwrap()
 }
 
-/// Two projects that go by one file are one question.
+/// What has changed since the last answer can differ between two projects that go by one file.
 #[test]
-fn a_file_that_a_project_further_in_goes_by_too_is_confirmed_for_both() {
+fn a_yes_in_one_project_agrees_to_nothing_that_only_another_was_shown() {
     let home = Home::new();
     let work = home.work.path().canonicalize().unwrap();
     let inner = work.join("inner");
     std::fs::create_dir(&inner).unwrap();
     std::fs::write(inner.join("meridian.toml"), "").unwrap();
-    let has = |value: &str| {
-        let text = format!("[agents.helper]\neffort = '{value}'\n");
-        std::fs::write(work.join("mars.toml"), text).unwrap();
+    let knows = |sandbox: &str| {
+        let settings = json!({
+            "`[agents.helper] effort` in mars.toml": "\"low\"",
+            "`[agents.helper] sandbox` in mars.toml": format!("\"{sandbox}\""),
+        });
+        json!({ "root": work, "settings": settings, "locked": {} })
     };
-    has("high");
-    let file = home.state().join("confirmed.json");
-    let settings = json!({ "`[agents.helper] effort` in mars.toml": "\"high\"" });
-    let known = json!({ "root": work, "settings": settings, "locked": {} });
-    let kept = json!({ "ids": { at(&work): null, at(&inner): null }, "mars": { at(&work): known, at(&inner): known }, "env": {} });
+    let mars = json!({ at(&work): knows("workspace-write"), at(&inner): knows("read-only") });
+    let kept = json!({ "ids": { at(&work): null, at(&inner): null }, "mars": mars, "env": {} });
     // Its daemon makes the directory.
     home.run(&["config", "show"]);
-    std::fs::write(file, kept.to_string()).unwrap();
-    assert!(home.confirm(&inner, None).is_empty());
-    for (value, place, other) in [("low", &work, &inner), ("high", &inner, &work)] {
-        has(value);
-        assert_eq!(home.confirm(place, None).len(), 1);
-        assert!(home.confirm(other, None).is_empty());
-    }
-    std::fs::remove_file(work.join("mars.toml")).unwrap();
+    std::fs::write(home.state().join("confirmed.json"), kept.to_string()).unwrap();
+    let now = "[agents.helper]\neffort = 'high'\nsandbox = 'workspace-write'\n";
+    std::fs::write(work.join("mars.toml"), now).unwrap();
     assert_eq!(home.confirm(&work, None).len(), 1);
+    assert!(home.confirm(&work, None).is_empty());
+    let left = home.confirm(&inner, None);
+    assert!(format!("{left:?}").contains("sandbox"), "{left:?}");
     assert!(home.confirm(&inner, None).is_empty());
 }
 

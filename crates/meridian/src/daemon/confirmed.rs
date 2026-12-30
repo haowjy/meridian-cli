@@ -25,7 +25,8 @@
 //! agent.
 //!
 //! **An answer about `mars.toml` is one for all directories that Mars reads the same for** ([`mars_place`]). So the refusal, its question
-//! and `config confirm` in any of them mean the same place.
+//! and `config confirm` in any of them mean the same place. Projects that go by one file further up each have their own answer: what has
+//! changed since the last one can differ, and a yes is to the changes that were shown.
 //!
 //! **Whatever else a launch takes from a place that an agent can write belongs here too, or has a reason not to**: they are listed in
 //! `.context/launch-inputs.md`, and the settings of `meridian.toml` in `JUDGED` in `tests/config.rs`.
@@ -443,18 +444,7 @@ impl Daemon {
             }
             _ if !counts => return Ok(()),
             Now::Id(id) => drop(record.ids.insert(place, id)),
-            Now::Mars(mars) => {
-                let before = known(&record.mars, &place).map(|(_, it)| it.as_ref());
-                let before = before.map(|it| it.map(|it| it.root().map(Path::to_owned)));
-                // Who has gone by the same file, and finds the same one now, would be asked the same.
-                for (other, known) in &mut record.mars {
-                    let root = known.as_ref().map(|it| it.root().map(Path::to_owned));
-                    if before == Some(root) && root_for(other) == mars.root() {
-                        *known = Some(mars.clone());
-                    }
-                }
-                record.mars.insert(place, Some(mars));
-            }
+            Now::Mars(mars) => drop(record.mars.insert(place, Some(mars))),
         }
         self.write_confirmed(&record)
     }

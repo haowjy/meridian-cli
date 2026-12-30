@@ -178,7 +178,7 @@ does not list them):
 | `harness.pi.background_tasks.enabled` | bool | `managed-bash` in Pi primaries and spawns (`bash`, `bash_manage`, `/ps*`; default `true`) |
 | `harness.pi.spawn_watch.enabled` | bool | The `meridian-spawn-watch` extension in Pi (`/spawn`; default `true`) |
 | `harness.pi.disable_managed_bash` | bool | Legacy spelling of `background_tasks.enabled = false` |
-| `[env]` | table of strings | Variables added to every spawned harness; `meridian.local.toml` overrides `meridian.toml`, and the project overrides the user file. `meridian-next` asks you before those of `meridian.toml` count: see [Variables for every agent](#variables-for-every-agent) |
+| `[env]` | table of strings | Variables added to every spawned harness; `meridian.local.toml` overrides `meridian.toml`, and the project overrides the user file. In `meridian-next` those of `meridian.toml` count only after your yes: see [Variables for every agent](#variables-for-every-agent) |
 | `work.default_worktree`, `work.worktree_base`, `work.artifacts.sync` | | Accepted, and no command reads them |
 
 `model` under any `[harness.<harness>]` table is removed; it never selected launch models.
@@ -243,7 +243,7 @@ them yourself, or to change your answer:
 meridian-next config confirm
 ```
 
-You are asked again when one of them changes. Until you have answered, agents start without them and say so.
+Your answer, yes or no, holds until one of them changes. Until you have answered, agents start without them and say so.
 [Variables that a project sets](../sandboxing.md#variables-that-a-project-sets) has the details, also for scripts and
 other machines.
 

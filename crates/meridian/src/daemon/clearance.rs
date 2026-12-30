@@ -213,6 +213,8 @@ impl Daemon {
                 Seen::Answer(answer) => return Ok(Seen::Answer(answer)),
                 Seen::Launch(launching, found) => (launching, found),
             };
+            // Before the question: an answer couldn't let it start.
+            launching.must_fit()?;
             if let (Some(why), Some(root)) = (&launching.open_env, &launching.root)
                 && asked.has_person()
             {
@@ -227,7 +229,6 @@ impl Daemon {
 
     /// What takes a while and leaves no trace. A limited agent is refused here where its CLI can't be held to its limits.
     async fn check(&self, launching: Launching) -> io::Result<Checked> {
-        launching.must_fit()?;
         if launching.is_limited() {
             return self.confine(launching).await;
         }
