@@ -61,8 +61,8 @@ pub const USAGE: &str = "\
                                    this project, which needs the same `project.id` there, and with the environment
                                    of that user's login shell. It is one of your spawns here, by its handle here.
                                    Its files stay there. When it asks for a permission, a person's `spawn` or `spawn wait`
-                                   returns with that, and they answer with `spawn answer`. --task-dir with an absolute path names a
-                                   directory there; that and --program are for a person only. An ended one goes on only there
+                                   returns with that, and they answer with `spawn answer`. Only a person can use
+                                   --program, --arg or --task-dir (an absolute path there). An ended one goes on only there
   meridian-next spawn list [--view <recent|active|all>] [--limit <n>] [--global] [--work <name>]
                            [--status <status>]
       The latest spawns of this project, by default 20. --global lists every project's active ones.
