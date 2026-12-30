@@ -135,6 +135,9 @@ is said at its head: read that before you change it.
   says the decision with the conversation (`told_by`), and `Daemon::visit` records that thread's recipe. Decide nothing by
   what the CLI answers: by then the agent has its text. OpenCode opens one without a request, so there it is the first that has the
   agent do something, which waits (`shim/opencode.rs`).
+- **Only a start that is made for a conversation changes what it goes by** (`goes_on_by` in `callers.rs`): `--continue`, `attach --tui` or a spawn's next
+  process. A TUI that was started to show it gives it that launch's recipe, though its thread's last one is older. One that comes to it by `/resume` gives it its
+  own thread's, with the instructions that it is known to hold. Never read `State::process`'s recipe for this yourself: what `attach --tui` gave isn't in there.
 - **A conversation there that no thread has goes by the TUI that opens it first**, for its text and its children. Its
   history gets that text, as it may tell of another directory: a copy made by `codex fork`, a session of a bare `opencode`, or the chat of another
   Meridian home. If this TUI's agent is told nothing, the history gets that. Limit: where two TUIs open the same one at the
@@ -150,6 +153,8 @@ is said at its head: read that before you change it.
 - **`places.rs` alone looks at such a directory.** A saved one that is gone, or that now leads somewhere else, is refused:
   never follow it, as the agent was told of the old one. So a path stays a `Place`, saved or named just now, until it is
   looked at for the last time. Don't take the bare path out before that, and don't look at one that the request doesn't use.
+- **A session's `MERIDIAN_PROJECT_DIR` is its `project_root`** (`child_environment`), for a command that works without the daemon and
+  runs outside of any project. An agent can change it, so the daemon never asks for it, but of a Python session.
 - **An agent whose two directories differ is told so** (`Places::instructions`). The text is kept in `inputs/`, so that a fork
   gets the same bytes. It names the instruction files of the task directory and doesn't quote them: in a worktree the CLI
   has mostly loaded the same file from the main checkout, and a quote would leave out imports and rules.
@@ -232,6 +237,8 @@ is said at its head: read that before you change it.
   alone. What the owner's own next launch would obey (`[env]`, `[workspace.*]`) is never
   read from `meridian.toml` (`UserAndLocal` in `config/schema.rs`): a sandboxed agent can write that, and no list of harmless
   variables is ever complete.
+- **A command that asks no daemon and isn't for the agent's `meridian` tool stays out of `command.rs`**, as `mars_command.rs` does: whatever
+  that parses, the tool runs outside of the agent's sandbox.
 - **Configuration comes from `Daemon::project_for`, or `Daemon::project_of` for a thread.** Take it once for each
   request, and never keep it across one: that is how a setting applies live. The caller's `MERIDIAN_*` variables go on
   top for that request alone (`Project::with_variables`).
@@ -473,6 +480,12 @@ to either belongs there too):
 - **Limit: a person who has comments in `OPENCODE_CONFIG_CONTENT` can't open an OpenCode chat**, and is told so. Meridian has to read that to add its tool.
 - **Limit: a chat whose server or shim was killed counts as running until its TUI is quit**, which nothing of Meridian's can do. The
   conversation can be opened again after that.
+- **`attach --tui p1` opens a chat that shows p1's conversation from its first journal entry on** (`Daemon::start_chat`: the thread, its process and
+  `process.shown` in one). It is the same as `--continue p1`, and as a person's own `/resume` of p1 in a chat, so what is said here of a conversation on a screen
+  holds for it. p1's journal gets nothing: it stays a spawn, and is one again when the TUI ends, however that comes. Don't make the TUI p1's own process, or add
+  a state for the time in between. The chat has no conversation of its own unless the person begins one there.
+- **A spawn whose assignment is open is never opened in a TUI**, also where it only waits for an answer or for its own spawns: closing its CLI would fail
+  that. `Daemon::out_of_the_way` refuses it, waits for a CLI that is only closing, and is asked again right before the journal entry.
 - **A TUI moves between conversations, and its process stays the thread's that started it.** That thread's journal
   says what the process has `held` and what it has `shown`. Held decides who a call may act as, shown only what counts
   as open: never use one for the other. A hook that arrives late can name a conversation that isn't on the screen any

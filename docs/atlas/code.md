@@ -248,7 +248,7 @@ and diagrams. `dev/` holds the source-tree lints and the version files.
 speaks its protocol (Claude, Codex, Pi, Antigravity, OpenCode, or any agent of the Agent Client
 Protocol), and cleans up after it. `crates/meridian` is the start of the
 Rust Meridian around it, `meridian-next`: a daemon, a shim for each spawn's CLI, and a command
-line, which also starts a person's chat in their terminal. A spawn whose profile says so runs in its CLI's own sandbox, by a policy
+line, which also starts a person's chat in their terminal, or opens a spawn's conversation there in its CLI's own screen. A spawn whose profile says so runs in its CLI's own sandbox, by a policy
 that the daemon makes and the shim starts the CLI under. Claude runs it as a hook and as an MCP
 server there, so that each call counts for the conversation it came from. The TUIs of Codex and
 OpenCode connect to a server that a shim holds, through a proxy in that shim which sees the same. A chat is given the
@@ -258,7 +258,7 @@ reports of its spawns by itself: by a plugin of Meridian's inside Claude and Pi,
 serve` is where a person's machines find each other: the daemon of each one that joined keeps a
 connection to it, which says who is there and whom this machine trusts. The hub also carries connections between
 two machines, encrypted from one to the other. Over them a daemon asks the machines it trusts what they run, and
-has them run spawns of its own, whose reports come back. Joining also makes that daemon a service of its user. `meridian-next` has a home of its own and isn't released.
+has them run spawns of its own, whose reports come back. Joining also makes that daemon a service of its user. `meridian-next mars` becomes the `mars` command, without the daemon. `meridian-next` has a home of its own and isn't released.
 
 - Kind: package
 - Paths: `src/meridian/lib/artifact`, `src/meridian/lib/autosync`, `crates/meridian-sync`, `crates/meridian-engine`, `crates/meridian`, `src/meridian/lib/kg`, `src/meridian/lib/markdown`, `src/meridian/lib/mermaid`, `src/meridian/dev`

@@ -44,7 +44,11 @@ pub async fn chat(
     let harness = match &request.resume {
         Some(handle) => {
             let state = client.show(handle, None).await?;
-            if let (Some(harness), Some(native_id)) = (state.harness, &state.native_id) {
+            // A spawn's was saved before it had anything to say.
+            let is_chat = state.assignment.is_empty();
+            if let (true, Some(harness), Some(native_id)) =
+                (is_chat, state.harness, &state.native_id)
+            {
                 request.begin_again = !is_session_saved(harness, native_id)?;
             }
             request.resume = Some(state.handle);
@@ -162,7 +166,13 @@ fn launch_variables(env: &[(String, String)]) -> Vec<(String, String)> {
 fn spec(launch: ChatLaunch, env: Vec<(String, String)>, home: &Home) -> io::Result<AttemptSpec> {
     let configured = launch.env.iter().map(|(name, value)| (name, value));
     let env = with_configured(env, configured);
-    let mut env = child_environment(env, &home.root, &home.launchers(), launch.token)?;
+    let mut env = child_environment(
+        env,
+        &home.root,
+        &home.launchers(),
+        launch.project_root.as_deref(),
+        launch.token,
+    )?;
     env.retain(|(name, _)| !launch.env_remove.contains(name));
     let variable = launch.proxy_secret_variable;
     let variable = variable.unwrap_or_else(|| PROXY_SECRET_VARIABLE.to_owned());

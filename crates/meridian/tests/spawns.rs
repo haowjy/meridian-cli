@@ -907,7 +907,7 @@ fn an_agents_own_spawns_stay_within_its_limits() {
         }
         false => "MERIDIAN_ATTEMPT_ID MERIDIAN_NEXT_HOME MERIDIAN_NEXT_TOKEN",
     };
-    assert_eq!(env, format!("echo: one\n{names}"));
+    assert_eq!(env, format!("echo: one\n{names} MERIDIAN_PROJECT_DIR"));
 
     // Its own shell gets everywhere, and so may what it starts.
     let elsewhere = tempfile::tempdir().unwrap();

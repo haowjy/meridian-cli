@@ -44,6 +44,10 @@ it can't change what your own tools run or obey: git's settings and hooks, `.cla
 `.mcp.json`, `meridian.local.toml` and the like. The agent never stops to ask for permission: what
 isn't allowed fails.
 
+It can look at the project's agents and skills but not install them: `meridian mars list` works in its shell, and
+`meridian mars sync` fails, because it would write `.mars`, which your next launch reads. Run `meridian-next mars sync`
+yourself. The agent's `meridian` tool takes no `mars` command at all, since that tool runs outside of the sandbox.
+
 ## Choose the CLI
 
 Meridian relies on the sandbox that each CLI brings, and we tested which of them really keep an agent
@@ -161,6 +165,7 @@ It prints what you confirmed. An agent that runs the same command confirms nothi
 | It says | Do this |
 |---|---|
 | `a chat can't be held to the "workspace-write" sandbox` | Start it with `spawn`. Only spawns are sandboxed. |
+| `this conversation is held to the "workspace-write" sandbox` | Open it with `meridian-next attach p7`, without `--tui`: it shows what the agent does and takes your messages. The CLI's own screen can't be held to a sandbox. |
 | `an argument of its own for the CLI (--arg) could undo that` | Leave out `--arg`. |
 | `a sandboxed agent can't write in ...: what is in ... decides what you run yourself` | Don't give it your home directory or `~/.config`. Give it the checkout of one project. |
 | `either it or p7, which runs now, could put a link in the place of ...` | Wait for `p7`, or keep the worktree beside the checkout and not inside it. |

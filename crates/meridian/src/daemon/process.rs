@@ -154,6 +154,7 @@ impl Daemon {
         attempt_id: &str,
         launch: Launch,
     ) -> io::Result<(ShimLaunch, Recipe)> {
+        let root = launch.root.clone();
         let (recipe, env, confinement) = launch.into_parts(thread)?;
         let token = self.key.token(&thread.handle, proc_num);
         let tui_server = recipe.mode == LaunchMode::NativeTui;
@@ -181,7 +182,13 @@ impl Daemon {
             system_prompt_file: prompt.map(|hash| thread.input_path(hash)),
             instructions_name: recipe.instructions().to_owned(),
             instructions_changed: false,
-            env: child_environment(env, &self.home.root, &self.home.launchers(), token)?,
+            env: child_environment(
+                env,
+                &self.home.root,
+                &self.home.launchers(),
+                root.as_deref(),
+                token,
+            )?,
             shim_key: self.key.shim_key(&thread.handle, proc_num),
             home: self.home.root.clone(),
             daemon_image: self.image.path.clone(),

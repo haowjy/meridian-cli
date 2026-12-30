@@ -3,7 +3,7 @@
 //! between those checks and the journal.
 
 use super::clearance::{Before, Cleared, Launching, Seen};
-use super::converse::{Delivery, Takeover, first_message};
+use super::converse::{Delivery, Takeover, conversation, first_message};
 use super::environment::Environment;
 use super::fork::Copied;
 use super::instructions::price;
@@ -19,20 +19,23 @@ use super::remote::Via;
 use super::room::{Rest, Room};
 use super::settings::Project;
 use super::state::{
-    Created, Debt, Fact, ProcessState, Recipe, ReportTo, RequestRecord, Runs, Server, server_ended,
+    Conversation, Created, Debt, Fact, ProcessState, Recipe, ReportTo, RequestRecord, Runs, Server,
+    server_ended,
 };
 use super::thread::{LogReader, PIECE, Thread};
 use super::views::Listing;
 use super::waits::Wanted;
 use super::{Daemon, Shared, refusal};
-use crate::limits::{Authority, Caller, Limits, Origin, PROXY_SECRET_VARIABLE, with_configured};
+use crate::limits::{
+    Audience, Authority, Caller, Limits, Origin, PROXY_SECRET_VARIABLE, with_configured,
+};
 use crate::places::{Place, Places};
 use crate::registry::{OperationSpec, lookup};
 use crate::transport::{Connection, error, hash, is_random_id, random_uuid};
 use crate::wire::{
     Accepted, Awaited, BUILD, ChatLaunch, ChatStartRequest, ClientHello, ClientRequest,
     ClientResponse, Cursor, ForkOf, HeldUp, NewSpawn, OperationSchemas, RemoteScope, SpawnFrom,
-    SpawnRequest, Status, Task, ThreadState, ToFollow,
+    SpawnRequest, Status, Task, ThreadState, ToFollow, refused_as,
 };
 use meridian_engine::adapter::{
     ChatClient, HarnessKind, TuiPlan, TuiRequest, TuiServer, capabilities, plan_tui,
@@ -814,10 +817,14 @@ impl Daemon {
                 }
                 (state.status, state.ended) = (Status::Running, false);
                 (state.exit_code, state.exit_signal) = (None, None);
-            } else if thread.state.process.ended.is_none() {
-                (state.status, state.reason, state.ended) = (Status::Ok, None, true);
-                (state.exit_code, state.exit_signal) = (None, None);
+            } else {
+                let runs = thread.state.process.ended.is_none();
+                if runs {
+                    (state.status, state.reason, state.ended) = (Status::Ok, None, true);
+                    (state.exit_code, state.exit_signal) = (None, None);
+                }
                 let shown = thread.state.process.shown.as_ref();
+                let shown = shown.filter(|_| runs || thread.state.native_id.is_none());
                 state.moved_to = shown.map(|it| it.thread.clone());
             }
         }
@@ -1076,6 +1083,10 @@ impl Daemon {
     ) -> io::Result<ClientResponse> {
         let thread = request.resume.as_deref();
         let thread = thread.map(|handle| self.thread(handle)).transpose()?;
+        if let Some(thread) = &thread {
+            self.stays_there(&thread.borrow(), |there| format!("attach --tui {there}"))?;
+            self.out_of_the_way(asked, thread).await?;
+        }
         let (project, place) = match &thread {
             Some(thread) => (self.project_of(thread)?, None),
             None => {
@@ -1104,11 +1115,10 @@ impl Daemon {
                 Some(profile.await?)
             }
         };
-        let (is_new, project) = (thread.is_none(), &project);
+        let project = &project;
         let look = async |asked: &mut Asked| {
-            if !is_new {
-                self.catch_up_chats().await?;
-                self.identify_again(asked)?;
+            if let Some(thread) = &thread {
+                self.out_of_the_way(asked, thread).await?;
             }
             if let Some(answer) = self.repeated(asked)? {
                 return Ok(Seen::Answer(answer));
@@ -1145,6 +1155,58 @@ impl Daemon {
             }
         };
         self.complete(launch, project).await
+    }
+
+    /// Returns once no CLI of a spawn's own has the conversation that a TUI is to open. **A spawn that works is left alone**, also
+    /// where it only waits: to close its CLI would fail its assignment. Once that is over the CLI closes by itself.
+    async fn out_of_the_way(&self, asked: &mut Asked, thread: &Shared) -> io::Result<()> {
+        let (handle, changed) = {
+            let thread = thread.borrow();
+            (thread.handle.clone(), thread.changed.clone())
+        };
+        loop {
+            let change = changed.notified();
+            self.caught_up(asked, &handle).await?;
+            self.catch_up_chats().await?;
+            self.identify_again(asked)?;
+            {
+                let thread = thread.borrow();
+                let state = &thread.state;
+                if state.is_chat() {
+                    return Ok(());
+                }
+                if state.process.cancelling || state.cancel.is_some() {
+                    return Err(invalid(format!("{handle} is being cancelled")));
+                }
+                if state.open_assignment().is_some() {
+                    return Err(self.left_alone(&thread)?);
+                }
+                if state.process.ended.is_some() {
+                    return Ok(());
+                }
+            }
+            change.await;
+        }
+    }
+
+    fn left_alone(&self, thread: &Thread) -> io::Result<io::Error> {
+        let (handle, state) = (&thread.handle, &thread.state);
+        let holds = self.holds(state)?;
+        let what = match state.process.execution.is_some() {
+            _ if !thread.permissions().is_empty() => {
+                "waits for an answer to what it asks to do".to_owned()
+            }
+            false if !holds.is_empty() => format!("waits for {}", Debt::spawns(&holds).join(", ")),
+            _ => "works".to_owned(),
+        };
+        let program = Audience::Person.program();
+        Ok(refused_as(
+            "still_works",
+            format!(
+                "{handle} {what}, and only one program may have its conversation. `{program} attach {handle}` shows it and takes \
+                 messages and answers, and /interrupt there ends what it does. Its own screen opens after that, or once it is done"
+            ),
+        ))
     }
 
     /// The native session of a new chat, where its harness takes a name for it, and what it is started by.
@@ -1187,8 +1249,11 @@ impl Daemon {
             warnings: more,
         }: Cleared,
     ) -> io::Result<ChatLaunch> {
-        let is_new = continued.is_none();
-        let thread = match continued {
+        // A spawn stays what it is, and a new chat has its conversation on the screen.
+        let spawn = continued.clone().filter(|it| !it.borrow().state.is_chat());
+        let own = continued.clone().filter(|_| spawn.is_none());
+        let is_new = own.is_none();
+        let thread = match own {
             Some(thread) => thread,
             None => Rc::new(RefCell::new(self.next_thread(&project.id, 'c')?)),
         };
@@ -1196,8 +1261,9 @@ impl Daemon {
         let instructions_changed = launch.instructions_changed;
         let mut warnings = profile.as_ref().map(Profile::warnings).unwrap_or_default();
         warnings.extend(where_a_chat_works(recipe));
+        let before = continued.as_ref().unwrap_or(&thread);
         warnings.extend(price(
-            &thread.borrow().state,
+            &before.borrow().state,
             recipe,
             project,
             instructions_changed,
@@ -1215,7 +1281,15 @@ impl Daemon {
                 own_dir: follow.as_ref().map(|it| &*it.directory),
                 server: None,
             },
-        )?;
+        );
+        let plan = plan.map_err(|problem| match &spawn {
+            Some(spawn) => invalid(format!(
+                "{problem}. `{} attach {}`, without --tui, shows it and takes your messages",
+                Audience::Person.program(),
+                spawn.borrow().handle
+            )),
+            None => problem,
+        })?;
         let process = ProcessState::new(
             proc_num,
             attempt_id.clone(),
@@ -1236,6 +1310,7 @@ impl Daemon {
             args: plan.args,
             env_remove: plan.env_remove,
             cwd: recipe.places.cwd.clone(),
+            project_root: project.root.clone(),
             warnings,
             follow,
         };
@@ -1250,18 +1325,32 @@ impl Daemon {
         };
         let kept = asked.record(&ClientResponse::ChatLaunch(answer.clone()))?;
         let mut facts = Vec::new();
+        let mut shown = None;
         if is_new {
-            let created = Created {
+            let mut created = Created {
                 task_dir: Some(recipe.places.task_dir.clone()),
                 cwd: Some(recipe.places.cwd.clone()),
                 agent: recipe.agent.clone(),
                 asked_by: Some(self.caller_record(asked)),
                 ..project.created(handle.clone(), recipe.limits.clone())
             };
-            facts.push(Fact::ThreadCreated(Box::new(created)));
             // The CLI is told it, so it is known from the start.
-            let bound = native_id.map(|native_id| HarnessEvent::NativeBound { native_id });
-            facts.extend(bound.map(|event| Fact::Log { event, at_ms: None }));
+            let mut bound = None;
+            match (&spawn, native_id) {
+                (Some(spawn), Some(native_id)) => {
+                    let spawn = spawn.borrow();
+                    created.work.clone_from(&spawn.state.work);
+                    created.description.clone_from(&spawn.state.description);
+                    let thread = spawn.handle.clone();
+                    shown = Some(Fact::ProcessShown(Conversation { thread, native_id }));
+                }
+                (_, native_id) => {
+                    let event = native_id.map(|native_id| HarnessEvent::NativeBound { native_id });
+                    bound = event.map(|event| Fact::Log { event, at_ms: None });
+                }
+            }
+            facts.push(Fact::ThreadCreated(Box::new(created)));
+            facts.extend(bound);
         }
         facts.push(Fact::ProcessStarted {
             proc_num,
@@ -1271,6 +1360,8 @@ impl Daemon {
             // `must_fit` lets no chat have one.
             confinement: None,
         });
+        // From this line on, the spawn is on that screen for everybody: nothing else starts it, and messages are kept for the chat.
+        facts.extend(shown);
         if !has_server {
             let build = BUILD.to_owned();
             facts.push(Fact::CliAuthorized { build });
@@ -1330,7 +1421,6 @@ impl Daemon {
             own_dir,
             instructions: instructions.as_deref(),
             instructions_changed,
-            has_profile: recipe.agent.is_some(),
             server,
             passed: &recipe.args,
         });
@@ -1401,8 +1491,8 @@ impl Daemon {
         Ok(ClientResponse::ChatLaunch(launch))
     }
 
-    /// The native session of an ended chat, and how to go on with it. `begin_again` when the harness has no
-    /// such session yet.
+    /// The native session of an ended chat or spawn, and how a TUI goes on with it. `begin_again` when the harness has no
+    /// such session yet, which counts for a chat's alone.
     fn continued_chat(
         &self,
         asked: &Asked,
@@ -1413,23 +1503,34 @@ impl Daemon {
     ) -> io::Result<(Option<String>, (Recipe, Texts))> {
         let thread = thread.borrow();
         let (handle, state) = (&thread.handle, &thread.state);
-        let (Some(recipe), Some(granted), true) =
-            (state.process.recipe(), &state.granted, state.is_chat())
-        else {
-            return Err(invalid(format!(
-                "{handle} is a spawn; `{} spawn --continue {handle}` wakes it",
-                asked.caller.program()
-            )));
+        let (Some(recipe), Some(granted)) = (state.process.recipe(), &state.granted) else {
+            return Err(invalid(format!("nothing says how {handle} was started")));
         };
         self.must_be_free(handle)?;
-        // Absent when its TUI never got as far as one, where the harness names it.
-        let native_id = state.native_id.clone();
+        let is_chat = state.is_chat();
+        let native_id = match is_chat {
+            // Absent when its TUI never got as far as one, where the harness names it.
+            true => state.native_id.clone(),
+            false => Some(conversation(state)?.clone()),
+        };
+        if native_id.is_none()
+            && let Some(shown) = &state.process.shown
+        {
+            return Err(invalid(format!(
+                "{handle} has no conversation of its own: it showed that of {0}. `{1} --continue {0}` opens it",
+                shown.thread,
+                Audience::Person.program()
+            )));
+        }
         let mut recipe = recipe.clone();
+        recipe.mode = LaunchMode::NativeTui;
         let max_depth = project.config.effective_config.spawn.max_depth;
         recipe.limits = asked
             .caller
             .waking_limits(granted, &recipe.places, false, max_depth)?;
-        recipe.resume = native_id.clone().filter(|_| !request.begin_again);
+        recipe.resume = native_id
+            .clone()
+            .filter(|_| !(is_chat && request.begin_again));
         recipe.follow_model(state.model.clone());
         let mut texts = Texts::default();
         change_by(&mut recipe, request, profile, &mut texts);
