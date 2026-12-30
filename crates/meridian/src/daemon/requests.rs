@@ -1333,6 +1333,7 @@ impl Daemon {
             args: plan.args,
             env_remove: plan.env_remove,
             cwd: recipe.places.cwd.clone(),
+            project_root: project.root.clone(),
             warnings,
             follow,
         };

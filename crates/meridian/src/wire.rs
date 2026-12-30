@@ -861,6 +861,9 @@ pub struct ChatLaunch {
     pub args: Vec<String>,
     pub env_remove: Vec<String>,
     pub cwd: PathBuf,
+    /// For what its agent runs elsewhere. Absent outside of any project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_root: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
     /// Where neither a plugin nor a server tells of the chat's conversations.

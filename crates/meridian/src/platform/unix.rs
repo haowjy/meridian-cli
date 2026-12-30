@@ -355,6 +355,11 @@ pub fn ignore_interrupts(ignored: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// Have another program take the place of this one. It returns only if that can't start.
+pub fn run_instead(mut command: Command) -> io::Error {
+    command.exec()
+}
+
 /// Of a directory whether names in it can be looked up, and of a file whether it can be run: the system asks both alike, and so
 /// does git where it looks for a directory.
 pub fn can_enter(path: &Path) -> bool {
