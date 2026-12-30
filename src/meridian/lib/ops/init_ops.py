@@ -265,18 +265,23 @@ def run_init_flow(
     targets_linked: list[str] = init_payload["links"]
 
     config_result = config_init_sync(ConfigInitInput(project_root=project_root.as_posix()))
+
+    if add_sources:
+        # A project's first package also links the harness folders already there.
+        add_payload, add_diagnostics = _run_mars_json(
+            project_root, "add", add_sources, executable=executable
+        )
+        diagnostics.extend(add_diagnostics)
+        targets_linked = list(dict.fromkeys([*targets_linked, *add_payload["links"]]))
     if ".claude" in targets_linked:
         _scaffold_claude_native_agents(project_root)
 
-    # The sync that writes those native agents, and Meridian's own bundle, which `mars init`
-    # can't take.
-    sync_payload, sync_diagnostics = _run_mars_json(
-        project_root, "add" if add_sources else "sync", add_sources, executable=executable
-    )
+    # Writes those native agents, and Meridian's own bundle, which `mars init` can't take.
+    sync_payload, sync_diagnostics = _run_mars_json(project_root, "sync", [], executable=executable)
     diagnostics.extend(sync_diagnostics)
     content = _installed_content(project_root, executable=executable) if add_sources else {}
 
-    # Both syncs report the project's standing warnings.
+    # Each sync reports the project's standing warnings.
     diagnostics = list(dict.fromkeys(diagnostics))
 
     default = _init_default_agent(project_root)

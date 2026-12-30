@@ -61,6 +61,9 @@ Name every harness you use after `--link`, separated by commas: `claude`, `codex
 changes anything. To give the skills to a tool Mars doesn't know, write its directory with the
 dot: `--link claude,.mytool`.
 
+Leave `--link` out and a project's first package links the harness folders it already has, such as
+a `.claude/` you committed. With no such folder nothing is linked, so name the harnesses yourself.
+
 `--link` also decides which harnesses Meridian will run in this project: a harness whose
 directory the project doesn't link is refused (`disabled_target`) even when it is installed.
 Adding `grok` copies the package's skills into `.grok/skills/` (Meridian cannot launch Grok). You
