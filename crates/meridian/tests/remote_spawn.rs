@@ -418,6 +418,11 @@ fn a_person_starts_a_spawn_on_another_machine_and_gets_its_report() {
         let (_, message) = laptop.error(args);
         assert!(message.contains(expected), "{message}");
     }
+    let expected = "desk: meridian-next attach --tui p2";
+    for args in [&["p1"][..], &["desk/p2"], &["p2", "--machine", "desk"]] {
+        let refused = laptop.refusal(&[&["attach", "--tui"], args].concat());
+        assert!(refused.contains(expected), "{refused}");
+    }
     assert_eq!(laptop.json(&["spawn", "show", "p1"])["handle"], "p1");
 
     // Any directory there, by its path.

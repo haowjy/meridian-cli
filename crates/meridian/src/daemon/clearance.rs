@@ -18,7 +18,7 @@ use super::requests::Asked;
 use super::settings::Project;
 use super::state::{Recipe, State};
 use super::thread::Thread;
-use crate::limits::{Caller, child_environment, refused, with_configured};
+use crate::limits::{Audience, Caller, child_environment, refused, with_configured};
 use crate::sandbox::{Bounds, Confinement, temporary, version};
 use crate::transport::other_homes;
 use crate::wire::{ClientResponse, Part};
@@ -143,6 +143,14 @@ impl Launching {
             return Ok(());
         }
         let sandbox = serde_json::json!(recipe.limits.sandbox());
+        // Of the conversations that go on, only a spawn's has limits.
+        if recipe.mode == LaunchMode::NativeTui && recipe.resume.is_some() {
+            return Err(refused(format!(
+                "this conversation is held to the {sandbox} sandbox, and its CLI's own screen can't be: Meridian does that only for \
+                 spawns. `{} attach <handle>`, without --tui, shows it and takes your messages",
+                Audience::Person.program()
+            )));
+        }
         if recipe.mode == LaunchMode::NativeTui {
             return Err(refused(format!(
                 "a chat can't be held to the {sandbox} sandbox: Meridian does that only for spawns. Start a spawn of this agent, or \

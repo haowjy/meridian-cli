@@ -44,7 +44,11 @@ pub async fn chat(
     let harness = match &request.resume {
         Some(handle) => {
             let state = client.show(handle, None).await?;
-            if let (Some(harness), Some(native_id)) = (state.harness, &state.native_id) {
+            // A spawn's was saved before it had anything to say.
+            let is_chat = state.assignment.is_empty();
+            if let (true, Some(harness), Some(native_id)) =
+                (is_chat, state.harness, &state.native_id)
+            {
                 request.begin_again = !is_session_saved(harness, native_id)?;
             }
             request.resume = Some(state.handle);
