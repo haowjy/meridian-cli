@@ -30,6 +30,7 @@ from meridian.cli.mars_passthrough import (
     execute_mars_passthrough,
     parse_mars_passthrough,
 )
+from meridian.lib.catalog.mars_cli import host_sync_reason
 from meridian.lib.config.loader import load_config
 from meridian.lib.config.project_root import resolve_project_root_resolution
 from meridian.lib.core.domain import is_active_spawn_status
@@ -169,23 +170,46 @@ def update_packages(project_root: Path) -> None:
         return
     try:
         # The config of the project whose packages change, which can enclose this directory.
-        mode = load_config(root.path).primary.auto_update
+        config = load_config(root.path)
     except ValueError as exc:
         _say(f"Skipped the check for Mars package updates: {exc}")
         return
+    mode = config.primary.auto_update
     if mode == "off":
         return
+    sync_reason = host_sync_reason(root, builtin_agents=config.builtin_agents)
     try:
         if mode == "sync":
-            _handle_sync_mode(root.path)
+            _handle_sync_mode(root.path, mandatory_sync_reason=sync_reason)
             return
-        _handle_upgrade_mode(root.path)
+        _handle_upgrade_mode(root.path, mandatory_sync_reason=sync_reason)
     except KeyboardInterrupt:
         _say("Skipped the check for Mars package updates.")
 
 
-def _handle_sync_mode(root: Path) -> None:
+def _run_mandatory_host_sync(
+    root: Path,
+    *,
+    reason: str,
+    newer_versions: tuple[_OutdatedMove, ...] = (),
+) -> None:
+    """Run the mandatory host sync once up front without asking a question the pipeline would
+    overrule, naming any open sessions that lose their prompt cache."""
+
+    _say(f"{reason}; syncing Mars packages in {root}.")
+    if newer_versions:
+        _say(_format_newer_versions(newer_versions))
+    losing = tuple(s for s in _open_sessions(root) if s.harness in _CACHE_LOSING_HARNESSES)
+    if losing:
+        _say(_format_mandatory_sync_cache_notice(losing))
+    _run(root, "sync")
+
+
+def _handle_sync_mode(root: Path, *, mandatory_sync_reason: str | None = None) -> None:
     newer_versions = _cached_outdated_updates(root)
+    if mandatory_sync_reason is not None:
+        _run_mandatory_host_sync(root, reason=mandatory_sync_reason, newer_versions=newer_versions)
+        return
     preview = _preview(root, "sync")
     if preview is None:
         return
@@ -211,16 +235,21 @@ def _handle_sync_mode(root: Path) -> None:
         _run(root, "sync")
 
 
-def _handle_upgrade_mode(root: Path) -> None:
+def _handle_upgrade_mode(root: Path, *, mandatory_sync_reason: str | None = None) -> None:
     preview = _preview(
         root, "upgrade", progress="Checking for Mars package updates (Ctrl-C to skip)…"
     )
     if preview is None or not preview.has_changes:
+        if mandatory_sync_reason is not None:
+            _run_mandatory_host_sync(root, reason=mandatory_sync_reason)
         return
     moves = preview.dependencies_moved
     offers = tuple(move for move in moves if move.optional)
-    sessions = _open_sessions(root)
     if not offers:
+        if mandatory_sync_reason is not None:
+            _run_mandatory_host_sync(root, reason=mandatory_sync_reason)
+            return
+        sessions = _open_sessions(root)
         should_ask = (not _ASK_BEFORE_SYNC_ONLY_WITH_OPEN_SESSIONS) or bool(sessions)
         if not should_ask:
             _run(root, "sync")
@@ -231,6 +260,26 @@ def _handle_upgrade_mode(root: Path) -> None:
         if sessions:
             _say(_format_open_sessions(sessions))
         if _ask("Install before launching?", allow_sync_only=False) == "yes":
+            _run(root, "sync")
+        return
+
+    sessions = _open_sessions(root)
+    if mandatory_sync_reason is not None:
+        _say(f"{mandatory_sync_reason}; Mars packages in {root} must be synced.")
+        _say(f"Mars package updates in {root}:")
+        for move in offers:
+            _say(f"  {move.name} {move.from_} → {move.to}")
+        if sessions:
+            _say(_format_open_sessions(sessions))
+        answer = _ask(
+            "Upgrade before launching?",
+            allow_sync_only=False,
+            no_action_note="n = sync without upgrading",
+            timeout_note="No answer, so syncing without upgrading; the launch goes on.",
+        )
+        if answer == "yes":
+            _run(root, "upgrade")
+        else:
             _run(root, "sync")
         return
 
@@ -386,6 +435,20 @@ def _open_sessions(project_root: Path) -> tuple[_OpenSession, ...]:
 
     sessions.sort(key=_sort_key)
     return tuple(sessions)
+
+
+def _format_mandatory_sync_cache_notice(losing: tuple[_OpenSession, ...]) -> str:
+    count = len(losing)
+    header = (
+        "1 other session is open here" if count == 1 else f"{count} other sessions are open here"
+    )
+    names = _join_session_names(losing)
+    effect = (
+        "If its skills or agents change, it re-sends its whole conversation once."
+        if count == 1
+        else "If their skills or agents change, each re-sends its whole conversation once."
+    )
+    return f"{header} ({names}). {effect}"
 
 
 def _format_open_sessions(sessions: tuple[_OpenSession, ...]) -> str:
@@ -781,7 +844,13 @@ def _run_gated(
     return subprocess.CompletedProcess(command, process.returncode, stdout, "")
 
 
-def _ask(question: str, *, allow_sync_only: bool) -> _Answer:
+def _ask(
+    question: str,
+    *,
+    allow_sync_only: bool,
+    no_action_note: str | None = None,
+    timeout_note: str = "No answer, so nothing was changed; the launch goes on.",
+) -> _Answer:
     """Enter means yes, and so does ``--yes``. Ctrl-C, Ctrl-D and no answer in time mean no: they
     skip the update, not the launch."""
 
@@ -789,6 +858,8 @@ def _ask(question: str, *, allow_sync_only: bool) -> _Answer:
         return "yes"
     if allow_sync_only:
         prompt = f"{question} [Y/s/n] (s = sync pinned only; no in {_ANSWER_TIMEOUT_SECONDS}s) "
+    elif no_action_note:
+        prompt = f"{question} [Y/n] ({no_action_note}; no in {_ANSWER_TIMEOUT_SECONDS}s) "
     else:
         prompt = f"{question} [Y/n] (no in {_ANSWER_TIMEOUT_SECONDS}s) "
     while True:
@@ -799,7 +870,7 @@ def _ask(question: str, *, allow_sync_only: bool) -> _Answer:
             if not select.select([sys.stdin], [], [], _ANSWER_TIMEOUT_SECONDS)[0]:
                 # An answer typed without Enter would otherwise reach the harness.
                 _discard_typed_keys()
-                _say("\nNo answer, so nothing was changed; the launch goes on.")
+                _say(f"\n{timeout_note}")
                 return "no"
             line = sys.stdin.readline()
         except KeyboardInterrupt:
