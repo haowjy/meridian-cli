@@ -120,7 +120,13 @@ concurrent launches deduplicate refreshes), runs Mars through `LaunchGate` (`lib
 so child `git` stops on timeout, and writes via `atomic_write_text` (`lib/platform/atomic.py`).
 `off` skips `update_packages` altogether. The host-row check above still runs without asking in
 every mode (including `off`) so fresh clones, Meridian upgrades, and `spawn.builtin_agents` changes
-stay synced.
+stay synced. To avoid asking a `[Y/n]` question that `try_mars_agent_inventory` would then overrule,
+`update_packages` checks `host_sync_reason` (`lib/catalog/mars_cli.py`) up front: when a mandatory
+host sync is due, `sync` mode and the pinned-only branch of `upgrade` mode print the reason plainly,
+name any open cache-losing sessions (`agy`, `opencode`) without asking, and run `mars sync` directly
+(leaving `.mars/machine.lock` current so the pipeline does not sync a second time). When optional
+upgrades are also available in `upgrade` mode while a mandatory host sync is due, the prompt offers
+`[Y/n]` (`n = sync without upgrading`) instead of promising nothing will change.
 In `upgrade` mode one `mars upgrade --diff --json` checks `_Preview.has_changes` and optional entries
 in `_Preview.dependencies_moved` (`offers`). If only pinned changes exist (`offers` empty), it
 follows the same open-session ask rule as `sync`. When optional version moves exist, it always asks
