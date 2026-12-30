@@ -20,8 +20,11 @@ is said at its head: read that before you change it.
 - **Only the log events in that promise may decide an outcome**, so a build can skip any other that it doesn't know. A
   CLI's shim takes the commands in `COMMANDS`, that of a server only `SERVER_COMMANDS`; check `ShimHello::commands`
   before sending any other.
-- **A field that an older build must not overlook needs a new operation.** An unknown operation is refused with the
-  advice to upgrade; an unknown field is skipped, as everywhere on the wire.
+- **A build refuses a start that it can't read all of**, from a program on its own machine and from another one: `NewSpawn`,
+  `ChatStartRequest` and what else a start is made of have `deny_unknown_fields`. Leave out a new field there while it is empty
+  (`skip_serializing_if`), or an older build refuses every start. Such a start is in the journal too, so a build that would misread
+  one with the field must not open it (`STATE_VERSION`). Everywhere else on the wire an unknown field is skipped: what an older
+  build must not overlook there needs a new operation.
 - **A code belongs in `Refusal`, not only in the text** (`wire::refused_as`). A refused request is journaled in the
   thread that asked (`Daemon::note_refusal`), and for that its error has to be `PermissionDenied`, as
   `limits::refused` makes it, or one with a code.
@@ -300,7 +303,7 @@ does that.
 - **A secret goes in `secrets/`**, which every sandbox closes. The daemon's key, which signs every token and every shim's
   key, is there, and only the daemon reads it (`DaemonKey`).
 - **No environment is written to disk or to a log**, nor are a chat's token and proxy secret, though the answer to
-  `chat_start` is journaled. An environment goes from the caller to the shim's stdin, and `[env]` only into processes
+  `chat.begin` is journaled. An environment goes from the caller to the shim's stdin, and `[env]` only into processes
   that are being started.
 - **An enrollment token stays on the machine that enrolls.** Never send it or suggest it as an argument, and print it
   only in `token create`.

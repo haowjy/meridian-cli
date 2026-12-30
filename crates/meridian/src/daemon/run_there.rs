@@ -423,11 +423,7 @@ impl Daemon {
                     let mut asked = there.start.clone();
                     let first = state.assignments.last().and_then(|it| it.messages.first());
                     asked.task.prompt = first.map_or(String::new(), |it| it.text.clone());
-                    let ask = match asked.spawn.skills.is_empty() {
-                        true => ClientRequest::RemoteStart,
-                        false => ClientRequest::RemoteStartWithSkills,
-                    };
-                    (Some(start), ask(Box::new(asked)))
+                    (Some(start), ClientRequest::RemoteStart(Box::new(asked)))
                 }
             };
             (there.who.clone(), key, request)

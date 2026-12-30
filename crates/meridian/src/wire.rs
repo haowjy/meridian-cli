@@ -281,15 +281,19 @@ pub struct ClientHello {
 
 /// `op` is an operation's name, which `registry.rs` has too. Those that are named otherwise here are from
 /// before it, and an older build knows only that name.
+///
+/// **A build refuses a start that it can't read all of**: nothing in one may be unknown (`deny_unknown_fields`), and what has come to
+/// it later is left out while it is empty. So no start runs without something that it was to have. The three `*.begin` are named so
+/// for the builds from before that, which skip what they don't know.
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ClientRequest {
     #[serde(alias = "daemon.ping")]
     Ping,
-    #[serde(alias = "spawn.create")]
+    #[serde(rename = "spawn.begin", alias = "spawn.create", alias = "spawn")]
     Spawn(SpawnRequest),
     /// Allow this client to start a chat's CLI in its own terminal. Then it tells how that went.
-    #[serde(alias = "chat.start")]
+    #[serde(rename = "chat.begin", alias = "chat.start", alias = "chat_start")]
     ChatStart(ChatStartRequest),
     /// The attempt's record is there.
     #[serde(alias = "chat.started")]
@@ -562,11 +566,8 @@ pub enum ClientRequest {
     HubCancelDrain,
     /// The three that machines ask each other for by themselves, until they are answered. This one runs a spawn of the
     /// other's. Its request key names it for good, so that asking again is safe.
-    #[serde(rename = "remote.start")]
+    #[serde(rename = "remote.begin", alias = "remote.start")]
     RemoteStart(Box<RemoteStart>),
-    /// The same for a start that names skills. A build that doesn't know them refuses this, and would start the other without them.
-    #[serde(rename = "remote.start_with_skills")]
-    RemoteStartWithSkills(Box<RemoteStart>),
     /// Answered with how it stands once the cancel is on disk, or with an error of the code [`NEVER_STARTED`].
     #[serde(rename = "remote.cancel")]
     RemoteCancel {
@@ -599,6 +600,7 @@ pub const NOT_NOW: &str = "not_now";
 
 /// A spawn for another machine to run.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RemoteStart {
     /// What it is called on the machine that asks.
     pub handle: String,
@@ -618,6 +620,7 @@ pub struct RemoteStart {
 
 /// What an agent was given, for another machine to hold a spawn of the agent's to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PortableLimits {
     pub may_spawn: bool,
     pub remaining_depth: u32,
@@ -629,6 +632,7 @@ pub struct PortableLimits {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PortableGrant {
     /// Below the project's root, as [`RemoteStart`]'s directory is.
     pub place: String,
@@ -663,8 +667,8 @@ impl ClientRequest {
     pub fn wire_op(&self) -> &'static str {
         match self {
             Self::Ping => "ping",
-            Self::Spawn(_) => "spawn",
-            Self::ChatStart(_) => "chat_start",
+            Self::Spawn(_) => "spawn.begin",
+            Self::ChatStart(_) => "chat.begin",
             Self::ChatStarted { .. } => "chat_started",
             Self::ChatExited { .. } => "chat_exited",
             Self::ReportConversation { .. } => "report_conversation",
@@ -702,8 +706,7 @@ impl ClientRequest {
             Self::HubDistrust { .. } => "hub.distrust",
             Self::HubDrain { .. } => "hub.drain",
             Self::HubCancelDrain => "hub.cancel_drain",
-            Self::RemoteStart(_) => "remote.start",
-            Self::RemoteStartWithSkills(_) => "remote.start_with_skills",
+            Self::RemoteStart(_) => "remote.begin",
             Self::RemoteCancel { .. } => "remote.cancel",
             Self::RemoteKnown { .. } => "remote.known",
             Self::RemoteReport { .. } => "remote.report",
@@ -736,6 +739,7 @@ impl ClientRequest {
 }
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SpawnRequest {
     pub task: Task,
     pub from: SpawnFrom,
@@ -744,6 +748,7 @@ pub struct SpawnRequest {
 
 /// What a spawn is for, whatever it begins from.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Task {
     pub prompt: String,
     /// Absent for the caller's own, and for that of a continued spawn.
@@ -763,6 +768,7 @@ pub enum SpawnFrom {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct NewSpawn {
     /// Absent when the agent's own is to be used.
     #[schemars(with = "Option<String>")]
@@ -779,8 +785,7 @@ pub struct NewSpawn {
     pub task_dir: Option<PathBuf>,
     /// One of the project's agents, which Mars knows.
     pub agent: Option<String>,
-    /// Skills of the project's, beside those of the agent. Mars adds what these bring along. To another machine they go with
-    /// [`ClientRequest::RemoteStartWithSkills`].
+    /// Skills of the project's, beside those of the agent. Mars adds what these bring along.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<String>,
     /// A directory on the machine that is to run it, when that is another one. Without it, the one that is to the project
@@ -801,6 +806,7 @@ impl NewSpawn {
 
 /// An ended spawn to go on with, which then becomes the caller's. What is absent stays as it was.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Continued {
     pub handle: String,
     pub program: Option<PathBuf>,
@@ -818,6 +824,7 @@ pub enum ThreadRef {
 }
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ChatStartRequest {
     /// Continue this chat, or open this spawn's conversation in a chat. What else is absent stays as it was, and so does its directory.
     pub resume: Option<String>,
@@ -1683,11 +1690,12 @@ pub fn refused_as(code: &str, message: impl Into<String>) -> std::io::Error {
 
 /// Of what [`ClientResponse::Error`] holds. An older daemon gives no code.
 pub fn refusal(message: String, code: Option<String>) -> std::io::Error {
-    // It names every operation that it does know.
-    if message.starts_with("unknown variant") {
+    // It names every operation or field that it does know.
+    let is_unread = ["unknown variant", "unknown field"];
+    if is_unread.iter().any(|it| message.starts_with(it)) {
         return refused_as(
             "unknown_operation",
-            "the Meridian daemon that runs is older than this program and doesn't know what it is asked. Restart it: \
+            "the Meridian daemon that runs is older than this program and doesn't know all that it is asked. Restart it: \
              `meridian-next daemon stop`, and the next command starts the new one",
         );
     }

@@ -155,7 +155,7 @@ pub enum Source {
 fn input_hash(request: &ClientRequest, runs_on: Option<&str>) -> io::Result<String> {
     // Its key is random and only ever means one input. Either machine may have another build by the time that it is asked
     // for again, which could write the same input in another way.
-    if let ClientRequest::RemoteStart(_) | ClientRequest::RemoteStartWithSkills(_) = request {
+    if let ClientRequest::RemoteStart(_) = request {
         return Ok(String::new());
     }
     let mut request = serde_json::to_value(request)?;
@@ -446,9 +446,7 @@ impl Daemon {
         request: ClientRequest,
     ) -> io::Result<ClientResponse> {
         // It looks for what became of it by itself: an error here would be taken for its end.
-        if let ClientRequest::RemoteStart(start) | ClientRequest::RemoteStartWithSkills(start) =
-            request
-        {
+        if let ClientRequest::RemoteStart(start) = request {
             return self.start_for(asked, *start).await;
         }
         if asked.operation.needs_log
@@ -730,7 +728,6 @@ impl Daemon {
                 state,
             } => self.take_report(asked, &handle, &start, &state),
             ClientRequest::RemoteStart(_)
-            | ClientRequest::RemoteStartWithSkills(_)
             | ClientRequest::Attach { .. }
             | ClientRequest::Wait { .. }
             | ClientRequest::DaemonStop
