@@ -12,7 +12,7 @@ use super::requests::{Asked, Prepared, Source, invalid};
 use super::run_there::name_there;
 use super::settings::Project;
 use super::state::Recipe;
-use crate::limits::{Audience, Caller, Limits, refused};
+use crate::limits::{Audience, Caller, refused};
 use crate::places::Place;
 use crate::wire::{ClientResponse, Task};
 use meridian_engine::LaunchMode;
@@ -40,12 +40,11 @@ enum Calling {
 }
 
 impl Copied {
-    /// For a process of the fork's own, held to what its parent was given as well.
-    pub fn recipe_within(&self, given: Limits) -> Recipe {
-        Recipe {
-            given: self.recipe.given.and(given),
-            ..self.recipe.clone()
-        }
+    /// For a process of the fork's own, with no more levels of spawns below it than below its parent.
+    pub fn recipe_within(&self, depth: u32) -> Recipe {
+        let mut recipe = self.recipe.clone();
+        recipe.limits.remaining_depth = recipe.limits.remaining_depth.min(depth);
+        recipe
     }
 
     pub fn warning(&self) -> Option<String> {

@@ -263,16 +263,16 @@ impl Daemon {
         let kind = kind_of(asked)?;
         let policy = self.remote_policy()?;
         let allowed = policy.authority(RemoteScope::Spawn, kind, &asked.caller.who)?;
-        let authority = match (allowed, &start.limits) {
+        let authority = match (allowed, start.remaining_depth) {
             (Authority::Owner, None) => Authority::Owner,
-            (Authority::Stranger, Some(limits)) => {
+            (Authority::Stranger, Some(depth)) => {
                 if start.project.is_none() {
                     return Err(refused("an agent starts spawns only in its own project"));
                 }
                 Authority::Agent(Limits {
-                    may_spawn: limits.may_spawn,
-                    // They are the spawn's own, and a caller has one level more.
-                    remaining_depth: limits.remaining_depth.saturating_add(1),
+                    may_spawn: true,
+                    // That is what fits below the spawn, and a caller has one level more.
+                    remaining_depth: depth.saturating_add(1),
                 })
             }
             _ => {

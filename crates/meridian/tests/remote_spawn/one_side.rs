@@ -8,7 +8,7 @@ use super::serving::Hub;
 use super::{AGENT, LONG, count, install_agent_with, start, until, zero};
 use meridian::hub::keys::{Fingerprint, Kind};
 use meridian::hub::peer::{self, Trusted};
-use meridian::limits::{Claim, Limits, Origin, Who};
+use meridian::limits::{Claim, Origin, Who};
 use meridian::transport::{Connection, is_random_id};
 use meridian::wire::{
     Accepted, ClientHello, ClientRequest, ClientResponse, NEVER_STARTED, NewSpawn, Opening,
@@ -361,7 +361,7 @@ pub fn asks_for(agent: &[&str]) -> RemoteStart {
             ..NewSpawn::default()
         },
         project: Some("both".to_owned()),
-        limits: None,
+        remaining_depth: None,
         asked_in: None,
     }
 }
@@ -638,15 +638,12 @@ fn what_an_agent_may_give_its_spawn_goes_along() {
     let desk = real(&hub, "desk");
     let laptop = Hand::start(&hub, "laptop", &desk);
     let agent = || Who::Thread("p3".to_owned());
-    let all = Limits {
-        may_spawn: true,
-        remaining_depth: 2,
-    };
-    let asked = |number: u32, limits: Limits, change: &dyn Fn(&mut RemoteStart)| {
+    let all = 2;
+    let asked = |number: u32, depth: u32, change: &dyn Fn(&mut RemoteStart)| {
         let mut start = asks_for(&[]);
         start.spawn.program = None;
         start.spawn.args.clear();
-        start.limits = Some(limits);
+        start.remaining_depth = Some(depth);
         change(&mut start);
         let start = ClientRequest::RemoteStart(Box::new(start));
         laptop.ask_as(agent(), Some(&format!("f{number:031x}")), start)
@@ -669,7 +666,7 @@ fn what_an_agent_may_give_its_spawn_goes_along() {
         "only in its own project",
     );
     says(
-        asked(12, all, &|it| it.limits = None),
+        asked(12, all, &|it| it.remaining_depth = None),
         "what whoever asks may give",
     );
     says(
@@ -690,16 +687,7 @@ fn what_an_agent_may_give_its_spawn_goes_along() {
         assert_eq!(report.parent.unwrap(), format!("{}/p3", laptop.id));
         report.report
     };
-    let none = Limits {
-        may_spawn: false,
-        ..all
-    };
-    says(asked(20, none, &nothing), "may not spawn");
-    let last = Limits {
-        remaining_depth: 0,
-        ..all
-    };
-    let report = report_of(asked(21, last, &nothing));
+    let report = report_of(asked(21, 0, &nothing));
     assert!(report.contains("deepest level"), "{report}");
     let report = report_of(asked(22, all, &nothing));
     assert!(report.contains("## p4: ok"), "{report}");
@@ -710,10 +698,7 @@ fn asked_by_agent() -> (Who, ClientRequest) {
     let mut start = asks_for(&[]);
     start.spawn.program = None;
     start.spawn.args.clear();
-    start.limits = Some(Limits {
-        may_spawn: true,
-        remaining_depth: 2,
-    });
+    start.remaining_depth = Some(2);
     let who = Who::Thread("p3".to_owned());
     (who, ClientRequest::RemoteStart(Box::new(start)))
 }

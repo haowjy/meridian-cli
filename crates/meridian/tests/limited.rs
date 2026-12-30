@@ -26,7 +26,7 @@ impl Home {
     fn could_start(&self, handle: &str) -> Vec<bool> {
         let recipes = self.starts(handle).into_iter().map(|mut it| {
             let recipe: Recipe = serde_json::from_value(it["recipe"].take()).unwrap();
-            recipe.limits().may_spawn
+            recipe.limits.may_spawn
         });
         recipes.collect()
     }

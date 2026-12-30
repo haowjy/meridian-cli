@@ -9,7 +9,7 @@ use crate::config::load::{CompiledConfig, EnvStanding, ReloadError, load, resolv
 use crate::config::schema::{ConfigWarning, MeridianConfig, ReadBy, Secrecy, key_meta};
 use crate::config::snapshot::{ConfigRow, config_row, config_rows};
 use crate::git::PROJECT_FILE;
-use crate::limits::{Caller, Limits, is_variable};
+use crate::limits::{Caller, is_variable};
 use crate::places::Place;
 use crate::transport::error;
 use crate::wire::{
@@ -73,12 +73,12 @@ impl Project {
         }
     }
 
-    /// A thread that begins in it.
-    pub fn created(&self, handle: String, limits: Limits) -> Created {
+    /// A thread that begins in it, with so many levels of spawns below it.
+    pub fn created(&self, handle: String, depth: u32) -> Created {
         Created {
             project_shared: self.shared,
             project_root: self.root.clone(),
-            ..Created::new(handle, self.id.clone(), limits)
+            ..Created::new(handle, self.id.clone(), depth)
         }
     }
 }

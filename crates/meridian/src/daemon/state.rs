@@ -8,7 +8,7 @@ use super::held::{HeldMessage, HeldMessages};
 use super::offers::{ChatOffer, Offers};
 use super::receipts::Receipts;
 use crate::hub::keys::Kind;
-use crate::limits::{Audience, Cap, Limits, Who, is_handle};
+use crate::limits::{Audience, Limits, Who, is_handle};
 use crate::places::Places;
 use crate::wire::Fate;
 use crate::wire::{
@@ -83,11 +83,8 @@ pub struct Recipe {
     pub harness_chosen: bool,
     #[serde(flatten)]
     pub places: Places,
-    /// What whoever started this process gave it, whatever its profile says. What it may do is [`Recipe::limits`].
-    pub given: Limits,
-    /// What its profile and skills allow. Absent where Mars wasn't asked.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cap: Option<Cap>,
+    /// Its profile and skills say whether it may start spawns. One without any may.
+    pub limits: Limits,
     /// The name of a file in `inputs/`, which is the hash of what it holds. Older builds know it
     /// only by the shorter name.
     #[serde(rename = "system_prompt", alias = "system_prompt_hash")]
@@ -134,14 +131,6 @@ impl Recipe {
         }
     }
 
-    /// What a process by it may do.
-    pub fn limits(&self) -> Limits {
-        match self.cap {
-            Some(cap) => self.given.held_by(cap),
-            None => self.given,
-        }
-    }
-
     /// What to tell the harness.
     pub fn model_there(&self) -> Option<&str> {
         self.harness_model.as_deref().or(self.model.as_deref())
@@ -175,8 +164,8 @@ impl Recipe {
         }
     }
 
-    /// Everything else is left to the harness.
-    pub fn new(harness: HarnessKind, mode: LaunchMode, places: Places, given: Limits) -> Self {
+    /// Everything else is left to the harness. `depth` levels of spawns fit below it.
+    pub fn new(harness: HarnessKind, mode: LaunchMode, places: Places, depth: u32) -> Self {
         Self {
             harness,
             program: None,
@@ -186,8 +175,10 @@ impl Recipe {
             model_override: None,
             harness_chosen: false,
             places,
-            given,
-            cap: None,
+            limits: Limits {
+                may_spawn: true,
+                remaining_depth: depth,
+            },
             system_prompt_hash: None,
             resume: None,
             fork: None,
@@ -251,8 +242,8 @@ pub struct There {
     pub key: String,
     /// Whom it is for. That machine is told so each time.
     pub who: Who,
-    /// What it was given, as this machine has it.
-    pub limits: Limits,
+    /// How many more levels of spawns fit below it, as this machine has it.
+    pub remaining_depth: u32,
     /// All that machine is asked for, except for the prompt, which is the first message.
     pub start: RemoteStart,
 }
@@ -263,8 +254,8 @@ pub struct Created {
     pub handle: String,
     pub project: String,
     pub parent: Option<String>,
-    /// The most it is ever given, whatever a profile says.
-    pub limits: Limits,
+    /// How many more levels of spawns fit below it, at the most and for good.
+    pub remaining_depth: u32,
     /// Of a chat that began in another chat's TUI: how to open it in one of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipe: Option<Recipe>,
@@ -300,12 +291,12 @@ pub struct Created {
 }
 
 impl Created {
-    pub fn new(handle: String, project: String, limits: Limits) -> Self {
+    pub fn new(handle: String, project: String, remaining_depth: u32) -> Self {
         Self {
             handle,
             project,
             parent: None,
-            limits,
+            remaining_depth,
             recipe: None,
             forked_from: None,
             from_threads: Vec::new(),
@@ -810,7 +801,7 @@ pub struct State {
     pub handle: String,
     pub project: String,
     pub parent: Option<String>,
-    pub granted: Option<Limits>,
+    pub depth_at_birth: Option<u32>,
     pub created_ms: u64,
     pub updated_ms: u64,
     pub native_id: Option<String>,
@@ -955,8 +946,12 @@ impl ProcessState {
 
     pub fn limits(&self) -> Option<Limits> {
         self.runs.as_ref().map(|runs| match runs {
-            Runs::Here(recipe) => recipe.limits(),
-            Runs::There(remote) => remote.asked.limits,
+            Runs::Here(recipe) => recipe.limits,
+            // What its profile says only that machine knows.
+            Runs::There(remote) => Limits {
+                may_spawn: true,
+                remaining_depth: remote.asked.remaining_depth,
+            },
         })
     }
 
@@ -1093,7 +1088,7 @@ impl State {
                 self.handle = created.handle;
                 self.project = created.project;
                 self.parent = created.parent;
-                self.granted = Some(created.limits);
+                self.depth_at_birth = Some(created.remaining_depth);
                 self.created_ms = ts_ms;
                 self.forked_from = created.forked_from;
                 self.from_threads = created.from_threads;

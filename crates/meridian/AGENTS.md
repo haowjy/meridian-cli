@@ -200,8 +200,7 @@ is said at its head: read that before you change it.
 - **New and forked spawns begin on one path** (`Daemon::begin`). A fork differs in what it is given (`daemon/fork.rs`):
   its parent's recipe, `Recipe::fork`, and a note ahead of its task. A request holds a new spawn, a continued one or a
   fork as a variant of `SpawnFrom`, each with only the fields that it allows, so it can't give a fork another recipe.
-- **A fork is held to its parent's limits by what `spawn --continue` uses** (`Places::must_be_there`, `Limits::and`).
-  Don't work out permissions in `fork.rs` itself.
+- **A fork works where its parent does and may start what its parent may, no deeper** (`Copied::recipe_within`).
 - **A fork takes its parent's `Recipe` whole**, so a field that you add to `Recipe` is frozen with it. Whatever changes
   the beginning of the prompt loses the provider's cache, and with it what a fork is for. So all that is the fork's own
   goes into its first message, and an option that would change that beginning is refused (`FIXED_IN_A_FORK`).
@@ -266,11 +265,11 @@ does that.
   changes nothing.
 - **A profile that asks for a sandbox starts without one, and the start says so** (`warnings` in `daemon/launch.rs`).
 - **An agent starts spawns only where its profile or its skills say so** (`mars::gives_spawns`, the rule of the released Meridian). What they
-  say is in `Recipe::cap`. A thread with no profile may spawn, unlike in the
+  say is in `Recipe::limits`. A thread with no profile may spawn, unlike in the
   released Meridian.
-- **What the caller gave and what the profile allows are kept apart, and only `Recipe::limits` puts the two together.** `Recipe::given` and
-  `State::granted` never have the cap in them. So a profile that is read anew (`config reload --force`, which is the owner's alone)
-  can allow more than the one before, as a new session would get, and never more than the caller gave.
+- **Whoever starts an agent says how deep its spawns go, and its profile whether it may start any** (`Recipe::limits`). Neither touches the
+  other's. The depth never grows past what the thread had at its birth (`State::depth_at_birth`). A profile that is read anew
+  (`config reload --force`, which is the owner's alone) can allow what the one before didn't, as a new session would get.
 - **An agent on another machine says what is to be done and never how it is run.** It names no program, no argument and no directory
   (`Caller::may_say_how`, `Daemon::begin_there`), and nothing that it starts here gets an environment of its: take that from
   `Environment`, never from the request. Each would run what it likes here. A new field
@@ -524,8 +523,8 @@ does that.
 - **A request to another machine is an ordinary request on a connection of its own** (`daemon/forward.rs`), and the
   other one answers it as it does a local client's (`daemon/remote.rs`). A new operation crosses once its row has a
   `remote_scope`. Before you give it one, take out in `make_portable` what means something on one machine only, such
-  as a directory, or an environment, which is also secret. An agent's `Limits` cross with
-  its start, and every part of them is required: a build that doesn't know one would let it do more.
+  as a directory, or an environment, which is also secret. How deep an agent's
+  spawn may go crosses with its start, and what an agent starts without saying that is refused.
 - **An agent's start on another machine stays in the project that it is in here**, by the ID in `meridian.toml`. An agent can write
   another ID there and so reach another project of the same user. That is accepted: here it can reach all of them anyway.
 - **Whom a request is from is settled by the connection** (`Via`). What such a caller may do is said by `Policy` in

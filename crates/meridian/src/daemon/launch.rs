@@ -16,7 +16,7 @@ use super::thread::Thread;
 use super::{Daemon, Shared};
 use crate::config::load::place_in_project;
 use crate::config::schema::MeridianConfig;
-use crate::limits::{Cap, Claim, as_it_was, is_meridians, refused};
+use crate::limits::{Claim, as_it_was, is_meridians, refused};
 use crate::mars::{
     Inherited, LaunchBundle, LaunchBundleArgs, MarsError, gives_spawns, harnesses_that,
     models_equivalent, run_launch_bundle,
@@ -41,7 +41,7 @@ pub struct Profile {
     harness_chosen: bool,
     /// What of the thread that this one starts `--from` it goes by.
     inherited: Vec<String>,
-    cap: Cap,
+    may_spawn: bool,
     bundle: LaunchBundle,
 }
 
@@ -81,9 +81,9 @@ impl Profile {
         self.inherited.clone()
     }
 
-    /// Into the recipe, whose cap it brings.
+    /// Into the recipe, and with it whether the agent may start spawns.
     pub fn apply(&self, recipe: &mut Recipe, texts: &mut Texts) {
-        recipe.cap = Some(self.cap);
+        recipe.limits.may_spawn = self.may_spawn;
         let bundle = &self.bundle;
         let policy = json!({ "execution": bundle.execution_policy, "tools": bundle.tools });
         let name = |text: &String| Some(text.clone()).filter(|it| !it.is_empty());
@@ -325,7 +325,7 @@ impl Daemon {
             harness_chosen: harness_chosen || from_harness.is_some(),
             inherited: used.into_iter().flatten().collect(),
             model_override: model.or(from_model),
-            cap: Cap { may_spawn },
+            may_spawn,
             bundle,
         })
     }

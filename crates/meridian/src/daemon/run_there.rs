@@ -160,7 +160,7 @@ impl Daemon {
         let (project, place) = self.placed(asked, new.caller_dir.take(), new.task_dir.take())?;
         let project = project.with_variables(caller, env)?;
         let max_depth = project.config.effective_config.spawn.max_depth;
-        let (task_dir, limits) = caller.child_limits(&place, max_depth)?;
+        let (task_dir, depth) = caller.child(&place, max_depth)?;
         let asked_in = new.task_dir_there.is_some() && project.shared;
         let asked_in = asked_in.then(|| project.id.clone());
         let (project_id, root) = match (&new.task_dir_there, &project.root) {
@@ -188,7 +188,7 @@ impl Daemon {
             task,
             spawn: new,
             project: project_id,
-            limits: (!is_owner).then_some(limits),
+            remaining_depth: (!is_owner).then_some(depth),
             asked_in,
         };
         if serde_json::to_vec(&start)?.len() + serde_json::to_vec(&prompt)?.len() > LONGEST_START {
@@ -202,7 +202,7 @@ impl Daemon {
             work: start.task.work.clone(),
             description: start.task.description.clone().filter(|it| !it.is_empty()),
             asked_by: Some(self.caller_record(asked)),
-            ..project.created(handle.clone(), limits)
+            ..project.created(handle.clone(), depth)
         };
         let thread = Rc::new(RefCell::new(thread));
         let (proc_num, attempt_id, message_id) = self.next_attempt(&thread);
@@ -219,7 +219,7 @@ impl Daemon {
             machine: machine.to_owned(),
             key: random_id()?,
             who: caller.who.clone(),
-            limits,
+            remaining_depth: depth,
             start,
         };
         let facts = vec![

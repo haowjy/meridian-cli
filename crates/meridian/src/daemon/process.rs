@@ -10,7 +10,7 @@
 //! as `ok`. It may say so after the process has ended (`chat_exited`). The wait has a thread of its own: chats last
 //! for days, and would use up the runtime's few blocking ones.
 
-use super::clearance::Launch;
+use super::clearance::Cleared;
 use super::courier::until;
 use super::state::{
     Fact, Message, ProcessEnd, ProcessState, Recipe, RequestRecord, Server, first_message_id,
@@ -100,7 +100,7 @@ impl Retry {
 pub struct Start {
     /// Journaled in the same entry, before the start.
     pub facts: Vec<Fact>,
-    pub launch: Launch,
+    pub cleared: Cleared,
     pub message: Message,
     pub request: Option<RequestRecord>,
 }
@@ -122,9 +122,9 @@ impl Daemon {
         (proc_num, attempt_id, _): (u32, String, String),
         start: Start,
     ) -> io::Result<()> {
-        let instructions_changed = start.launch.instructions_changed;
+        let instructions_changed = start.cleared.instructions_changed;
         let (launch, mut recipe) =
-            self.shim_launch(&thread.borrow(), proc_num, &attempt_id, start.launch)?;
+            self.shim_launch(&thread.borrow(), proc_num, &attempt_id, start.cleared)?;
         recipe.cache_ttl_seconds = cache_lifetime(recipe.harness, &launch.env);
         let launch = ShimLaunch {
             instructions_changed,
@@ -150,10 +150,10 @@ impl Daemon {
         thread: &Thread,
         proc_num: u32,
         attempt_id: &str,
-        launch: Launch,
+        cleared: Cleared,
     ) -> io::Result<(ShimLaunch, Recipe)> {
-        let root = launch.root.clone();
-        let (recipe, env) = launch.into_parts(thread)?;
+        let root = cleared.root.clone();
+        let (recipe, env) = cleared.into_parts(thread)?;
         let token = self.key.token(&thread.handle, proc_num);
         let tui_server = recipe.mode == LaunchMode::NativeTui;
         let prompt = recipe.system_prompt_hash.as_ref();

@@ -9,7 +9,6 @@ use crate::places::{Place, Places};
 use crate::platform;
 use crate::transport::{HOME_VARIABLE, error, hash};
 use meridian_engine::adapter::{HarnessKind, ToolCaller};
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -34,19 +33,12 @@ pub fn refused(message: impl Into<String>) -> io::Error {
     error(io::ErrorKind::PermissionDenied, message)
 }
 
-/// What one process was given. A child's are never wider than its parent's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+/// What one process may start. Its profile says whether it may start spawns, and whoever started it how deep they go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limits {
     pub may_spawn: bool,
     /// How many more levels of spawns fit below it.
     pub remaining_depth: u32,
-}
-
-/// What an agent's profile holds it to, whoever starts it. It only narrows what that one gives.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Cap {
-    pub may_spawn: bool,
 }
 
 impl Limits {
@@ -54,8 +46,7 @@ impl Limits {
         if !self.may_spawn {
             return Err(refused(
                 "this session may not spawn. An agent may where its profile or one of its skills names `subagents`, or its profile \
-                 has `mode: primary` or `harness-overrides.meridian-cli.capabilities.spawn: true`, unless whoever started it may \
-                 not. `spawn: false` there rules it out",
+                 has `mode: primary` or `harness-overrides.meridian-cli.capabilities.spawn: true`. `spawn: false` there rules it out",
             ));
         }
         if self.remaining_depth == 0 {
@@ -69,13 +60,6 @@ impl Limits {
         Self {
             may_spawn: self.may_spawn && other.may_spawn,
             remaining_depth: self.remaining_depth.min(other.remaining_depth),
-        }
-    }
-
-    pub fn held_by(self, cap: Cap) -> Self {
-        Self {
-            may_spawn: self.may_spawn && cap.may_spawn,
-            ..self
         }
     }
 }
@@ -501,48 +485,45 @@ impl Caller {
         (!self.is_owner()).then(|| self.key())
     }
 
-    /// Where a spawn of the caller's works, and what it gets there. `max_depth` is how many spawns deep a
+    /// Where a spawn of the caller's works, and how many more levels of spawns fit below it. `max_depth` is how many spawns deep a
     /// person's own can go.
-    pub fn child_limits(&self, place: &Place, max_depth: u32) -> io::Result<(PathBuf, Limits)> {
+    pub fn child(&self, place: &Place, max_depth: u32) -> io::Result<(PathBuf, u32)> {
         let task_dir = place.look()?;
-        let limits = self.limits_below(max_depth)?;
-        Ok((task_dir, limits))
+        let depth = self.depth_below(max_depth)?;
+        Ok((task_dir, depth))
     }
 
-    /// Where a person's chat works, and what it gets there. Every level of spawns fits below it.
-    pub fn chat_limits(&self, place: &Place, max_depth: u32) -> io::Result<(PathBuf, Limits)> {
-        self.child_limits(place, max_depth.saturating_add(1))
+    /// The same for a person's chat. Every level of spawns fits below it.
+    pub fn chat(&self, place: &Place, max_depth: u32) -> io::Result<(PathBuf, u32)> {
+        self.child(place, max_depth.saturating_add(1))
     }
 
-    fn limits_below(&self, max_depth: u32) -> io::Result<Limits> {
+    fn depth_below(&self, max_depth: u32) -> io::Result<u32> {
         self.may_start()?;
         let levels = self
             .limits()?
             .map_or(max_depth, |it| it.remaining_depth.min(max_depth));
         let none = || refused("`spawn.max_depth` is 0 here, so there are no spawns");
-        Ok(Limits {
-            may_spawn: true,
-            remaining_depth: levels.checked_sub(1).ok_or_else(none)?,
-        })
+        levels.checked_sub(1).ok_or_else(none)
     }
 
-    /// What a dormant thread runs under when the caller wakes it: never more than it was given at birth, nor, when the
-    /// caller asks for work, more than the caller could give a new spawn.
-    pub fn waking_limits(
+    /// How many levels of spawns fit below a dormant thread when the caller wakes it: never more than at its birth, nor, when the
+    /// caller asks for work, more than fit below a new spawn of the caller's.
+    pub fn waking_depth(
         &self,
-        granted: Limits,
+        at_birth: u32,
         places: &Places,
         note: bool,
         max_depth: u32,
-    ) -> io::Result<Limits> {
+    ) -> io::Result<u32> {
         places.must_be_there()?;
         if self.is_owner() {
-            return Ok(granted);
+            return Ok(at_birth);
         }
         self.may_start()?;
         match note {
-            true => Ok(granted),
-            false => Ok(granted.and(self.limits_below(max_depth)?)),
+            true => Ok(at_birth),
+            false => Ok(at_birth.min(self.depth_below(max_depth)?)),
         }
     }
 

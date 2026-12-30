@@ -506,7 +506,6 @@ mod tests {
     fn no_start_with_something_unknown_is_read() {
         let task = json!({"prompt": "x"});
         let new = json!({"args": []});
-        let limits = json!({"may_spawn": true, "remaining_depth": 1});
         let herdr = json!({"kind": "herdr", "id": "x"});
         let continued = json!({"handle": "p1", "args": []});
         let starts = [
@@ -514,7 +513,7 @@ mod tests {
             json!({"op": "spawn.begin", "task": task, "env": [], "from": {"continued": continued}}),
             json!({"op": "chat.begin", "args": [], "terminal": {"kind": "plain"}}),
             json!({"op": "chat.begin", "args": [], "terminal": herdr}),
-            json!({"op": "remote.begin", "handle": "p1", "task": task, "spawn": new, "limits": limits}),
+            json!({"op": "remote.begin", "handle": "p1", "task": task, "spawn": new, "remaining_depth": 1}),
         ];
         let read = |start: &Value| serde_json::from_value::<ClientRequest>(start.clone());
         let parts = [
@@ -523,7 +522,6 @@ mod tests {
             "/from/new",
             "/from/continued",
             "/spawn",
-            "/limits",
             "/terminal",
         ];
         let mut tried = 0;
@@ -542,7 +540,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(tried, 14);
+        assert_eq!(tried, 13);
     }
 
     /// Every variant of the request has its row and every row its variant, and each is read by both names
@@ -602,7 +600,7 @@ mod tests {
             {"op": "hub.cancel_drain"},
         ]);
         let between_machines = json!([
-            {"op": "remote.begin", "handle": "p1", "project": "x", "limits": null, "task": {"prompt": "x"},
+            {"op": "remote.begin", "handle": "p1", "project": "x", "remaining_depth": null, "task": {"prompt": "x"},
                 "spawn": {"args": [], "cwd": "."}},
             {"op": "remote.cancel", "start": "x"},
             {"op": "remote.known", "start": "x"},

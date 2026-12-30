@@ -539,10 +539,11 @@ impl Daemon {
             let native_id = conversation(state)?.clone();
             let recipe = state.process.recipe().cloned();
             let mut recipe = recipe.ok_or_else(|| invalid("no recipe"))?;
-            let granted = state.granted.ok_or_else(|| invalid("no limits"))?;
+            let at_birth = state.depth_at_birth;
+            let at_birth = at_birth.ok_or_else(|| invalid("no limits"))?;
             check_headless(config, recipe.harness)?;
-            recipe.given =
-                caller.waking_limits(granted, &recipe.places, note, config.spawn.max_depth)?;
+            recipe.limits.remaining_depth =
+                caller.waking_depth(at_birth, &recipe.places, note, config.spawn.max_depth)?;
             recipe.resume = Some(native_id);
             if let Some(changes) = takeover {
                 recipe.program = changes.program.clone().or(recipe.program);
@@ -564,10 +565,7 @@ impl Daemon {
         thread: Shared,
         mut delivery: Delivery,
         ready: &Readied,
-        Cleared {
-            launch,
-            warnings: more,
-        }: Cleared,
+        mut cleared: Cleared,
         note: bool,
     ) -> io::Result<ClientResponse> {
         let takeover = delivery.takeover.take();
@@ -591,14 +589,14 @@ impl Daemon {
             .as_ref()
             .map(Profile::warnings)
             .unwrap_or_default();
-        let is_renewed = launch.instructions_changed;
+        let is_renewed = cleared.instructions_changed;
         warnings.extend(price(
             &thread.borrow().state,
-            launch.recipe(),
+            cleared.recipe(),
             &ready.project,
             is_renewed,
         ));
-        warnings.extend(more);
+        warnings.append(&mut cleared.warnings);
         let attempt = self.next_attempt(&thread);
         let response = ClientResponse::Accepted(Accepted {
             handle: handle.to_owned(),
@@ -612,7 +610,7 @@ impl Daemon {
         let notice = thread.borrow().notice(&ready.leftovers)?;
         let start = Start {
             facts,
-            launch,
+            cleared,
             message: delivery.message(attempt.2.clone(), asked, note, notice),
             request: asked.record(&response)?,
         };

@@ -50,13 +50,6 @@ pub enum Seen<L, T> {
 /// A launch that may start now. **Nothing may be awaited between this and its line in the journal**: of two launches that may not run
 /// together the second has to find the first.
 pub struct Cleared {
-    pub launch: Launch,
-    /// For whoever starts it.
-    pub warnings: Vec<String>,
-}
-
-/// All of it but what its thread adds.
-pub struct Launch {
     recipe: Recipe,
     texts: Texts,
     env: Vec<(String, String)>,
@@ -64,6 +57,8 @@ pub struct Launch {
     pub root: Option<PathBuf>,
     /// Its conversation is given its instructions anew.
     pub instructions_changed: bool,
+    /// For whoever starts it.
+    pub warnings: Vec<String>,
 }
 
 type Parts = (Recipe, Vec<(String, String)>);
@@ -89,13 +84,11 @@ impl Launching {
     fn let_through(self, version: Option<String>) -> Cleared {
         let renewal = Renewal::new(self.may_lack, &self.recipe, version.as_deref());
         Cleared {
-            launch: Launch {
-                recipe: self.recipe,
-                texts: self.texts,
-                env: self.env,
-                root: self.root,
-                instructions_changed: renewal.is_due,
-            },
+            recipe: self.recipe,
+            texts: self.texts,
+            env: self.env,
+            root: self.root,
+            instructions_changed: renewal.is_due,
             warnings: renewal.warning.into_iter().chain(self.open_env).collect(),
         }
     }
@@ -107,7 +100,7 @@ impl Launching {
     }
 }
 
-impl Launch {
+impl Cleared {
     pub fn recipe(&self) -> &Recipe {
         &self.recipe
     }
