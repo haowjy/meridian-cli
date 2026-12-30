@@ -205,8 +205,20 @@ impl Chat {
 
     /// A turn has begun. Whatever began it, that doesn't bring the person back.
     pub fn turn_began(&mut self, native_id: &str) {
-        if self.is_shown(native_id) && !matches!(self.turn, Turn::Waits { .. }) {
-            self.turn = Turn::Busy;
+        if !self.is_shown(native_id) {
+            return;
+        }
+        self.turn = match self.turn {
+            Turn::Resting { .. } => Turn::Busy,
+            // Nobody may hear of its end, so the one before no longer says what goes on.
+            Turn::Waits { rest: Some(_), .. } if self.takes_nothing() => Turn::Waits {
+                rest: None,
+                word: None,
+            },
+            Turn::Waits { .. } | Turn::Busy => return,
+        };
+        if self.takes_nothing() {
+            self.say_how();
         }
     }
 
@@ -261,7 +273,7 @@ impl Chat {
     /// This conversation comes on the screen, perhaps again.
     pub fn switched(&mut self, native_id: String) {
         self.shown = Some(native_id);
-        self.lacks = None;
+        self.set_lack(None);
         self.turn = Turn::Waits {
             rest: None,
             word: None,
@@ -378,14 +390,34 @@ impl Chat {
 
     /// From now on, for as long as this conversation is on the screen, or until something else is said.
     pub fn lacks(&mut self, native_id: &str, what: Option<HeldUp>) {
-        if !self.is_shown(native_id) || std::mem::replace(&mut self.lacks, what) == what {
+        if !self.is_shown(native_id) || self.lacks == what {
             return;
         }
+        self.set_lack(what);
         if self.takes_nothing() && self.waiting.is_some() {
             self.let_go(None);
         }
         self.unsay();
         self.look_soon(LOOK_AGAIN);
+    }
+
+    /// Whether it takes anything depends on no turn, so that is said at once. Anything else matters only when none runs.
+    fn set_lack(&mut self, what: Option<HeldUp>) {
+        let took_nothing = self.takes_nothing();
+        self.lacks = what;
+        if self.takes_nothing() != took_nothing
+            && let Some(native_id) = self.shown.clone()
+        {
+            let id = self.word();
+            self.say(ChatWord::Waits {
+                id,
+                native_id,
+                since_ms: None,
+                context_tokens: None,
+                why: what,
+                only_why: true,
+            });
+        }
     }
 
     fn takes_nothing(&self) -> bool {
@@ -502,6 +534,7 @@ impl Chat {
             return;
         }
         let (rest, may_start) = match &self.turn {
+            Turn::Busy if self.takes_nothing() => (None, false),
             Turn::Busy => return,
             Turn::Waits { rest, .. } => (rest.clone(), false),
             Turn::Resting { rest, .. } => {
@@ -548,6 +581,7 @@ impl Chat {
                 since_ms,
                 context_tokens,
                 why,
+                only_why: false,
             },
         });
     }

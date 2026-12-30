@@ -14,7 +14,7 @@ use meridian::wire::{
     HeldBack, HeldBecause, HeldUp, LastMessage, NewSpawn, Printed, RunsOn, SpawnFrom, SpawnRequest,
     SpawnView, Status, Task, ThreadState, WaitEnd, duration, refusal,
 };
-use meridian_engine::adapter::HarnessKind;
+use meridian_engine::adapter::{HarnessKind, agy_tui};
 use serde_json::{Value, json};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -937,6 +937,10 @@ fn say_warnings(client: &Client, warnings: &[String], json: bool) -> String {
 pub fn environment() -> Vec<(String, String)> {
     let env = std::env::vars_os().filter_map(|(name, value)| {
         let name = name.into_string().ok()?;
+        // Only what that `agy` itself runs may reach it.
+        if agy_tui::is_of_a_running_one(&name) {
+            return None;
+        }
         let Ok(value) = value.into_string() else {
             aside(&format!(
                 "{}: {name} isn't UTF-8, so the agent runs without it",
@@ -1517,7 +1521,7 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
                 "Something that its person asked for there is still running, such as a shell command. Until that is done, reports and messages come only with their next prompt",
             ),
             Some(HeldUp::OnlyWithPrompts) => Some(
-                "It gets reports and messages only with its person's prompts: its CLI didn't say in time what became of one, and may still start a turn with it. Close it and continue it, and they come by themselves again",
+                "It gets reports and messages only with its person's prompts: Meridian can't have its CLI begin a turn, as that didn't say in time what became of an earlier one or can't be reached. Close it and continue it, and they come by themselves again",
             ),
             Some(HeldUp::NotWithThisCli) => Some(
                 "It gets no reports or messages by itself: Meridian can't give a chat in its CLI any yet, or, until it is closed and continued, that CLI didn't take them or cuts them by its configuration",

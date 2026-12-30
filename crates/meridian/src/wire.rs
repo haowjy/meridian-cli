@@ -934,9 +934,14 @@ pub enum ChatWord {
         since_ms: Option<u64>,
         #[serde(default)]
         context_tokens: Option<u64>,
-        /// If it is something else that keeps ours away: `NotWithThisCli`, `RequestOpen` or `OnlyWithPrompts`.
+        /// If it is something else that keeps ours away: `NotWithThisCli`, `RequestOpen` or `OnlyWithPrompts`. With the first
+        /// and without `since_ms`, whether a turn runs isn't known.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         why: Option<HeldUp>,
+        /// Only whether the CLI takes anything has changed, by `why`. This says nothing of a turn, and comes whatever goes on.
+        /// An older daemon takes the chat for idle until the next word.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        only_why: bool,
     },
     /// The person's prompt is going out in this conversation, and takes along what is given now. Answered at once.
     Prompt { id: String, native_id: String },
@@ -1413,13 +1418,13 @@ pub enum HeldUp {
     /// It is idle, and what is there for it goes along with the person's next prompt: they stopped its last turn or refused
     /// it something, it failed, or it has had none since it was opened.
     WaitsForPerson,
-    /// This version of its CLI, or how it is set up, takes nothing of ours, or it
-    /// failed with a prompt that had something of ours. So for this conversation until the chat is closed.
+    /// This version of its CLI, or how it is set up, takes nothing of ours, or it failed with a prompt that had something of
+    /// ours. So for this conversation until the chat is closed. Or what the CLI saves can't be read, until it can.
     NotWithThisCli,
     /// Something that its person asked for there runs without an answer yet, such as a shell command. Until that is done, what
     /// is there for it only goes along with their next prompt.
     RequestOpen,
-    /// Its CLI's server didn't say in time what became of a report, and may still begin a turn with it. So reports and
+    /// Meridian can't have its CLI begin a turn: that didn't say in time what became of an earlier one, or can't be reached. So reports and
     /// messages only go along with its person's prompts, until the chat is opened again.
     OnlyWithPrompts,
 }

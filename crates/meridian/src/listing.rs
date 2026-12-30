@@ -80,11 +80,14 @@ fn state_as_said(thread: &ThreadSummary) -> String {
         Some(HeldUp::OnlyWithPrompts) => {
             ", gets reports only with its person's prompts until it is opened again"
         }
+        Some(HeldUp::NotWithThisCli) => ", takes no reports or messages",
         _ => "",
     };
     if !why.is_empty() {
         state = match &thread.idle {
             Some(_) => state,
+            // Whether a turn runs its client may not know.
+            None if held_up == Some(HeldUp::NotWithThisCli) => "open".to_owned(),
             // It has had no turn that anybody knows the end of.
             None => "idle".to_owned(),
         } + why;

@@ -310,4 +310,82 @@ module chat_delivery_scenarios {
     posted(Set(NoReplyIsNoProof)).then(missesReply(text(1))).then(looksFor(text(1))).then(itBegins).then(turnEnds)
       .then(prompts).then(offered(2)).then(asksForRoom(text(2))).then(posts(text(2))).then(savesPost(text(2)))
       .expect(not(repeatsAreMarked))
+
+  // ---- agy: as it should be ----
+
+  action woken(without: Set[Rule]): bool = submitted(Agy, without).then(messageComesUp(text(1)))
+
+  run agyIsGivenItOnceTest =
+    woken(Set()).expect(arrivals(s) == Set()).then(saves).then(saysArrived(text(1))).then(turnEnds)
+      .expect(delivery == Consumed and isReadyNow(s) and safety)
+
+  run agyTakesItAlongTest =
+    begin(Agy, Set()).then(connects).then(becomesReady(1)).then(prompts).then(offered(1)).then(promptBegins).then(saves)
+      .then(saysArrived(text(1))).expect(delivery == Consumed and safety)
+
+  // Theirs is the turn that takes it. The message still begins one, and there is nothing in it.
+  run agysPersonIsQuickerThanTheMessageTest =
+    submitted(Agy, Set()).then(prompts).expect(s.coming == Set() and s.client.put == Set(text(1))).then(promptBegins).then(saves)
+      .then(saysArrived(text(1))).then(turnEnds).then(messageComesUp(text(1)))
+      .expect(s.chat.turn == Ours and s.chat.fresh == Set() and delivery == Consumed and safety)
+
+  // It waited no longer for its hook. That would be the same the next time, so the report waits for the person.
+  run agyDoesntTakeItTest =
+    woken(Set()).then(isIgnored(text(1))).expect(notThere(s) == Set()).then(saves).then(turnEnds).then(saysNotThere(text(1)))
+      .expect(delivery == NotSent and not(isReadyNow(s))).then(prompts).then(offered(2)).then(promptBegins)
+      .expect(text(2).marked == Set() and safety)
+
+  run agyLeavesTheMessageUnreadTest =
+    submitted(Agy, Set()).then(givesUp).expect(delivery == NotSent and not(isReadyNow(s))).then(messageComesUp(text(1)))
+      .expect(s.chat.fresh == Set() and safety)
+
+  // The person's prompt was quicker and its turn has failed. The message begins the next one before or after anybody has looked.
+  action failedBefore(without: Set[Rule]): bool =
+    submitted(Agy, without).then(prompts).then(promptBegins).then(saves).then(compacts).then(looksFor(text(1))).then(isStopped)
+  run agysFailedTurnCountsBehindTheNextTest =
+    failedBefore(Set()).then(messageComesUp(text(1))).then(turnEnds)
+      .expect(delivery == UnknownOnce and not(isReadyNow(s)) and safety)
+  run agysFailedTurnCountsBeforeTheNextTest =
+    failedBefore(Set()).then(looksAtTurns).then(messageComesUp(text(1))).then(turnEnds)
+      .expect(delivery == UnknownOnce and not(isReadyNow(s)) and safety)
+
+  // The turn goes on where nobody sees it.
+  run agySavesItInTheOneThatWasLeftTest =
+    woken(Set()).then(switches).then(saves).expect(s.chat.shown == 2).then(saysArrived(text(1))).expect(delivery == Consumed and safety)
+  run agysMessageComesToTheOneThatWasLeftTest =
+    submitted(Agy, Set()).then(switches).expect(delivery == NotSent).then(messageComesUp(text(1)))
+      .expect(s.chat.turn == NoTurn and s.chat.fresh == Set() and safety)
+
+  run agySumsItUpTest =
+    woken(Set()).then(saves).then(compacts).expect(arrivals(s) == Set()).then(looksFor(text(1))).then(turnEnds)
+      .expect(delivery == UnknownOnce).then(isAsked(text(1))).then(saysReady).then(give)
+      .expect(text(2).marked == Set(1) and safety)
+
+  // The next one that opens the conversation finds it.
+  run agyGoesOnWithoutItsClientTest =
+    woken(Set()).then(shimDies).then(saves).then(killChat).then(seesEnds).then(opens(1)).then(connects).then(isAsked(text(1)))
+      .expect(delivery == Consumed and safety)
+  run agyIsKilledBeforeItSavesTest =
+    woken(Set()).then(killChat).expect(delivery == NotSent).then(opens(1)).then(connects).then(prompts).then(offered(2))
+      .then(promptBegins).expect(text(2).marked == Set() and safety)
+
+  // ---- agy: each rule ----
+
+  run withoutSavedIsArrivedInAgyTest = woken(Set(SavedIsArrived)).then(saysArrived(text(1))).expect(not(consumedWasSaved))
+
+  run withoutEveryEndCountsTest =
+    failedBefore(Set(EveryEndCounts)).then(messageComesUp(text(1))).then(turnEnds).then(isAsked(text(1))).then(saysReady)
+      .then(give).then(offered(2)).then(messageComesUp(text(2))).expect(not(nothingStartsUnwanted))
+
+  // It isn't saved yet.
+  run withoutEndIsInTheFileInAgyTest =
+    woken(Set(EndIsInTheFile)).then(saysNotThere(text(1))).then(saves).then(turnEnds).then(prompts).then(offered(2))
+      .then(promptBegins).expect(not(repeatsAreMarked))
+
+  run withoutForgetUnwantedInAgyTest =
+    submitted(Agy, Set(ForgetUnwanted)).then(switches).then(prompts).expect(not(onlyWhereItWasAsked))
+
+  run withoutNotFoundIsUnknownInAgyTest =
+    woken(Set(NotFoundIsUnknown)).then(saves).then(compacts).then(shimDies).then(killChat).then(seesEnds).then(opens(1))
+      .then(connects).then(isAsked(text(1))).then(prompts).then(offered(2)).then(promptBegins).expect(not(repeatsAreMarked))
 }

@@ -87,6 +87,7 @@ fn main() -> ExitCode {
             .map(|()| ExitCode::SUCCESS),
         ["daemon", "--service"] => daemon::run_as_service(),
         ["service", home] => service::run(home.as_ref()).map(|()| ExitCode::SUCCESS),
+        ["hook", "agy", chat] => in_runtime(hook::ask_chat(chat)),
         ["hook", cli, event] => in_runtime(hook::run(cli, event)),
         ["mcp"] => in_runtime(mcp::serve()),
         ["chat-bridge"] => in_runtime(bridge::run()),
