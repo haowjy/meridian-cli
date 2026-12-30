@@ -109,7 +109,7 @@ fn a_person_asks_another_machine_what_they_ask_here() {
     }
 
     let (code, message) = laptop.error(&["message", "desk/p1", "three"]);
-    assert_eq!(code, "invalid_request");
+    assert_eq!(code, "not_running");
     assert!(
         message.starts_with("desk answers: desk/p1 has ended"),
         "{message}"

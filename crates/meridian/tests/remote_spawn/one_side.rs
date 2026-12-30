@@ -391,7 +391,7 @@ pub fn handle_of(answer: ClientResponse) -> String {
 
 pub fn code_of(answer: ClientResponse) -> String {
     match answer {
-        ClientResponse::Error { code, message } => code.unwrap_or(message),
+        ClientResponse::Error { code, message, .. } => code.unwrap_or(message),
         other => panic!("{other:?}"),
     }
 }
@@ -400,6 +400,8 @@ pub fn error(code: &str) -> ClientResponse {
     ClientResponse::Error {
         message: format!("no: {code}"),
         code: Some(code.to_owned()),
+        how: None,
+        successors: Vec::new(),
     }
 }
 
@@ -411,6 +413,7 @@ pub fn accepted() -> ClientResponse {
         joined: false,
         note: false,
         warnings: Vec::new(),
+        successors: Vec::new(),
     })
 }
 
@@ -787,7 +790,7 @@ fn an_agent_in_a_sandbox_makes_nothing_run_here_unless_the_owner_lets_it() {
     let ask = |key: Option<&str>, request| sandbox.ask_as(asked_by_agent(&[]).0, key, request);
     let start = |key: &str| ask(Some(key), asked_by_agent(&LONG).1);
     let is_denied = |answer| match answer {
-        ClientResponse::Error { code, message } => {
+        ClientResponse::Error { code, message, .. } => {
             assert_eq!(code.as_deref(), Some("remote_policy_denied"), "{message}");
             assert!(message.contains("hub.sandbox_may_spawn"), "{message}");
         }
@@ -813,7 +816,7 @@ fn an_agent_in_a_sandbox_makes_nothing_run_here_unless_the_owner_lets_it() {
     };
     let wakes_nothing = |handle: &str| {
         for wake in [false, true] {
-            assert_eq!(code_of(message(handle, wake)), "invalid_request");
+            assert_eq!(code_of(message(handle, wake)), "not_running");
         }
         assert_eq!(count(&desk.said(handle), "process.started"), 1);
     };
@@ -1302,6 +1305,8 @@ fn a_text_from_another_machine_moves_no_terminal() {
             ClientResponse::Error {
                 message: sly.to_owned(),
                 code: None,
+                how: None,
+                successors: Vec::new(),
             },
         ),
     ];

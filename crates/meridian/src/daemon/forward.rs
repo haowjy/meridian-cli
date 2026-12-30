@@ -59,6 +59,9 @@ pub fn answered(name: &str, message: &str) -> String {
 /// A machine speaks for its own threads, which it names by the handle alone. Those of others are left out of a list, and an
 /// answer about one is none. What it says of its own may name others, such as their parents.
 fn keep_its_own(response: &mut ClientResponse) {
+    if let Some(successors) = response.successors_mut() {
+        successors.retain(|it| is_handle(&it.handle));
+    }
     let handle = match response {
         ClientResponse::Threads(list) => {
             let is_its_own = |it: &ThreadSummary| {
@@ -246,6 +249,19 @@ impl Daemon {
             _ => None,
         };
         let goes_on = matches!(&hello.request, ClientRequest::Attach { after: Some(_), .. });
+        // As that machine calls it.
+        let messaged = match (&hello.request, spawn) {
+            (ClientRequest::Message { handle, .. }, None) => Some(handle.clone()),
+            (ClientRequest::Message { .. }, Some(spawn)) => {
+                let spawn = spawn.borrow();
+                spawn
+                    .state
+                    .process
+                    .remote()
+                    .and_then(|it| it.handle.clone())
+            }
+            _ => None,
+        };
         // As the client can name it.
         let target = hello.request.target_mut().map(|it| match spawn {
             Some(_) => it.clone(),
@@ -284,7 +300,7 @@ impl Daemon {
             };
             let response = match answer {
                 Ok(Some(mut response)) => {
-                    if let ClientResponse::Error { message, code } = &response
+                    if let ClientResponse::Error { message, code, .. } = &response
                         && code.as_deref() == Some("refused")
                     {
                         self.note_refusal(&asked, &refused(answered(&machine.name, message)));
@@ -312,6 +328,12 @@ impl Daemon {
                     }
                     let from = spawn.is_none().then_some(machine);
                     self.name_threads(&mut response, from);
+                    if let Some(handle) = &messaged {
+                        let id = format!("{}/{handle}", machine.machine_id);
+                        let spawn = spawn.as_ref().map(|it| it.borrow());
+                        let caller = &asked.caller;
+                        self.add_successors(caller, spawn.as_deref(), id, &mut response);
+                    }
                     response
                 }
                 Err(error) if error.kind() == io::ErrorKind::InvalidData => {
@@ -516,6 +538,19 @@ impl Daemon {
         spawn: &Shared,
         response: &mut ClientResponse,
     ) -> io::Result<()> {
+        // They are its own, and this one is named as it is here.
+        if let Some(successors) = response.successors_mut() {
+            let id = spawn
+                .borrow()
+                .state
+                .process
+                .remote()
+                .map(|it| it.asked.machine.clone());
+            successors.retain(|it| is_handle(&it.handle));
+            for it in successors {
+                it.handle = format!("{}/{}", id.as_deref().unwrap_or(machine), it.handle);
+            }
+        }
         match response {
             ClientResponse::Thread(state) => {
                 spawn.borrow_mut().hear(state.clone());
@@ -528,7 +563,10 @@ impl Daemon {
                 accepted.assignment = joined.map_or(String::new(), |it| it.id.clone());
                 accepted.handle.clone_from(&spawn.handle);
             }
-            ClientResponse::Error { message, .. } => *message = answered(machine, message),
+            ClientResponse::Error { message, how, .. } => {
+                *message = answered(machine, message);
+                *how = how.as_deref().map(|it| with_names(it, machine));
+            }
             _ => {}
         }
         Ok(())
@@ -638,7 +676,10 @@ impl Daemon {
                     thread.machine = Some(name.clone());
                 }
             }
-            ClientResponse::Error { message, .. } => *message = answered(name, message),
+            ClientResponse::Error { message, how, .. } => {
+                *message = answered(name, message);
+                *how = how.as_deref().map(|it| with_names(it, name));
+            }
             _ => {}
         }
     }

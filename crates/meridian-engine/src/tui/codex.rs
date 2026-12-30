@@ -235,6 +235,8 @@ pub struct TuiLink {
 struct Asked {
     /// The person goes to it.
     is_shown: bool,
+    /// It isn't an older one.
+    begins: bool,
     telling: Telling,
     /// How long a part of what Meridian gives it later may be ([`offer::longest_part`]).
     longest_part: Option<usize>,
@@ -330,6 +332,7 @@ impl TuiLink {
         let by_a_tool = id.as_str().is_some_and(|id| id.starts_with("tui-dynamic-"));
         let asked = Asked {
             is_shown: !by_a_tool,
+            begins: !by_a_tool && request["method"] != "thread/resume",
             telling,
             longest_part: None,
         };

@@ -12,15 +12,21 @@ use super::environment::Environment;
 use super::held::HeldMessage;
 use super::instructions::price;
 use super::launch::{Profile, Texts, check_headless};
-use super::openings::Opening;
+use super::openings::{Opening, OpeningKind};
 use super::process::Start;
-use super::requests::{Asked, Reader, change_model, invalid, may_control, must_be_takeable};
+use super::requests::{
+    Asked, Reader, change_model, invalid, may_control, must_be_takeable, only_showed,
+};
 use super::settings::Project;
 use super::state::{Fact, Message, ProcessEnd, Purpose, Recipe, State};
+use super::successors::{NOT_RUNNING, Wanted};
 use super::thread::Thread;
 use super::{Daemon, Shared};
 use crate::limits::{Audience, Caller, refused};
-use crate::wire::{Accepted, ClientResponse, HeldBack, HeldBecause, HeldUp, now_ms, utc};
+use crate::wire::{
+    Accepted, ClientResponse, HeldBack, HeldBecause, HeldUp, Refusal, Successor, now_ms, utc,
+    why_and_how,
+};
 use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -55,6 +61,20 @@ struct Readied {
     project: Project,
     profile: Option<Profile>,
     env: Vec<(String, String)>,
+}
+
+/// What becomes of a message, by how its thread stands ([`Daemon::receives`]).
+enum Receives {
+    /// It is kept for the chat that shows the thread, which gets it by itself. A cold one gets it with its person's prompt.
+    InChat { because: HeldBecause, is_cold: bool },
+    /// It isn't sent. Only its text is kept, and its sender is told who carries the work on.
+    Refuses(HeldBecause, Vec<Successor>),
+    /// It goes into the open assignment.
+    Joins,
+    /// Its CLI is started again.
+    Wakes,
+    /// Its CLI is about to be gone. Until then nobody can say.
+    Closes,
 }
 
 impl Delivery {
@@ -100,6 +120,15 @@ pub fn first_message(
     )
 }
 
+/// Why a text stays with a thread.
+enum Kept {
+    ForChat {
+        is_cold: bool,
+    },
+    /// With those who carry the work on.
+    Refused(Vec<Successor>),
+}
+
 impl Daemon {
     /// Each wait may change what there is to do: of two that find it ended, the second joins what the first woke.
     pub async fn converse(
@@ -109,87 +138,46 @@ impl Daemon {
         mut delivery: Delivery,
     ) -> io::Result<ClientResponse> {
         let thread = self.thread(handle)?;
-        self.stays_there(&thread.borrow(), |there| {
-            format!("spawn --continue {there} --prompt <text>")
-        })?;
         let changed = thread.borrow().changed.clone();
         let answered = |answer: io::Result<_>| answer.map(Seen::Answer);
         let mut readied: Option<Rc<Readied>> = None;
         let look = async |asked: &mut Asked| {
             loop {
                 let change = changed.notified();
-                // A spawn's conversation may be opened in one meanwhile.
-                if self.shown_in(handle).is_some() {
-                    return answered(self.tell_chat(asked, &thread, &delivery));
-                }
-                if thread.borrow().state.is_chat() {
-                    return Err(invalid(format!(
-                        "{handle} is a person's chat, and isn't open now. They continue it with `{} --continue {handle}`",
-                        Audience::Person.program()
-                    )));
-                }
-                if let Some(id) = &delivery.held {
-                    delivery.text = held_for(&asked.caller, &thread.borrow().state, id)?;
-                }
-                if let Some(recipe) = thread.borrow().state.process.recipe() {
-                    must_be_takeable(recipe.harness, &delivery.text)?;
-                }
-                let (last, is_over, is_closing) = {
-                    let state = &thread.borrow().state;
-                    let process = &state.process;
-                    if process.cancelling || state.cancel.is_some() {
-                        return Err(invalid(format!("{handle} is being cancelled")));
+                match self.receives(asked, &thread, &mut delivery)? {
+                    Receives::InChat { because, is_cold } => {
+                        let kept = Kept::ForChat { is_cold };
+                        return answered(self.keep(asked, &thread, &delivery, because, kept));
                     }
-                    let is_over = process.ended.is_some();
-                    (process.proc_num, is_over, state.is_closing(process))
-                };
-                if is_over {
-                    may_wake(asked, &thread.borrow().state, &delivery)?;
-                }
-                if is_over && self.is_out_of_reach(&asked.caller, &thread.borrow())? {
-                    if let Some(id) = &delivery.held {
-                        return Err(refused(format!(
-                            "{handle} may do more than this session, which is held to a sandbox, so only its user can wake it. {id} \
-                         stays as it is"
-                        )));
+                    Receives::Refuses(because, successors) => {
+                        let kept = Kept::Refused(successors);
+                        return answered(self.keep(asked, &thread, &delivery, because, kept));
                     }
-                    return answered(self.hold(
-                        asked,
-                        &thread,
-                        &delivery,
-                        HeldBecause::WiderLimits,
-                    ));
-                }
-                let opening = Opening::of_spawn(&thread.borrow().state);
-                if !delivery.wake
-                    && (is_over || opening.is_some())
-                    && let Some(because) = self.holds_back(&thread, opening.as_ref())?
-                {
-                    return answered(self.hold(asked, &thread, &delivery, because));
-                }
-                if !is_over && !is_closing {
-                    return answered(self.join_open(asked, &thread, &delivery));
-                }
-                if !is_over {
-                    change.await;
-                } else if let Some(ready) = readied.as_ref().filter(|it| it.after == last) {
-                    let (takeover, project) = (delivery.takeover.as_ref(), &ready.project);
-                    let profile = ready.profile.as_ref();
-                    let (recipe, note) = self.woken(asked, &thread, takeover, project, profile)?;
-                    let before = Before::Thread {
-                        state: &thread.borrow().state,
-                        is_taken_over: takeover.is_some(),
-                    };
-                    let launching =
-                        Launching::new(recipe, &before, project, &asked.caller, &ready.env);
-                    return Ok(Seen::Launch(launching, (ready.clone(), note)));
-                } else {
-                    // A login shell and Mars run only for what isn't refused already. A variable only ever narrows what it goes by.
-                    let project = self.project_of(&thread)?;
-                    self.woken(asked, &thread, delivery.takeover.as_ref(), &project, None)?;
-                    readied = Some(Rc::new(
-                        self.ready(asked, &thread, &delivery, project).await?,
-                    ));
+                    Receives::Joins => return answered(self.join_open(asked, &thread, &delivery)),
+                    Receives::Closes => change.await,
+                    Receives::Wakes => {
+                        let last = thread.borrow().state.process.proc_num;
+                        let ready = readied.as_ref().filter(|it| it.after == last);
+                        let takeover = delivery.takeover.as_ref();
+                        if let Some(ready) = ready {
+                            let (project, profile) = (&ready.project, ready.profile.as_ref());
+                            let (recipe, note) =
+                                self.woken(asked, &thread, takeover, project, profile)?;
+                            let before = Before::Thread {
+                                state: &thread.borrow().state,
+                                is_taken_over: takeover.is_some(),
+                            };
+                            let caller = &asked.caller;
+                            let launching =
+                                Launching::new(recipe, &before, project, caller, &ready.env);
+                            return Ok(Seen::Launch(launching, (ready.clone(), note)));
+                        }
+                        // A login shell and Mars run only for what isn't refused already. A variable only ever narrows what it goes by.
+                        let project = self.project_of(&thread)?;
+                        self.woken(asked, &thread, takeover, &project, None)?;
+                        let ready = self.ready(asked, &thread, &delivery, project).await?;
+                        readied = Some(Rc::new(ready));
+                    }
                 }
                 self.identify_again(asked)?;
                 if let Some(answer) = self.repeated(asked)? {
@@ -203,6 +191,193 @@ impl Daemon {
                 self.wake(asked, thread, delivery, &ready, cleared, note)
             }
         }
+    }
+
+    /// What becomes of a message now. **Nothing else decides that**, and whatever isn't one of these is an error. For a spawn
+    /// `delivery` comes to have the text that it is to be given.
+    fn receives(
+        &self,
+        asked: &Asked,
+        thread: &Shared,
+        delivery: &mut Delivery,
+    ) -> io::Result<Receives> {
+        let handle = &thread.borrow().handle.clone();
+        // A spawn's conversation may be opened in one at any time.
+        if self.shown_in(handle).is_some() {
+            return self.chat_receives(asked, thread, delivery);
+        }
+        let borrowed = thread.borrow();
+        let state = &borrowed.state;
+        let process = &state.process;
+        let there = self.left_there(&borrowed, |there| {
+            format!("spawn --continue {there} --prompt <text>")
+        });
+        if let Some((why, how)) = there {
+            return Err(self.not_running(asked, &borrowed, delivery, why, how));
+        }
+        if state.is_chat() {
+            if state.native_id.is_none()
+                && let Some(shown) = process.shown.as_ref().map(|it| &it.thread)
+            {
+                let program = asked.caller.program();
+                let instead = format!("`{program} message {shown} <text>` goes there");
+                return Err(only_showed(handle, shown, &instead));
+            }
+            let why = format!("{handle} is a person's chat, and isn't open now");
+            let person = Audience::Person.program();
+            // Whoever asks from elsewhere is given the name with the machine's before it, which is none there.
+            let how = match asked.caller.machine {
+                None => format!("They continue it with `{person} --continue {handle}`"),
+                Some(_) => format!(
+                    "They continue it there with `{person} --continue <handle>`, by its name without the machine's"
+                ),
+            };
+            return Err(self.not_running(asked, &borrowed, delivery, why, Some(how)));
+        }
+        if let Some(id) = &delivery.held {
+            delivery.text = held_for(&asked.caller, state, id)?;
+        }
+        if let Some(recipe) = process.recipe() {
+            must_be_takeable(recipe.harness, &delivery.text)?;
+        }
+        if process.cancelling || state.cancel.is_some() {
+            return Err(invalid(format!("{handle} is being cancelled")));
+        }
+        let is_over = process.ended.is_some();
+        let refuses = |because| {
+            let wanted = match is_over {
+                true => Wanted::LastToo,
+                false => Wanted::Live,
+            };
+            let successors = self.successors(&asked.caller, &borrowed, wanted);
+            Ok(Receives::Refuses(because, successors))
+        };
+        if is_over {
+            self.may_wake(asked, &borrowed, delivery)?;
+            if self.is_out_of_reach(&asked.caller, &borrowed)? {
+                return match &delivery.held {
+                    None => refuses(HeldBecause::WiderLimits),
+                    Some(id) => Err(refused(format!(
+                        "{handle} may do more than this session, which is held to a sandbox, so only its user can wake it. {id} \
+                         stays as it is"
+                    ))),
+                };
+            }
+        }
+        let opening = Opening::of_spawn(state).map(|it| it.kind);
+        if !delivery.wake
+            && (is_over || opening.is_some())
+            && let Some(because) = self.holds_back(thread, opening)?
+        {
+            return refuses(because);
+        }
+        Ok(match is_over {
+            true => Receives::Wakes,
+            false if state.is_closing(process) => Receives::Closes,
+            false => Receives::Joins,
+        })
+    }
+
+    /// The same where a chat has it on its screen, which gets it at its next opening.
+    ///
+    /// **While it is cold and somebody carries its work on, it gets nothing by itself**: its person may have left it for good, and
+    /// the message would wait there for days. A fork is no such one, as it was told that the work stays here.
+    fn chat_receives(
+        &self,
+        asked: &Asked,
+        thread: &Shared,
+        delivery: &Delivery,
+    ) -> io::Result<Receives> {
+        let handle = &thread.borrow().handle.clone();
+        if delivery.takeover.is_some() {
+            self.must_be_free(handle)?;
+        }
+        let held_up = self.held_up(&thread.borrow());
+        if held_up == Some(HeldUp::OpenTwice) {
+            return Err(self.is_open_twice(handle));
+        }
+        let waits_for_person = held_up.is_some_and(HeldUp::is_for_a_prompt);
+        if let Some(id) = &delivery.held
+            && waits_for_person
+            && thread.borrow().state.held.is_waiting(id)
+        {
+            return Err(invalid(format!(
+                "{handle} is idle, and only its person's next prompt starts a turn there. {id} goes along with that, and \
+                 stays as it is"
+            )));
+        }
+        let opening = self.chats.opening(handle).map(|it| it.kind);
+        // Its person's next prompt opens it, and nothing works there either.
+        let rests = opening.or(waits_for_person.then_some(OpeningKind::Idle { since_ms: 0 }));
+        let holds_back = match rests.filter(|_| !delivery.wake) {
+            Some(rests) => self.holds_back(thread, Some(rests))?,
+            None => None,
+        };
+        if let Some(because) = holds_back {
+            let caller = &asked.caller;
+            let successors = self.successors(caller, &thread.borrow(), Wanted::InsteadOfChat);
+            if !successors.is_empty() {
+                return Ok(Receives::Refuses(because, successors));
+            }
+        }
+        let is_cold = holds_back.is_some();
+        let because = match holds_back {
+            _ if matches!(held_up, Some(HeldUp::NoClient | HeldUp::NotWithThisCli)) => {
+                HeldBecause::NoClient
+            }
+            _ if waits_for_person => HeldBecause::WaitsForPerson,
+            because => because.unwrap_or(HeldBecause::InChat),
+        };
+        Ok(Receives::InChat { because, is_cold })
+    }
+
+    /// It has ended, or isn't open, and this message doesn't change that. `how` says what else goes on with it.
+    fn not_running(
+        &self,
+        asked: &Asked,
+        thread: &Thread,
+        delivery: &Delivery,
+        why: String,
+        how: Option<String>,
+    ) -> io::Error {
+        if delivery.takeover.is_some() {
+            return invalid(why_and_how(&why, how.as_deref()));
+        }
+        let successors = self.successors(&asked.caller, thread, Wanted::LastToo);
+        io::Error::other(Refusal {
+            how,
+            successors,
+            ..Refusal::new(NOT_RUNNING, why)
+        })
+    }
+
+    /// Whether an ended thread may be started again by this at all.
+    fn may_wake(&self, asked: &Asked, thread: &Thread, delivery: &Delivery) -> io::Result<()> {
+        let (handle, state, caller) = (&thread.handle, &thread.state, &asked.caller);
+        if caller.machine.is_some() {
+            let why =
+                format!("{handle} has ended, and so far only its own machine goes on with it");
+            let how = format!(
+                "There, by its name without the machine's: {} spawn --continue <handle> --prompt <text>. \
+                 `spawn --machine` starts a new one there from here",
+                Audience::Person.program()
+            );
+            return Err(self.not_running(asked, thread, delivery, why, Some(how)));
+        }
+        let end = state.process.ended.as_ref();
+        if end.is_some_and(|end| end.cancelled) {
+            if !delivery.wake {
+                let why = format!("{handle} was cancelled");
+                let how = "A message wakes it only with --wake".to_owned();
+                return Err(self.not_running(asked, thread, delivery, why, Some(how)));
+            }
+            if delivery.takeover.is_none() && !self.is_own(caller, handle)? {
+                return Err(refused(format!(
+                    "{handle} was cancelled, and only the person or a session above it wakes it again"
+                )));
+            }
+        }
+        conversation(state).map(drop)
     }
 
     /// Whether what this caller sends to an ended thread is a note that may not wake it.
@@ -222,34 +397,64 @@ impl Daemon {
         Ok(is_note)
     }
 
-    fn hold(
+    /// The text stays with the thread: for the chat that shows it, or, if it is `refused`, until its sender asks for it by its ID.
+    fn keep(
         &self,
         asked: &Asked,
         thread: &Shared,
         delivery: &Delivery,
         because: HeldBecause,
+        kept: Kept,
     ) -> io::Result<ClientResponse> {
-        let introduction = self.introduction(asked, thread)?;
+        let (refused, is_cold, successors) = match kept {
+            Kept::ForChat { is_cold } => (false, is_cold, Vec::new()),
+            Kept::Refused(successors) => (true, because == HeldBecause::Cold, successors),
+        };
+        let handle = &thread.borrow().handle.clone();
+        let id = thread.borrow().state.held.next_id();
+        let mut message = match &delivery.held {
+            // As it was sent, whoever has it sent now.
+            Some(held) => {
+                let state = &thread.borrow().state;
+                let kept = kept_for(&asked.caller, state, held)?;
+                let (from, introduction) = (kept.from.clone(), kept.introduction.clone());
+                HeldMessage::new(id, from, introduction, kept.text.clone(), !refused)
+            }
+            None => {
+                let introduction = self.introduction(asked, thread)?;
+                let text = delivery.text.clone();
+                HeldMessage::new(id, asked.caller.key(), introduction, text, !refused)
+            }
+        };
+        (message.at_once, message.instead_of) = (delivery.wake, delivery.held.clone());
+        if self.shown_in(handle).is_some() {
+            if message.shown().len() > MOST_IN_CHAT {
+                return Err(invalid(format!(
+                    "too long for a chat ({} of {} KiB). Write it to a file and send the path",
+                    message.text.len().div_ceil(1 << 10),
+                    LONGEST >> 10
+                )));
+            }
+            if let Some(recipe) = thread.borrow().state.process.recipe() {
+                must_be_takeable(recipe.harness, &message.text)?;
+            }
+        }
         let mut thread = thread.borrow_mut();
-        let caller = &asked.caller;
-        let state = &thread.state;
-        let held = state.held.next_id();
+        let held = &thread.state.held;
+        let expires_ms = held.expires_ms(message.instead_of.as_deref(), now_ms());
         let response = ClientResponse::Held(HeldBack {
-            handle: thread.handle.clone(),
-            held: held.clone(),
-            refused: true,
+            handle: handle.clone(),
+            held: message.id.clone(),
+            refused,
             because,
-            expires_at: None,
-            context_tokens: state.context_tokens(),
+            expires_at: (!refused).then(|| utc(expires_ms)),
+            context_tokens: thread.state.context_tokens(),
+            is_cold,
+            successors,
         });
-        let message = HeldMessage::new(
-            held,
-            caller.key(),
-            introduction,
-            delivery.text.clone(),
-            false,
-        );
         thread.record_request(vec![Fact::MessageHeld(message)], asked.record(&response)?)?;
+        drop(thread);
+        self.follow_up();
         Ok(response)
     }
 
@@ -261,91 +466,6 @@ impl Daemon {
             _ if is_note => caller.introduction(),
             key => format!("[Meridian] Message from {key}, whose spawn you are."),
         })
-    }
-
-    /// Kept for a conversation that is on a chat's screen, which gets it at its next opening.
-    fn tell_chat(
-        &self,
-        asked: &Asked,
-        thread: &Shared,
-        delivery: &Delivery,
-    ) -> io::Result<ClientResponse> {
-        let handle = &thread.borrow().handle.clone();
-        if delivery.takeover.is_some() {
-            self.must_be_free(handle)?;
-        }
-        let held_up = self.held_up(&thread.borrow());
-        if held_up == Some(HeldUp::OpenTwice) {
-            return Err(self.is_open_twice(handle));
-        }
-        let waits_for_person = held_up.is_some_and(HeldUp::is_for_a_prompt);
-        if let Some(id) = &delivery.held
-            && waits_for_person
-            && thread.borrow().state.held.is_waiting(id)
-        {
-            return Err(invalid(format!(
-                "{handle} is idle, and only its person's next prompt starts a turn there. {id} goes along with that, and \
-                 stays as it is"
-            )));
-        }
-        let mut message = match &delivery.held {
-            // As it was sent, whoever has it sent now.
-            Some(id) => {
-                let state = &thread.borrow().state;
-                let kept = kept_for(&asked.caller, state, id)?;
-                let (from, introduction) = (kept.from.clone(), kept.introduction.clone());
-                let id = state.held.next_id();
-                HeldMessage::new(id, from, introduction, kept.text.clone(), true)
-            }
-            None => {
-                let introduction = self.introduction(asked, thread)?;
-                let id = thread.borrow().state.held.next_id();
-                HeldMessage::new(
-                    id,
-                    asked.caller.key(),
-                    introduction,
-                    delivery.text.clone(),
-                    true,
-                )
-            }
-        };
-        (message.at_once, message.instead_of) = (delivery.wake, delivery.held.clone());
-        if message.shown().len() > MOST_IN_CHAT {
-            return Err(invalid(format!(
-                "too long for a chat ({} of {} KiB). Write it to a file and send the path",
-                message.text.len().div_ceil(1 << 10),
-                LONGEST >> 10
-            )));
-        }
-        if let Some(recipe) = thread.borrow().state.process.recipe() {
-            must_be_takeable(recipe.harness, &message.text)?;
-        }
-        let because = match self.chats.opening(handle) {
-            _ if matches!(held_up, Some(HeldUp::NoClient | HeldUp::NotWithThisCli)) => {
-                HeldBecause::NoClient
-            }
-            _ if waits_for_person => HeldBecause::WaitsForPerson,
-            Some(opening) if !message.at_once => {
-                let holds_back = self.holds_back(thread, Some(&opening))?;
-                holds_back.unwrap_or(HeldBecause::InChat)
-            }
-            _ => HeldBecause::InChat,
-        };
-        let mut thread = thread.borrow_mut();
-        let instead_of = message.instead_of.as_deref();
-        let expires_ms = thread.state.held.expires_ms(instead_of, now_ms());
-        let response = ClientResponse::Held(HeldBack {
-            handle: handle.clone(),
-            held: message.id.clone(),
-            refused: false,
-            because,
-            expires_at: Some(utc(expires_ms)),
-            context_tokens: thread.state.context_tokens(),
-        });
-        thread.record_request(vec![Fact::MessageHeld(message)], asked.record(&response)?)?;
-        drop(thread);
-        self.follow_up();
-        Ok(response)
     }
 
     fn is_open_twice(&self, handle: &str) -> io::Error {
@@ -381,6 +501,7 @@ impl Daemon {
             joined: true,
             note,
             warnings: Vec::new(),
+            successors: Vec::new(),
         });
         let message = delivery.message(id, asked, note, None);
         thread.record_request(vec![Fact::Message(message)], asked.record(&response)?)?;
@@ -434,12 +555,6 @@ impl Daemon {
             if is_takeover && !caller.is_owner() && self.is_below(&caller.key(), handle)? {
                 return Err(refused(format!("{handle} is above this session")));
             }
-            let end = state.process.ended.as_ref();
-            if note && end.is_some_and(|end| end.cancelled) {
-                return Err(refused(format!(
-                    "{handle} was cancelled, and only the person or a session above it wakes it again"
-                )));
-            }
             let native_id = conversation(state)?.clone();
             let recipe = state.process.recipe().cloned();
             let mut recipe = recipe.ok_or_else(|| invalid("no recipe"))?;
@@ -476,6 +591,10 @@ impl Daemon {
     ) -> io::Result<ClientResponse> {
         let takeover = delivery.takeover.take();
         let caller = &asked.caller;
+        let successors = match takeover {
+            None => self.successors(caller, &thread.borrow(), Wanted::Live),
+            Some(_) => Vec::new(),
+        };
         let handle = &thread.borrow().handle.clone();
         let mut facts = Vec::new();
         if let Some(changes) = takeover {
@@ -507,6 +626,7 @@ impl Daemon {
             joined: false,
             note,
             warnings,
+            successors,
         });
         let notice = thread.borrow().notice(&ready.leftovers)?;
         let start = Start {
@@ -530,26 +650,6 @@ impl Daemon {
         self.start_process(thread, attempt, start)?;
         Ok(response)
     }
-}
-
-/// Whether an ended thread may be started again by this at all. Whether it is, is another question.
-fn may_wake(asked: &Asked, state: &State, delivery: &Delivery) -> io::Result<()> {
-    let handle = &state.handle;
-    if asked.caller.machine.is_some() {
-        return Err(invalid(format!(
-            "{handle} has ended, and so far only its own machine goes on with it. There, by its name without the \
-             machine's: {} spawn --continue <handle> --prompt <text>. `spawn --machine` starts a new one there from \
-             here",
-            Audience::Person.program()
-        )));
-    }
-    let end = state.process.ended.as_ref();
-    if end.is_some_and(|end| end.cancelled) && !delivery.wake {
-        return Err(invalid(format!(
-            "{handle} was cancelled, so a message wakes it only with --wake"
-        )));
-    }
-    conversation(state).map(drop)
 }
 
 pub fn conversation(state: &State) -> io::Result<&String> {

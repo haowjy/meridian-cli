@@ -41,6 +41,7 @@ mod run_there;
 mod settings;
 mod silence;
 pub mod state;
+mod successors;
 mod thread;
 mod views;
 mod waits;
@@ -339,6 +340,7 @@ impl Daemon {
                     shown,
                     tool_use_id,
                     instructions,
+                    begins,
                     chat,
                 } => {
                     let process = match chat {
@@ -356,6 +358,7 @@ impl Daemon {
                         told_by: None,
                         shown,
                         goes_by,
+                        begins,
                     };
                     let call = tool_use_id.as_deref();
                     let reported = process.and_then(|it| self.report_conversation(it, visit, call));
@@ -740,7 +743,9 @@ fn refusal(error: &io::Error) -> ClientResponse {
         _ => "failed",
     };
     ClientResponse::Error {
-        message: error.to_string(),
+        message: said.map_or_else(|| error.to_string(), |it| it.message.clone()),
+        how: said.and_then(|it| it.how.clone()),
         code: Some(code.to_owned()),
+        successors: said.map(|it| it.successors.clone()).unwrap_or_default(),
     }
 }

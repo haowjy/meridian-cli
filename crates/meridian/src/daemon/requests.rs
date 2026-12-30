@@ -1098,6 +1098,7 @@ impl Daemon {
         let thread = Rc::new(RefCell::new(thread));
         let attempt = self.next_attempt(&thread);
         let accepted = Accepted {
+            successors: Vec::new(),
             handle: handle.clone(),
             message: attempt.2.clone(),
             assignment: attempt.2.clone(),

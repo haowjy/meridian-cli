@@ -19,7 +19,7 @@ use super::remote::Via;
 use super::requests::{Asked, invalid};
 use super::settings::Project;
 use super::state::{Conversation, Created, Debt, Fact, ProcessState, Recipe};
-use super::thread::{GoesBy, Thread, Visit, Visited};
+use super::thread::{GoesBy, Learned, Thread, Visit, Visited};
 use super::{Daemon, Shared};
 use crate::limits::{Caller, Claim, Origin, TOKEN_VARIABLE, refused};
 use crate::places::{Place, look_at};
@@ -397,15 +397,12 @@ impl Daemon {
         let Visited {
             handle,
             facts,
-            instructions_held,
+            learned,
         } = visited?;
         let is_new = !facts.is_empty();
-        if is_new {
-            thread.borrow_mut().record_of(proc_num, facts)?;
-        }
-        if let Some(name) = instructions_held {
-            thread.borrow_mut().hold_instructions(name)?;
-        }
+        let mut borrowed = thread.borrow_mut();
+        borrowed.record_visit(Some(proc_num), facts, learned)?;
+        drop(borrowed);
         let own = thread.borrow().handle.clone();
         if let Some(id) = tool_use_id {
             let call = ToolCall {
@@ -524,6 +521,7 @@ impl Daemon {
             told_by,
             shown,
             goes_by,
+            begins,
         }: Visit,
     ) -> io::Result<Visited> {
         let gone = || error(io::ErrorKind::NotFound, "its process has ended");
@@ -534,9 +532,12 @@ impl Daemon {
             return Ok(Visited {
                 handle: thread.handle.clone(),
                 facts: Vec::new(),
-                instructions_held: match goes_by {
-                    GoesBy::Told(name) => Some(name),
-                    _ => None,
+                learned: Learned {
+                    instructions_held: match goes_by {
+                        GoesBy::Told(name) => Some(name),
+                        _ => None,
+                    },
+                    ..Learned::default()
                 },
             });
         }
@@ -568,7 +569,12 @@ impl Daemon {
             }
             (GoesBy::Unsaid, _) | (GoesBy::OfTheOneBefore, None) => None,
         };
+        // Until a TUI says otherwise it shows its own.
+        let own = thread.state.native_id.as_ref().map(|_| &thread.handle);
+        let before = process.shown.as_ref().map(|it| &it.thread).or(own);
+        let moved_from = before.filter(|_| begins).cloned();
         let mut facts = Vec::new();
+        let mut learned = Learned::default();
         let conversation = match held {
             Some(held) => held,
             None if is_own => {
@@ -576,14 +582,17 @@ impl Daemon {
                     native_id: native_id.clone(),
                 };
                 facts.push(Fact::Log { event, at_ms: None });
+                learned.moved_from = moved_from;
                 Conversation {
                     thread: thread.handle.clone(),
                     native_id,
                 }
             }
             None => match teller {
-                None => self.conversation(thread, native_id, recipe)?,
-                Some(teller) => self.conversation(&teller.borrow(), native_id, recipe)?,
+                None => self.conversation(thread, native_id, recipe, moved_from)?,
+                Some(teller) => {
+                    self.conversation(&teller.borrow(), native_id, recipe, moved_from)?
+                }
             },
         };
         let handle = conversation.thread.clone();
@@ -595,11 +604,11 @@ impl Daemon {
         let mut visited = Visited {
             handle,
             facts,
-            instructions_held: None,
+            learned,
         };
         match instructions_held {
             Some(name) if visited.handle == thread.handle => {
-                visited.instructions_held =
+                visited.learned.instructions_held =
                     Some(name).filter(|it| thread.state.instructions_held.as_ref() != Some(it));
             }
             Some(name) => {
@@ -618,6 +627,7 @@ impl Daemon {
         beside: &Thread,
         native_id: String,
         mut recipe: Recipe,
+        moved_from: Option<String>,
     ) -> io::Result<Conversation> {
         let found = self
             .index
@@ -644,7 +654,12 @@ impl Daemon {
         let event = HarnessEvent::NativeBound {
             native_id: native_id.clone(),
         };
-        thread.record(vec![created, Fact::Log { event, at_ms: None }])?;
+        let learned = Learned {
+            moved_from,
+            ..Learned::default()
+        };
+        let bound = Fact::Log { event, at_ms: None };
+        thread.record_visit(None, vec![created, bound], learned)?;
         Ok(Conversation {
             thread: handle,
             native_id,

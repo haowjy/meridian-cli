@@ -38,6 +38,8 @@ pub struct Visit {
     /// It is on the screen.
     pub shown: bool,
     pub goes_by: GoesBy,
+    /// The person has just begun it. Another one may be an older one that nobody here knew, with work of its own.
+    pub begins: bool,
 }
 
 /// The instructions of a conversation that a process is in.
@@ -53,6 +55,19 @@ pub enum GoesBy {
     OfTheOneBefore,
 }
 
+/// What comes to be known of a thread's conversation, beside the facts of its journal ([`super::state::Entry`]).
+#[derive(Default)]
+pub struct Learned {
+    pub instructions_held: Option<String>,
+    pub moved_from: Option<String>,
+}
+
+impl Learned {
+    pub fn is_nothing(&self) -> bool {
+        self.instructions_held.is_none() && self.moved_from.is_none()
+    }
+}
+
 /// What follows from that.
 #[derive(Default)]
 pub struct Visited {
@@ -61,7 +76,7 @@ pub struct Visited {
     /// For the journal of the thread that the process belongs to.
     pub facts: Vec<Fact>,
     /// The instructions that this one's conversation goes by, when that is news.
-    pub instructions_held: Option<String>,
+    pub learned: Learned,
 }
 
 /// What another machine said last of a spawn that it runs for this one. It is what was said, and settles nothing: it is
@@ -247,20 +262,48 @@ impl Thread {
 
     /// On disk first, then in effect.
     pub fn record(&mut self, facts: Vec<Fact>) -> io::Result<()> {
-        self.append(None, None, None, facts, None)
+        self.append(None, None, None, facts, Learned::default())
     }
 
     /// The conversation is known to go by these instructions.
     pub fn hold_instructions(&mut self, name: String) -> io::Result<()> {
         match self.state.instructions_held.as_ref() == Some(&name) {
             true => Ok(()),
-            false => self.append(None, None, None, Vec::new(), Some(name)),
+            false => {
+                let learned = Learned {
+                    instructions_held: Some(name),
+                    ..Learned::default()
+                };
+                self.append(None, None, None, Vec::new(), learned)
+            }
         }
     }
 
     /// About a process that may not be the last one.
     pub fn record_of(&mut self, proc_num: u32, facts: Vec<Fact>) -> io::Result<()> {
-        self.append(None, None, self.earlier(proc_num), facts, None)
+        self.append(
+            None,
+            None,
+            self.earlier(proc_num),
+            facts,
+            Learned::default(),
+        )
+    }
+
+    /// What follows from a conversation that a process is in. It may be nothing new.
+    pub fn record_visit(
+        &mut self,
+        process: Option<u32>,
+        facts: Vec<Fact>,
+        learned: Learned,
+    ) -> io::Result<()> {
+        match facts.is_empty() && learned.is_nothing() {
+            true => Ok(()),
+            false => {
+                let process = process.and_then(|it| self.earlier(it));
+                self.append(None, None, process, facts, learned)
+            }
+        }
     }
 
     /// The number, unless it is the last process's, for which none is written.
@@ -280,7 +323,7 @@ impl Thread {
         facts: Vec<Fact>,
         request: Option<RequestRecord>,
     ) -> io::Result<()> {
-        self.append(None, request, None, facts, None)
+        self.append(None, request, None, facts, Learned::default())
     }
 
     fn append(
@@ -289,7 +332,7 @@ impl Thread {
         request: Option<RequestRecord>,
         process: Option<u32>,
         facts: Vec<Fact>,
-        instructions_held: Option<String>,
+        learned: Learned,
     ) -> io::Result<()> {
         if !self.marked_open {
             self.index.mark_open(&self.handle, &self.project)?;
@@ -305,7 +348,8 @@ impl Thread {
             request,
             process,
             facts,
-            instructions_held,
+            instructions_held: learned.instructions_held,
+            moved_from: learned.moved_from,
         };
         self.journal_length = append_line(&self.journal_path(), self.journal_length, &entry)?;
         let requests: Vec<_> = entry.request.clone().into_iter().collect();
@@ -468,6 +512,7 @@ impl Thread {
                 parent: state.parent.as_deref(),
                 forked_from: state.forked_from.as_deref(),
                 from_threads: &state.from_threads,
+                moved_from: state.moved_from.as_deref(),
                 status: status.as_str().unwrap_or_default(),
                 harness: unjournaled.harness.map(HarnessKind::name),
                 agent: state.agent.as_deref(),
@@ -572,7 +617,7 @@ impl Thread {
             read.offset = log.offset;
             let mut seen = None;
             let mut kept = Vec::new();
-            let mut instructions_held = None;
+            let mut learned = Learned::default();
             // What can't be read is from another build, and is only passed over.
             if let Ok(line) = line {
                 read.line = line.line;
@@ -589,7 +634,7 @@ impl Thread {
                         Ok(it) => {
                             let visited = visit(self, proc_num, it)?;
                             kept = visited.facts;
-                            instructions_held = visited.instructions_held;
+                            learned = visited.learned;
                         }
                         Err(event) if is_kept(&event) => {
                             kept = self.kept_facts(event, line.ts_ms)?;
@@ -604,9 +649,9 @@ impl Thread {
                     LogEvent::ShimStarted { .. } | LogEvent::Unknown(_) => {}
                 }
             }
-            if !kept.is_empty() || instructions_held.is_some() {
+            if !kept.is_empty() || !learned.is_nothing() {
                 let process = self.earlier(proc_num);
-                self.append(Some(read), None, process, kept, instructions_held)?;
+                self.append(Some(read), None, process, kept, learned)?;
                 continue;
             }
             self.state.with_process(proc_num, |state| {
@@ -1025,6 +1070,7 @@ impl Thread {
             conflicted_with: Vec::new(),
             forked_from: state.forked_from.clone(),
             from_threads: state.from_threads.clone(),
+            moved_from: state.moved_from.clone(),
             agent: state.agent.clone(),
             work: state.work.clone(),
             description: state.description.clone(),
@@ -1053,20 +1099,24 @@ fn terminal_label(terminal: &TerminalInfo) -> Option<&str> {
 
 /// Of an event that tells where a process is, or what a conversation there goes by.
 fn visit_of(event: HarnessEvent) -> Result<Visit, HarnessEvent> {
-    let (native_id, told_by, shown, goes_by) = match event {
-        HarnessEvent::ConversationHeld { native_id, told_by } => {
-            (native_id, told_by, false, GoesBy::Unsaid)
-        }
-        HarnessEvent::ConversationShown { native_id, told_by } => {
-            (native_id, told_by, true, GoesBy::Unsaid)
-        }
+    let (native_id, told_by, shown, goes_by, begins) = match event {
+        HarnessEvent::ConversationHeld {
+            native_id,
+            told_by,
+            begins,
+        } => (native_id, told_by, false, GoesBy::Unsaid, begins),
+        HarnessEvent::ConversationShown {
+            native_id,
+            told_by,
+            begins,
+        } => (native_id, told_by, true, GoesBy::Unsaid, begins),
         HarnessEvent::InstructionsHeld {
             native_id,
             name,
             told_by,
         } => {
             let goes_by = name.map_or(GoesBy::Unsaid, GoesBy::Told);
-            (native_id, told_by, false, goes_by)
+            (native_id, told_by, false, goes_by, false)
         }
         other => return Err(other),
     };
@@ -1075,6 +1125,7 @@ fn visit_of(event: HarnessEvent) -> Result<Visit, HarnessEvent> {
         told_by,
         shown,
         goes_by,
+        begins,
     })
 }
 

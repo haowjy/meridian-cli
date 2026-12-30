@@ -26,7 +26,7 @@ use crate::machine::{self, is_machine_id};
 use crate::transport::random_id;
 use crate::wire::{
     Accepted, ClientRequest, ClientResponse, NEVER_STARTED, NewSpawn, PortableLimits, RemoteStart,
-    RunsOn, Task, ThreadState, refusal,
+    RunsOn, Task, ThreadState, refusal, why_and_how,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -225,6 +225,7 @@ impl Daemon {
         let thread = Rc::new(RefCell::new(thread));
         let (proc_num, attempt_id, message_id) = self.next_attempt(&thread);
         let accepted = Accepted {
+            successors: Vec::new(),
             handle: handle.clone(),
             message: message_id.clone(),
             assignment: message_id.clone(),
@@ -459,7 +460,7 @@ impl Daemon {
                     warnings: warnings.collect(),
                 }])?;
             }
-            (Due::Start, ClientResponse::Error { message, code }) => {
+            (Due::Start, ClientResponse::Error { message, code, .. }) => {
                 let mut why = match sent.get() {
                     true => answered(&name, &message),
                     false => message,
@@ -685,6 +686,7 @@ impl Daemon {
             state.assignment = own.assignment;
             state.forked_from = own.forked_from;
             state.from_threads = own.from_threads;
+            state.moved_from = own.moved_from;
             state.project = own.project;
             state.project_shared = own.project_shared;
             state.project_root = own.project_root;
@@ -709,22 +711,36 @@ impl Daemon {
         thread: &Thread,
         command: impl FnOnce(&str) -> String,
     ) -> io::Result<()> {
+        match self.left_there(thread, command) {
+            None => Ok(()),
+            Some((why, how)) => Err(invalid(why_and_how(&why, how.as_deref()))),
+        }
+    }
+
+    /// The same, apart from how it goes on.
+    pub fn left_there(
+        &self,
+        thread: &Thread,
+        command: impl FnOnce(&str) -> String,
+    ) -> Option<(String, Option<String>)> {
         let handle = &thread.handle;
-        let Some(remote) = thread.state.process.remote() else {
-            return Ok(());
-        };
+        let remote = thread.state.process.remote()?;
         let name = self.machine_name(&remote.asked.machine);
         let process = &thread.state.process;
-        Err(match (name_there(process), &process.ended) {
-            (_, None) => invalid(format!("{handle} is running on {name}")),
-            (None, _) => invalid(format!(
-                "{name} has nothing of {handle}, so there is nothing to continue"
-            )),
-            (Some(there), _) => invalid(format!(
-                "{handle} ran on {name}, and so far only a command there goes on with it. On {name}: {} {}",
-                Audience::Person.program(),
-                command(there)
-            )),
+        Some(match (name_there(process), &process.ended) {
+            (_, None) => (format!("{handle} is running on {name}"), None),
+            (None, _) => (
+                format!("{name} has nothing of {handle}, so there is nothing to continue"),
+                None,
+            ),
+            (Some(there), _) => (
+                format!("{handle} ran on {name}, and so far only a command there goes on with it"),
+                Some(format!(
+                    "On {name}: {} {}",
+                    Audience::Person.program(),
+                    command(there)
+                )),
+            ),
         })
     }
 }

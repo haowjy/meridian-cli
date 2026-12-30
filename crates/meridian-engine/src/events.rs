@@ -92,6 +92,9 @@ pub enum HarnessEvent {
         /// Absent for the TUI's own.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         told_by: Option<String>,
+        /// The person has just begun it, afresh or as a copy. Absent for an older one, and where nobody knows.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        begins: bool,
     },
     /// The same, and it is on the screen now.
     #[serde(rename = "conversation.shown")]
@@ -99,6 +102,8 @@ pub enum HarnessEvent {
         native_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         told_by: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        begins: bool,
     },
     /// Of a TUI's server: a subagent works here. What it asks for is for this conversation of the person's, which began it or
     /// the subagent that did.

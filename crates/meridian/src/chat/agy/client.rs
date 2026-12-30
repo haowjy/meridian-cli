@@ -326,15 +326,18 @@ impl Client {
         self.with(|talk| talk.show(&native_id));
         // One that the daemon didn't take is told it once more with the next look.
         let is_known = self.state.borrow().reported.as_ref() == Some(&native_id);
-        if !is_known && self.report(native_id.clone()).await.is_ok() {
+        if !is_known && self.report(&native_id).await.is_ok() {
             self.state.borrow_mut().reported = Some(native_id);
         }
     }
 
-    async fn report(&self, native_id: String) -> io::Result<()> {
+    async fn report(&self, native_id: &str) -> io::Result<()> {
+        let path = self.database(native_id);
+        let begins = blocking(move || saved::has_just_begun(&path)).await;
         let report = ClientRequest::ReportConversation {
-            native_id,
+            native_id: native_id.to_owned(),
             shown: true,
+            begins: begins.unwrap_or(false),
             tool_use_id: None,
             // Its rules are those of the launch, in each of them.
             instructions: Some(HookedInstructions::OfTheTui),

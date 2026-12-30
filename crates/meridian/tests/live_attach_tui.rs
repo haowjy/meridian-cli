@@ -181,6 +181,22 @@ fn a_spawn_opens_in_its_own_screen(cli: &Cli) {
     assert_eq!(home.show("p1").report.trim(), "done");
     sleep(Duration::from_secs(2));
     assert!(fs::read(home.journal("p1")).unwrap().starts_with(&before));
+
+    // What the person begins there carries the spawn's work on, and the CLI alone says that they do.
+    window.enter(match cli.name {
+        "claude" | "agy" => "/clear",
+        _ => "/new",
+    });
+    sleep(Duration::from_secs(3));
+    window.enter("a question of its own 4715");
+    let asked = scene.asked("4715", || window.screen());
+    assert!(!asked.contains("4711"), "it goes on in the spawn's");
+    let start = Instant::now();
+    while home.show("c1").moved_from.as_deref() != Some("p1") {
+        assert!(start.elapsed() < home::LIMIT, "{:?}", home.show("c1"));
+        sleep(Duration::from_millis(50));
+    }
+    println!("[LIVE] {} says that a conversation begins", cli.name);
     window.close();
     let start = Instant::now();
     let record = || fs::read_to_string(home.journal("c1")).unwrap();

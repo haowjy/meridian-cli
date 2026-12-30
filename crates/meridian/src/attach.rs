@@ -2,6 +2,7 @@
 
 use crate::client::{Client, unexpected};
 use crate::command::describe;
+use crate::sent;
 use meridian::plain::{aside, plain};
 use meridian::wire::{
     ClientRequest, ClientResponse, Cursor, LogEvent, LogLine, Permission, Status, ThreadState,
@@ -67,7 +68,7 @@ pub async fn attach(
                         tokio::time::sleep(ASK_AGAIN).await;
                         break;
                     }
-                    Ok(Some(ClientResponse::Error { message, code })) => {
+                    Ok(Some(ClientResponse::Error { message, code, .. })) => {
                         return Err(refusal(message, code));
                     }
                     Ok(Some(other)) => return Err(unexpected(&other)),
@@ -82,6 +83,9 @@ pub async fn attach(
                             before = shown.filter(|it| *it != accepted.assignment);
                             for warning in &accepted.warnings {
                                 view.note(&format!("warning: {warning}"))?;
+                            }
+                            for line in sent::also_with(&accepted.handle, &accepted.successors) {
+                                view.note(&line)?;
                             }
                         }
                         Ok(_) => {}

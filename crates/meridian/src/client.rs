@@ -188,7 +188,17 @@ impl Client {
     ) -> io::Result<(ClientResponse, Connection<ClientStream>)> {
         let mut daemon = self.open(request, Some(key.to_owned())).await?;
         match daemon.receive().await {
-            Ok(Some(ClientResponse::Error { message, code })) => Err(refusal(message, code)),
+            Ok(Some(ClientResponse::Error {
+                message,
+                code: Some(code),
+                how,
+                successors,
+            })) if how.is_some() || !successors.is_empty() => Err(io::Error::other(Refusal {
+                how,
+                successors,
+                ..Refusal::new(code, message)
+            })),
+            Ok(Some(ClientResponse::Error { message, code, .. })) => Err(refusal(message, code)),
             Ok(Some(response)) => Ok((response, daemon)),
             Err(error) if error.kind() == io::ErrorKind::InvalidData => Err(error),
             Ok(None) | Err(_) => Err(gone()),
@@ -197,12 +207,16 @@ impl Client {
 
     fn unknown_outcome(&self, request: &mut ClientRequest) -> io::Error {
         let operation = lookup(request.wire_op()).expect("every request has a row");
-        let handle = request.target_mut().map(|handle| {
-            let machine = self.machine.as_ref().filter(|_| !handle.contains('/'));
-            let machine = machine.map_or(String::new(), |it| format!("{it}/"));
-            format!("{machine}{handle}")
-        });
+        let handle = request.target_mut().map(|it| self.name_here(it));
         operation.unknown_outcome(handle.as_deref(), program())
+    }
+
+    /// What a command without `--machine` calls it.
+    pub fn name_here(&self, handle: &str) -> String {
+        match &self.machine {
+            Some(machine) if !handle.contains('/') => format!("{machine}/{handle}"),
+            _ => handle.to_owned(),
+        }
     }
 
     /// Send one request, starting the daemon if need be.
