@@ -4,7 +4,9 @@
 //! **A turn of ours begins with a message that says nothing** ([`Client::wake`]), and the text goes in by the hook: only there is it known
 //! whether the person has written meanwhile.
 //!
-//! **The person's prompt waits for the hook, and for [`LIMIT`] in all**, whatever the hook waits for.
+//! **The person's prompt waits for the hook's program, which gives up by itself** (`hook.rs`) while whoever answers it may stand still. So a call
+//! counts, and a text is given, only if the hook still waits after all that was read for it ([`waits`]). What it was too late for, the looks
+//! find in what is saved.
 
 use super::links::Links;
 use super::saved;
@@ -13,10 +15,10 @@ use crate::client::{Client as Daemon, unexpected};
 use meridian::open_in;
 use meridian::shim::chat::{Act, Chat, Given};
 use meridian::shim::client;
-use meridian::transport::{Connection, Home, Listener, blocking};
+use meridian::transport::{Connection, Home, Listener, ServerStream, blocking};
 use meridian::wire::{ClientRequest, ClientResponse, Fate, HeldUp, ShimOf};
 use meridian_engine::adapter::agy_tui::{
-    Answer, Gift, Look, News, Saved, Seen, Talk, WAKE, message, put_in, read_call,
+    Answer, Call, Gift, Look, News, Saved, Seen, Talk, WAKE, message, put_in, read_call,
 };
 use meridian_engine::adapter::{HookedInstructions, agy_tui};
 use serde_json::Value;
@@ -32,16 +34,16 @@ use std::time::Duration;
 use tokio::process::Command;
 use tokio::sync::{Notify, oneshot};
 use tokio::task::spawn_local;
-use tokio::time::{Instant, sleep, timeout_at};
+use tokio::time::{sleep, timeout};
 
-/// Less than the hook's program waits for its answer.
-const LIMIT: Duration = Duration::from_millis(450);
 /// How often to look for the first conversation, whose agent may call Meridian a second after it began.
 const FIRST_LOOK: Duration = Duration::from_millis(250);
 /// The person takes longer than that to write the first prompt after they changed to another one.
 const NEXT_LOOK: Duration = Duration::from_secs(1);
 /// From an offer until the model is asked. An Esc in between leaves the message unread, and no turn comes.
 const WAKE_LIMIT: Duration = Duration::from_secs(10);
+
+type Hook = Connection<ServerStream>;
 
 pub struct Client {
     chat: Rc<client::Client>,
@@ -76,13 +78,14 @@ impl Client {
         home: Home,
         daemon: PathBuf,
         shim: ShimOf,
-        links: &Links,
+        links: &mut Links,
         program: PathBuf,
         way: Way,
         agy: u32,
     ) -> Rc<Self> {
         let name = hook_name(&home, &shim.thread_handle, shim.proc_num);
         let listener = Listener::bind(&home.root, &name).ok();
+        let talk = std::mem::take(&mut links.talk);
         let looks = look_for(agy, links.persons.join(agy_tui::PRESENCE));
         let client = Rc::new_cyclic(|this: &Weak<Self>| {
             let this = this.clone();
@@ -94,7 +97,7 @@ impl Client {
             Self {
                 chat: client::Client::start_alone(home, daemon, shim.clone(), hand_over),
                 state: RefCell::new(State {
-                    talk: Talk::default(),
+                    talk,
                     prompts: VecDeque::new(),
                     reported: None,
                 }),
@@ -228,7 +231,7 @@ impl Client {
                 }
             }
         };
-        let _ = timeout_at(Instant::now() + WAKE_LIMIT, turn).await;
+        let _ = timeout(WAKE_LIMIT, turn).await;
         self.with(|talk| talk.give_up(&offer));
     }
 
@@ -242,14 +245,13 @@ impl Client {
                 Ok(stream) => {
                     let client = self.clone();
                     spawn_local(async move {
-                        let until = Instant::now() + LIMIT;
                         let mut hook = Connection::new(stream);
-                        // It goes on for itself when it is too late, as somebody has to settle what it is given.
-                        if let Ok(Ok(Some(payload))) = timeout_at(until, hook.receive()).await {
-                            let answer = spawn_local(client.answer(payload, until));
-                            let answer = timeout_at(until, answer).await;
-                            let answer = answer.ok().and_then(Result::ok).flatten();
-                            let _ = timeout_at(until + LIMIT, hook.send(&answer)).await;
+                        if let Ok(Some(payload)) = hook.receive().await {
+                            let answer = match read_call(&payload) {
+                                Some(call) => client.answer(call, &mut hook).await,
+                                None => None,
+                            };
+                            let _ = hook.send(&answer).await;
                         }
                     });
                 }
@@ -259,21 +261,24 @@ impl Client {
     }
 
     /// What the hook prints, before the model is asked. Whether that gets into the conversation, only what is saved can say.
-    async fn answer(self: Rc<Self>, payload: Value, until: Instant) -> Option<Value> {
-        let call = read_call(&payload)?;
+    async fn answer(&self, call: Call, hook: &mut Hook) -> Option<Value> {
         self.look().await;
         if !self.state.borrow().talk.is_shown(&call.native_id) {
             return None;
         }
         let look = self.state.borrow().talk.look(&call.native_id);
         let seen = self.see(look.clone()).await;
+        if !waits(hook).await {
+            self.with(|talk| talk.saw(&look, &seen, false));
+            return None;
+        }
         let answer = match self.with(|talk| talk.called(&call, &look, &seen)) {
             Answer::Ask(since) => {
                 let (sender, given) = oneshot::channel();
                 self.state.borrow_mut().prompts.push_back(sender);
                 self.chat.run(|chat| chat.prompt(call.native_id.clone()));
                 let given = given.await.ok()?;
-                if Instant::now() >= until {
+                if !waits(hook).await {
                     self.chat
                         .run(|chat| chat.settle(given.offer, Fate::NotArrived));
                     return None;
@@ -300,8 +305,15 @@ impl Client {
     async fn look_at_saved(&self, is_over: bool) {
         let looks = self.state.borrow().talk.looks();
         for look in looks {
-            let seen = self.see(look.clone()).await;
-            self.with(|talk| talk.saw(&look, &seen, is_over));
+            let path = self.database(&look.native_id);
+            if !path.exists() {
+                self.with(|talk| talk.is_new(&look.native_id));
+            }
+            let is_awaited = self.state.borrow().talk.awaits(&look);
+            if is_awaited || saved::is_open(&path) {
+                let seen = self.see(look.clone()).await;
+                self.with(|talk| talk.saw(&look, &seen, is_over));
+            }
         }
     }
 
@@ -312,8 +324,7 @@ impl Client {
     }
 
     fn database(&self, native_id: &str) -> PathBuf {
-        let directory = self.persons.join(agy_tui::CONVERSATIONS);
-        directory.join(format!("{native_id}.db"))
+        saved::of(&self.persons, native_id)
     }
 
     /// Which conversation is on the screen now. Returns once the daemon knows too, as its agent may call Meridian next.
@@ -348,6 +359,12 @@ impl Client {
             other => Err(unexpected(&other)),
         }
     }
+}
+
+/// Whether nobody has given it up until now, so that `agy` hasn't asked the model yet. Only a turn of the runtime brings the news that it is gone.
+async fn waits(hook: &mut Hook) -> bool {
+    let more = hook.receive::<Value>();
+    timeout(Duration::from_millis(1), more).await.is_err()
 }
 
 fn gift(given: Given) -> Gift {

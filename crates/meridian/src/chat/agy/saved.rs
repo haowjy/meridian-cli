@@ -1,10 +1,10 @@
 //! What `agy` has saved of a conversation, which is a SQLite database of its own. It is only read, and opened anew for each look: once
 //! nobody has it open, `agy` tidies up beside it.
 
-use meridian_engine::adapter::agy_tui::{End, Look, Mark, Open, Saved, Seen, read_end};
+use meridian_engine::adapter::agy_tui::{self, End, Look, Mark, Open, Saved, Seen, read_end};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// `agy` writes for an instant only, and no try of ours ever had to wait for it.
@@ -14,6 +14,18 @@ const PROMPT: i64 = 14;
 const RESPONSE: i64 = 15;
 /// A summary, with which the model goes on in the place of all before it.
 const CHECKPOINT: i64 = 23;
+
+/// Where it saves this one. `persons` is their `~/.gemini`.
+pub fn of(persons: &Path, native_id: &str) -> PathBuf {
+    let directory = persons.join(agy_tui::CONVERSATIONS);
+    directory.join(format!("{native_id}.db"))
+}
+
+/// Whether somebody has it open, and so may save something. `agy` closes it some 20 seconds after a turn, and each look from then on would leave
+/// files beside it that `agy` had tidied away. After a kill they stay too.
+pub fn is_open(path: &Path) -> bool {
+    path.with_extension("db-wal").exists()
+}
 
 fn open(path: &Path) -> io::Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;

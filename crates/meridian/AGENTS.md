@@ -429,6 +429,12 @@ to either belongs there too):
   that it was told of, in their order.** Whoever takes only the newest forgets that the one before failed. **Each kind of row counts by itself**: where only
   the texts can't be read, the turn has ended all the same, its report is unknown, and nothing is given until all can be read again. An `agy` that went on after a kill asked the hook before
   it saved the prompt, so the prompt is looked for once more at the end of the turn; without that the chat waited for a person who was there.
+- **A turn whose hook nobody answered counts like any other, by its end** (`Talk::looks`). Meridian's program may start late or stand still, and `agy` goes on
+  without it. So the client looks at rest too, and what counts begins with what was saved before `agy` started (`Links::talk`). It once looked only while it
+  knew of a turn, and a report then waited for a person who had written. **A call counts only while its hook still waits, asked after the database was read**
+  (`waits` in `chat/agy/client.rs`): later the turn may be over in what was read, and would be taken for one that runs. **At rest it reads only while
+  `<id>.db-wal` is there** (`saved::is_open`): `agy` closes an idle conversation, and a look would then leave files in the person's home. A look costs about
+  0.1 ms on Linux. Limit: a turn that ends in a conversation of `/resume` before the first look there isn't known of, and the chat waits for the next prompt.
 - **What `agy` didn't take waits for the person's prompt** (`Talk::settle_open`), as the next try would go the same way. An Esc doesn't: the next report comes by
   itself and says that the stopped work stays stopped.
 - **The way to wake `agy` is known to `meridian-next chat` alone** (`chat/agy/way.rs`), and never on disk, in a log, an argument or the daemon. On Linux `agy`

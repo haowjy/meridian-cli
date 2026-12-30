@@ -19,8 +19,8 @@ use std::time::Duration;
 use tokio::time::timeout;
 
 const MOST_NAMED: usize = 5;
-/// The person's prompt waits for it.
-const CHAT_LIMIT: Duration = Duration::from_millis(500);
+/// The person's prompt waits for it, for less than 500 ms in all.
+const CHAT_LIMIT: Duration = Duration::from_millis(450);
 
 /// A failure leaves nobody knowing whose the call of the tool is, and the daemon then refuses it. Nothing
 /// is ever answered about the call itself: an answer that changes its input makes Claude's auto mode refuse it,

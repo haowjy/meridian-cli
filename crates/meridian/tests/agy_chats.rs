@@ -395,6 +395,8 @@ impl<'a> Lead<'a> {
             asked: VecDeque::new(),
         };
         lead.show("a");
+        // Its client is there and has looked, so its hook gets an answer. That it is `a` was so before.
+        wait_for(|| lead.held_up() == Some(HeldUp::WaitsForPerson));
         lead
     }
 
@@ -686,6 +688,10 @@ fn a_chat_that_cant_read_the_turns_says_so_whatever_runs() {
             && !live.contains(" idle")
             && !live.contains("running")
     };
+    let takes_none_at_rest = |lead: &Lead| {
+        let live = lead.home.run(&["live"]);
+        live.contains(" idle") && live.contains("takes no reports or messages")
+    };
     for (table, column) in [("executor_metadata", "data"), ("steps", "step_type")] {
         let hide = format!("rename {table} {column} other");
         let show = format!("rename {table} other {column}");
@@ -717,14 +723,12 @@ fn a_chat_that_cant_read_the_turns_says_so_whatever_runs() {
         lead.enter("end normal");
         lead.wait_settled();
 
-        // At rest it is noticed by the next turn.
+        // At rest too, while `agy` has it open.
         wait_for(|| lead.home.run(&["live"]).contains(" idle"));
         lead.enter(&hide);
+        wait_for(|| lead.held_up() == Some(HeldUp::NotWithThisCli));
+        wait_for(|| takes_none_at_rest(&lead));
         lead.home.run(&["message", "c1", "a word"]);
-        let asked = lead.model();
-        assert!(asked[0].starts_with(WAKE) && asked.len() == 1, "{asked:?}");
-        wait_for(|| takes_nothing(&lead));
-        lead.enter("end normal");
         assert_eq!(lead.turn("go on"), ["go on"]);
         wait_for(|| lead.held_up() == Some(HeldUp::NotWithThisCli));
         lead.enter(&show);
@@ -830,6 +834,62 @@ fn a_prompt_that_agy_saves_after_its_hook_brings_the_person_back() {
     assert!(lead.model()[0].contains("echo: the work"));
     lead.enter("end normal");
     lead.wait_settled();
+    lead.chat.exit();
+}
+
+#[cfg(unix)]
+fn stop(process: u32, does: bool) {
+    let signal = if does { libc::SIGSTOP } else { libc::SIGCONT };
+    let done = unsafe { libc::kill(process.cast_signed(), signal) };
+    assert_eq!(done, 0);
+}
+
+/// It stands still while the hook asks, as on a machine that is too busy. `agy` goes on without it, and what was there comes after that turn.
+#[cfg(unix)]
+#[test]
+fn a_turn_that_an_agy_chats_client_missed_brings_the_person_back() {
+    let person = Person::new();
+    let mut lead = Lead::new(&person);
+    lead.work("the work", "fail");
+    wait_for(|| lead.held_up() == Some(HeldUp::WaitsForPerson));
+    lead.chat.exit();
+    // From its start on, so that all of the turn is over when it looks for the first time.
+    let mut lead = Lead {
+        home: &person.home,
+        chat: person.chat(&["--continue", "c1"]),
+        asked: VecDeque::new(),
+    };
+    let client = lead.chat.next.id();
+    let mut report = "echo: the work";
+    for (is_shown, is_over) in [(false, true), (true, true), (true, false)] {
+        stop(client, true);
+        if !is_shown {
+            lead.enter("show a");
+        }
+        assert_eq!(lead.prompt("go on"), ["go on"]);
+        if is_over {
+            lead.enter("end normal");
+            // The stand-in is done with that before it answers this.
+            lead.enter("env NOTHING");
+            assert_eq!(lead.chat.line(), "null");
+        }
+        stop(client, false);
+        if !is_over {
+            // It gets to the call, whose hook is gone, before the turn ends.
+            std::thread::sleep(Duration::from_secs(2));
+            lead.enter("end normal");
+        }
+        let asked = lead.model();
+        assert!(
+            asked[0].contains(report) && !is_marked(&asked[0]),
+            "{asked:?}"
+        );
+        lead.enter("end fail");
+        lead.wait_settled();
+        wait_for(|| lead.held_up() == Some(HeldUp::WaitsForPerson));
+        lead.home.run(&["message", "c1", "a word"]);
+        report = "a word";
+    }
     lead.chat.exit();
 }
 

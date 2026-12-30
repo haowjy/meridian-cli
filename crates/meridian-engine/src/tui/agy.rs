@@ -166,6 +166,11 @@ fn quoted(word: &str) -> String {
     }
 }
 
+/// The conversation that these arguments open.
+pub fn opened(args: &[String]) -> Option<&String> {
+    args.iter().skip_while(|it| *it != "--conversation").nth(1)
+}
+
 /// The arguments with which `agy` gives a running one, whose [`WAY_IN`] it has, a message for this conversation. It begins a turn with that
 /// unless one runs there.
 pub fn message<'a>(native_id: &'a str, text: &'a str) -> [&'a str; 4] {
