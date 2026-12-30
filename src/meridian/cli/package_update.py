@@ -144,8 +144,14 @@ class _MarsError(BaseModel):
     message: str
 
 
+class _MarsDiagnostic(BaseModel):
+    level: str = ""
+    message: str = ""
+
+
 class _FailurePayload(BaseModel):
-    error: _MarsError
+    error: _MarsError | None = None
+    diagnostics: tuple[_MarsDiagnostic, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -792,9 +798,21 @@ def _progress_line(text: str) -> Generator[None]:
 
 def _failure_line(result: MarsPassthroughResult) -> str:
     try:
-        message = _FailurePayload.model_validate_json(result.stdout_text).error.message
+        payload = _FailurePayload.model_validate_json(result.stdout_text)
     except ValidationError:
-        message = ""
+        payload = None
+    message = ""
+    if payload is not None:
+        if payload.error is not None:
+            message = payload.error.message
+        else:
+            # A sync that ran but could not write or remove a file exits 3 with `"ok": false`
+            # and reports each failure in an error-level diagnostic rather than `error`.
+            message = "; ".join(
+                diag.message
+                for diag in payload.diagnostics
+                if diag.level == "error" and diag.message
+            )
     return next(iter(message.splitlines()), "") or f"exit code {result.returncode}"
 
 

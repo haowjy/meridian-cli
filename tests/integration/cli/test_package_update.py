@@ -71,7 +71,10 @@ rc = int(spec.get("rc", 0))
 if rc != 0:
     msg = spec.get("error", f"{sub} failed")
     if has_json:
-        print(json.dumps({"error": {"message": msg}}))
+        if "raw_report" in spec:
+            print(json.dumps(spec["raw_report"]))
+        else:
+            print(json.dumps({"error": {"message": msg}}))
     else:
         print(f"error: {msg}", file=sys.stderr)
     raise SystemExit(rc)
@@ -212,6 +215,7 @@ class _StubHarness:
         stderr_path = self.project.parent / "stderr.log"
         r_fd: int | None = None
         w_fd: int | None = None
+        stdin_file = None
         with (
             self.monkeypatch.context() as mp,
             stderr_path.open("w+", encoding="utf-8") as stderr_file,
@@ -227,11 +231,14 @@ class _StubHarness:
                     os.write(w_fd, answer.encode("utf-8"))
                     os.close(w_fd)
                     w_fd = None
-                    mp.setattr(sys, "stdin", os.fdopen(r_fd, "r", encoding="utf-8"))
+                    stdin_file = os.fdopen(r_fd, "r", encoding="utf-8")
                     r_fd = None
+                    mp.setattr(sys, "stdin", stdin_file)
                 with invocation_scope(GlobalOptions(output=OutputConfig(format="text"))):
                     prep = package_update.prepare_launch_packages(self.project)
             finally:
+                if stdin_file is not None:
+                    stdin_file.close()
                 if w_fd is not None:
                     os.close(w_fd)
                 if r_fd is not None:
@@ -594,3 +601,36 @@ def test_corrupt_idle_is_treated_as_warm_and_cached_outdated_shows_line(
         assert "Install before launching? [Y/n]" in stderr
         assert "Newer version available: pkg-a 0.1.0 → 0.2.0." in stderr
         assert "Claude Code c1" in stderr
+
+
+@pytest.mark.integration
+@posix_only
+def test_direct_sync_reports_error_diagnostics_and_stays_silent_on_noop(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with _stub_env(tmp_path, monkeypatch) as env:
+        env.set_mode("sync")
+        env.set_mars_behavior(sync={"report": {"has_changes": False}})
+        prep, stderr = env.run_prep()
+        assert prep.host_sync_handled is True
+        assert env.read_calls() == [{"sub": "sync", "diff": False, "json": True}]
+        assert stderr == ""
+
+        env.clear_calls()
+        env.set_mars_behavior(
+            sync={
+                "rc": 3,
+                "raw_report": {
+                    "ok": False,
+                    "diagnostics": [
+                        {"level": "warning", "message": "ignored warning"},
+                        {"level": "error", "message": "target `.claude`: Permission denied"},
+                    ],
+                },
+            }
+        )
+        prep, stderr = env.run_prep()
+        assert prep.host_sync_handled is True
+        assert "target `.claude`: Permission denied" in stderr
+        assert "exit code 3" not in stderr
