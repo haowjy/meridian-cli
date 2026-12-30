@@ -20,6 +20,9 @@ with `meridian work task-dir PATH`, and keep its phase visible with
 `meridian work update NAME --status PHASE`.
 `meridian work -h` lists the read and management commands.
 
+The work directory holds notes, briefs and reports. Throwaway files (probes, clones, logs, builds)
+go in the folder `meridian scratch` prints, which the system clears.
+
 Handing work off for review is not finishing it: set a status such as `in-review` and
 leave the item active until the change is accepted and cleaned up. Then
 `meridian work done NAME` archives it; if it warns that sessions are still attached,

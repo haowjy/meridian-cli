@@ -20,6 +20,7 @@ COMMAND_PAGES: dict[tuple[str, ...], tuple[str, str | None]] = {
     ("dashboard",): ("dashboard.md", None),
     ("work",): ("work.md", None),
     ("task-dir",): ("work.md", None),
+    ("scratch",): ("work.md", "Throwaway files go in the scratch folder"),
     ("statusline",): ("statusline.md", "Preview and customize"),
     ("statusline", "status"): ("statusline.md", "Install, check, or uninstall"),
     ("statusline", "install"): ("statusline.md", "Install, check, or uninstall"),

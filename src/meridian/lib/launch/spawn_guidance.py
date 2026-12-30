@@ -150,7 +150,8 @@ def _work_link_line(work_link: Path, *, env: bool = True) -> str:
         f"- `{work_link.as_posix()}` — work directory"
         f"{_env_ref('MERIDIAN_ACTIVE_WORK_DIR', shown=env)}; write this literal path, never the "
         "directory it resolves to: the link follows `work start`, `work switch`, "
-        "`work done` and `work rename`."
+        "`work done` and `work rename`. Keep notes there; put throwaway files in the folder "
+        "`meridian scratch` prints in your shell."
     )
 
 
@@ -235,7 +236,7 @@ def build_capabilities_prompt(
             shell_actions = ", ".join(
                 f"`meridian {' '.join(descriptor.command_path)}`"
                 for descriptor in COMMAND_CATALOG.all_descriptors()
-                if descriptor.route == "shell" and descriptor.effect == "acts"
+                if descriptor.route in {"shell", "shell-only"} and descriptor.effect == "acts"
             )
             lines.append(
                 f"Use the shell for reads and {shell_actions}. "

@@ -26,6 +26,7 @@ def register_misc_commands(
     app: App,
     completion_app: App,
     context_app: App,
+    scratch_app: App,
     standing_app: App,
     live_app: App,
     dashboard_app: App,
@@ -149,6 +150,13 @@ def register_misc_commands(
             return
         emit(context_dir_sync(name))
 
+    def scratch_cmd() -> None:
+        """Print this session's throwaway folder, creating it if it is missing."""
+
+        from meridian.lib.ops.scratch import scratch_sync
+
+        emit(scratch_sync())
+
     def standing_cmd(
         ref: Annotated[
             str | None,
@@ -217,6 +225,7 @@ def register_misc_commands(
     completion_app.command(completion_install, name="install")
     streaming_app.command(streaming_serve_cmd, name="serve")
     context_app.default(context_cmd)
+    scratch_app.default(scratch_cmd)
     standing_app.default(standing_cmd)
     live_app.default(live_cmd)
     dashboard_app.default(dashboard_cmd)

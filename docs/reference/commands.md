@@ -350,12 +350,13 @@ Teaching: [Organizing work](../work.md).
 | `meridian work clear` | Detach the current session from its work item |
 | `meridian work task-dir [PATH\|--clear]` | Show, set or clear the item's task directory |
 | `meridian work update [SLUG] --status/--desc/--goal` | Update an item |
-| `meridian work done [SLUG]` | Mark done and archive its scratch directory |
+| `meridian work done [SLUG]` | Mark done and archive its directory |
 | `meridian work reopen SLUG\|current` | Reopen a done item |
 | `meridian work rename [OLD] NEW` | Rename; one argument renames the active item, like `git branch -m NEW` |
-| `meridian work delete [SLUG\|current] [--force]` | Delete an item. Fails while scratch artifacts exist unless `--force` |
+| `meridian work delete [SLUG\|current] [--force]` | Delete an item. Fails while its directory holds files unless `--force` |
 | `meridian work sessions [SLUG] [--all]` | Sessions attached to an item; `--all` includes past ones |
 | `meridian task-dir [set PATH\|clear]` | Print this session's resolved source directory, or pin or unpin it for this execution (`work task-dir` is the item's, durable setting) |
+| `meridian scratch` | Create this session's folder for throwaway files under the system temp directory and print its path. Exits 1 if this session can't write there. See [Throwaway files go in the scratch folder](../work.md#throwaway-files-go-in-the-scratch-folder) |
 | `meridian context` | All resolved context paths; `--verbose` adds each source |
 | `meridian context NAME` | One absolute path: `work`, `kb`, `work.archive`, or a `[context.NAME]` you configured |
 | `meridian standing [REF]` | The standing orders for this session's agent on this project, then its work item's details and a count of its spawns, and for a session that may spawn, a pointer to `meridian spawn subagents`. With a spawn or chat ID, the orders, agent and work item for that session, read from its own project and chat; the delegation pointer appears only for your own session. `agent`, `may_spawn`, `work`, `spawn_id` and `chat_id` are JSON `null` when unresolved. See [Standing orders](../work.md#standing-orders) and [Another session's standing orders](../work.md#another-sessions-standing-orders) |

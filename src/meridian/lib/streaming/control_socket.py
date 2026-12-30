@@ -18,6 +18,7 @@ from meridian.lib.core.delivery import DeliveryRefused, MessageRoute, MessageSen
 from meridian.lib.core.types import SpawnId
 from meridian.lib.platform import IS_WINDOWS
 from meridian.lib.platform.atomic import atomic_replace
+from meridian.lib.platform.temp import ensure_private_directory, user_temp_dir_name
 from meridian.lib.state.user_paths import get_user_home
 
 logger = logging.getLogger(__name__)
@@ -45,7 +46,7 @@ _STALE_SOCKET_AGE_SECONDS = 120
 
 def fallback_socket_directory() -> Path:
 
-    return _POSIX_SOCKET_ROOT / f"meridian-{os.getuid()}"
+    return _POSIX_SOCKET_ROOT / user_temp_dir_name()
 
 
 def _home_socket_directory() -> Path:
@@ -83,16 +84,6 @@ def control_socket_path(runtime_root: Path, spawn_id: SpawnId | str) -> Path:
     if _fits_home_socket_directory(home_dir):
         return home_dir / f"{digest[:16]}.sock"
     return fallback_socket_directory() / f"control-{digest}.sock"
-
-
-def prepare_socket_directory(path: Path) -> None:
-
-    path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    directory_stat = path.lstat()
-    if not stat.S_ISDIR(directory_stat.st_mode) or directory_stat.st_uid != os.getuid():
-        msg = f"socket directory is not owned by the current user: {path}"
-        raise PermissionError(msg)
-    path.chmod(0o700)
 
 
 def _sweep_stale_sockets(own_path: Path) -> None:
@@ -186,7 +177,7 @@ class ControlSocketServer:
                 handle.write(f"{port_value}\n")
             return
 
-        prepare_socket_directory(self._socket_path.parent)
+        ensure_private_directory(self._socket_path.parent)
         _sweep_stale_sockets(self._socket_path)
         # The runner holds this spawn's launch.lock for the endpoint lifetime, so no other
         # live runner binds this path; any file already here is stale and safe to replace.
@@ -327,6 +318,5 @@ __all__ = [
     "ControlSocketServer",
     "control_socket_path",
     "fallback_socket_directory",
-    "prepare_socket_directory",
     "socket_directory",
 ]

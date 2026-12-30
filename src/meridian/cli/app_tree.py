@@ -82,6 +82,7 @@ telemetry_app = _group_app("telemetry")
 completion_app = _group_app("completion")
 ext_app = _group_app("ext")
 context_app = _group_app("context")
+scratch_app = _group_app("scratch")
 standing_app = _group_app("standing")
 live_app = _group_app("live")
 dashboard_app = _group_app("dashboard")
@@ -112,6 +113,7 @@ app.command(qi_app, name="qi")
 app.command(telemetry_app, name="telemetry")
 app.command(completion_app, name="completion")
 app.command(context_app, name="context")
+app.command(scratch_app, name="scratch")
 app.command(standing_app, name="standing")
 app.command(live_app, name="live")
 app.command(dashboard_app, name="dashboard")
@@ -123,6 +125,7 @@ for _group_name, _group_app_obj in {
     "config": config_app,
     "statusline": statusline_app,
     "context": context_app,
+    "scratch": scratch_app,
     "standing": standing_app,
     "live": live_app,
     "dashboard": dashboard_app,
@@ -168,6 +171,7 @@ __all__ = [
     "notify_app",
     "qi_app",
     "report_app",
+    "scratch_app",
     "session_app",
     "session_index_app",
     "spawn_app",

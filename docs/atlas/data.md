@@ -3,9 +3,8 @@
 - View: data
 
 What Meridian records, and where. Everything is a file under `~/.meridian/` (`$MERIDIAN_HOME`),
-except what the harnesses keep in their own stores (and control sockets only when a long
-`MERIDIAN_HOME` forces them under `/tmp`). Files
-are the authority. A SQLite index is a projection that can always be rebuilt. Every write is
+except what the harnesses keep in their own stores, throwaway files in the system temp folder, and
+control sockets when a long `MERIDIAN_HOME` forces them under `/tmp`. Files are the authority. A SQLite index is a projection that can always be rebuilt. Every write is
 atomic, and every reader survives a half-written file. An arrow says which record points at, or
 is rebuilt from, which.
 
@@ -29,6 +28,7 @@ flowchart LR
     roots["roots/ and origin.json<br/><small>the folders this machine holds it in</small>"]:::files
   end
   context["context/PROJECT/<br/><small>local contexts and standing/</small>"]:::files
+  scratch["scratch<br/><small>throwaway files in system temp, one folder per work item</small>"]:::files
   native["harness stores<br/><small>the transcripts</small>"]:::store
   claims -->|"a spawn ID's link points at"| spawns
   claims -->|"a chat ID's link points at"| journal
@@ -39,6 +39,7 @@ flowchart LR
   index -->|"rebuilt from"| spawns
   index -->|"rebuilt from"| journal
   sockets -.->|"named by hashing root and ID of"| spawns
+  scratch -.->|"named after an item in"| work
   saved -.->|"matched by ID against another"| identity
   inbox -.->|"a message names its project, a claim its chat"| journal
 ```
@@ -203,6 +204,16 @@ are swept on startup.
 
 - Kind: files
 - Paths: `src/meridian/lib/streaming/control_socket.py`
+
+## scratch
+
+`<system temp>/meridian-<uid>/<project id>/<work item or chat>/`, mode 0700 at `meridian-<uid>`:
+throwaway files, in the folder `meridian scratch` creates and prints. The system temp is `/tmp`, or
+on macOS the user's own directory under `/var/folders`; `TMPDIR` is ignored because harnesses set
+theirs. Meridian records nothing about it and deletes nothing in it.
+
+- Kind: files
+- Paths: `src/meridian/lib/ops/scratch.py`, `src/meridian/lib/platform/temp.py`
 
 ## native
 
