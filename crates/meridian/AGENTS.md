@@ -47,6 +47,10 @@ So a new command with an operation of its own touches its module and `command.rs
 work. The compiler checks the dispatch arm and the test of `registry.rs` checks the rows and samples. Neither checks that the
 command is in `ALL`, that its options take values or that `target_mut` names its thread.
 
+**A command that reads much reads it itself.** The daemon is one thread, so it only says where something is: `session log` asks it which
+CLI, store and ID a session has (`spawn.show`), finds and opens that in `transcripts.rs`, and makes its page in `session_log.rs`, off the thread that
+the `meridian` tool's other calls share.
+
 **A command that asks no daemon and isn't for the agent's `meridian` tool stays out of `ALL` in `command.rs`**, as `mars_command.rs` does: whatever
 that parses, the tool runs too.
 

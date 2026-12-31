@@ -14,6 +14,7 @@ mod mcp;
 mod person;
 mod review;
 mod sent;
+mod session_log;
 
 use client::{Client, Preferences, code_of, program, usage_here};
 use command::{

@@ -153,7 +153,7 @@ pub const RULES: Rules = Rules {
                 ),
                 (
                     "commands",
-                    &["command", "confirm", "listing", "sent"],
+                    &["command", "confirm", "listing", "sent", "session_log"],
                 ),
                 ("asking the daemon", &["client"]),
                 ("asking a person", &["person", "review"]),
@@ -167,6 +167,7 @@ pub const RULES: Rules = Rules {
                     &["image", "limits", "machine"],
                 ),
                 ("git's files", &["git"]),
+                ("reading a conversation", &["transcripts"]),
                 (
                     "where an agent works, and a CLI keeps it",
                     &["places", "stores"],

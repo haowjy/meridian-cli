@@ -7,8 +7,10 @@
 
 use super::deliver::Owed;
 use super::state::{Debt, RequestRecord};
+use crate::transport::error;
 use crate::wire::{Relation, SpawnView};
 use crate::{platform, stores};
+use meridian_engine::adapter::HarnessKind;
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, params, params_from_iter};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -817,12 +819,38 @@ impl Index {
         Ok(self.list(&["handle = ?"], vec![&handle], Some(1))?.pop())
     }
 
-    /// The thread that an ID means: its handle, or what Python Meridian called it.
+    /// The thread that an ID means: its handle, what Python Meridian called it, or what its CLI calls its conversation.
     pub fn resolve_handle(&self, id: &str) -> io::Result<Option<String>> {
         let query = "SELECT handle FROM threads WHERE handle = ?1
             UNION ALL SELECT handle FROM thread_aliases WHERE old_id = ?1 LIMIT 1";
         let found = self.database.query_row(query, [id], |row| row.get(0));
-        found.optional().map_err(failed)
+        let found = found.optional().map_err(failed)?;
+        match found {
+            Some(handle) => Ok(Some(handle)),
+            None => self.resolve_native(id),
+        }
+    }
+
+    /// Only what runs here: another machine's have IDs of their own there.
+    fn resolve_native(&self, id: &str) -> io::Result<Option<String>> {
+        // By the index, which begins with the harness.
+        let harnesses = HarnessKind::ALL.map(|it| format!("'{}'", it.name()));
+        let query = format!(
+            "SELECT handle FROM threads WHERE harness IN ({}) AND native_id = ? AND machine IS NULL ORDER BY created_at, handle",
+            harnesses.join(", ")
+        );
+        let mut query = self.database.prepare_cached(&query).map_err(failed)?;
+        let found = query.query_map([id], |row| row.get(0)).map_err(failed)?;
+        let mut found: Vec<String> = found.collect::<Result<_, _>>().map_err(failed)?;
+        // A copy of a CLI's directory has the same IDs.
+        if found.len() > 1 {
+            let problem = format!(
+                "{id} is the conversation of {}. Name one of them",
+                found.join(" and ")
+            );
+            return Err(error(io::ErrorKind::InvalidInput, problem));
+        }
+        Ok(found.pop())
     }
 }
 
