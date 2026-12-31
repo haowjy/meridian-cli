@@ -42,12 +42,23 @@ pub enum HarnessEvent {
         reasoning: bool,
     },
     #[serde(rename = "tool.start")]
-    ToolStart { id: String, name: String },
+    ToolStart {
+        id: String,
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subagent: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input: Option<Value>,
+    },
     #[serde(rename = "tool.end")]
     ToolEnd {
         id: String,
         name: String,
         is_error: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subagent: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result: Option<Value>,
     },
     /// `input_tokens` leaves out what the cache read or wrote, whatever the CLI's own count does.
     #[serde(rename = "response.completed")]
@@ -186,6 +197,31 @@ impl HarnessEvent {
             _ => {}
         }
         self
+    }
+}
+
+/// Show a preview only for a value that the harness's own transcript keeps.
+/// The marker counts bytes of the complete UTF-8 text (or of compact JSON for a structured value).
+pub(crate) fn recorded_payload(value: &Value) -> Value {
+    const PREVIEW_BYTES: usize = 16 * 1024;
+    match value {
+        Value::String(text) if text.len() > PREVIEW_BYTES => serde_json::json!({
+            "preview": &text[..text.floor_char_boundary(PREVIEW_BYTES)],
+            "truncated": true,
+            "original_bytes": text.len(),
+        }),
+        Value::String(_) => value.clone(),
+        value => {
+            let text = value.to_string();
+            if text.len() > PREVIEW_BYTES {
+                return serde_json::json!({
+                    "preview": &text[..text.floor_char_boundary(PREVIEW_BYTES)],
+                    "truncated": true,
+                    "original_bytes": text.len(),
+                });
+            }
+            value.clone()
+        }
     }
 }
 

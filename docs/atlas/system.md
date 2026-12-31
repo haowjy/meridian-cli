@@ -145,7 +145,7 @@ harness's. Every harness specific in Meridian lives in `lib/harness/`, one adapt
 
 What Meridian puts inside a harness so the harness reports to it: Claude Code plugins
 (`meridian-idle`, `meridian-spawn-watch`, `meridian-session-boundary`,
-`meridian-first-turn`), Pi extensions, the tool-policy evaluator shared by Pi and Codex, and the
+`meridian-first-turn`), Pi extensions, the tool-policy evaluator for Pi, Codex, Claude and agy, and the
 agy hook shipped as a Mars package.
 
 - Kind: module

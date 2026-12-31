@@ -12,7 +12,7 @@ use crate::contract::{
 use crate::events::HarnessEvent;
 use crate::own_files::OwnFiles;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -228,8 +228,8 @@ enum Link {
 #[derive(Default)]
 struct Execution {
     interrupted: bool,
-    /// The steps of the tools that run.
-    tools: BTreeSet<String>,
+    /// The name at the start of each tool and whether it ended.
+    tools: BTreeMap<u64, (String, bool)>,
     /// The last tool, while the model has said nothing after it.
     unanswered_tool: Option<String>,
     /// A step of it said that it was refused.
@@ -310,25 +310,48 @@ impl AgyAdapter {
                 out.stream(text(step, "/text_delta"), false);
             }
             "tool" | "subagent" => {
-                let id = step["step_index"].to_string();
-                let name = text(step, "/tool_name").unwrap_or(kind).to_owned();
-                execution.unanswered_tool = Some(name.clone());
-                let is_new = match running {
-                    true => execution.tools.insert(id.clone()),
-                    false => !execution.tools.remove(&id),
+                let Some(index) = step["step_index"].as_u64() else {
+                    return out.report(&named, line);
                 };
-                if is_new {
-                    let (id, name) = (id.clone(), name.clone());
-                    out.events.push(HarnessEvent::ToolStart { id, name });
-                }
-                if !running {
-                    let is_error = state != "DONE";
-                    if let Some(refused) = refusal(&name, &step["tool_info"]) {
+                let name = text(step, "/tool_name")
+                    .or_else(|| text(step, "/tool_info/name"))
+                    .unwrap_or(kind)
+                    .to_owned();
+                execution.unanswered_tool = Some(name.clone());
+                let (name, ended) = execution.tools.entry(index).or_insert_with(|| {
+                    out.events.push(HarnessEvent::ToolStart {
+                        id: index.to_string(),
+                        name: name.clone(),
+                        subagent: None,
+                        input: step
+                            .pointer("/tool_info/parameters")
+                            .or_else(|| step.get("subagent_info"))
+                            .cloned(),
+                    });
+                    (name, false)
+                });
+                if !running && !std::mem::replace(ended, true) {
+                    if let Some(refused) = refusal(name, &step["tool_info"]) {
                         execution.is_refused = true;
                         out.events.push(refused);
                     }
-                    out.events
-                        .push(HarnessEvent::ToolEnd { id, name, is_error });
+                    let result = step
+                        .pointer("/tool_info/error")
+                        .filter(|it| !it.is_null())
+                        .or_else(|| step.pointer("/tool_info/output"))
+                        .or_else(|| step.get("subagent_info"));
+                    let exit = result
+                        .and_then(Value::as_str)
+                        .and_then(|it| it.strip_prefix("Command exited with code "))
+                        .and_then(|it| it.split_once('.'))
+                        .and_then(|(code, _)| code.parse::<i64>().ok());
+                    out.events.push(HarnessEvent::ToolEnd {
+                        id: index.to_string(),
+                        name: name.clone(),
+                        is_error: state != "DONE" || exit.is_some_and(|code| code != 0),
+                        subagent: None,
+                        result: result.cloned(),
+                    });
                 }
             }
             _ => out.report_unless(IGNORED, &named, line),

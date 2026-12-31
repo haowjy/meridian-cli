@@ -5,7 +5,7 @@
 //! which it then deletes. `--alloc-mb N` holds that much
 //! memory. `--permission` asks in the middle of each execution to write `/etc/hosts`, once the test's `Home::attend` has somebody there. `--background-ms N` runs work of its own
 //! after the first execution, then says so in one of its own. `--lose-messages` never says that it read
-//! one, and `--save-nothing` that it wrote one down. `--interrupt-ms N` takes that long to stop when it is interrupted, and `--linger-ms N` keeps it
+//! one, and `--save-nothing` that it wrote one down. `--interrupt-until FILE` waits for a file before stopping when interrupted, and `--linger-ms N` keeps it
 //! running that long after stdin closes.
 //!
 //! What it does in each execution needs no shell, so that it is the same on every system.
@@ -212,7 +212,13 @@ impl Agent {
                     if allow { " [allowed]" } else { " [denied]" }.to_owned()
                 }
                 Some(FakeLine::Interrupt) => {
-                    std::thread::sleep(self.options.duration("--interrupt-ms"));
+                    if let Some(gate) = self.options.value("--interrupt-until") {
+                        let deadline = Instant::now() + Duration::from_secs(120);
+                        while std::fs::remove_file(gate).is_err() {
+                            assert!(Instant::now() < deadline, "interrupt gate was not opened");
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                    }
                     let (interrupt_id, text) = (None, String::new());
                     emit(&HarnessEvent::ExecutionCancelled { interrupt_id, text });
                     return Ok(());
@@ -247,11 +253,22 @@ impl Agent {
         let set = set.map(|it| it.split_once('=').expect("NAME=VALUE"));
         let call = || ("run-meridian".to_owned(), "Bash".to_owned());
         let (id, name) = call();
-        emit(&HarnessEvent::ToolStart { id, name });
+        emit(&HarnessEvent::ToolStart {
+            id,
+            name,
+            subagent: None,
+            input: None,
+        });
         let output = Command::new("meridian").args(args).envs(set).output();
         let output = output.expect("meridian is on its PATH");
         let ((id, name), is_error) = (call(), !output.status.success());
-        emit(&HarnessEvent::ToolEnd { id, name, is_error });
+        emit(&HarnessEvent::ToolEnd {
+            id,
+            name,
+            is_error,
+            subagent: None,
+            result: None,
+        });
         let text = [output.stdout, output.stderr].concat();
         String::from_utf8_lossy(&text).trim().to_owned()
     }

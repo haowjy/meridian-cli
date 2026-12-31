@@ -27,7 +27,7 @@ dependencies = [
   "markdown-it-py>=4.0",
   "mars-agents==0.57.3",
   "mcp>=1.0,<2",
-  "meridian-sync==0.46.8; sys_platform != 'win32'",
+  "meridian-sync==0.46.9; sys_platform != 'win32'",
   "pathspec>=1.1.0",
   "prompt-toolkit>=3.0,<4",
   "psutil>=7.2.2",
@@ -48,8 +48,6 @@ Issues = "https://github.com/haowjy/meridian-cli/issues"
 
 [project.scripts]
 meridian = "meridian.cli.entrypoint:main"
-pytests = "meridian.dev.pytests:main"
-pytest-llm = "meridian.dev.pytests:main"
 
 [project.optional-dependencies]
 app = [
@@ -162,6 +160,7 @@ timeout_method = "signal"
 
 [dependency-groups]
 dev = [
+    "meridian-dev-commands",
     "pytest-xdist>=3.8.0",
     "ruff>=0.15.11",
 ]
@@ -172,4 +171,5 @@ dev = [
 link-mode = "copy"
 
 [tool.uv.sources]
+meridian-dev-commands = { path = "tools/dev-commands" }
 meridian-sync = { path = "crates/meridian-sync" }

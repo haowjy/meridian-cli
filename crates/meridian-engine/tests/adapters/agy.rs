@@ -116,9 +116,25 @@ fn agy_answers_with_a_tool_and_takes_the_next_message_after() {
     let start = Event::ToolStart {
         id: id.clone(),
         name: name.clone(),
+        subagent: None,
+        input: Some(json!({"CommandLine": "echo hi-from-tool"})),
     };
     let is_error = false;
-    assert_eq!(tools, [start, Event::ToolEnd { id, name, is_error }]);
+    assert_eq!(
+        tools,
+        [
+            start,
+            Event::ToolEnd {
+                id,
+                name,
+                is_error,
+                subagent: None,
+                result: Some(json!(
+                    "Command exited with code 0.\n\nCommand output:\nhi-from-tool\r\n"
+                )),
+            }
+        ]
+    );
     run.expect(&[
         "bound",
         "sending a",

@@ -270,6 +270,71 @@
    "expected": "allow"
   },
   {
+   "policy": "deny_list",
+   "command": "printf \"%s\\n\" \"never \\\"cd x; git reset --hard HEAD\\\"\"",
+   "expected": "allow"
+  },
+  {
+   "policy": "deny_list",
+   "command": "echo a\\;git reset --hard",
+   "expected": "allow"
+  },
+  {
+   "policy": "deny_list",
+   "command": "echo $'it\\'; git reset --hard; echo 'x'",
+   "expected": "deny"
+  },
+  {
+   "policy": "deny_list",
+   "command": "echo \"a\\\\\"; git reset --hard",
+   "expected": "deny"
+  },
+  {
+   "policy": "deny_list",
+   "command": "echo 'a\\'; git reset --hard",
+   "expected": "deny"
+  },
+  {
+   "policy": "deny_list",
+   "command": "echo a\\\\; git reset --hard",
+   "expected": "deny"
+  },
+  {
+   "policy": "deny_list",
+   "command": "echo \\\"; git reset --hard",
+   "expected": "deny"
+  },
+  {
+   "policy": "deny_list",
+   "command": "echo $'a\\\\'; git reset --hard",
+   "expected": "deny"
+  },
+  {
+   "policy": "deny_list",
+   "command": "echo $$'a\\'; git reset --hard",
+   "expected": "deny"
+  },
+  {
+   "policy": "deny_list",
+   "command": "# see \"C:\\\"\ngit reset --hard \"x\"",
+   "expected": "deny"
+  },
+  {
+   "policy": "deny_list",
+   "command": "git status && \\\n git reset --hard",
+   "expected": "deny"
+  },
+  {
+   "policy": "deny_list",
+   "command": "cat <<'EOF'\n\"C:\\\"\nEOF\ngit reset --hard \"x\"",
+   "expected": "deny"
+  },
+  {
+   "policy": "deny_list",
+   "command": "# don't\ngit reset --hard",
+   "expected": "deny"
+  },
+  {
    "policy": "allowlist",
    "command": "touch x",
    "expected": "deny"
