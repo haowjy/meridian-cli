@@ -202,6 +202,9 @@ pub enum CommandKind {
         request_id: String,
         allow: bool,
         message: Option<String>,
+        /// Nobody was attached who could have decided.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unattended: bool,
     },
     Interrupt {
         /// Absent for an execution the CLI started by itself.
@@ -367,7 +370,7 @@ pub enum ClientRequest {
         /// Absent for the latest.
         assignment: Option<String>,
     },
-    /// Answered once these assignments have their reports, or, to a person, a permission request is open.
+    /// Answered once these assignments have their reports.
     #[serde(rename = "spawn.wait")]
     Wait {
         handle: String,
@@ -377,9 +380,6 @@ pub enum ClientRequest {
         also: Vec<Awaited>,
         /// The time that is left. A repeated request may have another.
         timeout_ms: Option<u64>,
-        /// Go on waiting while permission requests are open.
-        #[serde(default)]
-        through_permissions: bool,
         /// Those reports in the answer that the caller is owed don't come to it by themselves any more. Needs a key, and
         /// the caller says [`Printed`] on the same connection once the agent has them, or they do come.
         #[serde(default)]
@@ -394,6 +394,10 @@ pub enum ClientRequest {
         handle: String,
         /// The last line the caller has: the lines after it follow instead.
         after: Option<Cursor>,
+        /// A person sees what comes and can still type an answer. What the thread asks for waits only while there is one
+        /// whose `thread.answer` would be taken.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        can_answer: bool,
     },
     #[serde(rename = "thread.message")]
     Message {
@@ -1268,7 +1272,6 @@ pub struct Printed {}
 #[serde(rename_all = "snake_case")]
 pub enum WaitEnd {
     Finished,
-    Permission,
     Timeout,
     /// The machine that it runs on couldn't be reached for a while. It isn't over, and this is said once.
     Unreachable,
@@ -1308,6 +1311,9 @@ pub struct ThreadState {
     pub exit_code: Option<i32>,
     pub exit_signal: Option<i32>,
     pub permissions: Vec<Permission>,
+    /// The report lists a request that was declined because nobody was attached.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub was_unattended: bool,
     /// Spawns whose reports the assignment waits for.
     pub waiting_for: Vec<String>,
     /// The latest that was taken for it, whether or not the CLI has it yet.

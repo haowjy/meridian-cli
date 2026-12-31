@@ -1,7 +1,6 @@
 //! The commands that ask the daemon for something and print an answer. They print nothing themselves, since
 //! an agent also gives them through its `meridian` tool.
 
-mod answer;
 mod args;
 mod cancel;
 mod config;
@@ -46,7 +45,6 @@ const ALL: &[Commands] = &[
     lists::COMMANDS,
     show::COMMANDS,
     wait::COMMANDS,
-    answer::COMMANDS,
     message::COMMANDS,
     cancel::COMMANDS,
     Commands {

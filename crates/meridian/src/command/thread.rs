@@ -197,7 +197,18 @@ pub fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> 
         let (id, tool, detail) = (&permission.id, &permission.tool, &permission.detail);
         lines.push(format!("It asks to use {tool} {detail}"));
         lines.push(format!(
-            "  {program} spawn answer {handle} {id} --allow    (or --deny \"<why>\")"
+            "  Whoever is attached answers with /allow {id} or /deny {id}: {program} attach {handle}"
+        ));
+    }
+    // An agent can't answer, attached or not.
+    if state.was_unattended && program == Audience::Person.program() {
+        let (place, handle) = match state.ended {
+            true => at_home(state),
+            false => (String::new(), handle.as_str()),
+        };
+        lines.push(format!(
+            "Nobody was attached when it asked for a permission, so that was declined. {place}To go on with it, and be asked: \
+             {program} attach {handle}"
         ));
     }
     for message in &state.undelivered {

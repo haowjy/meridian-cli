@@ -9,7 +9,7 @@ use crate::contract::{
     Usage, cancelled, failed, text, text_if_any,
 };
 use crate::events::HarnessEvent;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -53,7 +53,7 @@ const IGNORED: &str = "rate_limit_event control_response tool_progress tool_use_
     system/task_notification system/thinking_tokens system/compact_boundary \
     system/commands_changed system/files_persisted system/informational \
     system/local_command_output system/model_refusal_fallback system/plugin_install \
-    system/permission_denied system/session_state_changed system/control_request_progress";
+    system/session_state_changed system/control_request_progress";
 
 /// In the message of a spend limit set on an API organization, which has no field of its own.
 const API_SPEND_LIMIT: &str = "reached your specified API usage limits";
@@ -175,8 +175,8 @@ struct ClaudeAdapter {
     execution: Option<Execution>,
     /// Open requests, with the tool's input: allowing one sends it back.
     permissions: BTreeMap<String, Value>,
-    /// Running tool calls' names.
-    tools: BTreeMap<String, String>,
+    /// Running tool calls' names and inputs.
+    tools: BTreeMap<String, (String, Value)>,
     phase: Phase,
     background: Background,
     owed: Owed,
@@ -301,6 +301,17 @@ impl ClaudeAdapter {
                     _ => {}
                 }
             }
+            // Never after an answer of ours.
+            "permission_denied" => {
+                let call = text(line, "/tool_use_id").and_then(|id| self.tools.get(id));
+                // The rest tells the model what to do about it.
+                let why = text(line, "/message").and_then(|it| it.split(". ").next());
+                out.events.push(HarnessEvent::PermissionRefused {
+                    tool: text(line, "/tool_name").unwrap_or("a tool").into(),
+                    detail: call.map_or(Value::Null, |(_, input)| input.clone()),
+                    why: why.unwrap_or("Claude refused it").into(),
+                });
+            }
             subtype => out.report_unless(IGNORED, &format!("system/{subtype}"), line),
         }
     }
@@ -408,7 +419,8 @@ impl ClaudeAdapter {
                 Some("tool_use") => {
                     let id = text(block, "/id").unwrap_or_default().to_owned();
                     let name = text(block, "/name").unwrap_or_default().to_owned();
-                    self.tools.insert(id.clone(), name.clone());
+                    let call = (name.clone(), block["input"].clone());
+                    self.tools.insert(id.clone(), call);
                     out.events.push(HarnessEvent::ToolStart { id, name });
                 }
                 _ => {}
@@ -441,7 +453,7 @@ impl ClaudeAdapter {
         // A plain string is a prompt.
         for block in line["message"]["content"].as_array().into_iter().flatten() {
             let id = text(block, "/tool_use_id").unwrap_or_default();
-            if let Some(name) = self.tools.remove(id) {
+            if let Some((name, _)) = self.tools.remove(id) {
                 out.events.push(HarnessEvent::ToolEnd {
                     id: id.into(),
                     name,
@@ -616,6 +628,17 @@ impl CliAdapter for ClaudeAdapter {
         let mut out = AdapterStep::default();
         if let Some(input) = self.permissions.get(id) {
             let (decision, answer) = if allow {
+                let mut input = input.clone();
+                // `AskUserQuestion` takes any words for its answer. One text answers all that it asks at once.
+                let asked = input["questions"].as_array().into_iter().flatten();
+                let asked = asked.filter_map(|it| text(it, "/question"));
+                let answers: Map<_, _> = asked
+                    .zip(std::iter::repeat(message))
+                    .filter_map(|(question, answer)| Some((question.to_owned(), json!(answer?))))
+                    .collect();
+                if !answers.is_empty() {
+                    input["answers"] = answers.into();
+                }
                 (
                     "allow",
                     json!({ "behavior": "allow", "updatedInput": input }),

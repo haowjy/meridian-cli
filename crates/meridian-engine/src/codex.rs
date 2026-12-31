@@ -31,6 +31,7 @@ const PARENT: &str = "engine:parent";
 const THREAD: &str = "engine:thread";
 const NEW_INSTRUCTIONS: &str = "engine:new-instructions";
 const INTERRUPT: &str = "engine:interrupt";
+const REASON: &str = "engine:reason";
 
 const USAGE: [&str; 4] = [
     "inputTokens",
@@ -57,7 +58,7 @@ const IGNORED: &str = "error warning configWarning deprecationNotice guardianWar
     item/plan/delta item/reasoning/summaryPartAdded item/commandExecution/outputDelta \
     item/commandExecution/terminalInteraction item/fileChange/outputDelta \
     item/fileChange/patchUpdated item/mcpToolCall/progress item/autoApprovalReview/started \
-    item/autoApprovalReview/completed mcpServer/startupStatus/updated account/updated \
+    mcpServer/startupStatus/updated account/updated \
     account/rateLimits/updated app/list/updated skills/changed remoteControl/status/changed \
     model/rerouted model/verification model/safetyBuffering/updated";
 
@@ -336,7 +337,8 @@ impl CodexAdapter {
             PARENT => self.on_parent(result, error, out),
             THREAD => self.on_thread(result, error, out),
             NEW_INSTRUCTIONS => self.on_told(error, out),
-            INTERRUPT => {}
+            // Without the reason the agent still learns that it was declined.
+            INTERRUPT | REASON => {}
             _ => {
                 let is_refusal =
                     failure.is_some_and(|error| REFUSALS.iter().any(|code| error["code"] == *code));
@@ -595,6 +597,18 @@ impl CodexAdapter {
             "serverRequest/resolved" => {
                 let resolved = &params["requestId"];
                 self.withdraw(|_, permission| permission.rpc_id == *resolved, out);
+            }
+            // Marked as unstable in Codex's schema, so nothing depends on any of it.
+            "item/autoApprovalReview/completed" => {
+                if text(params, "/review/status") == Some("denied") {
+                    let action = &params["action"];
+                    let why = text(params, "/review/rationale");
+                    out.events.push(HarnessEvent::PermissionRefused {
+                        tool: text(action, "/type").unwrap_or("a tool").into(),
+                        detail: action.clone(),
+                        why: why.unwrap_or("Codex's own review refused it").into(),
+                    });
+                }
             }
             _ => out.report_unless(IGNORED, method, line),
         }
@@ -949,6 +963,20 @@ impl CliAdapter for CodexAdapter {
         let Some(asked) = self.permissions.remove(id) else {
             return out;
         };
+        // Its answer to most of these has no room for words. The turn waits for the answer, so what joins it before that is
+        // there when the agent goes on.
+        if let (false, Some(why)) = (allow, message)
+            && self.is_of_the_running_turn(&asked.params)
+        {
+            let tool = asked.kind.tool(&asked.params);
+            let said = format!("[Meridian] What you asked for ({tool}) was declined: {why}");
+            let params = json!({
+                "threadId": asked.params["threadId"],
+                "expectedTurnId": asked.params["turnId"],
+                "input": [{ "type": "text", "text": said }],
+            });
+            self.call(REASON, "turn/steer", params, &mut out);
+        }
         let result = asked.kind.answer(&asked.params, allow, message);
         out.write(json!({ "jsonrpc": "2.0", "id": asked.rpc_id, "result": result }));
         out.events.push(HarnessEvent::PermissionClosed {

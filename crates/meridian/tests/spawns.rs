@@ -131,6 +131,7 @@ fn a_spawn_outlives_its_daemon_and_a_dead_shim_is_cleaned_up_after() {
 fn attach_shows_a_reply_with_a_permission_request_in_it_late_and_across_a_daemon_restart() {
     let home = Home::new();
     let handle = home.start("one", &["--permission", "--hold-ms", "500"]);
+    let _person = home.attend(&handle);
     let state = home.wait_until(&handle, |state| !state.permissions.is_empty());
     let allow = format!("/allow {}", state.permissions[0].id);
     let mut late = Attached::new(&home, &handle);
@@ -157,12 +158,10 @@ fn attach_shows_a_reply_with_a_permission_request_in_it_late_and_across_a_daemon
 fn wait_takes_nothing_and_stays_with_its_assignment() {
     let home = Home::new();
     let handle = home.start("one", &["--permission", "--hold-ms", "300"]);
+    let _person = home.attend(&handle);
     let wait = ["spawn", "wait", &handle, "--json"];
-    let output = home.output(&wait);
-    assert_eq!(output.status.code(), Some(3));
-    let asked: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(asked["wait"], "permission");
-    let request = asked["permissions"][0]["id"].as_str().unwrap();
+    let asked = home.wait_until(&handle, |state| !state.permissions.is_empty());
+    let request = &asked.permissions[0].id;
     let allow = ClientRequest::Answer {
         handle: handle.clone(),
         request_id: request.to_owned(),
@@ -177,7 +176,7 @@ fn wait_takes_nothing_and_stays_with_its_assignment() {
         let output = home.output(&wait);
         assert!(output.status.success());
         let done: ThreadState = serde_json::from_slice(&output.stdout).unwrap();
-        let report = "echo: one [denied]\n\n(Permission declined: Write (no))";
+        let report = "echo: one [denied]\n\n(Permission declined: Write: /etc/hosts (no))";
         assert_eq!(done.report, report);
     }
 
@@ -278,6 +277,7 @@ fn a_saved_report_needs_neither_the_index_nor_the_log() {
 fn an_older_shim_with_a_question_and_a_message_open_finishes_both_with_a_new_daemon() {
     let home = Home::new();
     let handle = home.start("one", &["--permission"]);
+    let _person = home.attend(&handle);
     home.wait_until(&handle, |state| !state.permissions.is_empty());
     let queue = |words: &str| -> String {
         let sent = home.run(&["message", &handle, words, "--may-join=false", "--json"]);

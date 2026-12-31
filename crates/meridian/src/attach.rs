@@ -22,6 +22,7 @@ pub async fn attach(
     mut client: Client,
     mut handle: String,
     env: Vec<(String, String)>,
+    is_person: bool,
 ) -> io::Result<ExitCode> {
     let (sender, mut typed) = mpsc::channel(1);
     std::thread::spawn(move || {
@@ -40,6 +41,7 @@ pub async fn attach(
         let request = ClientRequest::Attach {
             handle: handle.clone(),
             after: view.last,
+            can_answer: is_person && typing,
         };
         let mut daemon = client.open(request, None).await?;
         // The first answer is the thread as it stands; what the view has already isn't shown again.
@@ -91,7 +93,13 @@ pub async fn attach(
                         Ok(_) => {}
                         Err(error) => view.note(&error.to_string())?,
                     },
-                    None => typing = false,
+                    None => {
+                        typing = false;
+                        // Attached again as one who only watches.
+                        if is_person {
+                            break;
+                        }
+                    }
                 },
             }
             if let (false, Some(state)) = (typing, &view.state)
@@ -120,11 +128,14 @@ async fn act(
     env: &[(String, String)],
 ) -> io::Result<ClientResponse> {
     let handle = handle.to_owned();
-    let answer = |request_id: &str, allow| ClientRequest::Answer {
-        handle: handle.clone(),
-        request_id: request_id.trim().to_owned(),
-        allow,
-        message: None,
+    let answer = |said: &str, allow| {
+        let (request_id, words) = said.trim().split_once(' ').unwrap_or((said.trim(), ""));
+        ClientRequest::Answer {
+            handle: handle.clone(),
+            request_id: request_id.to_owned(),
+            allow,
+            message: Some(words.trim().to_owned()).filter(|it| !it.is_empty()),
+        }
     };
     let request = match line.trim_end() {
         "" => return Ok(ClientResponse::Done),
@@ -132,7 +143,8 @@ async fn act(
         command if command.starts_with("/allow ") => answer(&command[7..], true),
         command if command.starts_with("/deny ") => answer(&command[6..], false),
         command if command.starts_with('/') => {
-            let problem = "the commands are /interrupt, /allow <id> and /deny <id>";
+            let problem =
+                "the commands are /interrupt, /allow <id> [<answer>] and /deny <id> [<why>]";
             return Err(io::Error::other(problem));
         }
         text => ClientRequest::Message {
@@ -184,7 +196,7 @@ impl View {
 
     fn ask(&mut self, id: &str, tool: &str, detail: &serde_json::Value) -> io::Result<()> {
         self.note(&format!(
-            "it asks to use {tool} {detail}: /allow {id} or /deny {id}"
+            "it asks to use {tool} {detail}: /allow {id} [<answer>] or /deny {id} [<why>]"
         ))
     }
 
@@ -233,6 +245,9 @@ impl View {
                 self.ask(&id, &tool, &detail)
             }
             HarnessEvent::PermissionClosed { decision, .. } => self.note(&decision),
+            HarnessEvent::PermissionRefused { tool, why, .. } => {
+                self.note(&format!("{tool} was refused: {why}"))
+            }
             HarnessEvent::ResponseCompleted { .. } | HarnessEvent::ExecutionCompleted { .. } => {
                 self.end_line()
             }

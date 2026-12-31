@@ -67,6 +67,14 @@ pub enum HarnessEvent {
     /// counted.
     #[serde(rename = "permission.closed")]
     PermissionClosed { id: String, decision: String },
+    /// The CLI refused it by itself, by its settings or its own judgment, and asked nobody. `detail` is what it was to do, as
+    /// far as the CLI says.
+    #[serde(rename = "permission.refused")]
+    PermissionRefused {
+        tool: String,
+        detail: Value,
+        why: String,
+    },
     #[serde(rename = "background.changed")]
     BackgroundChanged { running: bool },
     /// `text` is the CLI's final answer.
@@ -165,6 +173,10 @@ impl HarnessEvent {
                 *detail = detail.as_deref().map(scrubbed);
             }
             Self::HarnessExited { error, .. } => *error = error.as_deref().map(scrubbed),
+            Self::PermissionRefused { detail, why, .. } => {
+                scrub(detail);
+                *why = scrubbed(why);
+            }
             // Below the CLI's own fields is what the tool is to be called with, which a person must see to allow it.
             Self::PermissionOpened {
                 detail: Value::Object(fields),
@@ -245,7 +257,7 @@ fn is_address(word: &str) -> bool {
 /// Free text without the words that are an e-mail address or begin like a key or a token. An account's name or number, or
 /// a key of another kind, stays: free text doesn't say what they are, and a guess would damage the message that tells
 /// the person what to do. It is their own account, and the log is in their own home.
-fn scrubbed(text: &str) -> String {
+pub fn scrubbed(text: &str) -> String {
     let in_word = |it: char| it.is_ascii_alphanumeric() || "-_@.*+".contains(it);
     let mut shown = String::new();
     let mut rest = text;

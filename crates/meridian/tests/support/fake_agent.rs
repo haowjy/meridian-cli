@@ -3,7 +3,7 @@
 //!
 //! `--hold-ms N` keeps each execution open that long, using no CPU, and `--hold-until FILE` until this file is there,
 //! which it then deletes. `--alloc-mb N` holds that much
-//! memory. `--permission` asks in the middle of each execution to write `/etc/hosts`. `--background-ms N` runs work of its own
+//! memory. `--permission` asks in the middle of each execution to write `/etc/hosts`, once the test's `Home::attend` has somebody there. `--background-ms N` runs work of its own
 //! after the first execution, then says so in one of its own. `--lose-messages` never says that it read
 //! one, and `--save-nothing` that it wrote one down. `--interrupt-ms N` takes that long to stop when it is interrupted, and `--linger-ms N` keeps it
 //! running that long after stdin closes.
@@ -150,6 +150,11 @@ impl Agent {
         say(&text);
         let mut asking = self.options.has("--permission").then(|| "ask-1".to_owned());
         if let Some(id) = asking.clone() {
+            let home = std::env::var_os("MERIDIAN_NEXT_HOME").expect("every agent has it");
+            let attended = std::path::Path::new(&home).join("attended");
+            while std::fs::remove_file(&attended).is_err() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
             emit(&HarnessEvent::PermissionOpened {
                 id,
                 tool: "Write".to_owned(),

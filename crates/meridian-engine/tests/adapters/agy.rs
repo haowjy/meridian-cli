@@ -306,10 +306,20 @@ fn agy_denies_and_repeats_it_in_every_later_result() {
     }
     let endings: Vec<_> = briefs(&run.events)
         .into_iter()
-        .filter(|event| event.starts_with("completed") || event.starts_with("error"))
+        .filter(|event| {
+            ["completed", "error", "refuses"]
+                .iter()
+                .any(|it| event.starts_with(it))
+        })
         .collect();
-    let denied = "error permission_denied";
-    let expected = [denied, "completed one.\n", denied, "completed two.\n"];
+    let denied = ["refuses run_command", "error permission_denied"];
+    let expected = [
+        &denied[..],
+        &["completed one.\n"],
+        &denied,
+        &["completed two.\n"],
+    ]
+    .concat();
     assert_eq!(endings, expected);
 }
 

@@ -7,6 +7,7 @@
 use super::from::Chosen;
 use super::held::{HeldMessage, HeldMessages};
 use super::offers::{ChatOffer, Offers};
+use super::permissions::gist;
 use super::receipts::Receipts;
 use crate::hub::keys::Kind;
 use crate::limits::{Audience, Limits, Who, is_handle};
@@ -815,8 +816,10 @@ pub struct Assignment {
     interrupted: bool,
     /// An execution failed that no message is known to be in: the CLI started it, or was cut off too early.
     failure: Option<String>,
-    /// Permission requests that were declined.
+    /// Permission requests that were declined, with why.
     pub declined: Vec<String>,
+    /// One of them because nobody was attached.
+    pub was_unattended: bool,
     pub outcome: Option<(Outcome, Option<String>)>,
     /// When it ended, and so since when its report is ready.
     pub ended_ms: Option<u64>,
@@ -1243,6 +1246,7 @@ impl State {
                         interrupted: false,
                         failure: None,
                         declined: Vec::new(),
+                        was_unattended: false,
                         outcome: None,
                         ended_ms: None,
                         running: Vec::new(),
@@ -1270,7 +1274,14 @@ impl State {
                         request_id,
                         allow,
                         message,
-                    } => self.answer_permission(request_id, *allow, message.as_deref()),
+                        unattended,
+                    } => {
+                        let why = match unattended {
+                            true => Some("nobody was attached to decide"),
+                            false => message.as_deref(),
+                        };
+                        self.answer_permission(request_id, *allow, why, *unattended);
+                    }
                     _ => {}
                 }
                 self.process.commands.insert(self.process.last_seq, command);
@@ -1568,6 +1579,9 @@ impl State {
             HarnessEvent::PermissionClosed { id, .. } => {
                 self.process.permissions.retain(|it| it.harness_id != id)
             }
+            HarnessEvent::PermissionRefused { tool, detail, why } => {
+                self.declined(&tool, &detail, Some(&why));
+            }
             HarnessEvent::ExecutionCompleted { .. } => {
                 self.end_execution(&MessageState::Answered);
                 self.process.rested_ms = Some(ts_ms);
@@ -1672,7 +1686,7 @@ impl State {
         });
     }
 
-    fn answer_permission(&mut self, id: &str, allow: bool, message: Option<&str>) {
+    fn answer_permission(&mut self, id: &str, allow: bool, why: Option<&str>, unattended: bool) {
         let Some(at) = self
             .process
             .permissions
@@ -1683,10 +1697,15 @@ impl State {
         };
         let permission = self.process.permissions.remove(at);
         if !allow {
-            let why = message.map_or(String::new(), |message| format!(" ({message})"));
-            let declined = format!("{}{why}", permission.tool);
-            self.on_open_assignment(|assignment| assignment.declined.push(declined));
+            self.declined(&permission.tool, &permission.detail, why);
+            self.on_open_assignment(|assignment| assignment.was_unattended |= unattended);
         }
+    }
+
+    fn declined(&mut self, tool: &str, detail: &Value, why: Option<&str>) {
+        let why = why.map_or(String::new(), |why| format!(" ({why})"));
+        let declined = gist(tool, detail) + &why;
+        self.on_open_assignment(|assignment| assignment.declined.push(declined));
     }
 
     pub fn open_assignment(&self) -> Option<&Assignment> {

@@ -270,6 +270,7 @@ impl World {
                     request_id,
                     allow,
                     message: None,
+                    unattended: false,
                 };
                 self.record(vec![Fact::Command { command }]);
             }
@@ -443,6 +444,7 @@ impl World {
                 request_id: id,
                 allow,
                 message,
+                ..
             } => Input::Answer { id, allow, message },
             CommandKind::Interrupt { target_message_id } => Input::Interrupt {
                 interrupt_id: id,

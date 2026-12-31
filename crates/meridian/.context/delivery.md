@@ -44,9 +44,17 @@ Messages, reports, waits and permission requests, for a spawn and for a chat ali
   unreachable machine. Otherwise a wait claims its reports before its first `await`, journals them before
   it answers, and counts them as given once the client says `Printed`. A command that prints reports calls
   `Reply::confirm` when it is done, or they are sent again.
-- **Only the person answers permission requests** (`thread.answer` is `CallerPolicy::Owner` in `registry.rs`): in `attach`
-  or with `spawn answer`. No agent is told of them: `permissions::keep_from_agents` takes them out of every answer to one,
-  after this machine has noted what another said. No chat shows a notice for them.
+- **A permission request waits only while a person is attached who can answer it** (`daemon/permissions.rs`), and then for as
+  long as they take. It is declined once nobody has been for 5 seconds, counted from when the last one left or the daemon
+  began to take clients, whichever is later. That one rule covers an empty room, a connection that breaks and a daemon that
+  is replaced, so add no case beside it. Who counts says so in `thread.attach` (`can_answer`): their input is a terminal and
+  still open. The daemon believes it only of one whose `thread.answer` it would take: the owner, and from another machine one
+  who may control spawns here. They count before the log is caught up with, which can take longer than they have.
+- **The agent hears why, and the report lists it** with what the CLI refused by itself (`permission.refused`). Whoever waits in
+  `spawn` or `spawn wait` isn't asked: they read there how to attach.
+- **No agent is told what another asks for**: `keep_from_agents` takes it out of every answer to one, after this machine has
+  noted what another said, and `is_kept_from` drops the lines of a log, also in `forward.rs`, as an older build on the other
+  machine sends them. No chat shows a notice for them.
 - **Whether a thread is cold comes from `State::cold_at`**, never from `is_warm_or_live`: a process that runs and does
   nothing keeps no cache warm. Every execution's end writes `idle.marked`, at the time of the log's line. A chat's client says when
   its turn ended, and that writes it.

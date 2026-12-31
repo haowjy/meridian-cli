@@ -1254,7 +1254,7 @@ fn a_text_from_another_machine_moves_no_terminal() {
 
 /// What it was told while the connection was cut it hears of by asking, and whatever came before that counts for nothing.
 #[test]
-fn a_request_that_opens_while_the_connection_is_cut_reaches_whoever_waits() {
+fn a_request_that_opens_while_the_connection_is_cut_is_known_after() {
     let hub = hub();
     let laptop = real(&hub, "laptop");
     let desk = Hand::start(&hub, "desk", &laptop);
@@ -1264,28 +1264,14 @@ fn a_request_that_opens_while_the_connection_is_cut_reaches_whoever_waits() {
     first.answer(accepted());
     answer_of(asked);
     desk.hears_looks();
-    let waits = laptop.in_background(&["spawn", "wait", "p2", "--json"]);
-    // Once to know what to wait for, and once to wait for it.
-    for _ in 0..2 {
-        let looks = desk.next();
-        assert!(matches!(looks.request, ClientRequest::Show { .. }));
-        looks.stands(&[]);
-    }
     desk.vanish();
     // It never got the news that p7 asks for something.
     desk.come_back();
     let known = desk.next();
     assert_eq!(known.known(), key);
     known.stands(&["ask-1"]);
-    let output = output_of(waits);
-    assert_eq!(output.status.code(), Some(3), "{output:?}");
-    let waited: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(
-        (&waited["wait"], &waited["permissions"][0]["id"]),
-        (&json!("permission"), &json!("ask-1"))
-    );
     let row = || laptop.json(&["spawn", "list"])["spawns"][0].clone();
-    assert_eq!(row()["waiting_permission"], true, "{}", row());
+    until("what it asks for", || row()["waiting_permission"] == true);
 
     // An answer that is taken counts at once, though a list from before it still comes.
     let live = laptop.in_background(&["live", "--refresh", "--json"]);

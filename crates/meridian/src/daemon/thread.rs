@@ -3,6 +3,7 @@
 use super::deliver::Owed;
 use super::held::HeldMessage;
 use super::index::{Found, Index, Summary};
+use super::permissions::Attendance;
 use super::room::{Rest, Room};
 use super::state::{
     Answer, Assignment, Debt, Entry, Fact, MessageState, Outcome, Position, ProcessEnd,
@@ -113,6 +114,7 @@ pub struct Thread {
     /// By process: wakes the task that serves its shim's connection. A new connection replaces it.
     pub connections: BTreeMap<u32, Rc<Notify>>,
     pub changed: Rc<Notify>,
+    pub attendance: Attendance,
 }
 
 impl Thread {
@@ -138,6 +140,7 @@ impl Thread {
             given_up: BTreeMap::new(),
             connections: BTreeMap::new(),
             changed: Rc::default(),
+            attendance: Attendance::default(),
         }
     }
 
@@ -1007,6 +1010,7 @@ impl Thread {
             exit_code: exit.and_then(|it| it.code),
             exit_signal: exit.and_then(|it| it.signal),
             permissions,
+            was_unattended: found.is_some_and(|it| it.was_unattended),
             waiting_for: if settled {
                 Vec::new()
             } else {

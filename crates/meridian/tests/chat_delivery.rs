@@ -151,7 +151,6 @@ impl Lead {
             assignment,
             also,
             timeout_ms: None,
-            through_permissions: false,
             takes: true,
         };
         Opening::client(origin, Some("key".to_owned()), wait)
@@ -254,16 +253,18 @@ fn an_agent_is_not_told_of_its_spawns_permission_requests_and_gets_the_report_af
     let home = Home::new();
     let mut lead = Lead::new(&home);
     let spawn = lead.spawn(&home, "asks", &["--permission"]);
+    let _person = home.attend(&spawn);
     let state = home.wait_until(&spawn, |it| !it.permissions.is_empty());
     lead.ready();
     lead.has_nothing_for_a_prompt();
-    home.run(&[
-        "spawn",
-        "answer",
-        &spawn,
-        &state.permissions[0].id,
-        "--allow",
-    ]);
+    let allows = ClientRequest::Answer {
+        handle: spawn.clone(),
+        request_id: state.permissions[0].id.clone(),
+        allow: true,
+        message: None,
+    };
+    let answer = home.ask(Claim::Owner, None, allows);
+    assert!(matches!(answer, ClientResponse::Done), "{answer:?}");
     home.end(&spawn);
     lead.ready();
     let (id, text) = offer(&lead.chat.told());
