@@ -2,6 +2,7 @@
 //! their shims' logs. All of it runs on one thread, so what has no `await` in it can't interleave.
 
 mod callers;
+mod chat_start;
 mod chats;
 mod clearance;
 mod confirmed;
