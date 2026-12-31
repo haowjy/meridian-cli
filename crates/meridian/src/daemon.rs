@@ -53,10 +53,11 @@ use crate::limits::Origin;
 use crate::platform::{self, ServerStream, client_pid, private_directory};
 use crate::service;
 use crate::transport::{
-    Connection, DaemonKey, HOME_VARIABLE, Home, Listener, error, replace_private,
+    Connection, DaemonKey, HOME_VARIABLE, Home, Listener, STATE_VERSION, VERSION_FILE,
+    check_version, error, replace_private,
 };
 use crate::version;
-use crate::wire::{BUILD, ClientRequest, ClientResponse, Opening, Refusal};
+use crate::wire::{ClientRequest, ClientResponse, Opening, Refusal};
 use chats::Chats;
 use forward::Route;
 use guests::{Guests, MOST_STARTING_FOR_ALL};
@@ -82,16 +83,6 @@ use tokio::time::{Instant, interval, sleep};
 use waits::Waits;
 
 type Shared = Rc<RefCell<Thread>>;
-
-/// Of every file in a home that another build reads. **Raise it for whatever an earlier build would get wrong**, and have this one read
-/// what is there all the same: nothing of a home is lost by an upgrade. A daemon refuses a home with a higher one, so only what an
-/// earlier build may ignore comes without that ([`Fact`](state::Fact)).
-const STATE_VERSION: u32 = 10;
-
-/// The first that every later build reads. Those before it are of development builds.
-const OLDEST_READ: u32 = 10;
-
-const VERSION_FILE: &str = "state-version";
 
 /// Of a thread outside of any project.
 const PROJECT: &str = "default";
@@ -200,14 +191,14 @@ pub fn run_as_service() -> io::Result<ExitCode> {
 }
 
 fn hold(home: Home, _lock: ShimLock, supervised: bool) -> io::Result<Left> {
-    check_version(&home.root)?;
+    let found = check_version(&home.root)?;
     if let Err(error) = platform::raise_file_limit() {
         daemon_log!("can't raise the limit on open files: {error}");
     }
     let state = home.root.join("state");
     private_directory(&state, &home.root)?;
     let version = state.join(VERSION_FILE);
-    if !version.exists() {
+    if found != Some(STATE_VERSION) {
         replace_private(&version, STATE_VERSION.to_string().as_bytes())?;
     }
     let image = Image::own(&home)?;
@@ -261,31 +252,6 @@ fn hold(home: Home, _lock: ShimLock, supervised: bool) -> io::Result<Left> {
     let left = result?;
     index.mark_stopped()?;
     Ok(left)
-}
-
-/// Written before anything else in a new home. An earlier one is refused, as this build doesn't know all that is in it.
-/// Before anything in the home is changed.
-fn check_version(home: &Path) -> io::Result<()> {
-    let path = home.join("state").join(VERSION_FILE);
-    let found = match fs::read_to_string(&path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        found => found?,
-    };
-    let found = found.trim();
-    let (home, path) = (home.display(), path.display());
-    let problem = match found.parse::<u32>() {
-        Ok(OLDEST_READ..=STATE_VERSION) => return Ok(()),
-        Ok(..OLDEST_READ) => format!(
-            "{home} is from an earlier development build of meridian-next, and no later build reads its threads. Delete \
-             `state` in it to begin anew. Your configuration stays, and so do the CLIs' own sessions"
-        ),
-        Ok(_) => format!(
-            "{home} is from a newer build of meridian-next than this one ({BUILD}), which can't read it. Upgrade this one, or \
-             set {HOME_VARIABLE} to another directory"
-        ),
-        Err(_) => format!("{path} is damaged: it says {found:?}, which is no version"),
-    };
-    Err(error(io::ErrorKind::Unsupported, problem))
 }
 
 impl Daemon {

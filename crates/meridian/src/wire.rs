@@ -19,7 +19,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const BUILD: &str = env!("CARGO_PKG_VERSION");
+pub use crate::transport::BUILD;
 
 pub fn now_ms() -> u64 {
     SystemTime::now()

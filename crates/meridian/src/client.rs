@@ -48,9 +48,9 @@ impl Preferences {
     /// error.
     pub fn here() -> Result<Self, String> {
         let read = || {
-            let home = Home::from_environment().ok()?;
+            let root = Home::environment_root().ok()?;
             let project = resolve_project_root(&std::env::current_dir().ok()?);
-            load(&home.root, project.as_deref(), None).ok()
+            load(&root, project.as_deref(), None).ok()
         };
         let config = Arc::new(read().unwrap_or_else(CompiledConfig::defaults));
         // Nothing that a client reads is only for a person to set.

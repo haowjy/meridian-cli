@@ -837,15 +837,15 @@ fn a_home_of_another_build_is_refused_and_left_as_it_is() {
     let state = || {
         let files = std::fs::read_dir(home.state()).unwrap();
         let files = files.map(|it| it.unwrap().path()).filter(|it| it.is_file());
-        let files = files.chain([home.journal(&handle)]);
+        let files = files.chain([
+            home.journal(&handle),
+            home.root.path().join("run/daemon.log"),
+        ]);
         let read = |it: std::path::PathBuf| (std::fs::read(&it).unwrap(), it);
         files.map(read).collect::<std::collections::BTreeSet<_>>()
     };
     for (number, words) in [
-        (
-            number - 1,
-            ["an earlier development build", "Delete `state` in it"],
-        ),
+        (9, ["an earlier development build", "Delete `state` in it"]),
         (number + 1, ["a newer build", "Upgrade this one"]),
     ] {
         std::fs::write(&version, number.to_string()).unwrap();
