@@ -34,8 +34,9 @@ module is said at its head: read both before you change it.
 **A command is a module in `command/`** that has its words, its part of the usage, how its arguments are read and what it does. One
 that asks a question and says the answer is its arguments and `question!` (`command/work.rs` is the shortest). It touches:
 
-1. `command/<name>.rs`, and for a new file its `mod` and its line in `ALL`, both in `command.rs`.
-2. `WITH_VALUE` in `command/args.rs`, for an option that takes a value and isn't there yet.
+1. `command/<name>.rs`, and for a new file its `mod` and its line in `ALL`, both in `command.rs`. For a new `work` or `config` command,
+   update the hint for an unknown subcommand in `Command::parse` too.
+2. `WITH_VALUE` in `command/args.rs` for a new option that takes a value, or `MAY_HAVE_VALUE` if the value is optional.
 3. `listing.rs`, for what a new kind of answer looks like to a person.
 
 **An operation of the daemon**, if none does what the command needs, is a variant of `ClientRequest` with its name (`wire.rs`; `target_mut` too if it is about a
@@ -43,7 +44,8 @@ thread), its row and its sample in `registry.rs`, and an arm in `Daemon::perform
 answer is a variant of `ClientResponse`.
 
 So a new command with an operation of its own touches its module and `command.rs`, `wire.rs`, `registry.rs` and `daemon/requests.rs`, beside the code that does the
-work. The compiler or the test of `registry.rs` tells of each that was forgotten, but not of `target_mut` and `WITH_VALUE`.
+work. The compiler checks the dispatch arm and the test of `registry.rs` checks the rows and samples. Neither checks that the
+command is in `ALL`, that its options take values or that `target_mut` names its thread.
 
 **A command that asks no daemon and isn't for the agent's `meridian` tool stays out of `ALL` in `command.rs`**, as `mars_command.rs` does: whatever
 that parses, the tool runs too.
