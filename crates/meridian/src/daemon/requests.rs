@@ -14,7 +14,7 @@ use super::views::Listing;
 use super::waits::Wanted;
 use super::{Daemon, Shared, refusal};
 use crate::limits::{Caller, Origin};
-use crate::registry::{OperationSpec, lookup};
+use crate::registry::OperationSpec;
 use crate::transport::{Connection, error, hash, is_random_id};
 use crate::wire::{
     Awaited, BUILD, ChatStartRequest, ClientHello, ClientRequest, ClientResponse, OperationSchemas,
@@ -130,7 +130,7 @@ impl Daemon {
         runs_on: Option<String>,
     ) -> io::Result<Asked> {
         self.learn_conversation(&hello.origin).await?;
-        let operation = lookup(hello.request.op()).expect("every request has a row");
+        let operation = hello.request.operation();
         let caller = self.identify(&via, &hello.origin, operation)?;
         let input_hash = input_hash(&hello.request, runs_on.as_deref())?;
         if let ClientRequest::Spawn(SpawnRequest {

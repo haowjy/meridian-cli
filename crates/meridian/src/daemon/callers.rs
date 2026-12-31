@@ -24,7 +24,7 @@ use super::{Daemon, Shared};
 use crate::limits::{Caller, Claim, Origin, TOKEN_VARIABLE, refused};
 use crate::places::{Place, look_at};
 use crate::platform::{ServerStream, client_pid};
-use crate::registry::{OperationSpec, lookup};
+use crate::registry::OperationSpec;
 use crate::transport::error;
 use crate::wire::{ClientHello, ClientResponse, LeftBehind, now_ms, refused_as};
 use meridian_engine::adapter::{ChatClient, NewInstructions, capabilities};
@@ -148,7 +148,7 @@ impl Daemon {
                  person, run it in a terminal outside of that session"
             ),
         );
-        let operation = lookup(hello.request.op()).expect("every request has a row");
+        let operation = hello.request.operation();
         let target = hello.request.target_mut().map(|it| it.as_str());
         if let Err(error) = thread.refuse(operation.name, target, &why.to_string()) {
             super::daemon_log!("can't write {handle}'s journal: {error}");

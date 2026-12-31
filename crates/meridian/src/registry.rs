@@ -3,7 +3,8 @@
 
 use crate::limits::{Caller, refused};
 use crate::wire::{
-    BUILD, ClientRequest, ClientResponse, OperationSchema, OperationSchemas, RemoteScope, refusal,
+    BUILD, ClientRequest, ClientResponse, OperationSchema, OperationSchemas, RemoteScope, op,
+    refusal,
 };
 use schemars::JsonSchema;
 use serde_json::{Map, Value, json};
@@ -127,101 +128,101 @@ const OWNER_DECIDES_ON_HUBS: CallerPolicy = CallerPolicy::Owner(
 );
 
 pub static OPERATIONS: &[OperationSpec] = &[
-    internal("daemon.ping", &["pong"])
+    internal(op::Ping, &["pong"])
         .remotely(RemoteScope::Read)
         .looks(),
-    asked_for_by("daemon stop", "daemon.stop", &["stopping"])
+    asked_for_by("daemon stop", op::DaemonStop, &["stopping"])
         .by(CallerPolicy::Owner("only a person may stop the daemon"))
         .repeatable(),
     asked_for_by(
         "spawn",
-        "spawn.create",
+        op::Spawn,
         &["accepted", "unconfirmed"],
     )
     .by(CallerPolicy::MaySpawn)
     .by_the_log(),
-    asked_for_by("spawn show", "spawn.show", &["thread"])
+    asked_for_by("spawn show", op::Show, &["thread"])
         .remotely(RemoteScope::Read)
         .looks()
         .by_the_log(),
-    asked_for_by("spawn wait", "spawn.wait", &["waited"])
+    asked_for_by("spawn wait", op::Wait, &["waited"])
         .remotely(RemoteScope::Read)
         .looks()
         .by_the_log(),
-    asked_for_by("spawn wait", "spawn.owed", &["owed"]).looks(),
-    asked_for_by("spawn list", "spawn.list", &["threads"])
+    asked_for_by("spawn wait", op::Owed, &["owed"]).looks(),
+    asked_for_by("spawn list", op::SpawnList, &["threads"])
         .remotely(RemoteScope::Read)
         .looks(),
-    asked_for_by("spawn cancel", "spawn.cancel", &["done"])
+    asked_for_by("spawn cancel", op::Cancel, &["done"])
         .by(CallerPolicy::OwnSpawns)
         .remotely(RemoteScope::Control)
         .repeatable(),
-    asked_for_by("spawn done", "spawn.done", &["done"])
+    asked_for_by("spawn done", op::Done, &["done"])
         .by(CallerPolicy::OwnSpawnsOrSelf)
         .remotely(RemoteScope::Control)
         .by_the_log(),
     // To one of the caller's own spawns it is more than a note, which needs `Control`.
     asked_for_by(
         "message",
-        "thread.message",
+        op::Message,
         &["accepted", "held", "unconfirmed"],
     )
     .remotely(RemoteScope::Note)
     .by_the_log(),
     // It only looks, like `spawn show`. What is typed there are requests of their own.
-    asked_for_by("attach", "thread.attach", &["thread", "line"])
+    asked_for_by("attach", op::Attach, &["thread", "line"])
         .by(CallerPolicy::OwnSpawns)
         .remotely(RemoteScope::Read)
         .looks()
         .by_the_log(),
-    asked_for_by("spawn answer", "thread.answer", &["done"])
+    asked_for_by("spawn answer", op::Answer, &["done"])
         .by(CallerPolicy::Owner(
             "only a person may answer a permission request. They answer with `meridian-next spawn answer` or `attach`, \
              and unanswered it is declined after 4 minutes",
         ))
         .remotely(RemoteScope::Control)
         .by_the_log(),
-    asked_for_by("attach", "thread.interrupt", &["done"])
+    asked_for_by("attach", op::Interrupt, &["done"])
         .by(CallerPolicy::OwnSpawns)
         .remotely(RemoteScope::Control)
         .by_the_log(),
-    asked_for_by("live", "thread.live", &["threads"]).looks(),
-    internal("thread.list_summary", &["threads"])
+    asked_for_by("live", op::Live, &["threads"]).looks(),
+    internal(op::ThreadListSummary, &["threads"])
         .remotely(RemoteScope::Read)
         .looks(),
     asked_for_by(
         "chat",
-        "chat.start",
+        op::ChatStart,
         &["chat_launch", "unconfirmed"],
     )
     .by(PERSON_STARTS_CHATS),
-    internal("chat.started", &["done"])
+    internal(op::ChatStarted, &["done"])
         .by(PERSON_STARTS_CHATS)
         .repeatable(),
-    internal("chat.exited", &["chat_exited"])
+    internal(op::ChatExited, &["chat_exited"])
         .by(PERSON_STARTS_CHATS)
         .repeatable(),
     internal(
-        "chat.report_conversation",
+        op::ReportConversation,
         &["conversation_reported"],
     )
     .by(CallerPolicy::ChatTui)
     .repeatable(),
-    internal("chat.follow", &["done"])
+    internal(op::ChatFollow, &["done"])
         .by(CallerPolicy::ChatTui)
         .repeatable(),
     internal(
-        "chat.instructions",
+        op::ChatInstructions,
         &["chat_instructions"],
     )
     .by(CallerPolicy::ChatTui)
     .repeatable(),
     // These two are found by a project's directory, which another machine doesn't know.
-    asked_for_by("work list", "work.list", &["work"]).looks(),
-    asked_for_by("standing", "standing.show", &["standing"]).looks(),
+    asked_for_by("work list", op::WorkList, &["work"]).looks(),
+    asked_for_by("standing", op::Standing, &["standing"]).looks(),
     asked_for_by(
         "config reload",
-        "config.reload",
+        op::ConfigReload,
         &["config_reloaded"],
     )
     .by(CallerPolicy::OwnerToForce(
@@ -230,87 +231,87 @@ pub static OPERATIONS: &[OperationSpec] = &[
     .repeatable(),
     asked_for_by(
         "config confirm",
-        "config.review",
+        op::ConfigReview,
         &["config_review"],
     )
     .by(OWNER_CONFIRMS)
     .repeatable(),
     asked_for_by(
         "config confirm",
-        "config.confirm",
+        op::ConfigConfirm,
         &["done"],
     )
     .by(OWNER_CONFIRMS)
     .repeatable(),
     asked_for_by(
         "config show",
-        "config.show",
+        op::ConfigShow,
         &["config_shown"],
     )
     .looks(),
     asked_for_by(
         "config get",
-        "config.get",
+        op::ConfigGet,
         &["config_setting"],
     )
     .looks(),
-    asked_for_by("schema", "schema.show", &["schemas"]).looks(),
+    asked_for_by("schema", op::Schema, &["schemas"]).looks(),
     // Never from another machine, not even to look: whom this one trusts is its owner's to know, here.
-    asked_for_by("hub join", "hub.enroll", &["hub_enrolled"])
+    asked_for_by("hub join", op::HubEnroll, &["hub_enrolled"])
         .by(OWNER_DECIDES_ON_HUBS)
         .repeatable(),
-    asked_for_by("hub join", "hub.join", &["hub_status"])
+    asked_for_by("hub join", op::HubJoin, &["hub_status"])
         .by(OWNER_DECIDES_ON_HUBS)
         .repeatable(),
-    asked_for_by("hub leave", "hub.leave", &["hub_left"])
+    asked_for_by("hub leave", op::HubLeave, &["hub_left"])
         .by(OWNER_DECIDES_ON_HUBS)
         .repeatable(),
-    asked_for_by("hub status", "hub.status", &["hub_status"]).looks(),
-    asked_for_by("hub list", "hub.list", &["hub_machines"]).looks(),
+    asked_for_by("hub status", op::HubStatus, &["hub_status"]).looks(),
+    asked_for_by("hub list", op::HubList, &["hub_machines"]).looks(),
     asked_for_by(
         "hub reconnect",
-        "hub.reconnect",
+        op::HubReconnect,
         &["hub_status"],
     )
     .by(OWNER_DECIDES_ON_HUBS)
     .repeatable(),
     asked_for_by(
         "hub trust",
-        "hub.candidate",
+        op::HubCandidate,
         &["hub_candidate"],
     )
     .by(OWNER_DECIDES_ON_HUBS)
     .repeatable(),
-    asked_for_by("hub trust", "hub.trust", &["hub_trust"])
+    asked_for_by("hub trust", op::HubTrust, &["hub_trust"])
         .by(OWNER_DECIDES_ON_HUBS)
         .repeatable(),
-    asked_for_by("hub trust", "hub.distrust", &["hub_trust"])
+    asked_for_by("hub trust", op::HubDistrust, &["hub_trust"])
         .by(OWNER_DECIDES_ON_HUBS)
         .repeatable(),
-    asked_for_by("hub drain", "hub.drain", &["hub_status"])
+    asked_for_by("hub drain", op::HubDrain, &["hub_status"])
         .by(OWNER_DECIDES_ON_HUBS)
         .repeatable(),
     asked_for_by(
         "hub drain",
-        "hub.cancel_drain",
+        op::HubCancelDrain,
         &["hub_status"],
     )
     .by(OWNER_DECIDES_ON_HUBS)
     .repeatable(),
     // What two machines settle about a spawn that one of them runs for the other.
-    internal("remote.start", &["accepted"])
+    internal(op::RemoteStart, &["accepted"])
         .by(CallerPolicy::Machine)
         .remotely(RemoteScope::Spawn)
         .repeatable(),
-    internal("remote.cancel", &["thread"])
+    internal(op::RemoteCancel, &["thread"])
         .by(CallerPolicy::Machine)
         .remotely(RemoteScope::Agreed)
         .repeatable(),
-    internal("remote.known", &["thread"])
+    internal(op::RemoteKnown, &["thread"])
         .by(CallerPolicy::Machine)
         .remotely(RemoteScope::Agreed)
         .repeatable(),
-    internal("remote.report", &["done"])
+    internal(op::RemoteReport, &["done"])
         .by(CallerPolicy::Machine)
         .remotely(RemoteScope::Agreed)
         .repeatable(),
@@ -318,6 +319,12 @@ pub static OPERATIONS: &[OperationSpec] = &[
 
 pub fn lookup(name: &str) -> Option<&'static OperationSpec> {
     OPERATIONS.iter().find(|it| it.name == name)
+}
+
+impl ClientRequest {
+    pub fn operation(&self) -> &'static OperationSpec {
+        lookup(self.op()).expect("every request has a row")
+    }
 }
 
 /// All of them, or the one with this name.

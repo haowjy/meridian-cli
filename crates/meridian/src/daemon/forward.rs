@@ -16,7 +16,6 @@ use crate::hub::peer::{self, Failed, Peer};
 use crate::limits::{Audience, Origin, Who, is_handle, refused};
 use crate::machine::is_machine_id;
 use crate::platform::ServerStream;
-use crate::registry::lookup;
 use crate::transport::Connection;
 use crate::wire::{
     ChatStartRequest, ClientHello, ClientRequest, ClientResponse, Continued, Opening, RemoteScope,
@@ -258,7 +257,7 @@ impl Daemon {
         to: &Addressee,
     ) -> io::Result<()> {
         let Addressee { machine, spawn } = to;
-        let operation = lookup(hello.request.op()).expect("every request has a row");
+        let operation = hello.request.operation();
         let mut answers = match &hello.request {
             ClientRequest::Answer { request_id, .. } => Some(request_id.clone()),
             _ => None,
@@ -392,7 +391,7 @@ impl Daemon {
         Addressee { machine, spawn }: &Addressee,
     ) -> io::Result<Sent> {
         let name = &machine.name;
-        let operation = lookup(hello.request.op()).expect("every request has a row");
+        let operation = hello.request.operation();
         if operation.remote_scope == RemoteScope::None {
             if let ClientRequest::Spawn(SpawnRequest {
                 from: SpawnFrom::Continued(Continued { handle: there, .. }),

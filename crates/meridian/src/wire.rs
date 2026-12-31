@@ -268,7 +268,45 @@ pub struct ClientHello {
     pub request: ClientRequest,
 }
 
-/// `op` is an operation's one name, which `registry.rs` has too.
+/// Takes the enum as it stands, and gives each variant's name to Rust too, as [`op`] and [`ClientRequest::op`].
+macro_rules! named_by_serde {
+    (
+        $(#[$of:meta])*
+        pub enum $Enum:ident {
+            $(
+                $(#[doc = $doc:tt])*
+                #[serde(rename = $name:tt)]
+                $Variant:ident $(($held:ty))? $({ $($fields:tt)* })?,
+            )*
+        }
+    ) => {
+        $(#[$of])*
+        pub enum $Enum {
+            $(
+                $(#[doc = $doc])*
+                #[serde(rename = $name)]
+                $Variant $(($held))? $({ $($fields)* })?,
+            )*
+        }
+
+        /// What each operation is called.
+        #[allow(non_upper_case_globals)]
+        pub mod op {
+            $(pub const $Variant: &str = $name;)*
+        }
+
+        impl $Enum {
+            pub fn op(&self) -> &'static str {
+                match self {
+                    $(Self::$Variant { .. } => op::$Variant,)*
+                }
+            }
+        }
+    };
+}
+
+named_by_serde! {
+/// `op` is an operation's one name, and `registry.rs` has the rest of what there is to say of each.
 ///
 /// **A build refuses a start that it can't read all of**: nothing in one may be unknown (`deny_unknown_fields`), and what comes to
 /// it later is left out while it is empty. So no start runs without something that it was to have.
@@ -578,6 +616,7 @@ pub enum ClientRequest {
         state: Box<ThreadState>,
     },
 }
+}
 
 /// What was to be cancelled never began, and never will.
 pub const NEVER_STARTED: &str = "never_started";
@@ -626,56 +665,6 @@ impl ClientRequest {
             _ => return (None, &[]),
         };
         (program.as_deref(), args)
-    }
-
-    /// What `op` is: the operation's name in `registry.rs`.
-    pub fn op(&self) -> &'static str {
-        match self {
-            Self::Ping => "daemon.ping",
-            Self::Spawn(_) => "spawn.create",
-            Self::ChatStart(_) => "chat.start",
-            Self::ChatStarted { .. } => "chat.started",
-            Self::ChatExited { .. } => "chat.exited",
-            Self::ReportConversation { .. } => "chat.report_conversation",
-            Self::ChatFollow => "chat.follow",
-            Self::ChatInstructions { .. } => "chat.instructions",
-            Self::Show { .. } => "spawn.show",
-            Self::Wait { .. } => "spawn.wait",
-            Self::Owed => "spawn.owed",
-            Self::Attach { .. } => "thread.attach",
-            Self::Message { .. } => "thread.message",
-            Self::Answer { .. } => "thread.answer",
-            Self::Interrupt { .. } => "thread.interrupt",
-            Self::Cancel { .. } => "spawn.cancel",
-            Self::Done { .. } => "spawn.done",
-            Self::DaemonStop => "daemon.stop",
-            Self::Live { .. } => "thread.live",
-            Self::SpawnList { .. } => "spawn.list",
-            Self::ThreadListSummary => "thread.list_summary",
-            Self::WorkList { .. } => "work.list",
-            Self::Standing { .. } => "standing.show",
-            Self::ConfigReload { .. } => "config.reload",
-            Self::ConfigReview { .. } => "config.review",
-            Self::ConfigConfirm { .. } => "config.confirm",
-            Self::ConfigShow { .. } => "config.show",
-            Self::ConfigGet { .. } => "config.get",
-            Self::Schema { .. } => "schema.show",
-            Self::HubEnroll { .. } => "hub.enroll",
-            Self::HubJoin { .. } => "hub.join",
-            Self::HubLeave => "hub.leave",
-            Self::HubStatus => "hub.status",
-            Self::HubList => "hub.list",
-            Self::HubReconnect => "hub.reconnect",
-            Self::HubCandidate { .. } => "hub.candidate",
-            Self::HubTrust { .. } => "hub.trust",
-            Self::HubDistrust { .. } => "hub.distrust",
-            Self::HubDrain { .. } => "hub.drain",
-            Self::HubCancelDrain => "hub.cancel_drain",
-            Self::RemoteStart(_) => "remote.start",
-            Self::RemoteCancel { .. } => "remote.cancel",
-            Self::RemoteKnown { .. } => "remote.known",
-            Self::RemoteReport { .. } => "remote.report",
-        }
     }
 
     /// The thread it is about. One of another machine is `NAME/p42`. Another machine names a spawn that it asked for by
