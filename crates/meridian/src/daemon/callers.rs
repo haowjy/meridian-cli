@@ -33,6 +33,7 @@ use meridian_engine::{
     AttemptFile, AttemptRecord, LaunchMode, agent_behind, is_child_of, read_attempt,
 };
 use std::io;
+use std::path::PathBuf;
 
 /// Which project whoever asks is in, and where what it starts works unless that is said. A person has neither: the
 /// directory that they ask from says it.
@@ -361,6 +362,24 @@ impl Daemon {
         let own = session.and_then(|it| it.task_dir.clone());
         base.place = own.map(Place::Named).or(base.place);
         Ok(base)
+    }
+
+    /// The project that a new thread is to begin in, and where it is to work. **The project never follows from `--task-dir`**,
+    /// which may name another repository.
+    pub fn placed(
+        &self,
+        asked: &Asked,
+        caller_dir: Option<PathBuf>,
+        named: Option<PathBuf>,
+    ) -> io::Result<(Project, Place)> {
+        let nowhere = || invalid("no directory says where it is to work");
+        let stands_in = caller_dir.or_else(|| named.clone()).ok_or_else(nowhere)?;
+        let base = self.base(asked)?;
+        let project = base
+            .project
+            .map_or_else(|| self.project_at(&stands_in), Ok)?;
+        let place = named.map(Place::Named).or(base.place);
+        Ok((project, place.unwrap_or(Place::Named(stands_in))))
     }
 
     /// A call may be here before what its process's log says of its conversation, which is on disk by then.

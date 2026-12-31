@@ -11,12 +11,10 @@ use super::deliver::{LONGEST, MOST_IN_CHAT};
 use super::environment::Environment;
 use super::held::HeldMessage;
 use super::instructions::price;
-use super::launch::{Profile, Texts, check_headless};
+use super::launch::{Profile, Texts, change_model, check_headless, must_be_takeable};
 use super::openings::{Opening, OpeningKind};
 use super::process::Start;
-use super::requests::{
-    Asked, Reader, change_model, invalid, may_control, must_be_takeable, only_showed,
-};
+use super::requests::{Asked, Reader, invalid, may_control};
 use super::settings::Project;
 use super::state::{Fact, Message, ProcessEnd, Purpose, Recipe, State};
 use super::successors::{NOT_RUNNING, Wanted};
@@ -637,6 +635,13 @@ pub fn conversation(state: &State) -> io::Result<&String> {
             "{handle} never got as far as a conversation, so there is nothing to continue"
         ))
     })
+}
+
+/// `instead` says what to do with the other.
+pub fn only_showed(handle: &str, shown: &str, instead: &str) -> io::Error {
+    invalid(format!(
+        "{handle} has no conversation of its own: it showed that of {shown}. {instead}"
+    ))
 }
 
 /// The text of a held message, which says whose it is when the person sends another's.

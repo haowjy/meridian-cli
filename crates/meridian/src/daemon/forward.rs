@@ -6,7 +6,7 @@ use super::link::Phase;
 use super::peers::{Known, TrustedPeer};
 use super::permissions::keep_from_agents;
 use super::remote::{Via, finish};
-use super::requests::{Asked, Reader, goes_to_runner, may_control};
+use super::requests::{Asked, Reader, may_control};
 use super::state::Fact;
 use super::{Daemon, Shared, refusal};
 use crate::hub::frame::CircuitEnd;
@@ -109,6 +109,18 @@ enum Sent {
     There(Box<There>),
     /// No connection with a machine that is trusted, and why.
     Nowhere(io::Error),
+}
+
+/// What only the machine that runs a spawn can do or say of it while it runs.
+pub fn goes_to_runner(request: &ClientRequest) -> bool {
+    matches!(
+        request,
+        ClientRequest::Attach { .. }
+            | ClientRequest::Answer { .. }
+            | ClientRequest::Interrupt { .. }
+            | ClientRequest::Done { .. }
+            | ClientRequest::Message { .. }
+    )
 }
 
 impl Daemon {

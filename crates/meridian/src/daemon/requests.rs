@@ -3,14 +3,15 @@
 //! between those checks and the journal.
 
 use super::clearance::{Before, Cleared, Launching, Seen};
-use super::converse::{Delivery, Takeover, conversation, first_message};
+use super::converse::{Delivery, Takeover, conversation, first_message, only_showed};
 use super::environment::Environment;
 use super::fork::Copied;
+use super::forward::goes_to_runner;
 use super::from::{Chosen, Handoff, NOTHING_TO_RUN};
 use super::instructions::price;
 use super::launch::{
-    Profile, Texts, check_description, check_headless, give_instructions, is_model_of,
-    where_a_chat_works,
+    Profile, Texts, change_model, check_description, check_headless, give_instructions,
+    must_be_takeable, where_a_chat_works,
 };
 use super::live::Look;
 use super::permissions::{Decision, keep_from_agents};
@@ -38,7 +39,7 @@ use crate::wire::{
 };
 use meridian_engine::adapter::{
     ChatClient, HarnessKind, Surroundings, TuiPlan, TuiRequest, TuiServer, capabilities,
-    is_session_saved, plan_tui, refuses_message, takes_new_session_id, tui_secret_variable,
+    is_session_saved, plan_tui, takes_new_session_id, tui_secret_variable,
 };
 use meridian_engine::events::HarnessEvent;
 use meridian_engine::{LaunchMode, plain_path};
@@ -53,8 +54,6 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::task::{spawn_blocking, spawn_local, yield_now};
 use tokio::time::timeout;
 
-/// How often whoever waits for a spawn elsewhere has that machine asked how it stands.
-pub const LOOK_AGAIN: Duration = Duration::from_secs(30);
 /// As JSON. A shim has to be given it in one line, with what Meridian tells the agent before it.
 const LONGEST_MESSAGE: usize = 3 << 20;
 /// Of a chat for which nobody names one, nor an agent that has its own.
@@ -166,13 +165,6 @@ fn input_hash(request: &ClientRequest, runs_on: Option<&str>) -> io::Result<Stri
 
 pub fn invalid(problem: impl Into<String>) -> io::Error {
     error(io::ErrorKind::InvalidInput, problem)
-}
-
-/// `instead` says what to do with the other.
-pub fn only_showed(handle: &str, shown: &str, instead: &str) -> io::Error {
-    invalid(format!(
-        "{handle} has no conversation of its own: it showed that of {shown}. {instead}"
-    ))
 }
 
 /// The thread that asks, where an option without a value means that one.
@@ -340,24 +332,6 @@ impl Daemon {
     pub fn calling_thread(&self, asked: &Asked) -> io::Result<Option<Shared>> {
         let handle = asked.caller.handle();
         handle.map(|handle| self.thread(handle)).transpose()
-    }
-
-    /// The project that a new thread is to begin in, and where it is to work. **The project never follows from `--task-dir`**,
-    /// which may name another repository.
-    pub fn placed(
-        &self,
-        asked: &Asked,
-        caller_dir: Option<PathBuf>,
-        named: Option<PathBuf>,
-    ) -> io::Result<(Project, Place)> {
-        let nowhere = || invalid("no directory says where it is to work");
-        let stands_in = caller_dir.or_else(|| named.clone()).ok_or_else(nowhere)?;
-        let base = self.base(asked)?;
-        let project = base
-            .project
-            .map_or_else(|| self.project_at(&stands_in), Ok)?;
-        let place = named.map(Place::Named).or(base.place);
-        Ok((project, place.unwrap_or(Place::Named(stands_in))))
     }
 
     /// In the journal of the thread that asked, for its person to see.
@@ -870,30 +844,6 @@ impl Daemon {
             }
         }
         Ok(Box::new(state))
-    }
-
-    /// A second program in a conversation would write over what the first one does there.
-    pub fn must_be_free(&self, handle: &str) -> io::Result<()> {
-        let open_in = self.open_in(handle);
-        let Some(other) = open_in.iter().find(|it| *it != handle) else {
-            if !open_in.is_empty() {
-                return Err(invalid(format!("{handle} is still running")));
-            }
-            return match self.working_in(handle) {
-                None => Ok(()),
-                Some((other, false)) => Err(invalid(format!(
-                    "Meridian has lost sight of what runs in the chat that began as {other}, and {handle} may have an \
-                     execution running there. Try again in a few seconds"
-                ))),
-                Some((other, true)) => Err(invalid(format!(
-                    "{handle} still has an execution running in another process, that of the chat that \
-                     began as {other}. Try again once it is done"
-                ))),
-            };
-        };
-        Err(invalid(format!(
-            "{handle} is open already: it is on the screen of the chat that began as {other}"
-        )))
     }
 
     pub fn is_own(&self, caller: &Caller, handle: &str) -> io::Result<bool> {
@@ -1901,27 +1851,6 @@ fn change_by(
     change_model(recipe, request.model.as_deref(), profile, texts);
 }
 
-/// Go on by a new profile, or with another model where the thread has none. A model by another of its names
-/// changes nothing.
-pub fn change_model(
-    recipe: &mut Recipe,
-    model: Option<&str>,
-    profile: Option<&Profile>,
-    texts: &mut Texts,
-) {
-    if let Some(profile) = profile {
-        return profile.apply(recipe, texts);
-    }
-    let Some(model) = model else {
-        return;
-    };
-    if !is_model_of(recipe, model) {
-        recipe.model = Some(model.to_owned());
-        recipe.harness_model = None;
-    }
-    recipe.model_override = Some(model.to_owned());
-}
-
 fn schemas(name: Option<&str>) -> io::Result<OperationSchemas> {
     crate::registry::describe(name).ok_or_else(|| {
         let problem = format!("there is no operation {}", name.unwrap_or_default());
@@ -1934,11 +1863,6 @@ fn summary(thread: &Thread) -> (Option<String>, Status, bool) {
     let latest = thread.state.assignments.last();
     let ended = thread.state.process.ended.is_some();
     (latest.map(|it| it.id.clone()), thread.status(latest), ended)
-}
-
-/// Asked before anything is journaled: a message the CLI refuses fails the assignment it joins.
-pub fn must_be_takeable(harness: HarnessKind, message: &str) -> io::Result<()> {
-    refuses_message(harness, message).map_or(Ok(()), |why| Err(invalid(why)))
 }
 
 /// A running process can be told what to do only by whoever could have started it as it runs.
@@ -1955,16 +1879,4 @@ pub fn may_control(caller: &Caller, thread: &Thread) -> io::Result<()> {
         return Ok(());
     }
     caller.may_control(limits)
-}
-
-/// What only the machine that runs a spawn can do or say of it while it runs.
-pub fn goes_to_runner(request: &ClientRequest) -> bool {
-    matches!(
-        request,
-        ClientRequest::Attach { .. }
-            | ClientRequest::Answer { .. }
-            | ClientRequest::Interrupt { .. }
-            | ClientRequest::Done { .. }
-            | ClientRequest::Message { .. }
-    )
 }

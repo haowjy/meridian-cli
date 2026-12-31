@@ -66,6 +66,7 @@ use index::{Found, Index};
 use link::Link;
 use meridian_engine::adapter::HookedInstructions;
 use remote::Via;
+use requests::invalid;
 use silence::Unmet;
 use state::ProcessState;
 use std::cell::{Cell, RefCell};
@@ -599,6 +600,30 @@ impl Daemon {
             let is_certain = thread.state.running().find_map(works)?;
             Some((thread.handle.clone(), is_certain))
         })
+    }
+
+    /// A second program in a conversation would write over what the first one does there.
+    fn must_be_free(&self, handle: &str) -> io::Result<()> {
+        let open_in = self.open_in(handle);
+        let Some(other) = open_in.iter().find(|it| *it != handle) else {
+            if !open_in.is_empty() {
+                return Err(invalid(format!("{handle} is still running")));
+            }
+            return match self.working_in(handle) {
+                None => Ok(()),
+                Some((other, false)) => Err(invalid(format!(
+                    "Meridian has lost sight of what runs in the chat that began as {other}, and {handle} may have an \
+                     execution running there. Try again in a few seconds"
+                ))),
+                Some((other, true)) => Err(invalid(format!(
+                    "{handle} still has an execution running in another process, that of the chat that \
+                     began as {other}. Try again once it is done"
+                ))),
+            };
+        };
+        Err(invalid(format!(
+            "{handle} is open already: it is on the screen of the chat that began as {other}"
+        )))
     }
 
     /// The threads whose programs have a conversation open that this one is, or that its own TUI shows.
