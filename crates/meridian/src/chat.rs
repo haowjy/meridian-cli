@@ -21,8 +21,10 @@ use meridian::transport::Home;
 use meridian::wire::{
     ChatLaunch, ChatStartRequest, ClientRequest, ClientResponse, ShimOf, TerminalInfo,
 };
-use meridian_engine::adapter::{ChatClient, Surroundings, agy_tui, capabilities, tui_resumes_by};
-use meridian_engine::{AttemptSpec, LaunchMode, cleanup_attempt, start_cli};
+use meridian_engine::adapter::{
+    ChatClient, HarnessKind, Surroundings, agy_tui, capabilities, store_variables, tui_resumes_by,
+};
+use meridian_engine::{AttemptSpec, HOME_VARIABLE, LaunchMode, cleanup_attempt, start_cli};
 use serde_json::Value;
 use std::io::{self, IsTerminal};
 use std::process::{Command, ExitCode, Stdio};
@@ -164,10 +166,12 @@ pub async fn chat(
     Ok(code.unwrap_or(1).into())
 }
 
-/// Those that set something for a launch, which the daemon works out.
+/// Those that set something for a launch, which the daemon works out, or say where its CLI keeps its conversations.
 fn launch_variables(env: &[(String, String)]) -> Vec<(String, String)> {
     let read = KEY_CATALOG.iter().filter(|it| it.read_by == ReadBy::Launch);
-    let names: Vec<_> = read.filter_map(|it| it.env_var).collect();
+    let stores = HarnessKind::ALL.into_iter().flat_map(store_variables);
+    let names = read.filter_map(|it| it.env_var).chain(stores.copied());
+    let names: Vec<_> = names.chain([HOME_VARIABLE]).collect();
     let is_read = |name: &str| names.iter().any(|it| is_variable(name, it));
     let found = env.iter().filter(|(name, _)| is_read(name));
     found.cloned().collect()

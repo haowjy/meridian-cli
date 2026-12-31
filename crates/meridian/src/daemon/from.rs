@@ -327,8 +327,10 @@ impl Source {
         lines.extend(machine.map(|it| format!("**Machine:** {it}")));
         if let (Some(harness), Some(session)) = (state.harness, &state.native_id) {
             let (harness, session) = (harness.name(), one_line(session));
+            let store = state.native_store.as_ref();
+            let store = store.map_or(String::new(), |it| format!(", in {}", one_line(it)));
             lines.push(format!(
-                "**Harness:** {harness} | **Harness session:** {session}"
+                "**Harness:** {harness} | **Harness session:** {session}{store}"
             ));
         }
         let mut more = Vec::new();

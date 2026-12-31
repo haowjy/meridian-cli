@@ -2,7 +2,7 @@
 //! have come meanwhile. Each request then checks what it needs of its caller, and nothing may `await`
 //! between those checks and the journal.
 
-use super::clearance::{Cleared, Launching, Seen};
+use super::clearance::{Before, Cleared, Launching, Seen};
 use super::converse::{Delivery, Takeover, conversation, first_message};
 use super::environment::Environment;
 use super::fork::Copied;
@@ -1039,11 +1039,8 @@ impl Daemon {
         };
         let (task_dir, depth) = self.may_begin(caller, project, place, task, Some(harness))?;
         let mut texts = Texts::default();
-        let (recipe, held) = match source {
-            Source::Copy(copied) => {
-                let held = copied.instructions_held.as_deref();
-                (copied.recipe_within(depth), held)
-            }
+        let (recipe, before) = match source {
+            Source::Copy(copied) => (copied.recipe_within(depth), Some(&copied.before)),
             Source::New(new, profile) => {
                 let places = Places::new(project.root.as_deref(), task_dir)?;
                 let mut recipe = Recipe {
@@ -1061,7 +1058,7 @@ impl Daemon {
                 (recipe, None)
             }
         };
-        Ok(Launching::new((recipe, texts), held, project, env))
+        Launching::new((recipe, texts), before, project, env)
     }
 
     /// Have the spawn on disk before anything of it runs. `report_to` when it is another machine's, which gets its report.
@@ -1112,7 +1109,9 @@ impl Daemon {
         };
         let mut facts = vec![Fact::ThreadCreated(Box::new(created))];
         // Those that its parent's conversation went by.
-        let held = copied.as_ref().and_then(|it| it.instructions_held.clone());
+        let held = copied
+            .as_ref()
+            .and_then(|it| it.before.instructions_held.clone());
         facts.extend(held.map(|name| Fact::InstructionsHeld { name }));
         let introduction = match copied {
             Some(copied) => Some(copied.introduction(&handle, &asked.caller)),
@@ -1227,7 +1226,7 @@ impl Daemon {
                 (Some(thread), _) => {
                     let (native_id, recipe) =
                         self.continued_chat(asked, thread, &request, project, profile, is_saved)?;
-                    (native_id, recipe, Some(thread.borrow()))
+                    (native_id, recipe, Some(Before::of(&thread.borrow().state)))
                 }
                 (None, place) => {
                     let place = place.as_ref().expect("a new chat has one");
@@ -1236,10 +1235,7 @@ impl Daemon {
                     (native_id, recipe, None)
                 }
             };
-            let held = before
-                .as_ref()
-                .and_then(|it| it.state.instructions_held.as_deref());
-            let launching = Launching::new(recipe, held, project, &request.env);
+            let launching = Launching::new(recipe, before.as_ref(), project, &request.env)?;
             Ok(Seen::Launch(launching, native_id))
         };
         let launch = match self.clear(asked, look).await? {

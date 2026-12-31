@@ -14,7 +14,7 @@ use meridian::wire::{ClientRequest, ClientResponse, ShimOf, Status};
 use meridian_engine::plain_path;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -374,7 +374,12 @@ fn pi_names_its_conversation_itself() {
     let home = Home::new();
     let sessions = home.work.path().join("sessions");
     let given = |chat: &Chat| -> Vec<String> { serde_json::from_str(&chat.given).unwrap() };
-    let mut chat = Chat::start(&home, &PI);
+    let start = |args: &[&str]| {
+        let mut command = home.command(args);
+        command.env("PI_CODING_AGENT_DIR", home.work.path());
+        Chat::start_with(command)
+    };
+    let mut chat = start(&PI);
     let args = given(&chat);
     let extension = args.iter().position(|it| it == "--extension").unwrap() + 1;
     assert!(std::path::Path::new(&args[extension]).is_file(), "{args:?}");
@@ -393,9 +398,7 @@ fn pi_names_its_conversation_itself() {
             std::fs::create_dir_all(sessions.join("--work--")).unwrap();
             std::fs::write(sessions.join("--work--").join("2026-01-01_pi-a.jsonl"), "").unwrap();
         }
-        let mut command = home.command(&["--continue", "c1"]);
-        command.env("PI_CODING_AGENT_DIR", home.work.path());
-        let chat = Chat::start_with(command);
+        let chat = start(&["--continue", "c1"]);
         assert!(given(&chat).windows(2).any(|it| it == [option, "pi-a"]));
         chat.exit();
     }
@@ -457,6 +460,48 @@ fn a_chat_that_was_left_can_be_opened_again_and_two_in_one_are_told() {
     again.exit();
     second.exit();
     assert_eq!(home.show("c1").exit_code, Some(0));
+}
+
+/// A person with two accounts has the CLI's directory twice, and a copy of one has the same IDs.
+#[test]
+fn one_id_in_two_stores_is_two_conversations() {
+    let home = Home::new();
+    let config = |name: &str| home.work.path().join(name);
+    let within = |name: &str, args: &[&str]| {
+        let mut command = home.command(args);
+        command.env("CLAUDE_CONFIG_DIR", config(name));
+        command
+    };
+    let mut chats = ["one", "two"].map(|it| Chat::start_with(within(it, &CLAUDE)));
+    for chat in &mut chats {
+        assert_eq!(chat.go_to("session-x"), Value::Null, "no other shows it");
+    }
+    let threads = ["c1", "c2"].map(|it| home.show(it).moved_to.unwrap());
+    assert_ne!(threads[0], threads[1]);
+    for ((chat, thread), name) in chats.iter_mut().zip(&threads).zip(["one", "two"]) {
+        let state = home.show(thread);
+        assert_eq!(state.native_id.as_deref(), Some("session-x"));
+        let store = state.native_store.unwrap();
+        assert_eq!(PathBuf::from(&store).file_name().unwrap(), name);
+        let shown = home.run(&["spawn", "show", thread]);
+        assert!(shown.contains(&format!("session-x in {store}")), "{shown}");
+        let (spawn, done) = chat.cli("session-x", &SPAWN);
+        assert!(done, "{spawn}");
+        assert_eq!(home.show(&spawn).parent.as_ref(), Some(thread));
+        home.end(&spawn);
+    }
+    for chat in chats {
+        chat.exit();
+    }
+
+    home.kill_daemon();
+    let refused = text(&said_by(&mut within("one", &["--continue", &threads[1]])).stderr);
+    let words = [&*threads[1], "two", "CLAUDE_CONFIG_DIR"];
+    assert!(words.iter().all(|it| refused.contains(it)), "{refused}");
+    let mut again = Chat::start_with(within("two", &["--continue", &threads[1]]));
+    let (spawn, _) = again.cli("session-x", &SPAWN);
+    assert_eq!(home.show(&spawn).parent.as_ref(), Some(&threads[1]));
+    again.exit();
 }
 
 /// A TUI can show a conversation that began in another chat's, which worked elsewhere.
@@ -1149,15 +1194,16 @@ mod unix {
 
         // The next command wouldn't look where Meridian had it saved, which is relative to where Codex ran.
         let theirs = home.work.path().canonicalize().unwrap().join("theirs");
-        let day = theirs.join("sessions/2026/12/29");
-        std::fs::create_dir_all(&day).unwrap();
-        std::fs::write(day.join(format!("rollout-1-{id}.jsonl")), "").unwrap();
         let config = "[env]\nCODEX_HOME = \"theirs\"\n";
         std::fs::write(home.root.path().join("config.toml"), config).unwrap();
         home.run(&["config", "reload"]);
         terminal.enter("unset CODEX_HOME");
-        terminal.start(&home, &["--continue", "c1"]);
-        terminal.wait_for("\"result\"");
+        terminal.start(&home, &CODEX);
+        let state = home.wait_until("c2", |it| it.native_id.is_some());
+        let id = state.native_id.unwrap();
+        let day = theirs.join("sessions/2026/12/29");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(day.join(format!("rollout-1-{id}.jsonl")), "").unwrap();
         terminal.enter("exit 0");
         terminal.wait_for(&format!(
             "\nCODEX_HOME='{}' codex resume {id}",

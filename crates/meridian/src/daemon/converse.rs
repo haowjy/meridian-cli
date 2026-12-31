@@ -6,7 +6,7 @@
 //! the client asks the next one again, environment included, and nothing is lost. One whose client leaves first is
 //! dropped, with nothing journaled.
 
-use super::clearance::{Cleared, Launching, Seen};
+use super::clearance::{Before, Cleared, Launching, Seen};
 use super::deliver::{LONGEST, MOST_IN_CHAT};
 use super::environment::Environment;
 use super::held::HeldMessage;
@@ -164,9 +164,9 @@ impl Daemon {
                             let (project, profile) = (&ready.project, ready.profile.as_ref());
                             let (recipe, note) =
                                 self.woken(asked, &thread, takeover, project, profile)?;
-                            let held = thread.borrow().state.instructions_held.clone();
+                            let before = Before::of(&thread.borrow().state);
                             let launching =
-                                Launching::new(recipe, held.as_deref(), project, &ready.env);
+                                Launching::new(recipe, Some(&before), project, &ready.env)?;
                             return Ok(Seen::Launch(launching, (ready.clone(), note)));
                         }
                         // A login shell and Mars run only for what isn't refused already. A variable only ever narrows what it goes by.

@@ -4,6 +4,7 @@
 use crate::checkouts::{System, UserFiles};
 use crate::events::HarnessEvent;
 use crate::own_files::OwnFiles;
+pub use crate::surroundings::Surroundings;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -11,9 +12,8 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
 
-/// `adapter.rs` says which module each one is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+/// `adapter.rs` says which module each one is. Written and read by its name (`unknown.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HarnessKind {
     Claude,
     Codex,
@@ -21,10 +21,17 @@ pub enum HarnessKind {
     Pi,
     /// Any program that speaks the Agent Client Protocol.
     Acp,
-    #[serde(rename = "opencode")]
     OpenCode,
     /// A test program that takes `FakeLine`s and prints [`HarnessEvent`]s.
     Fake,
+    /// One that this build can't run: another build could, or Python Meridian. A thread of it is shown all the same.
+    Unknown(&'static Unknown),
+}
+
+/// See [`HarnessKind::Unknown`].
+#[derive(Debug, PartialEq, Eq)]
+pub struct Unknown {
+    pub(crate) name: &'static str,
 }
 
 /// One coding CLI, run without a screen.
@@ -35,6 +42,15 @@ pub trait Harness: Sync {
     /// the one that started it.
     fn session_variable(&self) -> Option<&'static str>;
     fn capabilities(&self) -> HarnessCapabilities;
+    /// Where it keeps its conversations, when it is started like this: the same ID in another such place is another
+    /// conversation. Absent where nothing tells.
+    fn store(&self, _cli: Surroundings) -> Option<PathBuf> {
+        None
+    }
+    /// What in its environment says so, beside the home directory. The first is what a person sets.
+    fn store_variables(&self) -> &'static [&'static str] {
+        &[]
+    }
     /// Most of it is [`LaunchPlan::new`]'s.
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError>;
     fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter>;
@@ -402,6 +418,9 @@ fn is_uuid(id: &str) -> bool {
 /// Why a CLI can't be launched as asked, for whoever asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchError {
+    UnknownCli {
+        cli: &'static str,
+    },
     UnsupportedVersion {
         found: String,
         oldest: &'static str,
@@ -418,6 +437,7 @@ pub enum LaunchError {
 impl fmt::Display for LaunchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::UnknownCli { cli } => write!(f, "this build of Meridian can't run {cli}"),
             Self::UnsupportedVersion { found, oldest } => {
                 write!(f, "version {found} is too old: {oldest} or later is needed")
             }

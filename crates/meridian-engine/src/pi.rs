@@ -2,8 +2,8 @@
 
 use crate::contract::{
     AdapterStep, ChatClient, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan,
-    LaunchRequest, NewInstructions, Owed, Phase, Readiness, SessionMode, Timer, Usage, cancelled,
-    failed, text, withdrawn,
+    LaunchRequest, NewInstructions, Owed, Phase, Readiness, SessionMode, Surroundings, Timer,
+    Usage, cancelled, failed, text, withdrawn,
 };
 use crate::events::HarnessEvent;
 use serde_json::{Value, json};
@@ -54,12 +54,31 @@ const QUOTA: [&str; 11] = [
 ];
 
 const ACCOUNT_VARIABLE: &str = "PI_CODING_AGENT_DIR";
+pub(crate) const SESSIONS_VARIABLE: &str = "PI_CODING_AGENT_SESSION_DIR";
 
 pub(crate) struct Pi;
 
 impl Harness for Pi {
     fn name(&self) -> &'static str {
         "pi"
+    }
+
+    fn store(&self, cli: Surroundings) -> Option<PathBuf> {
+        let set = |name| {
+            // Pi puts the home directory there itself.
+            let path = cli.set(name)?;
+            let below = path.strip_prefix(cli.directory.join("~")).ok();
+            Some(below.map_or(path.clone(), |it| cli.home().join(it)))
+        };
+        Some(set(SESSIONS_VARIABLE).unwrap_or_else(|| {
+            let config = set(ACCOUNT_VARIABLE);
+            let config = config.unwrap_or_else(|| cli.home().join(".pi").join("agent"));
+            config.join("sessions")
+        }))
+    }
+
+    fn store_variables(&self) -> &'static [&'static str] {
+        &[ACCOUNT_VARIABLE, SESSIONS_VARIABLE]
     }
 
     fn session_variable(&self) -> Option<&'static str> {

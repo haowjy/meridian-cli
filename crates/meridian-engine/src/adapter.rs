@@ -23,16 +23,20 @@ pub use crate::tui::{
 
 use crate::contract::{CliAdapter, Harness};
 use crate::resolve::plain_path;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::path::PathBuf;
 
 /// One list for both, or a CLI could be driven and not be found by its name.
 macro_rules! register {
     ($($kind:ident => $harness:expr,)+) => {
         impl HarnessKind {
+            /// Those that this build can run.
             pub const ALL: [Self; [$(Self::$kind),+].len()] = [$(Self::$kind),+];
 
             fn harness(self) -> &'static dyn Harness {
                 match self {
                     $(Self::$kind => &$harness,)+
+                    Self::Unknown(it) => it,
                 }
             }
         }
@@ -50,6 +54,7 @@ register! {
 }
 
 impl HarnessKind {
+    /// One that this build can run.
     pub fn named(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|it| it.name() == name)
     }
@@ -62,6 +67,25 @@ impl HarnessKind {
     /// the one that started it.
     pub fn session_variable(self) -> Option<&'static str> {
         self.harness().session_variable()
+    }
+}
+
+impl HarnessKind {
+    pub fn is_known(self) -> bool {
+        !matches!(self, Self::Unknown(_))
+    }
+}
+
+impl Serialize for HarnessKind {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(self.name())
+    }
+}
+
+impl<'de> Deserialize<'de> for HarnessKind {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(from)?;
+        Ok(Self::named(&name).unwrap_or_else(|| Self::Unknown(crate::unknown::named(&name))))
     }
 }
 
@@ -97,6 +121,16 @@ pub(crate) fn for_cli(request: &LaunchRequest) -> LaunchRequest {
         own_dir: request.own_dir.as_deref().map(plain_path),
         ..request.clone()
     }
+}
+
+/// Where this CLI keeps its conversations, when it is started like this. With their own IDs that names them.
+pub fn native_store(kind: HarnessKind, cli: Surroundings) -> Option<PathBuf> {
+    kind.harness().store(cli)
+}
+
+/// What in its environment says so.
+pub fn store_variables(kind: HarnessKind) -> &'static [&'static str] {
+    kind.harness().store_variables()
 }
 
 /// How many seconds this CLI's provider keeps the prompt cache, where what it is started with says so.

@@ -25,7 +25,9 @@ mod platform;
 mod record;
 mod resolve;
 pub mod setup;
+mod surroundings;
 mod tui;
+mod unknown;
 #[cfg(windows)]
 pub mod windows_process;
 
@@ -363,7 +365,8 @@ pub fn own_birth() -> io::Result<String> {
 }
 
 /// Where a CLI finds its user's home.
-const HOME_VARIABLE: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+/// Names the home directory in an environment.
+pub const HOME_VARIABLE: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
 
 /// Windows has `Path` and finds it as `PATH`.
 fn same_variable(name: &OsStr, wanted: &str) -> bool {

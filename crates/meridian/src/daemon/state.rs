@@ -87,6 +87,9 @@ pub struct Recipe {
     pub places: Places,
     /// Its profile and skills say whether it may start spawns. One without any may.
     pub limits: Limits,
+    /// See [`State::native_store`]. Of the launch itself, whatever it goes on from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_store: Option<String>,
     /// The name of a file in `inputs/`, which is the hash of what it holds.
     pub system_prompt_hash: Option<String>,
     pub resume: Option<String>,
@@ -158,6 +161,7 @@ impl Recipe {
             args: self.args.clone(),
             mode: self.mode,
             terminal: self.terminal.clone(),
+            native_store: self.native_store.clone(),
             fork: None,
             ..parent
         }
@@ -178,6 +182,7 @@ impl Recipe {
                 may_spawn: true,
                 remaining_depth: depth,
             },
+            native_store: None,
             system_prompt_hash: None,
             resume: None,
             fork: None,
@@ -310,7 +315,7 @@ pub struct Created {
     pub project_shared: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_root: Option<PathBuf>,
-    /// This and the next four are for a thread without a recipe. Every other's says them.
+    /// This and the next five are for a thread without a recipe. Every other's says them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_dir: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -319,6 +324,8 @@ pub struct Created {
     pub agent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<HarnessKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_store: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// See [`State::work_dir_name`].
@@ -349,6 +356,7 @@ impl Created {
             cwd: None,
             agent: None,
             harness: None,
+            native_store: None,
             model: None,
             work_dir_name: None,
             description: None,
@@ -860,7 +868,10 @@ pub struct State {
     pub depth_at_birth: u32,
     pub created_ms: u64,
     pub updated_ms: u64,
+    /// With `harness` and `native_store` it names the conversation for good.
     pub native_id: Option<String>,
+    /// Where its harness keeps it, as [`crate::stores`] writes that. Absent for the harness's usual place.
+    pub native_store: Option<String>,
     /// Its harness has something of it on disk. A CLI names a conversation before it has written any of it.
     is_saved: bool,
     pub assignments: Vec<Assignment>,
@@ -1161,6 +1172,7 @@ impl State {
                 self.cwd = created.cwd;
                 self.agent = created.agent;
                 self.harness = created.harness;
+                self.native_store = created.native_store;
                 self.model = created.model;
                 if let Some(recipe) = created.recipe {
                     self.follow_recipe(&recipe);
@@ -1378,6 +1390,7 @@ impl State {
     fn follow_recipe(&mut self, recipe: &Recipe) {
         self.is_saved |= recipe.resume.is_some();
         self.harness = Some(recipe.harness);
+        self.native_store.clone_from(&recipe.native_store);
         self.model = recipe.model.clone();
         self.task_dir = Some(recipe.places.task_dir.clone());
         self.cwd = Some(recipe.places.cwd.clone());
@@ -1445,19 +1458,27 @@ impl State {
     /// How its next process, or a copy's, is started. Why there can't be one says what is known of the conversation: whoever wants to can go on
     /// with it in its harness.
     pub fn recipe_to_go_on(&self) -> io::Result<&Recipe> {
-        self.process.recipe().ok_or_else(|| {
-            let handle = &self.handle;
-            let mut why = format!(
-                "nothing here says how {handle} was started, so Meridian can't continue it"
-            );
-            if let (Some(harness), Some(native_id)) = (self.harness, &self.native_id) {
-                why += &format!(
-                    ". Its conversation is {native_id} in {}, which can resume it",
-                    harness.name()
-                );
+        let handle = &self.handle;
+        let unknown = self.harness.filter(|it| !it.is_known());
+        let mut why = match (unknown, self.process.recipe()) {
+            (None, Some(recipe)) => return Ok(recipe),
+            (Some(cli), _) => format!(
+                "this build of Meridian can't run {}, so it can't continue {handle}",
+                cli.name()
+            ),
+            (None, None) => {
+                format!("nothing here says how {handle} was started, so Meridian can't continue it")
             }
-            error(io::ErrorKind::InvalidInput, why)
-        })
+        };
+        if let (Some(harness), Some(native_id)) = (self.harness, &self.native_id) {
+            let store = self.native_store.as_ref();
+            why += &format!(
+                ". Its conversation is {native_id} in {}{}, which can resume it",
+                harness.name(),
+                store.map_or(String::new(), |it| format!(" ({it})")),
+            );
+        }
+        Err(error(io::ErrorKind::InvalidInput, why))
     }
 
     /// Its conversation in its harness, unless it ended before there was one to go on with. Of a chat only the harness

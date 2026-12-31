@@ -19,7 +19,10 @@ is said at its head: read that before you change it.
   - **Add freely** a fact, a log event or a field that an earlier build may ignore: it skips what it doesn't know, and then writes on
     below it. A new field is `#[serde(default)]` and left out while it is empty.
   - **Raise `STATE_VERSION`** for a fact without which a thread would be taken for something it isn't, for a new value of a field that is
-    here (another CLI, status or reason), and for another name or meaning of anything. The new build still reads what is there.
+    here (another status or reason), and for another name or meaning of anything. The new build still reads what is there.
+  - **Another CLI needs no higher version, and neither does one that is dropped.** A build reads any CLI's name (`HarnessKind::Unknown`). It
+    lists and shows such threads, says that it can't run that CLI, and starts nothing in them. Raise the version only for a CLI whose open
+    chat isn't followed from inside its TUI (another `ChatClient` than `InTheTui`): an earlier build would follow the wrong program.
   - **A file that is written whole again loses what its writer doesn't know** (`machine.json`, all of `hub/`, `confirmed.json`). A field
     there that must not be lost raises that file's own `v`, or `STATE_VERSION` where it has none.
   - What only the index has is no promise. Raise `index::VERSION` when a list shows something new, and it is made again from the journals.
@@ -55,6 +58,9 @@ is said at its head: read that before you change it.
   log for as long as it lives, so a free one means that it is dead.
 - **A thread records its Work's directory, not its name** (`State::work_dir_name`): the directory's own name never changes, and a Work may be
   renamed. Today both are the same word, so nothing fails where you take one for the other. Compare and store the directory; show the name.
+- **A CLI's session ID names a conversation only together with the CLI and the store that it is in** (`stores.rs`): a person may have a CLI's
+  directory twice, for two accounts. `State::native_store` is set at each launch, from the environment that the CLI is given. It is absent for
+  the CLI's usual place. Never look a thread up by the ID alone, and never start a CLI on a conversation of another store: it would find none, or another one.
 - **A thread can get here when it is already over** (`Created`): then a `process.ended` is in its journal's first line. Without a recipe it is
   listed and shown, and whatever would continue or copy it asks `State::recipe_to_go_on`, whose error says why that can't be.
 - **A hook will attach to two places, and nothing is built for it yet**: `Thread::append`, where every fact is written, for what happened, and

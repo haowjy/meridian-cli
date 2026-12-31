@@ -11,13 +11,13 @@ use super::Daemon;
 use super::confirmed::{open_env, unanswered};
 use super::instructions::Renewal;
 use super::launch::Texts;
-use super::requests::Asked;
+use super::requests::{Asked, invalid};
 use super::settings::Project;
-use super::state::Recipe;
+use super::state::{Recipe, State};
 use super::thread::Thread;
 use crate::limits::with_configured;
-use crate::version;
 use crate::wire::ClientResponse;
+use crate::{stores, version};
 use meridian_engine::adapter::{NewInstructions, capabilities};
 use std::io;
 use std::path::PathBuf;
@@ -36,6 +36,26 @@ pub struct Launching {
     root: Option<PathBuf>,
     /// It goes on with a conversation that may not go by its instructions.
     may_lack: bool,
+}
+
+/// The conversation that a launch goes on with, or begins as a copy of.
+pub struct Before {
+    handle: String,
+    /// The instructions that it goes by.
+    pub instructions_held: Option<String>,
+    /// Absent before there is one.
+    store: Option<Option<String>>,
+}
+
+impl Before {
+    pub fn of(state: &State) -> Self {
+        let store = state.native_id.as_ref();
+        Self {
+            handle: state.handle.clone(),
+            instructions_held: state.instructions_held.clone(),
+            store: store.map(|_| state.native_store.clone()),
+        }
+    }
 }
 
 /// What has come of looking at a request.
@@ -64,21 +84,43 @@ pub struct Cleared {
 type Parts = (Recipe, Vec<(String, String)>);
 
 impl Launching {
-    /// `held` are the instructions that the conversation it goes on with, or begins as a copy of, goes by.
+    /// **A conversation is only gone on with where it is.** Elsewhere the CLI would find none with its ID, or another one.
     pub fn new(
-        (recipe, texts): (Recipe, Texts),
-        held: Option<&str>,
+        (mut recipe, texts): (Recipe, Texts),
+        before: Option<&Before>,
         project: &Project,
         env: &[(String, String)],
-    ) -> Self {
-        Self {
+    ) -> io::Result<Self> {
+        let cli = recipe.harness;
+        if !cli.is_known() {
+            let cli = cli.name();
+            return Err(invalid(format!("this build of Meridian can't run {cli}")));
+        }
+        let env = with_configured(env.to_vec(), &project.config.effective_config.env);
+        recipe.native_store = stores::of_launch(cli, &env, &recipe.places.cwd);
+        if let Some(Before {
+            handle,
+            store: Some(store),
+            ..
+        }) = before
+            && *store != recipe.native_store
+        {
+            return Err(invalid(stores::not_there(
+                handle,
+                cli,
+                store.as_deref(),
+                recipe.native_store.as_deref(),
+            )));
+        }
+        let held = before.and_then(|it| it.instructions_held.as_deref());
+        Ok(Self {
             may_lack: recipe.may_miss_in(held),
             recipe,
             texts,
-            env: with_configured(env.to_vec(), &project.config.effective_config.env),
+            env,
             open_env: open_env(project),
             root: project.root.clone(),
-        }
+        })
     }
 
     fn let_through(self, version: Option<String>) -> Cleared {

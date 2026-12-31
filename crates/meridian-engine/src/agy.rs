@@ -7,7 +7,7 @@ use crate::checkouts::UserFiles;
 use crate::contract::{
     AcpProgram, AdapterStep, ChatClient, CliAdapter, Harness, HarnessCapabilities, HarnessKind,
     LaunchError, LaunchPlan, LaunchRequest, NewInstructions, Owed, Phase, Readiness, SessionMode,
-    Usage, cancelled, failed, text, text_if_any,
+    Surroundings, Usage, cancelled, failed, text, text_if_any,
 };
 use crate::events::HarnessEvent;
 use crate::own_files::OwnFiles;
@@ -39,11 +39,18 @@ const USAGE: [&str; 4] = [
 const IGNORED: &str = "step_update/system_message step_update/error_message step_update/checkpoint \
     step_update/unknown";
 
+/// Below the person's home directory.
+pub const PERSONS: &str = ".gemini";
+
 pub(crate) struct Agy;
 
 impl Harness for Agy {
     fn name(&self) -> &'static str {
         "agy"
+    }
+
+    fn store(&self, cli: Surroundings) -> Option<PathBuf> {
+        Some(cli.home().join(PERSONS))
     }
 
     fn session_variable(&self) -> Option<&'static str> {

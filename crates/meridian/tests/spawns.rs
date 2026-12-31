@@ -957,6 +957,57 @@ fn threads_that_were_over_when_they_got_here_are_shown_and_say_what_goes_on_with
     assert_eq!(home.end("p2").report, "echo: two");
 }
 
+/// One that only Python Meridian ran, or that a later build knows and has left open.
+#[test]
+fn threads_of_a_cli_that_this_build_does_not_know_are_shown_and_not_continued() {
+    use serde_json::{Value, json};
+    let home = Home::new();
+    let handle = home.start("one", &[]);
+    home.end(&handle);
+    home.kill_daemon();
+    let project = home.project();
+    let project = project.file_name().unwrap().to_str();
+    let created = json!({"type": "thread.created", "handle": "p2", "project": project, "parent": null, "remaining_depth": 2,
+        "description": "from before", "old_ids": ["p1234"], "harness": "cursor", "native_store": "~/elsewhere"});
+    let bound = json!({"type": "log", "event": {"type": "native.bound", "native_id": "chat-7"}});
+    let ended = json!({"type": "process.ended", "error": null, "cancelled": false, "leftovers": [], "leftovers_may_be_incomplete": false});
+    let line = json!({"ts_ms": 1_000, "facts": [created, bound, ended]});
+    let journal = home.journal("p2");
+    std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+    std::fs::write(journal, format!("{line}\n")).unwrap();
+    // As a later build writes it: with a recipe.
+    let known = std::fs::read_to_string(home.journal(&handle)).unwrap();
+    let is_named = known.contains(r#""harness":"fake""#);
+    assert!(is_named, "{known}");
+    let later = known.replace(r#""harness":"fake""#, r#""harness":"later""#);
+    std::fs::write(home.journal(&handle), later).unwrap();
+    home.delete_index();
+
+    let listed = home.run(&["spawn", "list", "--view", "all", "--json"]);
+    let listed: Value = serde_json::from_str(&listed).unwrap();
+    let listed = listed["spawns"].as_array().unwrap().iter();
+    let mut listed: Vec<_> = listed
+        .map(|it| ["handle", "harness"].map(|key| it[key].as_str().unwrap()))
+        .collect();
+    listed.sort_unstable();
+    assert_eq!(listed, [["p1", "later"], ["p2", "cursor"]]);
+    let shown = home.run(&["spawn", "show", "p1234"]);
+    for words in ["cursor session chat-7 in ~/elsewhere", "can't run cursor"] {
+        assert!(shown.contains(words), "{shown}");
+    }
+    for (thread, cli) in [("p2", "cursor"), ("p1", "later")] {
+        for args in [
+            &["spawn", "--continue", thread, "--prompt", "two"][..],
+            &["spawn", "--fork", thread, "--prompt", "two"],
+            &["message", thread, "two", "--wake"],
+        ] {
+            let refused = home.refusal(args);
+            let why = format!("can't run {cli}");
+            assert!(refused.contains(&why), "{args:?}: {refused}");
+        }
+    }
+}
+
 #[test]
 fn an_agents_own_spawns_stay_within_its_limits() {
     let home = Home::new();

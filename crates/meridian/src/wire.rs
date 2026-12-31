@@ -1299,6 +1299,12 @@ pub struct ThreadState {
     pub harness: Option<HarnessKind>,
     pub model: Option<String>,
     pub native_id: Option<String>,
+    /// Where its harness keeps that conversation, below `~` where it is in the person's home there. Absent for the harness's usual place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_store: Option<String>,
+    /// Why Meridian can't go on with it, however it is asked to, and what can. Of one that is over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cannot_continue: Option<String>,
     /// Empty where there is none: of a chat, and of a spawn that was over when it got here.
     pub assignment: String,
     pub status: Status,

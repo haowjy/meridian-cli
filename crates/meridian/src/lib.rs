@@ -15,6 +15,7 @@ pub mod plain;
 pub mod registry;
 pub mod service;
 pub mod shim;
+pub mod stores;
 pub mod transport;
 mod version;
 pub mod wire;

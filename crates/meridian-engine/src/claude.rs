@@ -5,13 +5,14 @@ mod task_dir;
 use crate::checkouts::UserFiles;
 use crate::contract::{
     AdapterStep, ChatClient, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan,
-    LaunchRequest, NewInstructions, Owed, Phase, Readiness, SessionMode, Timer, Usage, cancelled,
-    failed, text, text_if_any,
+    LaunchRequest, NewInstructions, Owed, Phase, Readiness, SessionMode, Surroundings, Timer,
+    Usage, cancelled, failed, text, text_if_any,
 };
 use crate::events::HarnessEvent;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::path::PathBuf;
 
 /// Claude then writes a message that begins an execution before it calls the model, which can otherwise answer first.
 const EAGER_VARIABLE: &str = "CLAUDE_CODE_EAGER_FLUSH";
@@ -62,6 +63,15 @@ pub(crate) struct Claude;
 impl Harness for Claude {
     fn name(&self) -> &'static str {
         "claude"
+    }
+
+    fn store(&self, cli: Surroundings) -> Option<PathBuf> {
+        let set = cli.set(CONFIG_VARIABLE);
+        Some(set.unwrap_or_else(|| cli.home().join(".claude")))
+    }
+
+    fn store_variables(&self) -> &'static [&'static str] {
+        &[CONFIG_VARIABLE]
     }
 
     fn session_variable(&self) -> Option<&'static str> {

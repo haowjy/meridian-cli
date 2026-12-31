@@ -17,7 +17,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// In the file's name, so a new version starts a new file.
-const VERSION: u32 = 13;
+const VERSION: u32 = 14;
 
 const SCHEMA: &str = "
 CREATE TABLE threads (
@@ -49,6 +49,8 @@ CREATE TABLE threads (
     idle_since_ms INTEGER,
     cache_deadline_ms INTEGER,
     native_id TEXT,
+    -- As `State::native_store`.
+    native_store TEXT,
     waiting_permission INTEGER NOT NULL DEFAULT 0,
     terminal_label TEXT,
     -- The ID of the one that runs it, when that is another.
@@ -194,6 +196,7 @@ pub struct Summary<'a> {
     pub idle_since_ms: Option<u64>,
     pub cache_deadline_ms: Option<u64>,
     pub native_id: Option<&'a str>,
+    pub native_store: Option<&'a str>,
     pub waiting_permission: bool,
     pub terminal_label: Option<&'a str>,
     /// The ID of the machine that runs it, when that is another.
@@ -403,11 +406,16 @@ impl Index {
         found.optional().map_err(failed)
     }
 
-    /// The thread of a harness's own conversation.
-    pub fn find_by_native(&self, harness: &str, native_id: &str) -> io::Result<Option<Found>> {
+    /// The thread of a harness's own conversation. Another store of that harness may have one with the same ID.
+    pub fn find_by_native(
+        &self,
+        harness: &str,
+        store: Option<&str>,
+        native_id: &str,
+    ) -> io::Result<Option<Found>> {
         let query = "SELECT handle, project, journal_offset, open FROM threads
-            WHERE harness = ? AND native_id = ? ORDER BY created_at LIMIT 1";
-        let values = [harness, native_id];
+            WHERE harness = ? AND native_id = ? AND native_store IS ? ORDER BY created_at LIMIT 1";
+        let values = params![harness, native_id, store];
         let found = self.database.query_row(query, values, Self::found);
         found.optional().map_err(failed)
     }
@@ -550,9 +558,9 @@ impl Index {
         let statement = "INSERT OR REPLACE INTO threads
             (handle, project, project_shared, parent, forked_from, status, harness, agent, model, work_dir_name,
              description, project_root, task_dir, cwd, alive, open, journal_offset, created_at, updated_at,
-             started_at, ended_at, idle_since_ms, cache_deadline_ms, native_id,
+             started_at, ended_at, idle_since_ms, cache_deadline_ms, native_id, native_store,
              waiting_permission, terminal_label, machine, started_for, start)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         let mut statement = self.database.prepare_cached(statement).map_err(failed)?;
         let done = statement.execute(params![
             thread.handle,
@@ -579,6 +587,7 @@ impl Index {
             thread.idle_since_ms,
             thread.cache_deadline_ms,
             thread.native_id,
+            thread.native_store,
             thread.waiting_permission,
             thread.terminal_label,
             thread.runs_on,
@@ -842,6 +851,7 @@ mod tests {
             idle_since_ms: None,
             cache_deadline_ms: None,
             native_id: None,
+            native_store: None,
             waiting_permission: false,
             terminal_label: None,
             runs_on: None,

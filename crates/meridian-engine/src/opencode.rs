@@ -15,12 +15,14 @@ pub use rest::{REST_LIMIT_MS, Rest, Said};
 use crate::contract::{
     AdapterStep, ChatClient, CliAdapter, Connection, Harness, HarnessCapabilities, HttpFailure,
     HttpLine, HttpRequest, HttpServer, LaunchError, LaunchPlan, LaunchRequest, NewInstructions,
-    Owed, Phase, Readiness, SessionMode, StreamState, Usage, cancelled, failed, text, withdrawn,
+    Owed, Phase, Readiness, SessionMode, StreamState, Surroundings, Usage, cancelled, failed, text,
+    withdrawn,
 };
 use crate::events::HarnessEvent;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
+use std::path::PathBuf;
 
 /// How long OpenCode may take over a request, over the start of a message's execution, and until it is known how things
 /// stand.
@@ -48,6 +50,9 @@ const MESSAGE_PREFIX: &str = "msg_meridian_";
 /// What a finished job tells its conversation begins so.
 const JOB_RESULT: &str = "<background-result";
 
+/// It names a database in place of the usual one in the directory below that.
+const DATABASE_VARIABLE: &str = "OPENCODE_DB";
+const DATA_VARIABLE: &str = "XDG_DATA_HOME";
 pub(crate) const PASSWORD_VARIABLE: &str = "OPENCODE_PASSWORD";
 /// OpenCode sets them in what it runs, which may be the host.
 pub(crate) const NESTED: [&str; 4] = [
@@ -90,6 +95,22 @@ pub(crate) struct OpenCode;
 impl Harness for OpenCode {
     fn name(&self) -> &'static str {
         "opencode"
+    }
+
+    fn store(&self, cli: Surroundings) -> Option<PathBuf> {
+        // Relative ones are to the directory below.
+        let data = cli.set(DATA_VARIABLE);
+        let data = data.unwrap_or_else(|| cli.home().join(".local").join("share"));
+        let data = data.join("opencode");
+        let own = Surroundings {
+            directory: &data,
+            ..cli
+        };
+        Some(own.set(DATABASE_VARIABLE).unwrap_or_else(|| data.clone()))
+    }
+
+    fn store_variables(&self) -> &'static [&'static str] {
+        &[DATABASE_VARIABLE, DATA_VARIABLE]
     }
 
     fn session_variable(&self) -> Option<&'static str> {

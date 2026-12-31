@@ -113,9 +113,10 @@ fn a_claude_session_that_failed_to_begin_again_is_not_taken_for_a_new_one() {
     claude.define("Say COBALT.");
     let again = ["--continue", "c1", "--model", "sonnet"];
     let missing = [&again[..], &["--program", "/nowhere/claude"]].concat();
-    let mut elsewhere = claude.command(&missing);
-    elsewhere.env("CLAUDE_CONFIG_DIR", claude.config.join("empty"));
-    let failed = home::said_by(&mut elsewhere);
+    let (saved, away) = (claude.config.join("projects"), claude.config.join("away"));
+    std::fs::rename(&saved, &away).unwrap();
+    let failed = home::said_by(&mut claude.command(&missing));
+    std::fs::rename(&away, &saved).unwrap();
     assert!(!failed.status.success(), "{failed:?}");
     // It is asked for its version, though that start went on with nothing.
     #[cfg(unix)]

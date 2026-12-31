@@ -300,9 +300,11 @@ impl Daemon {
         let (thread, proc_num) = self.token_process(token)?;
         let (_, process) = self.told_by(&thread, proc_num, None)?;
         let own = thread.borrow().handle.clone();
-        let found = self
-            .index
-            .find_by_native(process.harness.name(), native_id)?;
+        let found = self.index.find_by_native(
+            process.harness.name(),
+            process.native_store.as_deref(),
+            native_id,
+        )?;
         let conversation = found.map(|it| it.handle);
         let (teller, recipe) = self.told_by(&thread, proc_num, conversation.as_deref())?;
         recipe.places.must_be_there()?;
@@ -550,8 +552,8 @@ impl Daemon {
         let held = process.held.iter().find(is_it).cloned();
         let is_held = held.is_some();
         let is_shown = process.shown.as_ref().filter(is_it).is_some();
-        let harness = recipe.harness.name();
-        let known = |id: &str| self.index.find_by_native(harness, id);
+        let (harness, store) = (recipe.harness.name(), recipe.native_store.clone());
+        let known = |id: &str| self.index.find_by_native(harness, store.as_deref(), id);
         // Where the harness names it, the first conversation to show is this thread's own.
         let is_own = shown
             && told_by.is_none()
@@ -627,9 +629,11 @@ impl Daemon {
         mut recipe: Recipe,
         moved_from: Option<String>,
     ) -> io::Result<Conversation> {
-        let found = self
-            .index
-            .find_by_native(recipe.harness.name(), &native_id)?;
+        let found = self.index.find_by_native(
+            recipe.harness.name(),
+            recipe.native_store.as_deref(),
+            &native_id,
+        )?;
         if let Some(found) = found {
             let thread = found.handle;
             return Ok(Conversation { thread, native_id });
