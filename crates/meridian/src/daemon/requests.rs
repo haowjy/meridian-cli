@@ -3,25 +3,21 @@
 //! between those checks and the journal.
 
 use super::clearance::{Before, Cleared, Launching, Seen};
-use super::converse::{Delivery, Takeover, conversation, first_message, only_showed};
+use super::converse::{Delivery, Takeover, conversation, only_showed};
 use super::describe::Reader;
 use super::environment::Environment;
-use super::fork::Copied;
 use super::forward::goes_to_runner;
-use super::from::{Chosen, Handoff, NOTHING_TO_RUN};
+use super::from::{Chosen, Handoff};
 use super::instructions::price;
-use super::launch::{
-    Profile, Texts, change_model, check_description, check_headless, give_instructions,
-    must_be_takeable, where_a_chat_works,
-};
+use super::launch::{Profile, Texts, change_model, give_instructions, where_a_chat_works};
 use super::live::Look;
 use super::permissions::{Decision, keep_from_agents};
 use super::plugins;
-use super::process::{SERVER_ENDED, Start, tui_attempt};
+use super::process::{SERVER_ENDED, tui_attempt};
 use super::remote::Via;
 use super::settings::Project;
 use super::state::{
-    Conversation, Created, Debt, Fact, ProcessState, Recipe, ReportTo, RequestRecord, Runs, Server,
+    Conversation, Created, Debt, Fact, ProcessState, Recipe, RequestRecord, Runs, Server,
     server_ended,
 };
 use super::thread::Thread;
@@ -33,9 +29,8 @@ use crate::places::{Place, Places};
 use crate::registry::{OperationSpec, lookup};
 use crate::transport::{Connection, error, hash, is_random_id, random_uuid};
 use crate::wire::{
-    Accepted, Awaited, BUILD, ChatLaunch, ChatStartRequest, ClientHello, ClientRequest,
-    ClientResponse, NewSpawn, OperationSchemas, RemoteScope, SpawnFrom, SpawnRequest, Task,
-    ThreadRef, ToFollow, refused_as,
+    Awaited, BUILD, ChatLaunch, ChatStartRequest, ClientHello, ClientRequest, ClientResponse,
+    OperationSchemas, RemoteScope, SpawnFrom, SpawnRequest, Task, ThreadRef, ToFollow, refused_as,
 };
 use meridian_engine::adapter::{
     ChatClient, HarnessKind, Surroundings, TuiPlan, TuiRequest, TuiServer, capabilities,
@@ -47,7 +42,7 @@ use serde::de::IgnoredAny;
 use serde_json::Value;
 use std::cell::RefCell;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -119,22 +114,6 @@ impl Asked {
         let id = machine.and_then(|it| Some((it.machine_id.clone(), self.key.clone()?)));
         id.ok_or_else(|| invalid("a start comes from another machine, with a key"))
     }
-}
-
-/// What a new spawn is started by, as it was when it was asked for.
-pub struct Prepared {
-    pub project: Project,
-    pub place: Place,
-    pub source: Source,
-    pub env: Vec<(String, String)>,
-    pub warnings: Vec<String>,
-    pub handoff: Handoff,
-}
-
-/// Where its recipe comes from.
-pub enum Source {
-    New(Box<NewSpawn>, Option<Box<Profile>>),
-    Copy(Box<Copied>),
 }
 
 /// Of the request without what may differ when it is repeated: its environment, which may be secret too, and the time
@@ -698,231 +677,6 @@ impl Daemon {
                 unreachable!("answered before")
             }
         }
-    }
-
-    async fn new_spawn(
-        self: &Rc<Self>,
-        asked: &mut Asked,
-        task: Task,
-        mut new: NewSpawn,
-        env: Environment,
-    ) -> io::Result<ClientResponse> {
-        let (project, place) = self.placed(asked, new.caller_dir.take(), new.task_dir.take())?;
-        let handoff = self.handoff(asked, &new.from, (&project, &place)).await?;
-        let prepared = self.prepare(&asked.caller, (project, place), &task, new, handoff, env);
-        let prepared = prepared.await?;
-        let look = async |asked: &mut Asked| {
-            if let Some(answer) = self.repeated(asked)? {
-                return Ok(Seen::Answer(answer));
-            }
-            Ok(Seen::Launch(
-                self.launching(&asked.caller, &prepared, &task)?,
-                (),
-            ))
-        };
-        match self.clear(asked, look).await? {
-            Seen::Answer(answer) => Ok(answer),
-            Seen::Launch(cleared, ()) => self.begin(asked, &task, prepared, cleared, None),
-        }
-    }
-
-    /// What takes a while and leaves no trace: everything that a new spawn needs from its project and Mars.
-    pub async fn prepare(
-        &self,
-        caller: &Caller,
-        (project, place): (Project, Place),
-        task: &Task,
-        mut new: NewSpawn,
-        handoff: Handoff,
-        env: Environment,
-    ) -> io::Result<Prepared> {
-        let asked = Chosen {
-            agent: new.agent.take(),
-            harness: new.harness,
-            model: new.model.take(),
-        };
-        let choice = handoff.choose(asked, std::mem::take(&mut new.skills), None);
-        if !choice.asks_mars() && choice.chosen.harness.is_none() {
-            return Err(handoff.nothing_to_run(caller.program()));
-        }
-        new.harness = choice.chosen.harness;
-        // Before a login shell or Mars runs. A variable only ever narrows what these go by.
-        let (task_dir, _) = self.may_begin(caller, &project, &place, task, new.harness)?;
-        let env = env.read().await?;
-        let project = project.with_variables(caller, &env)?;
-        if let Some(agent) = choice
-            .chosen
-            .agent
-            .as_ref()
-            .filter(|_| new.system_prompt.is_some())
-        {
-            return Err(invalid(format!(
-                "an agent brings its own instructions, and this is to be {agent}. `--agent \"\"` starts it without one"
-            )));
-        }
-        if !choice.skills.is_empty() && new.system_prompt.is_some() {
-            return Err(invalid(
-                "skills are part of what an agent is instructed with, so they can't be combined with a system prompt. Put that \
-                 into the prompt",
-            ));
-        }
-        let settled = self.settle(
-            &handoff,
-            choice,
-            (&project, &task_dir),
-            LaunchMode::Contained,
-            &env,
-        );
-        let settled = settled.await?;
-        new.model = settled.model;
-        Ok(Prepared {
-            env,
-            warnings: settled.warnings,
-            project,
-            place,
-            source: Source::New(Box::new(new), settled.profile.map(Box::new)),
-            handoff,
-        })
-    }
-
-    /// What can be said against it without the environment or a profile. `harness` once it is known.
-    pub fn may_begin(
-        &self,
-        caller: &Caller,
-        project: &Project,
-        place: &Place,
-        task: &Task,
-        harness: Option<HarnessKind>,
-    ) -> io::Result<(PathBuf, u32)> {
-        self.takes_new_work()?;
-        let config = &project.config.effective_config;
-        if let Some(harness) = harness {
-            check_headless(config, harness)?;
-            must_be_takeable(harness, &task.prompt)?;
-        }
-        if let Some(text) = &task.description {
-            check_description(text)?;
-        }
-        caller.child(place, config.spawn.max_depth)
-    }
-
-    /// What a new spawn is started by, as things stand now.
-    pub fn launching(
-        &self,
-        caller: &Caller,
-        prepared: &Prepared,
-        task: &Task,
-    ) -> io::Result<Launching> {
-        let Prepared {
-            project,
-            place,
-            source,
-            env,
-            ..
-        } = prepared;
-        let harness = match source {
-            Source::New(new, profile) => {
-                let harness = profile.as_ref().map(|it| it.harness).or(new.harness);
-                harness.ok_or_else(|| invalid(NOTHING_TO_RUN))?
-            }
-            Source::Copy(copied) => copied.recipe.harness,
-        };
-        let (task_dir, depth) = self.may_begin(caller, project, place, task, Some(harness))?;
-        let mut texts = Texts::default();
-        let (recipe, before) = match source {
-            Source::Copy(copied) => (copied.recipe_within(depth), Some(&copied.before)),
-            Source::New(new, profile) => {
-                let places = Places::new(project.root.as_deref(), task_dir)?;
-                let mut recipe = Recipe {
-                    program: new.program.clone(),
-                    args: new.args.clone(),
-                    model: new.model.clone(),
-                    model_override: new.model.clone(),
-                    harness_chosen: new.harness.is_some(),
-                    ..Recipe::new(harness, LaunchMode::Contained, places, depth)
-                };
-                match profile {
-                    Some(profile) => profile.apply(&mut recipe, &mut texts),
-                    None => give_instructions(&mut recipe, &mut texts, new.system_prompt.clone()),
-                }
-                (recipe, None)
-            }
-        };
-        Launching::new((recipe, texts), before, project, env)
-    }
-
-    /// Have the spawn on disk before anything of it runs. `report_to` when it is another machine's, which gets its report.
-    pub fn begin(
-        self: &Rc<Self>,
-        asked: &Asked,
-        task: &Task,
-        Prepared {
-            project,
-            source,
-            mut warnings,
-            handoff,
-            ..
-        }: Prepared,
-        mut cleared: Cleared,
-        report_to: Option<ReportTo>,
-    ) -> io::Result<ClientResponse> {
-        let work = self.work_of(asked, task.work.clone())?;
-        let work_dir_name = work.or_else(|| handoff.work());
-        warnings.append(&mut cleared.warnings);
-        let recipe = cleared.recipe();
-        let thread = self.next_thread(&project.id, 'p')?;
-        let copied = match source {
-            Source::Copy(copied) => Some(copied),
-            Source::New(..) => None,
-        };
-        let handle = thread.handle.clone();
-        let thread = Rc::new(RefCell::new(thread));
-        let attempt = self.next_attempt(&thread);
-        let accepted = Accepted {
-            successors: Vec::new(),
-            handle: handle.clone(),
-            message: attempt.2.clone(),
-            assignment: attempt.2.clone(),
-            joined: false,
-            note: false,
-            warnings,
-        };
-        let response = ClientResponse::Accepted(accepted);
-        let created = Created {
-            parent: asked.caller.parent_name(),
-            work_dir_name,
-            description: task.description.clone().filter(|it| !it.is_empty()),
-            forked_from: copied.as_ref().map(|it| it.parent.clone()),
-            from_threads: handoff.ids(),
-            asked_by: Some(self.caller_record(asked)),
-            ..project.created(handle.clone(), recipe.limits.remaining_depth)
-        };
-        let mut facts = vec![Fact::ThreadCreated(Box::new(created))];
-        // Those that its parent's conversation went by.
-        let held = copied
-            .as_ref()
-            .and_then(|it| it.before.instructions_held.clone());
-        facts.extend(held.map(|name| Fact::InstructionsHeld { name }));
-        let introduction = match copied {
-            Some(copied) => Some(copied.introduction(&handle, &asked.caller)),
-            None => handoff.introduction(),
-        };
-        let mut message = first_message(
-            attempt.2.clone(),
-            &asked.caller,
-            task.prompt.clone(),
-            introduction,
-        );
-        message.report_to = report_to;
-        let start = Start {
-            facts,
-            cleared,
-            message,
-            request: asked.record(&response)?,
-        };
-        self.start_process(thread.clone(), attempt, start)?;
-        self.threads.borrow_mut().insert(handle, thread);
-        Ok(response)
     }
 
     /// A chat's launch, once its profile and the server behind its TUI are there.

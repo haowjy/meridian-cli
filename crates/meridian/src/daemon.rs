@@ -43,6 +43,7 @@ mod run_for;
 mod run_there;
 mod settings;
 mod silence;
+mod spawn_start;
 pub mod state;
 mod successors;
 mod thread;
