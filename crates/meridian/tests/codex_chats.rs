@@ -12,10 +12,11 @@ use home::{Home, kill};
 use meridian::wire::HeldUp;
 use serde_json::{Value, json};
 use spawning::wait_for;
+use std::fs::OpenOptions;
+use std::io::Write;
 
 const APPROVAL: &str = "item/commandExecution/requestApproval";
 
-/// A chat whose person had a turn, which has ended.
 struct Lead<'a> {
     home: &'a Home,
     codex: Codex,
@@ -25,9 +26,7 @@ struct Lead<'a> {
 
 impl<'a> Lead<'a> {
     fn new(home: &'a Home) -> Self {
-        let mut lead = Self::with(home, &CODEX);
-        lead.turn();
-        lead
+        Self::with(home, &CODEX)
     }
 
     fn with(home: &'a Home, args: &[&str]) -> Self {
@@ -58,20 +57,42 @@ impl<'a> Lead<'a> {
         self.codex.reply(&id)
     }
 
-    fn turn(&mut self) {
+    fn begin(&mut self) {
         let answer = self.prompt();
         assert!(!answer["result"]["turn"]["id"].is_null(), "{answer}");
+    }
+
+    fn finish(&mut self) {
         self.done("finish", json!({}));
     }
 
-    /// Its agent starts a spawn that reports this.
-    fn spawn(&mut self, report: &str) -> String {
+    fn turn(&mut self) {
+        self.begin();
+        self.finish();
+    }
+
+    /// The person's prompt has its agent start a spawn that reports this. The report is ready, and comes no sooner than the
+    /// turn is told to finish.
+    fn spawn(&mut self, report: &str) {
+        self.begin();
         let args = ["spawn", "--bg", "--harness", "fake", "--prompt", report];
         let (said, done) = self.codex.meridian("tool", &self.thread, &args);
         assert!(done, "{said}");
         let handle = said.split_whitespace().next().unwrap();
         self.home.end(handle);
-        handle.to_owned()
+    }
+
+    /// Of one that `is_unsaved`: Codex saves it now.
+    fn save(&self) {
+        let file = self.home.root.path().join(format!("{}.jsonl", self.thread));
+        let unsaved = std::fs::read(file.with_extension("unsaved")).unwrap();
+        let mut file = OpenOptions::new().append(true).open(file).unwrap();
+        file.write_all(&unsaved).unwrap();
+    }
+
+    fn wait_unsaved(&self) {
+        let file = format!("{}.unsaved", self.thread);
+        wait_for(|| self.home.root.path().join(&file).exists());
     }
 
     /// What the thread's file has of Meridian's.
@@ -113,6 +134,7 @@ fn a_report_begins_a_turn_in_which_the_person_is_asked() {
     let home = Home::new();
     let mut lead = Lead::new(&home);
     lead.spawn("the work");
+    lead.finish();
     lead.wait_given(1);
     let given = lead.given();
     assert!(given[0].contains("echo: the work") && !is_marked(&given[0]));
@@ -142,8 +164,9 @@ fn a_codex_that_takes_less_is_given_less() {
     let home = Home::new();
     let mut lead = Lead::new(&home);
     let refuse = |it: &str| json!({ "is": { "refuse": it } });
-    lead.done("next", refuse("failed to submit turn input: EmptyInput"));
     lead.spawn("one");
+    lead.done("next", refuse("failed to submit turn input: EmptyInput"));
+    lead.finish();
     wait_for(|| lead.held_up() == Some(HeldUp::WaitsForPerson));
     assert_eq!(lead.given().len(), 0);
     lead.turn();
@@ -152,6 +175,7 @@ fn a_codex_that_takes_less_is_given_less() {
 
     lead.spawn("two");
     lead.done("next", refuse("Invalid request: unknown field `name`"));
+    // Joins the turn, and the report goes along.
     lead.turn();
     wait_for(|| lead.held_up() == Some(HeldUp::NotWithThisCli));
     lead.turn();
@@ -173,16 +197,21 @@ fn a_report_survives_the_end_of_the_server_and_of_the_shim() {
         let home = Home::new();
         let mut lead = Lead::new(&home);
         let next = match dies {
-            "shim" => json!({ "is_silent": true }),
+            "shim" => json!({ "is_unsaved": true }),
             _ => json!({ "die": dies }),
         };
-        lead.done("next", json!({ "is": next }));
         lead.spawn("the work");
+        lead.done("next", json!({ "is": next }));
+        lead.finish();
         if dies == "shim" {
-            wait_for(|| lead.given().len() == 1);
+            lead.wait_unsaved();
             kill(home.shim("c1"));
         }
         wait_for(|| home.count("c1", "server.ended") == 1);
+        if dies == "shim" {
+            // The last that the server did. A shim that is still there would find it.
+            lead.save();
+        }
         lead.codex.chat.enter("exit 0");
         lead.codex.chat.end();
         wait_for(|| home.count("c1", "process.ended") == 1);
@@ -207,11 +236,13 @@ fn a_report_survives_the_end_of_the_server_and_of_the_shim() {
 fn what_the_shim_learned_without_a_daemon_it_tells_the_next_one() {
     let home = Home::new();
     let mut lead = Lead::new(&home);
-    lead.done("next", json!({ "is": { "is_silent": true } }));
     lead.spawn("the work");
-    wait_for(|| lead.given().len() == 1);
+    lead.done("next", json!({ "is": { "is_unsaved": true } }));
+    lead.finish();
+    lead.wait_unsaved();
     home.kill_daemon();
-    lead.done("finish", json!({}));
+    lead.save();
+    lead.finish();
     lead.wait_settled();
     wait_for(|| lead.held_up().is_none());
     lead.turn();
