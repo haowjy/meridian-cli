@@ -11,6 +11,10 @@ from meridian.lib.harness.projections._guards import (
 from meridian.lib.harness.projections._prompt_arg import check_prompt_argument
 from meridian.lib.harness.projections.compaction import project_claude_autocompact_args
 from meridian.lib.harness.projections.permissions_claude import compile_claude_permissions
+from meridian.lib.harness.projections.tool_extension_policy import (
+    HOOK_TIMEOUT_SECONDS,
+    hook_command,
+)
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
 
 logger = logging.getLogger(__name__)
@@ -121,6 +125,23 @@ def project_claude_settings_json(spec: ResolvedLaunchSpec) -> str | None:
                 network["allowAllUnixSockets"] = network_settings.allow_all_unix_sockets
                 sandbox["network"] = network
         payload["sandbox"] = sandbox
+    if settings.tool_hook is not None:
+        # Claude adds these to the person's own hooks and gives each the original call; one
+        # refusal decides.
+        payload["hooks"] = {
+            "PreToolUse": [
+                {
+                    "matcher": "Bash",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": hook_command("--claude"),
+                            "timeout": HOOK_TIMEOUT_SECONDS,
+                        }
+                    ],
+                }
+            ]
+        }
     return json.dumps(payload, sort_keys=True, separators=(",", ":"))
 
 

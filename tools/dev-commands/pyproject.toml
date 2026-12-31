@@ -1,0 +1,17 @@
+# The commands `uv run` offers in a checkout. They sit here, not in meridian-cli's own
+# [project.scripts], because `uv tool install meridian-cli` puts every one of those on the user's PATH.
+[project]
+name = "meridian-dev-commands"
+version = "0"
+requires-python = ">=3.12"
+
+[project.scripts]
+pytests = "meridian.dev.pytests:main"
+pytest-llm = "meridian.dev.pytests:main"
+
+[build-system]
+requires = ["hatchling==1.27.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+bypass-selection = true

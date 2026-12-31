@@ -30,6 +30,7 @@ from meridian.lib.harness.agy.permissions import (
     AgyLaunchSpec,
     agy_permission_report,
     compile_agy_permissions,
+    rules_shared_server_unhooks,
 )
 from meridian.lib.harness.agy.process_identity import agy_rows_dir
 from meridian.lib.harness.agy.state import (
@@ -45,7 +46,13 @@ from meridian.lib.harness.agy.state import (
     read_json,
 )
 from meridian.lib.harness.agy.transcript import AgyReader, conversation_started_at
-from meridian.lib.harness.agy.user_settings import agy_user_settings
+from meridian.lib.harness.agy.user_settings import (
+    STANDALONE_ENV,
+    TOOL_HOOK_ENV,
+    agy_tool_hook_settings,
+    agy_user_settings,
+    tool_hook_command,
+)
 from meridian.lib.harness.bundle import (
     HarnessProjectionPorts,
     LaunchPorts,
@@ -54,6 +61,7 @@ from meridian.lib.harness.bundle import (
     register_harness,
 )
 from meridian.lib.harness.connections.agy_stdio import BASE_COMMAND_AGY_STREAMING, AgyConnection
+from meridian.lib.harness.projections.tool_extension_policy import TOOL_POLICY_ENV
 from meridian.lib.harness.user_settings import UserSettings
 from meridian.lib.launch.command import normalize_system_prompt_passthrough_args
 from meridian.lib.launch.composition import (
@@ -293,26 +301,40 @@ class AgyAdapter(AgyReader, BaseHarnessAdapter[ResolvedLaunchSpec]):
         )
 
     def launch_spec_warnings(self, spec: ResolvedLaunchSpec) -> tuple[CompositionWarning, ...]:
-        skipped = _split_roots(spec)[1]
-        if not skipped:
-            return ()
-        roots = [root.as_posix() for root in skipped]
-        return (
-            CompositionWarning(
-                code="agy_workspace_root_skipped",
-                message=(
-                    "Skipped from the agy workspace (loads its own customizations): "
-                    f"{', '.join(roots)}. "
-                    "Their hooks and MCP servers do not load; the directories stay reachable "
-                    "by absolute path; under --sandbox they may not be writable."
-                ),
-            ),
-        )
+        warnings: list[CompositionWarning] = []
+        if skipped := _split_roots(spec)[1]:
+            roots = [root.as_posix() for root in skipped]
+            warnings.append(
+                CompositionWarning(
+                    code="agy_workspace_root_skipped",
+                    message=(
+                        "Skipped from the agy workspace (loads its own customizations): "
+                        f"{', '.join(roots)}. "
+                        "Their hooks and MCP servers do not load; the directories stay reachable "
+                        "by absolute path; under --sandbox they may not be writable."
+                    ),
+                )
+            )
+        if rules := rules_shared_server_unhooks(spec):
+            warnings.append(
+                CompositionWarning(
+                    code="agy_shared_server_tool_rules",
+                    message=(
+                        "With --server only agy's own rules hold these, and a hook of yours that "
+                        f"rewrites commands can get one past them: {', '.join(rules)}. "
+                        "Leave --server out to have Meridian's hook check them too."
+                    ),
+                )
+            )
+        return tuple(warnings)
 
     def user_settings(
         self, *, spec: ResolvedLaunchSpec, child_env: Mapping[str, str], child_cwd: Path
     ) -> tuple[UserSettings, ...]:
-        return agy_user_settings()
+        assert isinstance(spec, AgyLaunchSpec) and spec.permissions is not None
+        if spec.permissions.tool_hook is None:
+            return agy_user_settings()
+        return (*agy_user_settings(), agy_tool_hook_settings())
 
     def launch_env_from_config(self, config: MeridianConfig) -> dict[str, str]:
         return {_CUSTOM_AGENT_ENV: str(config.harness.agy.custom_agent).lower()}
@@ -339,6 +361,12 @@ class AgyAdapter(AgyReader, BaseHarnessAdapter[ResolvedLaunchSpec]):
             overlay.update(fallback.launch_env(spec.agent_name))
         if spec.permission_policy.approval != "default":
             overlay[APPROVAL_ENV] = spec.permission_policy.approval
+        assert spec.permissions is not None  # set at bind
+        if (tool_hook := spec.permissions.tool_hook) is not None:
+            overlay[TOOL_POLICY_ENV] = tool_hook.model_dump_json()
+            overlay[TOOL_HOOK_ENV] = tool_hook_command()
+            if spec.interactive:
+                overlay[STANDALONE_ENV] = "1"
         return overlay
 
 

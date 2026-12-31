@@ -48,8 +48,6 @@ Issues = "https://github.com/haowjy/meridian-cli/issues"
 
 [project.scripts]
 meridian = "meridian.cli.entrypoint:main"
-pytests = "meridian.dev.pytests:main"
-pytest-llm = "meridian.dev.pytests:main"
 
 [project.optional-dependencies]
 app = [
@@ -162,6 +160,7 @@ timeout_method = "signal"
 
 [dependency-groups]
 dev = [
+    "meridian-dev-commands",
     "pytest-xdist>=3.8.0",
     "ruff>=0.15.11",
 ]
@@ -172,4 +171,5 @@ dev = [
 link-mode = "copy"
 
 [tool.uv.sources]
+meridian-dev-commands = { path = "tools/dev-commands" }
 meridian-sync = { path = "crates/meridian-sync" }

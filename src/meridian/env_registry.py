@@ -348,6 +348,12 @@ ENV_VARS: tuple[EnvVar, ...] = (
         child=False,
     ),
     _internal_handle(
+        "_MERIDIAN_AGY_TOOL_HOOK",
+        "Shell command of the tool-policy evaluator; the `!meridian-tool-rules` hook in agy's "
+        "user hooks file runs it, and does nothing without it.",
+        child=False,
+    ),
+    _internal_handle(
         "_MERIDIAN_AGY_ADOPT",
         "Primary spawn ID and launcher PID/birth (`<spawn_id>:<pid>:<birth>`) held by a "
         "`meridian agy` launcher; only an agy process whose parent matches that launcher "
