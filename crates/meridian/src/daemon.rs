@@ -53,13 +53,14 @@ mod waits;
 
 use crate::ShimLock;
 use crate::config::snapshot::ConfigStore;
+use crate::ids::Ids;
 use crate::image::Image;
 use crate::limits::Origin;
 use crate::platform::{self, ServerStream, client_pid, private_directory};
 use crate::service;
 use crate::transport::{
     Connection, DaemonKey, HOME_VARIABLE, Home, Listener, STATE_VERSION, VERSION_FILE,
-    check_version, error, replace_private,
+    check_version, error, names_in, replace_private,
 };
 use crate::version;
 use crate::wire::{ClientRequest, ClientResponse, Opening, Refusal};
@@ -106,8 +107,6 @@ struct Daemon {
     config: RefCell<ConfigStore>,
     /// The open ones, and any other that someone is looking at.
     threads: RefCell<HashMap<String, Shared>>,
-    last_spawn: Cell<u64>,
-    last_chat: Cell<u64>,
     /// See [`ThreadState::sequence`](crate::wire::ThreadState::sequence).
     last_told: Cell<u64>,
     /// Held by whoever reads a piece of a log, until everyone else has had a turn.
@@ -203,10 +202,6 @@ fn hold(home: Home, _lock: ShimLock, supervised: bool) -> io::Result<Left> {
     }
     let state = home.root.join("state");
     private_directory(&state, &home.root)?;
-    let version = state.join(VERSION_FILE);
-    if found != Some(STATE_VERSION) {
-        replace_private(&version, STATE_VERSION.to_string().as_bytes())?;
-    }
     let image = Image::own(&home)?;
     fs::create_dir_all(home.launchers())?;
     platform::link_program(&image.path, &home.launchers(), "meridian")?;
@@ -216,6 +211,12 @@ fn hold(home: Home, _lock: ShimLock, supervised: bool) -> io::Result<Left> {
         index_everything(&home, &index)?;
     }
     index.ready()?;
+    if found != Some(STATE_VERSION) {
+        // Before version 11 IDs were only counted, in the index. One that is killed here does it again.
+        Ids::new(&home.root).keep(index.projects()?.into_iter())?;
+        let version = STATE_VERSION.to_string();
+        replace_private(&state.join(VERSION_FILE), version.as_bytes())?;
+    }
     if let Err(error) = index::delete_others(&state) {
         daemon_log!("can't delete the index of another version: {error}");
     }
@@ -232,8 +233,6 @@ fn hold(home: Home, _lock: ShimLock, supervised: bool) -> io::Result<Left> {
         index: index.clone(),
         config: RefCell::new(config),
         threads: RefCell::default(),
-        last_spawn: Cell::new(index.last_number('p')?),
-        last_chat: Cell::new(index.last_number('c')?),
         last_told: Cell::default(),
         reading: Mutex::default(),
         unwritten: Cell::new(false),
@@ -385,32 +384,15 @@ impl Daemon {
     }
 
     fn next_thread(&self, project: &str, prefix: char) -> io::Result<Thread> {
-        let last = match prefix {
-            'p' => &self.last_spawn,
-            'c' => &self.last_chat,
-            other => panic!("unexpected thread handle prefix: {other}"),
-        };
-        // The index may have lost sight of one, and a handle means one thread in all projects.
-        let mut projects = names_in(&projects(&self.home))?;
-        projects.push(project.to_owned());
-        let mut next = last.get() + 1;
-        loop {
-            let handle = format!("{prefix}{next}");
-            let thread =
-                |project: &String| unread_thread(&self.home, &self.index, project, handle.clone());
-            if !projects.iter().any(|it| thread(it).is_on_disk()) {
-                last.set(next);
-                return Ok(thread(&project.to_owned()));
-            }
-            next += 1;
-        }
+        let handle = Ids::new(&self.home.root).next(prefix, project)?;
+        Ok(unread_thread(&self.home, &self.index, project, handle))
     }
 
     fn load(&self, found: &Found) -> io::Result<Option<Shared>> {
         let thread = unread_thread(
             &self.home,
             &self.index,
-            &found.project,
+            &found.kept_in,
             found.handle.clone(),
         );
         let thread = thread.load(Some(found))?;
@@ -682,10 +664,11 @@ fn projects(home: &Home) -> PathBuf {
     home.root.join("state").join("projects")
 }
 
-fn unread_thread(home: &Home, index: &Rc<Index>, project: &str, handle: String) -> Thread {
+/// `kept_in` is one of the directories in [`projects`].
+fn unread_thread(home: &Home, index: &Rc<Index>, kept_in: &str, handle: String) -> Thread {
     Thread::new(
-        &projects(home).join(project),
-        project,
+        &projects(home).join(kept_in),
+        kept_in,
         handle,
         index.clone(),
     )
@@ -693,29 +676,19 @@ fn unread_thread(home: &Home, index: &Rc<Index>, project: &str, handle: String) 
 
 fn index_everything(home: &Home, index: &Rc<Index>) -> io::Result<()> {
     let projects = projects(home);
-    for project in names_in(&projects)? {
-        for handle in names_in(&projects.join(&project).join("threads"))? {
+    for kept_in in names_in(&projects)? {
+        for handle in names_in(&projects.join(&kept_in).join("threads"))? {
             if handle.starts_with('.') {
                 continue;
             }
-            if let Err(error) = unread_thread(home, index, &project, handle.clone()).load(None) {
+            if let Err(error) = unread_thread(home, index, &kept_in, handle.clone()).load(None) {
                 daemon_log!("{error}");
-                // So that its handle stays taken, and whoever asks for it is told.
-                index.add_unreadable(&handle, &project)?;
+                // So that whoever asks for it is told.
+                index.add_unreadable(&handle, &kept_in)?;
             }
         }
     }
     Ok(())
-}
-
-fn names_in(directory: &Path) -> io::Result<Vec<String>> {
-    let entries = match fs::read_dir(directory) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        entries => entries?,
-    };
-    let name = |entry: io::Result<fs::DirEntry>| entry.map(|it| it.file_name().into_string().ok());
-    let names: io::Result<Vec<_>> = entries.map(name).collect();
-    Ok(names?.into_iter().flatten().collect())
 }
 
 fn refusal(error: &io::Error) -> ClientResponse {

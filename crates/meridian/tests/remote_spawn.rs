@@ -798,6 +798,7 @@ impl Home {
     fn backed_up(&self) -> tempfile::TempDir {
         let copy = tempfile::tempdir().unwrap();
         copy_into(&self.state(), &copy.path().join("state"));
+        copy_into(&self.ids(), &copy.path().join("ids"));
         copy
     }
 
@@ -821,6 +822,14 @@ impl Home {
             }
         }
         copy_into(&copy.path().join("state"), &self.state());
+        std::fs::remove_dir_all(self.ids()).unwrap();
+        copy_into(&copy.path().join("ids"), &self.ids());
+    }
+
+    fn ids(&self) -> PathBuf {
+        let ids = self.root.path().join("machine/ids");
+        std::fs::create_dir_all(&ids).unwrap();
+        ids
     }
 }
 
@@ -829,8 +838,11 @@ fn copy_into(from: &Path, to: &Path) {
     std::fs::set_permissions(to, from.metadata().unwrap().permissions()).unwrap();
     for entry in std::fs::read_dir(from).unwrap().map(Result::unwrap) {
         let to = to.join(entry.file_name());
-        match entry.file_type().unwrap().is_dir() {
+        let kind = entry.file_type().unwrap();
+        match kind.is_dir() {
             true => copy_into(&entry.path(), &to),
+            // An ID's claim, of which only the name counts here.
+            false if kind.is_symlink() => drop(std::fs::File::create(to).unwrap()),
             // The daemon works on meanwhile, and what it writes has another name until it is whole.
             false => match std::fs::copy(entry.path(), to) {
                 Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => {}

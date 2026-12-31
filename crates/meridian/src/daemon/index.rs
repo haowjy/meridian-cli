@@ -17,12 +17,14 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// In the file's name, so a new version starts a new file.
-const VERSION: u32 = 14;
+const VERSION: u32 = 15;
 
 const SCHEMA: &str = "
 CREATE TABLE threads (
     handle TEXT PRIMARY KEY,
     project TEXT NOT NULL,
+    -- As `Thread::kept_in`.
+    kept_in TEXT NOT NULL,
     project_shared INTEGER NOT NULL DEFAULT 0,
     parent TEXT,
     forked_from TEXT,
@@ -154,7 +156,7 @@ pub struct Index {
 /// Where a thread is, and how much of its journal is indexed.
 pub struct Found {
     pub handle: String,
-    pub project: String,
+    pub kept_in: String,
     pub offset: u64,
     /// It is marked as open.
     pub open: bool,
@@ -171,6 +173,7 @@ pub struct ToolCall<'a> {
 pub struct Summary<'a> {
     pub handle: &'a str,
     pub project: &'a str,
+    pub kept_in: &'a str,
     pub project_shared: bool,
     pub parent: Option<&'a str>,
     pub forked_from: Option<&'a str>,
@@ -373,21 +376,10 @@ impl Index {
         self.set(STOPPED, "")
     }
 
-    pub fn last_number(&self, prefix: char) -> io::Result<u64> {
-        let query = "SELECT coalesce(max(CAST(SUBSTR(handle, 2) AS INTEGER)), 0)
-            FROM threads
-            WHERE SUBSTR(handle, 1, 1) = ?1
-              AND LENGTH(handle) > 1
-              AND SUBSTR(handle, 2) NOT GLOB '*[^0-9]*'";
-        let prefix = prefix.to_string();
-        let number = self.database.query_row(query, [prefix], |row| row.get(0));
-        number.map_err(failed)
-    }
-
     fn found(row: &Row) -> rusqlite::Result<Found> {
         Ok(Found {
             handle: row.get(0)?,
-            project: row.get(1)?,
+            kept_in: row.get(1)?,
             offset: row.get(2)?,
             open: row.get(3)?,
         })
@@ -401,7 +393,7 @@ impl Index {
     }
 
     pub fn find(&self, handle: &str) -> io::Result<Option<Found>> {
-        let query = "SELECT handle, project, journal_offset, open FROM threads WHERE handle = ?";
+        let query = "SELECT handle, kept_in, journal_offset, open FROM threads WHERE handle = ?";
         let found = self.database.query_row(query, [handle], Self::found);
         found.optional().map_err(failed)
     }
@@ -414,7 +406,7 @@ impl Index {
         store: Option<&str>,
         native_id: &str,
     ) -> io::Result<Option<Found>> {
-        let query = "SELECT handle, project, journal_offset, open, native_store FROM threads
+        let query = "SELECT handle, kept_in, journal_offset, open, native_store FROM threads
             WHERE harness = ? AND native_id = ? ORDER BY created_at";
         let mut query = self.database.prepare_cached(query).map_err(failed)?;
         let mut rows = query.query([harness, native_id]).map_err(failed)?;
@@ -458,8 +450,18 @@ impl Index {
         rows.collect::<Result<_, _>>().map_err(failed)
     }
 
+    /// Every thread's handle, with its project's ID.
+    pub fn projects(&self) -> io::Result<Vec<(String, String)>> {
+        let query = "SELECT handle, project FROM threads";
+        let mut query = self.database.prepare(query).map_err(failed)?;
+        let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)));
+        rows.map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
     pub fn open_threads(&self) -> io::Result<Vec<Found>> {
-        let query = "SELECT handle, project, journal_offset, open FROM threads WHERE open";
+        let query = "SELECT handle, kept_in, journal_offset, open FROM threads WHERE open";
         let mut query = self.database.prepare(query).map_err(failed)?;
         let rows = query.query_map([], Self::found).map_err(failed)?;
         rows.collect::<Result<_, _>>().map_err(failed)
@@ -529,22 +531,22 @@ impl Index {
 
     /// Committed before anything is written to a thread's journal, so that a killed daemon leaves
     /// only open threads behind.
-    pub fn mark_open(&self, handle: &str, project: &str) -> io::Result<()> {
+    pub fn mark_open(&self, handle: &str, kept_in: &str) -> io::Result<()> {
         let statement = "INSERT INTO threads
-            (handle, project, status, open, journal_offset, created_at, updated_at)
-            VALUES (?1, ?2, 'starting', 1, 0, 0, 0)
+            (handle, project, kept_in, status, open, journal_offset, created_at, updated_at)
+            VALUES (?1, ?2, ?2, 'starting', 1, 0, 0, 0)
             ON CONFLICT (handle) DO UPDATE SET open = 1";
         let done = self.database.prepare_cached(statement);
-        let done = done.and_then(|mut statement| statement.execute(params![handle, project]));
+        let done = done.and_then(|mut statement| statement.execute(params![handle, kept_in]));
         done.map(drop).map_err(failed)
     }
 
     /// One whose journal can't be read, found while everything is indexed again.
-    pub fn add_unreadable(&self, handle: &str, project: &str) -> io::Result<()> {
+    pub fn add_unreadable(&self, handle: &str, kept_in: &str) -> io::Result<()> {
         let statement = "INSERT INTO threads
-            (handle, project, status, open, journal_offset, created_at, updated_at)
-            VALUES (?1, ?2, 'unreadable', 0, 0, 0, 0)";
-        let done = self.database.execute(statement, params![handle, project]);
+            (handle, project, kept_in, status, open, journal_offset, created_at, updated_at)
+            VALUES (?1, ?2, ?2, 'unreadable', 0, 0, 0, 0)";
+        let done = self.database.execute(statement, params![handle, kept_in]);
         done.map(drop).map_err(failed)
     }
 
@@ -563,15 +565,16 @@ impl Index {
         }
         let text = |path: Option<&Path>| path.map(|it| it.to_string_lossy().into_owned());
         let statement = "INSERT OR REPLACE INTO threads
-            (handle, project, project_shared, parent, forked_from, status, harness, agent, model, work_dir_name,
+            (handle, project, kept_in, project_shared, parent, forked_from, status, harness, agent, model, work_dir_name,
              description, project_root, task_dir, cwd, alive, open, journal_offset, created_at, updated_at,
              started_at, ended_at, idle_since_ms, cache_deadline_ms, native_id, native_store,
              waiting_permission, terminal_label, machine, started_for, start)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         let mut statement = self.database.prepare_cached(statement).map_err(failed)?;
         let done = statement.execute(params![
             thread.handle,
             thread.project,
+            thread.kept_in,
             thread.project_shared,
             thread.parent,
             thread.forked_from,
@@ -834,6 +837,7 @@ mod tests {
         Summary {
             handle,
             project: "default",
+            kept_in: "default",
             project_shared: false,
             parent: None,
             forked_from: None,
@@ -875,18 +879,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (index, empty) = Index::open(dir.path()).unwrap();
         assert!(empty);
-        assert_eq!(index.last_number('p').unwrap(), 0);
-        assert_eq!(index.last_number('c').unwrap(), 0);
 
         index.mark_open("p1", "default").unwrap();
         index.mark_open("c1", "default").unwrap();
         index.update(&summary("p1", true, 10), &[]).unwrap();
         index.update(&summary("c1", true, 20), &[]).unwrap();
         index.update(&summary("p12", false, 30), &[]).unwrap();
-        index.update(&summary("c5", false, 40), &[]).unwrap();
-        index.add_unreadable("pfoo", "default").unwrap();
-        index.add_unreadable("p", "default").unwrap();
-        index.add_unreadable("c9x", "default").unwrap();
 
         let p1 = index.find("p1").unwrap().unwrap();
         assert_eq!(p1.handle, "p1");
@@ -895,10 +893,6 @@ mod tests {
         let c1 = index.find("c1").unwrap().unwrap();
         assert_eq!(c1.handle, "c1");
         assert_eq!(c1.offset, 20);
-
-        assert_eq!(index.last_number('p').unwrap(), 12);
-        assert_eq!(index.last_number('c').unwrap(), 5);
-        assert_eq!(index.last_number('x').unwrap(), 0);
 
         let mut open: Vec<_> = index
             .open_threads()

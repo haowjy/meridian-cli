@@ -84,7 +84,9 @@ pub struct Thread {
     directory: PathBuf,
     /// Its project's.
     inputs: PathBuf,
-    project: String,
+    /// The directory in `state/projects` that it is in, which is called as its project was when it began. What that is called now
+    /// is [`State::project`].
+    kept_in: String,
     index: Rc<Index>,
     marked_open: bool,
     journal_length: u64,
@@ -117,12 +119,12 @@ pub struct Thread {
 
 impl Thread {
     /// Not on disk until its first entry is.
-    pub fn new(project_directory: &Path, project: &str, handle: String, index: Rc<Index>) -> Self {
+    pub fn new(project_directory: &Path, kept_in: &str, handle: String, index: Rc<Index>) -> Self {
         Self {
             directory: project_directory.join("threads").join(&handle),
             inputs: project_directory.join("inputs"),
             handle,
-            project: project.to_owned(),
+            kept_in: kept_in.to_owned(),
             index,
             marked_open: false,
             journal_length: 0,
@@ -225,11 +227,6 @@ impl Thread {
         self.directory.join("procs").join(name)
     }
 
-    /// Perhaps with a journal that can't be read, or none yet.
-    pub fn is_on_disk(&self) -> bool {
-        self.directory.exists()
-    }
-
     /// Never one that a power loss left a file of.
     pub fn next_process(&self) -> u32 {
         let used = |number: &u32| {
@@ -301,7 +298,7 @@ impl Thread {
         facts: Vec<Fact>,
     ) -> io::Result<()> {
         if !self.marked_open {
-            self.index.mark_open(&self.handle, &self.project)?;
+            self.index.mark_open(&self.handle, &self.kept_in)?;
             self.marked_open = true;
         }
         if self.journal_length == 0 {
@@ -476,7 +473,8 @@ impl Thread {
         if let Err(error) = self.index.update(
             &Summary {
                 handle: &self.handle,
-                project: &self.project,
+                project: &state.project,
+                kept_in: &self.kept_in,
                 project_shared: state.project_shared,
                 parent: state.parent.as_deref(),
                 forked_from: state.forked_from.as_deref(),
@@ -1036,7 +1034,7 @@ impl Thread {
             // It has no other name so far.
             work: state.work_dir_name.clone(),
             description: state.description.clone(),
-            project: self.project.clone(),
+            project: state.project.clone(),
             project_shared: state.project_shared,
             project_root: state.project_root.clone(),
             task_dir: state.task_dir.clone(),

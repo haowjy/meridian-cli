@@ -14,12 +14,13 @@ use toml::{Table, Value};
 
 use super::schema::{
     ApplyTier, ConfigProblem, ConfigWarning, FileSource, Layer, LayerInput, Merged, MeridianConfig,
-    Places, ProjectIdentity, ReadBy, key_meta, merge, render_key, with_variables,
+    Places, ProjectIdentity, RESERVED, ReadBy, key_meta, merge, render_key, with_variables,
 };
 use crate::files;
 use crate::git::{Linked, PROJECT_FILE, bytes, is_checkout, root_around, tracks};
 use crate::platform::{Identity, identity};
 use crate::transport::hash;
+use meridian_engine::plain_path;
 
 const LOCAL_FILE: &str = "meridian.local.toml";
 /// An editor may still be writing a file that changed more recently.
@@ -83,9 +84,34 @@ pub fn resolve_project_identity(
             shared: true,
         };
     }
-    let mut id = hash(canonical(project_root).as_os_str().as_encoded_bytes());
-    id.truncate(16);
-    ProjectIdentity { id, shared: false }
+    ProjectIdentity {
+        id: id_of_folder(&canonical(project_root)),
+        shared: false,
+    }
+}
+
+/// What a project without an ID of its own is called, by the real path of its folder: `adhoc.<name>.<hash>`. Python Meridian
+/// calls it the same (`_adhoc_project_id` in `project_identity.py`), so this changes only together with that.
+pub fn id_of_folder(root: &Path) -> String {
+    const LONGEST: usize = 24;
+    let root = plain_path(root);
+    let mut path = root.as_os_str().as_encoded_bytes().to_owned();
+    if cfg!(windows) {
+        path.iter_mut()
+            .filter(|it| **it == b'\\')
+            .for_each(|it| *it = b'/');
+    }
+    let name = root.file_name().unwrap_or_default().to_string_lossy();
+    let name = name.to_lowercase();
+    let words = name.split(|it: char| !matches!(it, 'a'..='z' | '0'..='9'));
+    let words: Vec<_> = words.filter(|it| !it.is_empty()).collect();
+    let mut name = words.join("-");
+    name.truncate(LONGEST);
+    let name = match name.trim_end_matches('-') {
+        "" => "root",
+        name => name,
+    };
+    format!("{RESERVED}{name}.{}", &hash(path)[..12])
 }
 
 pub(super) fn canonical(path: &Path) -> PathBuf {
