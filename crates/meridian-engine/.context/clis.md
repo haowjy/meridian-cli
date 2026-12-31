@@ -17,6 +17,20 @@ OpenCode's is from its source and wasn't tried with the program.
 | `agy` | it has no variable | `~/.gemini` |
 | an ACP agent | nothing tells | |
 
+In there, by the conversation's ID (`transcript.rs` of each CLI):
+
+| CLI | Conversation |
+|---|---|
+| Claude | `projects/<directory>/<id>.jsonl`; a subagent's is `<id>/subagents/agent-*.jsonl` beside it and isn't found by ID |
+| Codex | `sessions/<year>/<month>/<day>/rollout-<time>-<id>.jsonl`, or in `archived_sessions/` |
+| Pi | `<directory>/<time>_<id>.jsonl` |
+| OpenCode | the rows of `session_message` and `session_part`, as OpenCode 2 writes them. What only version 1's tables have isn't read |
+| `agy` | `<program>/brain/<id>/.system_generated/logs/transcript_full.jsonl` |
+
+- **OpenCode writes to its database meanwhile** (in WAL mode, where a reader holds up nobody): it is opened read-only, in one short transaction.
+- **A line may be cut, or hold half of a character** where a CLI cut a text (Claude does). Such a line is mended and not dropped.
+- **Pi's file is a tree**: the conversation is the branch that ends at the last entry, and what another branch says isn't shown.
+
 Not seen from outside: Pi's `sessionDir` setting and `--session-dir`, and a wrapper program that sets one of the variables itself.
 
 ## Claude
