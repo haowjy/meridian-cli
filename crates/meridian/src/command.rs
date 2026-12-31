@@ -1,157 +1,72 @@
 //! The commands that ask the daemon for something and print an answer. They print nothing themselves, since
 //! an agent also gives them through its `meridian` tool.
 
+mod answer;
 mod args;
+mod cancel;
+mod config;
+mod lists;
+mod message;
+mod schema;
+mod show;
 mod spawn;
 mod thread;
 mod wait;
+mod work;
 
 use crate::client::{Client, Preferences, program, unexpected};
-use crate::confirm::confirm;
-use crate::{listing, sent};
 pub use args::{Args, absolute, asks_for_help, asks_for_json, parse_harness, parse_program};
 use meridian::plain::{aside, plain};
-use meridian::registry::describe as describe_operations;
 use meridian::transport::{ClientStream, Connection};
-use meridian::wire::{
-    ClientRequest, ClientResponse, Printed, SpawnFrom, SpawnRequest, SpawnView, ThreadState,
-    WaitEnd, refusal,
-};
+use meridian::wire::{ClientRequest, ClientResponse, Printed};
 use meridian_engine::adapter::agy_tui;
 use serde_json::json;
-use spawn::{parse_spawn, read_named, spawn};
 use std::io;
-use std::path::PathBuf;
+use std::pin::Pin;
 use std::time::Duration;
-use thread::thread_text;
 pub use thread::{describe, how_to_continue};
-use wait::{Waiting, wait_for_owed};
 
-/// Of the commands here, which an agent can give through its `meridian` tool too.
-pub const USAGE: &str = "\
-  meridian-next spawn --agent <name> | --skills <names> | --harness <name> | --fork [<handle>] | --from [<handle>]
-                      --prompt <text> [options]
-      Run an agent and print its report.
-      --agent <name>               one of the project's agents, as Mars knows it: its instructions, model and
-                                   harness. --harness and --model overrule the last two
-      --skills <name>[,<name>...]  give it these skills of the project's too, with those that they bring along, or start one
-                                   that has only them; repeatable, also -s: `spawn --skills testing --prompt \"...\"`
-      --harness <name>             claude, codex, agy, pi or opencode
-      --fork [<handle>]            a copy of this conversation, a spawn's or a chat's, or of your own: it knows all
-                                   that was said there, and the original goes on undisturbed. It runs just as that
-                                   does, so it takes no other agent, skills, harness, model, instructions, directory or --arg.
-                                   With most harnesses it reads the conversation from the prompt cache; where it
-                                   can't, a warning says so. An agent forks itself and its own spawns
-      --from [<handle>]            start a new agent that is told where the work of this session, a spawn's or a chat's,
-                                   stands: its status and report, its work item and directory, and how to look
-                                   further. It gets nothing of the conversation. Without a handle it is your own.
-                                   Repeatable: `spawn --from p3 --from desk/p7 --prompt \"Merge what they did\"`.
-                                   The agent, harness and model that were asked for by name for the first one count here too,
-                                   unless you name others; --agent \"\" is for none. From a session of another project or
-                                   machine come only the references
-      --prompt-file <path>         read the prompt from a file, or from stdin with -
-      --system-prompt-file <path>  give the agent these instructions. Not with --agent or --skills, which bring their own
-      --model <name>               which of the harness's models
-      --program <path>             run this instead of the harness's own program
-      --arg <argument>             pass this to it; repeatable
-      --task-dir <path>            the directory it works in; by default yours if you are an agent, else the one you
-                                   are in. It is told so: every CLI starts in the root of its project, which is
-                                   yours if you are an agent, else that of the directory you are in, whatever
-                                   --task-dir says. The root of a linked worktree is the main checkout
-      --work <name>                the work item it is part of; by default yours
-      --desc <text>                what it is for, in one line, for the lists
-      --bg                         return at once. A spawn gets the report by itself once its turn has ended,
-                                   and so does a chat, or with its person's next prompt. A person, or a chat in
-                                   agy, gets it with `spawn wait`
-      --continue <handle>          go on with an ended spawn, which becomes yours. It keeps its harness,
-                                   directory and instructions
-      --machine <machine>          run it on another machine that is trusted here (`hub list`), in the same place in
-                                   this project, which needs the same `project.id` there, and with the environment
-                                   of that user's login shell. It is one of your spawns here, by its handle here.
-                                   Its files stay there. When it asks for a permission, a person's `spawn` or `spawn wait`
-                                   returns with that, and they answer with `spawn answer`. Only a person can use
-                                   --program, --arg or --task-dir (an absolute path there). An ended one goes on only there
-  meridian-next spawn list [--view <recent|active|all>] [--limit <n>] [--global] [--work <name>]
-                           [--status <status>]
-      The latest spawns of this project, by default 20. --global lists every project's active ones.
-  meridian-next live [--global] [--local | --machine <machine>] [--refresh] [--details]
-      What runs now: this project's spawns and open chats, here and on the other machines that you trust
-      (`hub list`). A project is the same one there when both have the same `[project] id` in meridian.toml.
-      HEARD says how long ago a machine told of a row. Each machine is asked when you look, and one that
-      takes longer than a moment is shown as last heard: --refresh waits for it. A note says why nothing new comes
-      from one. [for <machine>] marks a spawn that runs here for another.
-      Outside of any project it lists every project, of this machine alone.
-      --global                     every project, on every machine
-      --local                      only what runs on this machine
-      --machine <machine>          only what runs on that machine
-      A spawn that you started here and that another machine runs is in the list by its handle here, with that
-      machine under MACHINE. It is left out by --local. `spawn show <handle>` says where it runs, too.
-      --refresh                    wait until the others have answered, up to 10 seconds
-      --details                    more about each
-  meridian-next spawn show <handle> [--assignment <id>]
-      How it stands: its report, or its text so far, and what it waits for. By default for the latest work it was
-      given; a report that came to you names its own with --assignment.
-  meridian-next spawn wait [<handle>] [--timeout <seconds>]
-      Wait for the report of what it is working on now, by default `timeouts.wait_seconds`, 1800. Without a
-      handle: for every report that you are owed. A spawn, or a chat in anything but agy, is given the reports of the spawns
-      it started by itself, once its turn has ended, so waiting is for when you need one before you go on. That starts a
-      turn, also when the prompt cache has expired. A report that you got from here doesn't come again. When the time is up it
-      returns with exit code 3, and for a person also when the spawn asks for a permission. An agent's goes on until that is
-      answered or declined. It cancels nothing and can be repeated. For a spawn on another machine all of this is the same. It also returns, once for each spawn and
-      with exit code 3, when nothing has come from that machine for `timeouts.remote_unreachable_seconds`, 600:
-      the spawn isn't over then, and `spawn show` says why and what to do.
-  meridian-next spawn answer <handle> <request> (--allow | --deny [<why>])
-      Answer a permission request, as `spawn show` names it. Only a person may answer, and no agent is told
-      of it. Unanswered it is declined after 4 minutes.
-  meridian-next message <handle> <text> [--wake] [--may-join=false]
-  meridian-next message <handle> --wake --held <id>
-      Tell it something. A working spawn reads it in its running execution, or after that with
-      --may-join=false. An ended one starts again, but one that ran on another machine does so only by a
-      command there. While it runs there, a message from here reaches it, by either of its names.
-      One with nothing to do whose prompt cache has expired would read its whole conversation again at full
-      price. Unless that is short (`idle.min_warm_tokens`) the message is refused with exit code 1, also while the
-      spawn waits for its own, and only its text is kept. --wake sends it all the same, and wakes a cancelled
-      spawn too. --held sends one that was kept, by the ID that the answer and `spawn show` give. `idle.wake` says
-      when a message wakes a spawn by itself.
-      A chat that is open gets a message as soon as it has nothing to do, or with its person's next prompt. While
-      it is cold only the prompt brings it. --wake doesn't wait for that. After the person stopped its turn, or before
-      their first prompt since it was opened, nothing but their prompt brings it, --wake or not. After 7 days without either the message
-      has expired: it stays in `spawn show`, and only --held sends it. A chat that isn't open takes none.
-      The answer to a message that the session doesn't take names the sessions that its work goes on in: those
-      started --from it, those that its person went on in with /clear or the like, and its forks. It gives the
-      command that sends to each, and nothing is sent there by itself. While such a session is open, also a chat that is
-      cold gets nothing without --wake, unless that session is a fork, which has a task of its own. What was
-      started on a machine that is neither this one nor the session's isn't known here, and so not named.
-      A chat on another machine that doesn't know of such a session keeps the message for its person's prompt all
-      the same. The answer then names the session, and there is nothing more to send.
-  meridian-next spawn cancel <handle> [--give-up]
-      End it and every spawn below it, and wait until they are gone. One on a machine that is away is cancelled
-      once that is back. --give-up ends it here now. It may run on there: `spawn show` says until when.
-  meridian-next spawn done <handle>
-      Let it finish without waiting for its own spawns, which are cancelled, or background commands.
+/// What one module here has: its commands and their part of the usage.
+pub struct Commands {
+    usage: &'static str,
+    /// Each by its words.
+    parse: &'static [(&'static str, Parse)],
+}
 
+/// Reads what follows a command's words. An error is wrong usage.
+type Parse = fn(Args, &mut Common) -> Result<Action, String>;
+
+/// What a command does, once its arguments are read. It is told whether it is to answer in JSON.
+pub type Action = Box<dyn for<'a> FnOnce(&'a mut Client, bool) -> Doing<'a>>;
+type Doing<'a> = Pin<Box<dyn Future<Output = io::Result<Reply>> + 'a>>;
+
+/// All of them, as the usage has them. An agent can give each through its `meridian` tool too.
+const ALL: &[Commands] = &[
+    spawn::COMMANDS,
+    lists::COMMANDS,
+    show::COMMANDS,
+    wait::COMMANDS,
+    answer::COMMANDS,
+    message::COMMANDS,
+    cancel::COMMANDS,
+    Commands {
+        usage: "
   Another machine that is trusted here (`hub list`) can be asked too: `spawn list --machine <machine>`. Its
   spawns are <machine>/<handle>, such as desk/p42, as `live` lists them,
   for spawn show, wait, cancel and done, message and attach. While it runs a spawn that you started from here,
   its name there means that spawn; once that has ended, it means what that machine has by it.
 
-  meridian-next work list [--done]
-      This project's work items, or with --done those that are finished.
-  meridian-next standing [--work <name>]
-      The standing orders for agents of this project, and the work item that you are on.
-  meridian-next config show [--all]
-      Every setting here: its value, where that comes from, and when a change of it applies.
-  meridian-next config get <key>
-  meridian-next config confirm
-      Look at the variables in `[env]` of this project's meridian.toml, which count only once its user has agreed. It
-      shows them and asks, so it needs a terminal. For a person only.
-  meridian-next config reload [--dry-run] [--force]
-      Read the files again, which otherwise happens within seconds. With a mistake in them the settings
-      stay as they were. It confirms nothing. --dry-run only checks. --force has spawns whose prompt cache is
-      still warm start by the new settings too, next time; nothing that runs is ended.
-  meridian-next schema [<operation>]
-      What the daemon can be asked for, as JSON Schema.
-";
+",
+        parse: &[],
+    },
+    work::COMMANDS,
+    config::COMMANDS,
+    schema::COMMANDS,
+];
+
+pub fn usage() -> String {
+    ALL.iter().map(|it| it.usage).collect()
+}
 
 /// Goes last, for the commands listed before it.
 pub const JSON_USAGE: &str = "\
@@ -161,57 +76,17 @@ What follows a lone -- is taken as it is, such as a message that begins with --.
 const DONE: u8 = 0;
 const FAILED: u8 = 1;
 const UNFINISHED: u8 = 3;
-/// What a cancel can take: 30 seconds to close, and cleaning up after.
-const CANCEL_WAIT: Duration = Duration::from_secs(60);
-const LISTED: usize = 20;
 
 pub fn error_json(code: &str, message: &str) -> String {
     json!({ "error": { "code": code, "message": message } }).to_string()
 }
 
-pub enum Action {
-    Spawn {
-        /// Without what is in these files.
-        request: Box<SpawnRequest>,
-        prompt_file: Option<String>,
-        system_prompt_file: Option<String>,
-        background: bool,
-    },
-    Show {
-        handle: String,
-        assignment: Option<String>,
-    },
-    Wait {
-        /// Absent for every report that is owed.
-        handle: Option<String>,
-        timeout: Duration,
-    },
-    Message {
-        handle: String,
-        text: String,
-        may_join: bool,
-        wake: bool,
-        held: Option<String>,
-    },
-    Answer {
-        handle: String,
-        request: String,
-        allow: bool,
-        why: Option<String>,
-    },
-    Cancel {
-        handle: String,
-        give_up: bool,
-    },
-    Done(String),
-    /// Everything that is one question and one answer.
-    Look {
-        request: Box<ClientRequest>,
-        details: bool,
-    },
-    Schema(Option<String>),
-    /// What the files of the project around this directory say.
-    Confirm(PathBuf),
+/// The options that a command doesn't have to read itself, and what they are without one.
+pub struct Common {
+    /// The machine that is asked.
+    pub machine: Option<String>,
+    /// How long `spawn wait` waits.
+    pub wait: Duration,
 }
 
 pub struct Command {
@@ -248,397 +123,69 @@ impl Reply {
 
 impl Command {
     pub fn parse(mut args: Vec<String>, preferences: &Preferences) -> Result<Self, String> {
-        let words: Vec<&str> = args.iter().map(String::as_str).take(2).collect();
-        let (name, length) = match words[..] {
-            [
-                "spawn",
-                name @ ("show" | "wait" | "answer" | "cancel" | "done" | "list"),
-            ] => (name, 2),
-            ["work", "list"] => ("work list", 2),
-            ["config", "show"] => ("config show", 2),
-            ["config", "get"] => ("config get", 2),
-            ["config", "reload"] => ("config reload", 2),
-            ["config", "confirm"] => ("config confirm", 2),
-            [
-                name @ ("spawn" | "message" | "live" | "standing" | "schema"),
-                ..,
-            ] => (name, 1),
-            ["work", ..] => return Err("it is `work list`".to_owned()),
-            ["config", ..] => {
-                return Err("it is `config show`, `get`, `confirm` or `reload`".to_owned());
-            }
-            _ => return Err("unknown command".to_owned()),
+        let is_it = |(name, _): &&(&str, Parse)| {
+            let length = name.split(' ').count();
+            args.len() >= length && name.split(' ').eq(&args[..length])
         };
-        let name = name.to_owned();
-        let mut args = Args::new(args.split_off(length));
+        let found = ALL.iter().flat_map(|it| it.parse).filter(is_it);
+        // `spawn show` is no spawn.
+        let found = found.max_by_key(|(name, _)| name.len());
+        let Some((name, parse)) = found else {
+            return Err(match args.first().map(String::as_str) {
+                Some("work") => "it is `work list`",
+                Some("config") => "it is `config show`, `get`, `confirm` or `reload`",
+                _ => "unknown command",
+            }
+            .to_owned());
+        };
+        let mut args = Args::new(args.split_off(name.split(' ').count()));
         // It asks a person, so only who runs it says that a program reads it.
-        let prefers_json = preferences.json && name != "config confirm";
+        let prefers_json = preferences.json && *name != "config confirm";
         let json = args.flag("--json") || prefers_json;
-        let mut machine = args.value("--machine")?;
-        let action = match name.as_str() {
-            "spawn" => parse_spawn(args, machine.is_some())?,
-            "wait" => {
-                let timeout = args.value("--timeout")?.map(|value| value.parse());
-                let timeout = timeout.transpose();
-                let timeout = timeout.map_err(|_| "--timeout needs whole seconds")?;
-                let mut handles = args.words()?;
-                let handle = handles.pop();
-                if !handles.is_empty() {
-                    return Err("expected one handle at most".to_owned());
-                }
-                if handle.is_none() && machine.is_some() {
-                    return Err("name the spawn on that machine to wait for".to_owned());
-                }
-                let timeout = timeout.map_or(preferences.wait, Duration::from_secs);
-                Action::Wait { handle, timeout }
-            }
-            "message" => {
-                let may_join = match args.value("--may-join")?.as_deref() {
-                    None | Some("true") => true,
-                    Some("false") => false,
-                    Some(_) => return Err("--may-join is true or false".to_owned()),
-                };
-                let held = args.value("--held")?;
-                let wake = args.flag("--wake") || held.is_some();
-                let (handle, text) = match held {
-                    Some(_) => {
-                        let [handle] = args.positional("a handle, and no text with --held")?;
-                        (handle, String::new())
-                    }
-                    None => args.positional("a handle and one text")?.into(),
-                };
-                Action::Message {
-                    handle,
-                    text,
-                    may_join,
-                    wake,
-                    held,
-                }
-            }
-            "config confirm" if machine.is_some() => {
-                return Err(
-                    "each machine asks its own user: run `config confirm` on the other one"
-                        .to_owned(),
-                );
-            }
-            "config confirm" => {
-                let [] = args.positional("only options")?;
-                Action::Confirm(absolute(".")?)
-            }
-            "schema" if machine.is_some() => {
-                return Err(
-                    "`schema` tells of this program; run it on the other machine".to_owned(),
-                );
-            }
-            "schema" => {
-                let mut words = args.words()?;
-                let name = words.pop();
-                if !words.is_empty() {
-                    return Err("expected one operation at most".to_owned());
-                }
-                Action::Schema(name)
-            }
-            name @ ("list" | "live" | "standing" | "work list" | "config show" | "config get"
-            | "config reload") => parse_look(name, args, &mut machine)?,
-            "answer" => {
-                let (allow, deny) = (args.flag("--allow"), args.flag("--deny"));
-                if allow == deny {
-                    return Err("say --allow or --deny".to_owned());
-                }
-                let mut words = args.words()?.into_iter();
-                let named = (words.next(), words.next());
-                let (Some(handle), Some(request)) = named else {
-                    return Err("name the spawn and its request, as `spawn show` does".to_owned());
-                };
-                let why = words.next();
-                if words.next().is_some() || (allow && why.is_some()) {
-                    return Err(
-                        "expected a handle, a request and, with --deny, one reason".to_owned()
-                    );
-                }
-                Action::Answer {
-                    handle,
-                    request,
-                    allow,
-                    why,
-                }
-            }
-            "cancel" => {
-                let give_up = args.flag("--give-up");
-                let [handle] = args.positional("one handle")?;
-                Action::Cancel { handle, give_up }
-            }
-            "show" => {
-                let assignment = args.value("--assignment")?;
-                let [handle] = args.positional("one handle")?;
-                Action::Show { handle, assignment }
-            }
-            _ => {
-                let [handle] = args.positional("one handle")?;
-                Action::Done(handle)
-            }
+        let mut common = Common {
+            machine: args.value("--machine")?,
+            wait: preferences.wait,
         };
+        let action = parse(args, &mut common)?;
         Ok(Self {
             action,
-            machine,
+            machine: common.machine,
             json,
         })
     }
 
     pub async fn perform(self, mut client: Client) -> io::Result<Reply> {
         client.machine = self.machine;
-        let json = self.json;
-        let client = &mut client;
-        let mut code = DONE;
-        let text = match self.action {
-            Action::Look { request, details } => look(client, *request, details, json).await?,
-            Action::Schema(name) => schema(name.as_deref(), json)?,
-            Action::Confirm(directory) => {
-                let said = confirm(client, directory).await?;
-                match json {
-                    true => json!({ "unconfirmed": [] }).to_string(),
-                    false => said,
-                }
-            }
-            Action::Spawn {
-                mut request,
-                prompt_file,
-                system_prompt_file,
-                background,
-            } => {
-                // It is there for a person and for tests. The agent's shell may be in a sandbox of its CLI's, and its tool isn't.
-                let program = match &request.from {
-                    SpawnFrom::New(new) => new.program.as_ref(),
-                    SpawnFrom::Continued(continued) => continued.program.as_ref(),
-                    SpawnFrom::Fork(_) => None,
+        (self.action)(&mut client, self.json).await
+    }
+}
+
+fn action(perform: impl AsyncFnOnce(&mut Client, bool) -> io::Result<Reply> + 'static) -> Action {
+    Box::new(move |client, json| Box::pin(async move { perform(client, json).await }))
+}
+
+/// A command that is one question and one answer. The response has to be `$answer`, and `$text` says what that holds to a
+/// person. JSON has it as it came.
+macro_rules! question {
+    ($request:expr, $answer:ident, $text:expr) => {{
+        let request = $request;
+        $crate::command::action(async move |client, json| match client.ask(request).await? {
+            meridian::wire::ClientResponse::$answer(it) => {
+                let text = match json {
+                    true => serde_json::json!(it).to_string(),
+                    false => $text(&it),
                 };
-                if client.origin.from_mcp && program.is_some() {
-                    return Err(io::Error::other("--program is not allowed over MCP"));
-                }
-                let read = |path| read_named(path, client.origin.from_mcp);
-                if let SpawnFrom::New(new) = &mut request.from {
-                    new.system_prompt = system_prompt_file.map(read).transpose()?;
-                }
-                if let Some(path) = prompt_file {
-                    request.task.prompt = read(path)?;
-                }
-                return spawn(client, *request, background, json).await;
-            }
-            Action::Show { handle, assignment } => {
-                thread_text(&client.show(&handle, assignment).await?, json, None)?
-            }
-            Action::Wait {
-                handle: Some(handle),
-                timeout,
-            } => {
-                let it = client.settle_on(&handle).await?;
-                let waiting = Waiting {
-                    timeout: Some(timeout),
-                    takes: true,
-                    ..Waiting::on(it.handle, it.assignment)
-                };
-                return waiting.wait(client).await?.reply(json, &[]);
-            }
-            Action::Wait {
-                handle: None,
-                timeout,
-            } => return wait_for_owed(client, timeout, json).await,
-            Action::Message {
-                handle,
-                text,
-                may_join,
-                wake,
-                held,
-            } => {
-                let env = environment();
-                let request = ClientRequest::Message {
-                    handle: handle.clone(),
+                Ok($crate::command::Reply::new(
                     text,
-                    may_join,
-                    wake,
-                    held,
-                    env,
-                };
-                let accepted = match client.ask(request).await {
-                    Ok(ClientResponse::Accepted(accepted)) => accepted,
-                    Ok(ClientResponse::Held(held)) => {
-                        let text = sent::held(&held, json);
-                        return Ok(Reply::new(text, json, u8::from(held.refused)));
-                    }
-                    Ok(other) => return Err(unexpected(&other)),
-                    Err(error) => {
-                        let addressed = client.name_here(&handle);
-                        let text = sent::refused(&error, &addressed, json).ok_or(error)?;
-                        return Ok(Reply::new(text, json, 1));
-                    }
-                };
-                let warnings = say_warnings(client, &accepted.warnings, json);
-                warnings + &sent::accepted(&accepted, may_join, json)
+                    json,
+                    $crate::command::DONE,
+                ))
             }
-            Action::Answer {
-                handle,
-                request,
-                allow,
-                why,
-            } => {
-                let answer = ClientRequest::Answer {
-                    handle: handle.clone(),
-                    request_id: request.clone(),
-                    allow,
-                    message: why,
-                };
-                done(client, answer).await?;
-                let word = if allow { "Allowed" } else { "Denied" };
-                match json {
-                    true => {
-                        json!({ "handle": handle, "request": request, "allow": allow }).to_string()
-                    }
-                    false => format!("{word}. {handle} goes on"),
-                }
-            }
-            Action::Cancel { handle, give_up } => {
-                let ThreadState {
-                    handle, assignment, ..
-                } = client.settle_on(&handle).await?;
-                let request = ClientRequest::Cancel {
-                    handle: handle.clone(),
-                    give_up,
-                };
-                done(client, request).await?;
-                let waiting = Waiting {
-                    timeout: Some(CANCEL_WAIT),
-                    through_permissions: true,
-                    ..Waiting::on(handle, assignment)
-                };
-                let waited = waiting.wait(client).await?;
-                if waited.reason != WaitEnd::Finished {
-                    code = UNFINISHED;
-                }
-                thread_text(&waited.thread, json, Some(waited.reason))?
-            }
-            Action::Done(handle) => {
-                let handle = client.settle_on(&handle).await?.handle;
-                let request = ClientRequest::Done {
-                    handle: handle.clone(),
-                };
-                done(client, request).await?;
-                thread_text(&client.show(&handle, None).await?, json, None)?
-            }
-        };
-        Ok(Reply::new(text, json, code))
-    }
+            other => Err($crate::client::unexpected(&other)),
+        })
+    }};
 }
-
-/// `live` takes the machine for itself: this one's daemon lists what it has heard of all.
-fn parse_look(name: &str, mut args: Args, machine: &mut Option<String>) -> Result<Action, String> {
-    let project_root = Some(absolute(".")?);
-    let mut details = false;
-    let request = match name {
-        "live" => {
-            details = args.flag("--details");
-            let local = args.flag("--local");
-            if local && machine.is_some() {
-                return Err("give --local or --machine, not both".to_owned());
-            }
-            ClientRequest::Live {
-                project_root,
-                global: args.flag("--global"),
-                machine: machine.take(),
-                local,
-                refresh: args.flag("--refresh"),
-            }
-        }
-        "list" => {
-            let view = match args.value("--view")?.as_deref() {
-                None => None,
-                Some("recent") => Some(SpawnView::Recent),
-                Some("active") => Some(SpawnView::Active),
-                Some("all") => Some(SpawnView::All),
-                Some(_) => return Err("--view is recent, active or all".to_owned()),
-            };
-            let limit = args.value("--limit")?.map(|it| it.parse()).transpose();
-            ClientRequest::SpawnList {
-                project: None,
-                project_root,
-                view,
-                limit: limit
-                    .map_err(|_| "--limit needs a number")?
-                    .unwrap_or(LISTED),
-                global: args.flag("--global"),
-                work: args.value("--work")?,
-                status: args.value("--status")?,
-            }
-        }
-        "work list" => ClientRequest::WorkList {
-            project_root,
-            done: args.flag("--done"),
-        },
-        "standing" => ClientRequest::Standing {
-            project_root,
-            work: args.value("--work")?,
-        },
-        "config show" => ClientRequest::ConfigShow {
-            project_root,
-            all: args.flag("--all"),
-        },
-        "config reload" => ClientRequest::ConfigReload {
-            project_root,
-            force: args.flag("--force"),
-            dry_run: args.flag("--dry-run"),
-        },
-        _ => {
-            let [key] = args.positional("one key")?;
-            let request = Box::new(ClientRequest::ConfigGet { project_root, key });
-            return Ok(Action::Look { request, details });
-        }
-    };
-    let [] = args.positional("only options")?;
-    Ok(Action::Look {
-        request: Box::new(request),
-        details,
-    })
-}
-
-async fn look(
-    client: &Client,
-    request: ClientRequest,
-    details: bool,
-    json: bool,
-) -> io::Result<String> {
-    let answer = client.ask(request).await?;
-    macro_rules! say {
-        ($answer:expr, $as_text:expr) => {
-            match json {
-                true => json!($answer).to_string(),
-                false => $as_text,
-            }
-        };
-    }
-    Ok(match &answer {
-        ClientResponse::Threads(list) => say!(list, listing::threads(list, details)),
-        ClientResponse::Work(list) => say!(list, listing::work(list)),
-        ClientResponse::Standing(orders) => say!(orders, listing::standing(orders)),
-        ClientResponse::ConfigShown(shown) => say!(shown, listing::config(shown)),
-        ClientResponse::ConfigSetting(setting) => say!(setting, listing::setting(setting)),
-        ClientResponse::ConfigReloaded(done) => say!(done, listing::reloaded(done)),
-        other => return Err(unexpected(other)),
-    })
-}
-
-/// Known here, so no daemon is asked.
-fn schema(name: Option<&str>, json: bool) -> io::Result<String> {
-    let schemas = describe_operations(name).ok_or_else(|| {
-        let name = name.unwrap_or_default();
-        let problem = format!("there is no operation {name}; `schema` lists them");
-        refusal(problem, "not_found".to_owned())
-    })?;
-    Ok(match (name, json) {
-        (None, false) => listing::operations(&schemas),
-        (None, true) => json!(schemas).to_string(),
-        (Some(_), true) => json!(schemas.operations[0]).to_string(),
-        (Some(_), false) => serde_json::to_string_pretty(&schemas.operations[0])?,
-    })
-}
+pub(crate) use question;
 
 /// To whoever watches. An agent sees no stderr of its tool, so it gets them with the answer; JSON has them.
 fn say_warnings(client: &Client, warnings: &[String], json: bool) -> String {

@@ -310,7 +310,7 @@ does that.
   question (`ask_instead`), and the client makes the same request again after the answer. **So nothing lasting may be done before the
   start is past `clear`**: no line in a journal, no handle, no request key. **A value of a variable goes into `EnvReview` and into no
   error, warning or log.**
-- **A command that asks no daemon and isn't for the agent's `meridian` tool stays out of `command.rs`**, as `mars_command.rs` does: whatever
+- **A command that asks no daemon and isn't for the agent's `meridian` tool stays out of `ALL` in `command.rs`**, as `mars_command.rs` does: whatever
   that parses, the tool runs too.
 - **Configuration comes from `Daemon::project_for`, or `Daemon::project_of` for a thread.** Take it once for each
   request, and never keep it across one: that is how a setting applies live. The caller's `MERIDIAN_*` variables go on
@@ -336,7 +336,7 @@ does that.
   the time you open it. A file that is replaced meanwhile is opened again, and never counts as missing: settings would fall back
   to their defaults. (On Windows opening it can itself say so for a moment.)
 - **Text for a person's terminal goes through `plain.rs`**, as `Reply::new` and the tables in `listing.rs` do. The
-  JSON has it as it came. `command.rs` returns its answer instead of printing it, because the MCP server
+  JSON has it as it came. A command returns its answer (`Reply`) instead of printing it, because the MCP server
   (`mcp.rs`) runs the same code, and its stdout is a protocol.
 
 ## Agents, skills and git

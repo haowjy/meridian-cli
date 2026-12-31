@@ -2,7 +2,7 @@
 
 use super::args::{Args, absolute, parse_harness, parse_program};
 use super::wait::Waiting;
-use super::{Action, DONE, Reply, environment, say_warnings};
+use super::{Action, Commands, Common, DONE, Reply, action, environment, say_warnings};
 use crate::client::{Client, unexpected};
 use meridian::plain::aside;
 use meridian::wire::{
@@ -12,6 +12,53 @@ use meridian::wire::{
 use serde_json::json;
 use std::io;
 use std::path::{Path, PathBuf};
+
+pub const COMMANDS: Commands = Commands {
+    usage: "meridian-next spawn --agent <name> | --skills <names> | --harness <name> | --fork [<handle>] | --from [<handle>]
+                      --prompt <text> [options]
+      Run an agent and print its report.
+      --agent <name>               one of the project's agents, as Mars knows it: its instructions, model and
+                                   harness. --harness and --model overrule the last two
+      --skills <name>[,<name>...]  give it these skills of the project's too, with those that they bring along, or start one
+                                   that has only them; repeatable, also -s: `spawn --skills testing --prompt \"...\"`
+      --harness <name>             claude, codex, agy, pi or opencode
+      --fork [<handle>]            a copy of this conversation, a spawn's or a chat's, or of your own: it knows all
+                                   that was said there, and the original goes on undisturbed. It runs just as that
+                                   does, so it takes no other agent, skills, harness, model, instructions, directory or --arg.
+                                   With most harnesses it reads the conversation from the prompt cache; where it
+                                   can't, a warning says so. An agent forks itself and its own spawns
+      --from [<handle>]            start a new agent that is told where the work of this session, a spawn's or a chat's,
+                                   stands: its status and report, its work item and directory, and how to look
+                                   further. It gets nothing of the conversation. Without a handle it is your own.
+                                   Repeatable: `spawn --from p3 --from desk/p7 --prompt \"Merge what they did\"`.
+                                   The agent, harness and model that were asked for by name for the first one count here too,
+                                   unless you name others; --agent \"\" is for none. From a session of another project or
+                                   machine come only the references
+      --prompt-file <path>         read the prompt from a file, or from stdin with -
+      --system-prompt-file <path>  give the agent these instructions. Not with --agent or --skills, which bring their own
+      --model <name>               which of the harness's models
+      --program <path>             run this instead of the harness's own program
+      --arg <argument>             pass this to it; repeatable
+      --task-dir <path>            the directory it works in; by default yours if you are an agent, else the one you
+                                   are in. It is told so: every CLI starts in the root of its project, which is
+                                   yours if you are an agent, else that of the directory you are in, whatever
+                                   --task-dir says. The root of a linked worktree is the main checkout
+      --work <name>                the work item it is part of; by default yours
+      --desc <text>                what it is for, in one line, for the lists
+      --bg                         return at once. A spawn gets the report by itself once its turn has ended,
+                                   and so does a chat, or with its person's next prompt. A person, or a chat in
+                                   agy, gets it with `spawn wait`
+      --continue <handle>          go on with an ended spawn, which becomes yours. It keeps its harness,
+                                   directory and instructions
+      --machine <machine>          run it on another machine that is trusted here (`hub list`), in the same place in
+                                   this project, which needs the same `project.id` there, and with the environment
+                                   of that user's login shell. It is one of your spawns here, by its handle here.
+                                   Its files stay there. When it asks for a permission, a person's `spawn` or `spawn wait`
+                                   returns with that, and they answer with `spawn answer`. Only a person can use
+                                   --program, --arg or --task-dir (an absolute path there). An ended one goes on only there
+",
+    parse: &[("spawn", parse)],
+};
 
 /// What a fork has from its parent, for good: it would miss the parent's prompt cache with anything else.
 const FIXED_IN_A_FORK: &[&str] = &[
@@ -26,7 +73,7 @@ const FIXED_IN_A_FORK: &[&str] = &[
 ];
 
 /// The tool reads for an agent, and a shell's own commands read as that shell can.
-pub fn read_named(path: String, for_tool: bool) -> io::Result<String> {
+fn read_named(path: String, for_tool: bool) -> io::Result<String> {
     let text = match path.as_str() {
         "-" if for_tool => Err(io::Error::other("there is no stdin to read here")),
         "-" => io::read_to_string(io::stdin()),
@@ -45,8 +92,9 @@ fn is_absolute_anywhere(path: &str) -> bool {
     path.starts_with(['/', '\\']) || has_drive
 }
 
-/// `is_elsewhere` when it is to run on another machine.
-pub fn parse_spawn(mut args: Args, is_elsewhere: bool) -> Result<Action, String> {
+fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
+    // It is to run on another machine.
+    let is_elsewhere = common.machine.is_some();
     let sources = args.sources();
     if !sources.is_empty()
         && let Some(other) = args.any_of(&["--fork", "--continue"])
@@ -139,7 +187,7 @@ pub fn parse_spawn(mut args: Args, is_elsewhere: bool) -> Result<Action, String>
             from: sources,
         }),
     };
-    let request = SpawnRequest {
+    let mut request = SpawnRequest {
         task: Task {
             prompt,
             work,
@@ -148,12 +196,25 @@ pub fn parse_spawn(mut args: Args, is_elsewhere: bool) -> Result<Action, String>
         from,
         env: environment(),
     };
-    Ok(Action::Spawn {
-        request: Box::new(request),
-        prompt_file,
-        system_prompt_file,
-        background,
-    })
+    Ok(action(async move |client, json| {
+        // It is there for a person and for tests. The agent's shell may be in a sandbox of its CLI's, and its tool isn't.
+        let program = match &request.from {
+            SpawnFrom::New(new) => new.program.as_ref(),
+            SpawnFrom::Continued(continued) => continued.program.as_ref(),
+            SpawnFrom::Fork(_) => None,
+        };
+        if client.origin.from_mcp && program.is_some() {
+            return Err(io::Error::other("--program is not allowed over MCP"));
+        }
+        let read = |path| read_named(path, client.origin.from_mcp);
+        if let SpawnFrom::New(new) = &mut request.from {
+            new.system_prompt = system_prompt_file.map(read).transpose()?;
+        }
+        if let Some(path) = prompt_file {
+            request.task.prompt = read(path)?;
+        }
+        spawn(client, request, background, json).await
+    }))
 }
 
 async fn accepted(client: &Client, request: ClientRequest) -> io::Result<Accepted> {
@@ -163,7 +224,7 @@ async fn accepted(client: &Client, request: ClientRequest) -> io::Result<Accepte
     }
 }
 
-pub async fn spawn(
+async fn spawn(
     client: &mut Client,
     request: SpawnRequest,
     background: bool,

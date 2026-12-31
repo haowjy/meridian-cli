@@ -197,6 +197,11 @@ pub fn absolute(path: impl Into<PathBuf>) -> Result<PathBuf, String> {
     std::path::absolute(path.into()).map_err(|error| error.to_string())
 }
 
+/// Any directory in a project says which one is meant.
+pub fn here() -> Result<Option<PathBuf>, String> {
+    absolute(".").map(Some)
+}
+
 /// A bare name is looked up on `PATH`.
 pub fn parse_program(args: &mut Args) -> Result<Option<PathBuf>, String> {
     match args.value("--program")?.map(PathBuf::from) {

@@ -1,13 +1,55 @@
 //! Waiting for reports, for `spawn wait` and for whatever else ends once a spawn has.
 
+use super::args::Args;
 use super::thread::{describe, thread_json, thread_text};
-use super::{DONE, FAILED, Reply, UNFINISHED};
+use super::{Action, Commands, Common, DONE, FAILED, Reply, UNFINISHED, action};
 use crate::client::{Client, unexpected};
 use meridian::transport::{ClientStream, Connection, random_id};
 use meridian::wire::{Awaited, ClientRequest, ClientResponse, Status, ThreadState, WaitEnd};
 use serde_json::json;
 use std::io;
 use std::time::{Duration, Instant};
+
+pub const COMMANDS: Commands = Commands {
+    usage: "  meridian-next spawn wait [<handle>] [--timeout <seconds>]
+      Wait for the report of what it is working on now, by default `timeouts.wait_seconds`, 1800. Without a
+      handle: for every report that you are owed. A spawn, or a chat in anything but agy, is given the reports of the spawns
+      it started by itself, once its turn has ended, so waiting is for when you need one before you go on. That starts a
+      turn, also when the prompt cache has expired. A report that you got from here doesn't come again. When the time is up it
+      returns with exit code 3, and for a person also when the spawn asks for a permission. An agent's goes on until that is
+      answered or declined. It cancels nothing and can be repeated. For a spawn on another machine all of this is the same. It also returns, once for each spawn and
+      with exit code 3, when nothing has come from that machine for `timeouts.remote_unreachable_seconds`, 600:
+      the spawn isn't over then, and `spawn show` says why and what to do.
+",
+    parse: &[("spawn wait", parse)],
+};
+
+fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
+    let timeout = args.value("--timeout")?.map(|value| value.parse());
+    let timeout = timeout.transpose();
+    let timeout = timeout.map_err(|_| "--timeout needs whole seconds")?;
+    let timeout = timeout.map_or(common.wait, Duration::from_secs);
+    let mut handles = args.words()?;
+    let handle = handles.pop();
+    if !handles.is_empty() {
+        return Err("expected one handle at most".to_owned());
+    }
+    if handle.is_none() && common.machine.is_some() {
+        return Err("name the spawn on that machine to wait for".to_owned());
+    }
+    Ok(action(async move |client, json| {
+        let Some(handle) = handle else {
+            return wait_for_owed(client, timeout, json).await;
+        };
+        let it = client.settle_on(&handle).await?;
+        let waiting = Waiting {
+            timeout: Some(timeout),
+            takes: true,
+            ..Waiting::on(it.handle, it.assignment)
+        };
+        waiting.wait(client).await?.reply(json, &[])
+    }))
+}
 
 /// On these assignments alone, whatever their threads are asked next, and across daemons.
 pub struct Waiting {
@@ -76,8 +118,8 @@ impl Waiting {
     }
 }
 
-/// `spawn wait` without a handle.
-pub async fn wait_for_owed(client: &Client, timeout: Duration, json: bool) -> io::Result<Reply> {
+/// `spawn wait` without a handle: for every report that is owed.
+async fn wait_for_owed(client: &Client, timeout: Duration, json: bool) -> io::Result<Reply> {
     let begun = Instant::now();
     let (mut left, coming) = match client.ask(ClientRequest::Owed).await? {
         ClientResponse::Owed {
