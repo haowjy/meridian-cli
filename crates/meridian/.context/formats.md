@@ -21,6 +21,14 @@ the wire, or a CLI. A build may be older or newer than whoever wrote what it rea
 - **Only the log events in that promise may decide an outcome**, so a build can skip any other that it doesn't know. A
   CLI's shim takes the commands in `COMMANDS`, that of a server only `SERVER_COMMANDS`; check `ShimHello::commands`
   before sending any other.
+- **Tool payloads stay in the feed.** The shim's log can carry a native JSON `input` on `tool.start` and `result` on
+  `tool.end`. Neither is required, including in older logs. The ends share the call's `id` and, for a child call,
+  `subagent` (the native scope that identified it). A preview has `truncated: true`, `original_bytes` and `preview`;
+  see [which payloads can be cut](../../meridian-engine/.context/clis.md#tool-calls-in-the-feed).
+  The journal keeps none of these fields. The state reader skips payloads before the tagged event is decoded,
+  including after restart; forwarding still reads the original line.
+  `meridian-next attach p1` shows short plain-text call summaries, labels subagent calls and shows reported
+  failures. Use `meridian-next attach --tui p1` to open the native conversation for details.
 - **A build refuses a start that it can't read all of**, from a program on its own machine and from another one: `NewSpawn`,
   `ChatStartRequest` and what else a start is made of have `deny_unknown_fields`, and so has every type inside them, as it doesn't reach into those. Leave out a new field there where it has no value
   (`skip_serializing_if`), or an older build refuses every start. One for another machine is journaled as it was asked for (`There::start`): a build that

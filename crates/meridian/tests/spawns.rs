@@ -583,7 +583,12 @@ fn a_message_to_a_closing_cli_starts_the_next_even_across_a_daemon_restart() {
 fn an_interrupt_stops_one_execution_though_the_daemon_or_the_shim_is_killed_during_it() {
     for kills_shim in [false, true] {
         let home = Home::new();
-        let (handle, _) = home.start_execution("one", "20000", &["--interrupt-ms", "1500"]);
+        let gate = home.work.path().join("finish-interrupt");
+        let (handle, _) = home.start_execution(
+            "one",
+            "120000",
+            &["--interrupt-until", gate.to_str().unwrap()],
+        );
         let queued = home.run(&["message", &handle, "two", "--may-join=false", "--json"]);
         let queued: Accepted = serde_json::from_str(&queued).unwrap();
         let interrupt = |key| {
@@ -595,7 +600,7 @@ fn an_interrupt_stops_one_execution_though_the_daemon_or_the_shim_is_killed_duri
         // The start, both messages and the interrupt, which the CLI is slow to follow.
         let log = || std::fs::read_to_string(home.log(&handle)).unwrap();
         wait_for(|| log().matches("command.taken").count() == 4);
-        assert!(!log().contains("execution.cancelled"), "too slow");
+        assert!(!log().contains("execution.cancelled"));
         let daemon = home.daemon();
         if kills_shim {
             kill(home.shim(&handle));
@@ -612,11 +617,13 @@ fn an_interrupt_stops_one_execution_though_the_daemon_or_the_shim_is_killed_duri
             assert_eq!(home.show(&handle).unfinished_text, "echo: one");
             // Whoever asked may have been cut off, and asks the next daemon the same again.
             interrupt("first");
+            std::fs::write(&gate, "").unwrap();
             let next = |state: &ThreadState| state.unfinished_text == "echo: two";
             home.wait_until(&handle, next);
             assert_eq!(log().matches("command.taken").count(), 4);
             assert_eq!(log().matches("execution.cancelled").count(), 1);
             interrupt("second");
+            std::fs::write(&gate, "").unwrap();
             let state = home.end(&handle);
             assert_eq!(state.status, Status::Cancelled, "{state:?}");
             assert_eq!(state.reason.as_deref(), Some("interrupted"));

@@ -733,6 +733,8 @@ impl Replay {
             "CheckWork" => Event::ToolStart {
                 id: "tool".into(),
                 name: "Bash".into(),
+                subagent: None,
+                input: None,
             },
             "Unfamiliar" => Event::UnknownMessage {
                 kind: "new".into(),

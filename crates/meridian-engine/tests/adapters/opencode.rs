@@ -183,7 +183,8 @@ fn opencode_joins_and_takes_a_message_back_from_an_interrupted_execution() {
     assert_eq!(run.written().len(), 1);
     run.until("session.execution.succeeded");
     assert_eq!(run.usage(), [(3614, 89), (142, 9)]);
-    assert_eq!(tools(&run), ["shell ends, error false"]);
+    // This recording has the early name and the ending, but no event with the finished input.
+    assert_eq!(tools(&run), ["shell starts", "shell ends, error false"]);
     run.expect(&["joined b", "completed pear\n\nGIRAFFE"]);
 
     run.input(message("c", true));

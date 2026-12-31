@@ -3,12 +3,13 @@
 use crate::client::{Client, unexpected};
 use crate::command::describe;
 use crate::sent;
-use meridian::plain::{aside, plain};
+use meridian::plain::{aside, plain, plain_line};
 use meridian::wire::{
     ClientRequest, ClientResponse, Cursor, LogEvent, LogLine, Permission, Status, ThreadState,
     refusal,
 };
 use meridian_engine::events::HarnessEvent;
+use serde_json::Value;
 use std::io::{self, Write};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -111,6 +112,58 @@ pub async fn attach(
 
 fn is_over(state: &ThreadState) -> bool {
     state.status.is_over() && state.ended
+}
+
+fn tool_line(name: &str, subagent: bool, failed: bool, payload: Option<&Value>) -> String {
+    const WIDTH: usize = 76;
+    let mut line = plain_line(name);
+    if subagent {
+        line.insert_str(0, "subagent: ");
+    }
+    if failed {
+        line.push_str(" failed");
+    }
+    if let Some(payload) = payload {
+        let aggregate = payload.get("aggregatedOutput");
+        let output = aggregate.unwrap_or(payload);
+        let preview = [
+            "command",
+            "CommandLine",
+            "path",
+            "file_path",
+            "Path",
+            "message",
+            "preview",
+        ]
+        .into_iter()
+        .find_map(|key| output.get(key).and_then(Value::as_str))
+        .or_else(|| output.as_str())
+        .or_else(|| output.pointer("/content/0/text").and_then(Value::as_str))
+        .or_else(|| output.pointer("/0/text").and_then(Value::as_str))
+        .or_else(|| output.pointer("/0/path").and_then(Value::as_str));
+        let json;
+        let raw = if let Some(preview) = preview {
+            preview
+        } else if aggregate.is_some() || payload.get("exitCode").is_some() {
+            ""
+        } else {
+            json = payload.to_string();
+            &json
+        };
+        if let Some(preview) = raw.lines().map(plain_line).find(|it| !it.trim().is_empty()) {
+            line.push_str(": ");
+            line.push_str(preview.trim());
+        } else if let Some(code) = payload.get("exitCode").and_then(Value::as_i64) {
+            line.push_str(&format!(": exit code {code}"));
+        }
+    }
+    if let Some((at, _)) = line.char_indices().nth(WIDTH - 1)
+        && line[at..].chars().nth(1).is_some()
+    {
+        line.truncate(at);
+        line.push('…');
+    }
+    line
 }
 
 async fn act(
@@ -227,7 +280,19 @@ impl View {
                 text,
                 reasoning: false,
             } => self.say(&text),
-            HarnessEvent::ToolStart { name, .. } => self.note(&name),
+            HarnessEvent::ToolStart {
+                name,
+                input,
+                subagent,
+                ..
+            } => self.note(&tool_line(&name, subagent.is_some(), false, input.as_ref())),
+            HarnessEvent::ToolEnd {
+                name,
+                is_error: true,
+                result,
+                subagent,
+                ..
+            } => self.note(&tool_line(&name, subagent.is_some(), true, result.as_ref())),
             HarnessEvent::PermissionOpened { tool, detail, .. } => {
                 let id = format!("{proc_num}.{}", line.line);
                 self.ask(&id, &tool, &detail)

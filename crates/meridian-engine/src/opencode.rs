@@ -18,7 +18,7 @@ use crate::contract::{
     Owed, Phase, Readiness, SessionMode, StreamState, Surroundings, Usage, cancelled, failed, text,
     withdrawn,
 };
-use crate::events::HarnessEvent;
+use crate::events::{HarnessEvent, recorded_payload};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -83,7 +83,7 @@ const IGNORED: &str = "agent.updated artifact.updated command.updated config.upd
     session.message.content.updated session.metadata.updated session.model.selected \
     session.moved session.permissions session.renamed session.revert.cleared session.revert.committed session.revert.staged session.shell.ended \
     session.shell.started session.skill.activated session.status session.step.first-token \
-    session.step.streamed session.synthetic session.tool.called session.tool.durable \
+    session.step.streamed session.synthetic session.tool.durable \
     session.tool.input.delta session.tool.input.ended session.tool.progress session.unarchived \
     session.usage.recorded session.usage.updated session.viewed shell.created shell.deleted \
     shell.exited skill.updated tui.command.execute tui.prompt.append tui.session.select \
@@ -192,6 +192,7 @@ struct OpenCodeAdapter {
     looks: u64,
     /// The sessions of its subagents, and theirs.
     subagents: BTreeSet<String>,
+    subagent_tools: BTreeMap<String, Tools>,
     asks: BTreeMap<String, Ask>,
     /// The requests that are over. None opens again.
     closed: BTreeSet<String>,
@@ -280,7 +281,7 @@ struct Execution {
     /// By assistant message, whether it is reasoning, and its place among the parts of that kind.
     parts: BTreeMap<(String, bool, u64), Part>,
     /// By assistant message and call.
-    tools: BTreeMap<(String, String), Tool>,
+    tools: Tools,
     counted: BTreeSet<String>,
     /// The texts of the last assistant message that had any.
     answer: (String, BTreeMap<u64, String>),
@@ -300,7 +301,28 @@ struct Part {
 
 struct Tool {
     name: String,
+    started: bool,
     ended: bool,
+}
+
+type Tools = BTreeMap<(String, String), Tool>;
+
+enum ToolStage {
+    Reading,
+    Called,
+    Ended { is_error: bool },
+}
+
+impl ToolStage {
+    fn of(kind: &str) -> Option<Self> {
+        Some(match kind {
+            "session.tool.input.started" => Self::Reading,
+            "session.tool.called" => Self::Called,
+            "session.tool.success" => Self::Ended { is_error: false },
+            "session.tool.failed" => Self::Ended { is_error: true },
+            _ => return None,
+        })
+    }
 }
 
 struct Ask {
@@ -339,6 +361,7 @@ struct Look {
     since: Option<u64>,
     /// Our session is active.
     active: bool,
+    active_children: BTreeSet<String>,
     /// By part, but for those two. The transcript is newest first.
     found: BTreeMap<&'static str, Vec<Value>>,
     /// What came meanwhile. In one that counts, that is only of the running execution and its requests.
@@ -412,6 +435,7 @@ impl OpenCodeAdapter {
             is_unreadable: false,
             looks: 0,
             subagents: BTreeSet::new(),
+            subagent_tools: BTreeMap::new(),
             asks: BTreeMap::new(),
             closed: BTreeSet::new(),
             stale_jobs: BTreeSet::new(),
@@ -882,6 +906,14 @@ impl OpenCodeAdapter {
         let session_id = text(data, "/sessionID");
         let of_execution = kind.starts_with("session.execution.");
         if session_id.is_some_and(|id| id != self.session_id) || self.session_id.is_empty() {
+            if let Some(id) = session_id.filter(|id| self.subagents.contains(*id)) {
+                if let Some(stage) = ToolStage::of(kind) {
+                    let tools = self.subagent_tools.entry(id.into()).or_default();
+                    Self::on_tool_event(tools, stage, data, Some(id), out);
+                } else if of_execution {
+                    self.subagent_tools.remove(id);
+                }
+            }
             if let Some(id) = session_id
                 && of_execution
                 && kind != "session.execution.started"
@@ -992,11 +1024,11 @@ impl OpenCodeAdapter {
                     _ => self.changed("a text without its words"),
                 }
             }
-            "session.tool.input.started" => {
-                self.tool_started(message, data, out);
+            kind if let Some(stage) = ToolStage::of(kind) => {
+                if let Some(execution) = &mut self.execution {
+                    Self::on_tool_event(&mut execution.tools, stage, data, None, out);
+                }
             }
-            "session.tool.success" => self.tool_ended(message, data, false, out),
-            "session.tool.failed" => self.tool_ended(message, data, true, out),
             _ => out.report_unless(IGNORED, kind, event),
         }
     }
@@ -1082,33 +1114,66 @@ impl OpenCodeAdapter {
         }
     }
 
-    fn tool_started(&mut self, message: &str, call: &Value, out: &mut AdapterStep) {
-        let Some(execution) = &mut self.execution else {
+    fn on_tool_event(
+        tools: &mut Tools,
+        stage: ToolStage,
+        call: &Value,
+        subagent: Option<&str>,
+        out: &mut AdapterStep,
+    ) {
+        let Some(message) = text(call, "/assistantMessageID") else {
             return;
         };
-        let id = text(call, "/id").unwrap_or_default().to_owned();
-        let known = execution.tools.entry((message.into(), id.clone()));
-        known.or_insert_with(|| {
-            let name = text(call, "/name").unwrap_or("tool").to_owned();
-            let ended = false;
-            out.events.push(HarnessEvent::ToolStart {
-                id,
-                name: name.clone(),
-            });
-            Tool { name, ended }
-        });
+        Self::report_tool(tools, message, call, call, stage, subagent, out);
     }
 
-    fn tool_ended(&mut self, message: &str, call: &Value, is_error: bool, out: &mut AdapterStep) {
-        self.tool_started(message, call, out);
-        let id = text(call, "/id").unwrap_or_default().to_owned();
-        if let Some(execution) = &mut self.execution
-            && let Some(tool) = execution.tools.get_mut(&(message.into(), id.clone()))
+    fn report_tool(
+        tools: &mut Tools,
+        message: &str,
+        call: &Value,
+        payload: &Value,
+        stage: ToolStage,
+        subagent: Option<&str>,
+        out: &mut AdapterStep,
+    ) {
+        let Some(id) = text(call, "/id") else {
+            return;
+        };
+        let tool = tools
+            .entry((message.into(), id.into()))
+            .or_insert_with(|| Tool {
+                name: text(call, "/name").unwrap_or("tool").into(),
+                started: false,
+                ended: false,
+            });
+        if !matches!(stage, ToolStage::Reading) && !std::mem::replace(&mut tool.started, true) {
+            out.events.push(HarnessEvent::ToolStart {
+                id: id.into(),
+                name: tool.name.clone(),
+                subagent: subagent.map(str::to_owned),
+                input: payload.get("input").cloned(),
+            });
+        }
+        if let ToolStage::Ended { is_error } = stage
             && !std::mem::replace(&mut tool.ended, true)
         {
-            let name = tool.name.clone();
-            out.events
-                .push(HarnessEvent::ToolEnd { id, name, is_error });
+            let result = if is_error {
+                payload.get("error").cloned()
+            } else {
+                payload.get("content").map(recorded_payload)
+            };
+            let is_error = is_error
+                || payload
+                    .pointer("/metadata/exit")
+                    .and_then(Value::as_i64)
+                    .is_some_and(|code| code != 0);
+            out.events.push(HarnessEvent::ToolEnd {
+                id: id.into(),
+                name: tool.name.clone(),
+                is_error,
+                subagent: subagent.map(str::to_owned),
+                result,
+            });
         }
     }
 
@@ -1285,6 +1350,7 @@ impl OpenCodeAdapter {
         self.stream = Stream::Looks(Look {
             since: None,
             active: false,
+            active_children: BTreeSet::new(),
             found: BTreeMap::new(),
             held: Vec::new(),
         });
@@ -1343,6 +1409,12 @@ impl OpenCodeAdapter {
             }
             ("active", _, Some(Value::Object(active))) => {
                 look.active = active.contains_key(&self.session_id);
+                look.active_children = self
+                    .subagent_tools
+                    .keys()
+                    .filter(|id| active.contains_key(*id))
+                    .cloned()
+                    .collect();
                 &Vec::new()
             }
             (_, _, Some(Value::Array(items))) if part != "active" => items,
@@ -1438,6 +1510,8 @@ impl OpenCodeAdapter {
     /// asks for, and at the end what came meanwhile.
     fn settle(&mut self, look: Look, before: &Passing, out: &mut AdapterStep) {
         self.looked = look.since;
+        self.subagent_tools
+            .retain(|id, _| look.active_children.contains(id));
         self.results.clear();
         self.jobs.clear();
         for job in &look.found["jobs"] {
@@ -1550,11 +1624,26 @@ impl OpenCodeAdapter {
                             self.tell(id, reasoning, *place, whole, out);
                             *place += 1;
                         }
-                        "tool" => match text(part, "/state/status") {
-                            Some("completed") => self.tool_ended(id, part, false, out),
-                            Some("error") => self.tool_ended(id, part, true, out),
-                            _ => self.tool_started(id, part, out),
-                        },
+                        "tool" => {
+                            if let Some(execution) = &mut self.execution {
+                                let state = &part["state"];
+                                let stage = match text(state, "/status") {
+                                    Some("pending") => ToolStage::Reading,
+                                    Some("completed") => ToolStage::Ended { is_error: false },
+                                    Some("error") => ToolStage::Ended { is_error: true },
+                                    _ => ToolStage::Called,
+                                };
+                                Self::report_tool(
+                                    &mut execution.tools,
+                                    id,
+                                    part,
+                                    state,
+                                    stage,
+                                    None,
+                                    out,
+                                );
+                            }
+                        }
                         _ => {}
                     }
                 }

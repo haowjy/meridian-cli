@@ -559,7 +559,12 @@ impl Prompt {
             let name = tool_name(update);
             self.tools.insert(id.into(), name.clone());
             let id = id.into();
-            out.events.push(HarnessEvent::ToolStart { id, name });
+            out.events.push(HarnessEvent::ToolStart {
+                id,
+                name,
+                subagent: None,
+                input: None,
+            });
         }
         let status = text(update, "/status");
         if let Some("completed" | "failed") = status
@@ -569,6 +574,8 @@ impl Prompt {
                 id: id.into(),
                 name,
                 is_error: status == Some("failed"),
+                subagent: None,
+                result: None,
             });
         }
     }
