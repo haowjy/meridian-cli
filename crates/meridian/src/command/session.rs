@@ -238,7 +238,10 @@ async fn find(client: &Client, name: &str) -> io::Result<(Transcript, Known)> {
         ));
     }
     let Some((cli, id)) = state.harness.zip(state.native_id.as_ref()) else {
-        return refuse(format!("{handle} has no conversation yet"));
+        return refuse(match &state.cannot_continue {
+            Some(why) => why.clone(),
+            None => format!("{handle} has no conversation yet"),
+        });
     };
     if !transcripts::is_readable(cli) {
         return refuse(format!(
@@ -268,8 +271,7 @@ async fn find(client: &Client, name: &str) -> io::Result<(Transcript, Known)> {
 fn known(state: &ThreadState) -> Known {
     let status = json!(state.status);
     let status = status.as_str().unwrap_or_default();
-    // Not by its assignment, which one that was over when it got here has none of.
-    let is_spawn = !state.handle.starts_with('c');
+    let is_spawn = !state.is_chat();
     Known {
         label: None,
         agent: state.agent.clone(),

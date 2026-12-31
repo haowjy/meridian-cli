@@ -24,11 +24,13 @@ mod hub_files;
 mod hub_problems;
 mod hub_requests;
 mod hub_trust;
+pub mod import;
 mod index;
 mod instructions;
 mod launch;
 mod link;
 mod live;
+mod named;
 pub mod offers;
 mod openings;
 mod peers;
@@ -82,6 +84,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 use thread::{GoesBy, Thread, Visit};
 use tokio::sync::{Mutex, Notify};
@@ -115,6 +118,8 @@ struct Daemon {
     stop: Notify,
     link: Link,
     guests: Guests,
+    /// Held by the one import that may run.
+    importing: Arc<Mutex<()>>,
     others: Others,
     unmet: Unmet,
 }
@@ -236,6 +241,7 @@ fn hold(home: Home, _lock: ShimLock, supervised: bool) -> io::Result<Left> {
         stop: Notify::new(),
         link: Link::new()?,
         guests: Guests::default(),
+        importing: Arc::default(),
         others: Others::default(),
         unmet: Unmet::default(),
         home,

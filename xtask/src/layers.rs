@@ -167,7 +167,7 @@ pub const RULES: Rules = Rules {
                     &["ids", "image", "limits", "machine"],
                 ),
                 ("git's files", &["git"]),
-                ("reading a conversation", &["transcripts"]),
+                ("reading what others keep", &["python", "transcripts"]),
                 (
                     "where an agent works, and a CLI keeps it",
                     &["places", "stores"],

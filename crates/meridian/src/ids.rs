@@ -11,6 +11,7 @@
 
 use crate::platform;
 use crate::transport::{error, names_in, replace};
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -66,21 +67,63 @@ impl Ids {
         }
     }
 
+    /// Take these for their projects, to stay, each a `p42` or `c42`. Says of each whether it is that project's now, also where it was
+    /// already. For thousands at once: each directory is written to disk only once.
+    pub fn take(&self, wanted: &[(&str, &str)]) -> io::Result<Vec<bool>> {
+        self.check_format()?;
+        let mut changed = BTreeSet::new();
+        let mut taken = Vec::with_capacity(wanted.len());
+        for (id, project) in wanted {
+            let numbered = id.chars().next().filter(|it| matches!(it, 'p' | 'c'));
+            let numbered = numbered.and_then(|kind| Some((kind, number(&id[1..])?)));
+            let Some((kind, number)) = numbered else {
+                taken.push(false);
+                continue;
+            };
+            let claimed = self.claim_unsynced(kind, number, project)?;
+            taken.push(claimed || self.owner(kind, number).as_deref() == Some(project));
+            if claimed {
+                changed.insert(self.place(kind, number));
+            }
+        }
+        for directory in changed {
+            platform::sync_directory(&directory)?;
+        }
+        Ok(taken)
+    }
+
+    /// Whose project has this one.
+    fn owner(&self, kind: char, number: u64) -> Option<String> {
+        let claim = self.place(kind, number).join(format!("{kind}{number}"));
+        let target = platform::claimed(&claim).ok()?;
+        Some(target.file_name()?.to_str()?.to_owned())
+    }
+
+    fn place(&self, kind: char, number: u64) -> PathBuf {
+        let of_kind = self.claims.join(kind.to_string());
+        of_kind.join((number / IN_ONE_DIRECTORY).to_string())
+    }
+
     /// Make this claim, to stay. False when somebody has it.
     fn claim(&self, kind: char, number: u64, project: &str) -> io::Result<bool> {
-        let of_kind = self.claims.join(kind.to_string());
-        let directory = of_kind.join((number / IN_ONE_DIRECTORY).to_string());
+        let claimed = self.claim_unsynced(kind, number, project)?;
+        if claimed {
+            platform::sync_directory(&self.place(kind, number))?;
+        }
+        Ok(claimed)
+    }
+
+    fn claim_unsynced(&self, kind: char, number: u64, project: &str) -> io::Result<bool> {
+        let directory = self.place(kind, number);
         if !directory.is_dir() {
             fs::create_dir_all(&directory)?;
-            platform::sync_directory(&of_kind)?;
+            platform::sync_directory(&self.claims.join(kind.to_string()))?;
         }
         let target = format!("../../../../projects/{project}");
         match platform::claim(target.as_ref(), &directory.join(format!("{kind}{number}"))) {
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
-            made => made?,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+            made => made.map(|()| true),
         }
-        platform::sync_directory(&directory)?;
-        Ok(true)
     }
 
     fn check_format(&self) -> io::Result<()> {

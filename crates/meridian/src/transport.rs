@@ -439,6 +439,12 @@ fn from_tilde(path: PathBuf) -> PathBuf {
     }
 }
 
+/// Where Python Meridian keeps its state, as this program's environment says.
+pub fn python_home() -> Option<PathBuf> {
+    let named = std::env::var_os(SHARED_HOME_VARIABLE).filter(|it| !it.is_empty());
+    named.map(|it| from_tilde(it.into())).or_else(usual_home)
+}
+
 /// Where Python Meridian keeps its state unless `MERIDIAN_HOME` says otherwise. It needn't be there.
 pub fn usual_home() -> Option<PathBuf> {
     if cfg!(windows) {

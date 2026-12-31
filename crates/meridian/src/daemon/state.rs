@@ -6,6 +6,7 @@
 
 use super::from::Chosen;
 use super::held::{HeldMessage, HeldMessages};
+use super::import::{Gone, Imported};
 use super::offers::{ChatOffer, Offers};
 use super::receipts::Receipts;
 use crate::hub::keys::Kind;
@@ -292,8 +293,8 @@ impl There {
 }
 
 /// The first fact of every journal. A thread that was over when it got here, and of which no process ran by itself, has a
-/// [`Fact::ProcessEnded`] in the same line: a conversation that began in another chat's TUI, or a session of Python Meridian's. Without a
-/// recipe it is listed and shown, and [`State::recipe_to_go_on`] says why nothing continues it.
+/// [`Fact::ProcessEnded`] in the same line: a conversation that began in another chat's TUI. So does a session of Python Meridian's in its
+/// last line, and all its lines get here at once. Without a recipe it is listed and shown, and [`State::recipe_to_go_on`] says why nothing continues it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Created {
     pub handle: String,
@@ -338,6 +339,9 @@ pub struct Created {
     pub old_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked_by: Option<CallerRecord>,
+    /// It was a session of Python Meridian's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported: Option<Box<Imported>>,
 }
 
 impl Created {
@@ -362,6 +366,7 @@ impl Created {
             description: None,
             old_ids: Vec::new(),
             asked_by: None,
+            imported: None,
         }
     }
 }
@@ -902,6 +907,9 @@ pub struct State {
     pub description: Option<String>,
     pub old_ids: Vec<String>,
     pub asked_by: Option<CallerRecord>,
+    pub imported: Option<Box<Imported>>,
+    /// How many lines its journal has.
+    pub lines: u64,
     pub rebuild_recipe_on_next_start: bool,
     /// The instructions that its conversation is known to go by ([`Recipe::instructions`]). Absent where nobody knows it.
     pub instructions_held: Option<String>,
@@ -1075,6 +1083,7 @@ impl State {
     }
 
     pub fn apply(&mut self, entry: Entry) {
+        self.lines += 1;
         // One may be the effect of a request and have no fact.
         if entry.facts.is_empty() || entry.facts.iter().any(Fact::is_known) {
             self.updated_ms = entry.ts_ms;
@@ -1168,6 +1177,9 @@ impl State {
                 self.description = created.description;
                 self.old_ids = created.old_ids;
                 self.asked_by = created.asked_by;
+                self.imported = created.imported;
+                let imported = self.imported.as_ref();
+                self.process.started_ms = imported.and_then(|it| it.started_ms);
                 self.task_dir = created.task_dir;
                 self.cwd = created.cwd;
                 self.agent = created.agent;
@@ -1458,6 +1470,7 @@ impl State {
     /// How its next process, or a copy's, is started. Why there can't be one says what is known of the conversation: whoever wants to can go on
     /// with it in its harness.
     pub fn recipe_to_go_on(&self) -> io::Result<&Recipe> {
+        self.must_be_ours()?;
         let handle = &self.handle;
         let unknown = self.harness.filter(|it| !it.is_known());
         let mut why = match (unknown, self.process.recipe()) {
@@ -1470,14 +1483,48 @@ impl State {
                 format!("nothing here says how {handle} was started, so Meridian can't continue it")
             }
         };
-        if let (Some(harness), Some(native_id)) = (self.harness, &self.native_id) {
-            let store = self.native_store.as_ref();
-            why += &format!(
-                ". Its conversation is {native_id} in {}{}, which can resume it",
-                harness.name(),
-                store.map_or(String::new(), |it| format!(" ({it})")),
-            );
+        if let Some(where_it_is) = self.resume_it_there() {
+            why += &where_it_is;
         }
+        Err(error(io::ErrorKind::InvalidInput, why))
+    }
+
+    /// For whoever wants to go on without Meridian.
+    fn resume_it_there(&self) -> Option<String> {
+        let (harness, native_id) = self.harness.zip(self.native_id.as_ref())?;
+        let store = self.native_store.as_ref();
+        Some(format!(
+            ". Its conversation is {native_id} in {}{}, which can resume it",
+            harness.name(),
+            store.map_or(String::new(), |it| format!(" ({it})")),
+        ))
+    }
+
+    /// **The one place that refuses to go on with a session of Python Meridian's**, continued, forked or for `--from`: what it was started
+    /// by is only recorded so far ([`Imported`]).
+    pub fn must_be_ours(&self) -> io::Result<()> {
+        let Some(imported) = &self.imported else {
+            return Ok(());
+        };
+        let handle = &self.handle;
+        let cli = self.harness.map_or("its CLI", HarnessKind::name);
+        let rest = match (&imported.conversation_of, &imported.gone) {
+            (Some(other), _) => {
+                format!(". Its conversation is that of {other}, which went on with it later")
+            }
+            (None, Some(Gone { native_id, store })) => format!(
+                ". {cli} has its conversation no more: it was {native_id}{}",
+                store
+                    .as_ref()
+                    .map_or(String::new(), |it| format!(" in {it}")),
+            ),
+            (None, None) => self
+                .resume_it_there()
+                .unwrap_or_else(|| ". It never got as far as a conversation".to_owned()),
+        };
+        let why = format!(
+            "{handle} was a session of Python Meridian's, and this build can't go on with one yet{rest}"
+        );
         Err(error(io::ErrorKind::InvalidInput, why))
     }
 
@@ -1917,9 +1964,10 @@ impl State {
         Some((Outcome::Failed, Some(problems.join("; "))))
     }
 
-    /// Whether a person drives its CLI. It has no assignments, and a shim only for a server behind it.
+    /// Whether a person drives its CLI. It has no assignments, and a shim only for a server behind it. A spawn stays one: a chat that has
+    /// it on its screen is a thread of its own.
     pub fn is_chat(&self) -> bool {
-        self.process.is_tui()
+        self.handle.starts_with('c')
     }
 
     /// How a thread without assignments stands by its own last process, and why that didn't end well.

@@ -7,7 +7,7 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
 pub struct Spawn {
@@ -46,7 +46,25 @@ pub struct Launch {
     pub state: State,
     pub error: Option<String>,
     pub exit_code: Option<i32>,
-    pub report: Option<String>,
+    /// Its file. All of them together are longer than anybody should hold at once.
+    report: Option<PathBuf>,
+}
+
+impl Launch {
+    /// Absent where it says nothing.
+    pub fn read_report(&self, problems: &mut Vec<String>) -> Option<String> {
+        let path = self.report.as_ref()?;
+        match fs::read(path) {
+            Ok(text) => {
+                let text = String::from_utf8_lossy(&text).into_owned();
+                (!text.trim().is_empty()).then_some(text)
+            }
+            Err(why) => {
+                problems.push(format!("{}: {why}", path.display()));
+                None
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,7 +231,7 @@ fn read_one(own: &Path, problems: &mut Vec<String>) -> io::Result<Option<Spawn>>
     for number in 1..last.unwrap_or(1) {
         let directory = own.join("launches").join(number.to_string());
         match self::row(&directory.join("launch.json")) {
-            Ok(Some(earlier)) => launches.push(launch(number, &earlier, &directory, problems)),
+            Ok(Some(earlier)) => launches.push(launch(number, &earlier, &directory)),
             Ok(None) => {}
             Err(why) => problems.push(format!(
                 "{}: {why}",
@@ -225,7 +243,7 @@ fn read_one(own: &Path, problems: &mut Vec<String>) -> io::Result<Option<Spawn>>
         Some(number) => own.join("launches").join(number.to_string()),
         None => own.to_owned(),
     };
-    launches.push(launch(last.unwrap_or(1), &row, &directory, problems));
+    launches.push(launch(last.unwrap_or(1), &row, &directory));
     let is_primary = row.kind.as_deref() == Some("primary");
     let has_ended = launches
         .last()
@@ -261,16 +279,8 @@ fn read_one(own: &Path, problems: &mut Vec<String>) -> io::Result<Option<Spawn>>
     }))
 }
 
-fn launch(number: u32, row: &Row, directory: &Path, problems: &mut Vec<String>) -> Launch {
+fn launch(number: u32, row: &Row, directory: &Path) -> Launch {
     let path = directory.join("report.md");
-    let report = match fs::read(&path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(why) => {
-            problems.push(format!("{}: {why}", path.display()));
-            None
-        }
-        Ok(text) => Some(String::from_utf8_lossy(&text).into_owned()),
-    };
     let time = |text: &Option<String>| text.as_deref().and_then(time::read);
     let terminal = row.terminal.as_ref();
     let ended = terminal.and_then(|it| time(&it.finished_at));
@@ -290,6 +300,6 @@ fn launch(number: u32, row: &Row, directory: &Path, problems: &mut Vec<String>) 
             (row.status == "timed_out").then(|| "it ran out of time".to_owned())
         }),
         exit_code: terminal.and_then(|it| it.exit_code),
-        report: report.filter(|it| !it.trim().is_empty()),
+        report: path.exists().then_some(path),
     }
 }

@@ -2,7 +2,7 @@
 
 use super::deliver::Owed;
 use super::held::HeldMessage;
-use super::index::{Found, Index, Summary};
+use super::index::{Found, ImportRow, Index, Summary};
 use super::room::{Rest, Room};
 use super::state::{
     Answer, Assignment, Debt, Entry, Fact, MessageState, Outcome, Position, ProcessEnd,
@@ -506,6 +506,13 @@ impl Thread {
                     .or(remote.map(|it| &it.asked.key))
                     .map(String::as_str),
                 old_ids: &state.old_ids,
+                imported: state.imported.as_ref().map(|it| ImportRow {
+                    chat: it.chat.as_deref(),
+                    spawn: it.spawn.as_deref(),
+                    hash: &it.hash,
+                    is_untouched: it.lines == state.lines,
+                    reports: state.assignments.iter().map(|it| it.answers.len()).sum(),
+                }),
                 debts,
                 shows,
             },

@@ -134,6 +134,11 @@ pub static OPERATIONS: &[OperationSpec] = &[
     asked_for_by("daemon stop", op::DaemonStop, &["stopping"])
         .by(CallerPolicy::Owner("only a person may stop the daemon"))
         .repeatable(),
+    asked_for_by("import", op::Import, &["imported"])
+        .by(CallerPolicy::Owner(
+            "only a person brings over the sessions of the Meridian that they had before",
+        ))
+        .repeatable(),
     asked_for_by(
         "spawn",
         op::Spawn,
@@ -550,6 +555,7 @@ mod tests {
             {"op": "spawn.cancel", "handle": "p1"},
             {"op": "spawn.done", "handle": "p1"},
             {"op": "daemon.stop"},
+            {"op": "import.run", "python_home": "/x"},
             {"op": "thread.live", "machine": "x", "refresh": true},
             {"op": "spawn.list", "view": "active", "limit": 5},
             {"op": "thread.list_summary"},

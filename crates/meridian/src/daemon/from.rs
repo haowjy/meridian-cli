@@ -304,7 +304,7 @@ impl Source {
         let state = &self.state;
         let handle = &state.handle;
         let program = Audience::Agent.program();
-        let is_chat = state.assignment.is_empty();
+        let is_chat = state.is_chat();
         let (tag, name, what) = match is_chat {
             true => ("prior-session-context", "chat", "Session"),
             false => ("prior-spawn-context", "spawn", "Spawn"),
@@ -484,7 +484,7 @@ impl Daemon {
                 }
             }
         }
-        if let Some(known) = self.index.resolve_handle(&handle)? {
+        if let Some(known) = self.resolve(asked, &handle)? {
             handle = known;
         }
         self.caught_up(asked, &handle).await?;

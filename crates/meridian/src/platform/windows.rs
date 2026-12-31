@@ -665,6 +665,11 @@ pub fn claim(target: &Path, path: &Path) -> io::Result<()> {
     io::Write::write_all(&mut file, target.as_os_str().as_encoded_bytes())
 }
 
+/// What a claim says.
+pub fn claimed(path: &Path) -> io::Result<PathBuf> {
+    std::fs::read_to_string(path).map(PathBuf::from)
+}
+
 /// Of all that isn't acknowledged yet, so that what must go first waits for little.
 pub fn limit_unsent(tcp: &tokio::net::TcpStream) -> io::Result<()> {
     socket2::SockRef::from(tcp).set_send_buffer_size(128 << 10)
@@ -822,3 +827,6 @@ impl ShimProcess {
         }
     }
 }
+
+/// Windows' allocator does it by itself.
+pub fn give_memory_back() {}

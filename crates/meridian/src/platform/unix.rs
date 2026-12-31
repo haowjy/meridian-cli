@@ -376,6 +376,11 @@ pub fn claim(target: &Path, path: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(target, path)
 }
 
+/// What a claim says.
+pub fn claimed(path: &Path) -> io::Result<PathBuf> {
+    fs::read_link(path)
+}
+
 /// Whether that link is still there. What is at the target may have changed.
 pub fn is_link(target: &Path, link: &Path) -> bool {
     fs::read_link(link).is_ok_and(|it| it == target)
@@ -526,5 +531,14 @@ impl ShimProcess {
     pub fn end(mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
+    }
+}
+
+/// Memory that was needed only once goes back to the system. By itself the allocator keeps it.
+pub fn give_memory_back() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: it changes nothing that is in use.
+    unsafe {
+        libc::malloc_trim(0);
     }
 }

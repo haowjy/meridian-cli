@@ -23,6 +23,7 @@ use crate::wire::{
 use serde::de::IgnoredAny;
 use serde_json::Value;
 use std::io;
+use std::path::PathBuf;
 use std::rc::Rc;
 use tokio::io::{AsyncRead, AsyncWrite};
 
@@ -45,6 +46,8 @@ pub struct Asked {
     pub runs_on: Option<String>,
     /// See [`ClientHello::asks_person`].
     pub asks_person: bool,
+    /// See [`ClientHello::directory`].
+    pub directory: Option<PathBuf>,
     forced: bool,
     key: Option<String>,
     input_hash: String,
@@ -142,25 +145,27 @@ impl Daemon {
             *fork = ThreadRef::Thread(own);
         }
         let begun = self.find_start(&caller, &mut hello.request)?;
-        let target = hello.request.target_mut().map(|target| {
-            if let Some(handle) = self.index.resolve_handle(target)? {
-                *target = handle;
-            }
-            io::Result::Ok(target.clone())
-        });
-        Ok(Asked {
+        let mut asked = Asked {
             via,
             origin: hello.origin.clone(),
             caller,
             operation,
-            target: target.transpose()?,
+            target: None,
             begun,
             runs_on,
             asks_person: hello.asks_person,
+            directory: hello.directory.take(),
             forced: hello.request.is_forced(),
             key: hello.key.clone(),
             input_hash,
-        })
+        };
+        if let Some(target) = hello.request.target_mut() {
+            if let Some(handle) = self.resolve(&asked, target)? {
+                *target = handle;
+            }
+            asked.target = Some(target.clone());
+        }
+        Ok(asked)
     }
 
     /// **Another machine names what it had started here by the key of that start, whatever it asks about it.** A handle
@@ -608,6 +613,7 @@ impl Daemon {
                 let setting = self.show_setting(&asked.caller, project_root, &key)?;
                 Ok(ClientResponse::ConfigSetting(setting))
             }
+            ClientRequest::Import { python_home } => self.import(asked, python_home).await,
             ClientRequest::Schema { op_name } => {
                 Ok(ClientResponse::Schemas(schemas(op_name.as_deref())?))
             }

@@ -6,6 +6,7 @@
 //! person has answered its permission prompt. Losing the table refuses that call and nothing else.
 
 use super::deliver::Owed;
+use super::import::{Known, KnownImport};
 use super::state::{Debt, RequestRecord};
 use crate::transport::error;
 use crate::wire::{Relation, SpawnView};
@@ -19,7 +20,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// In the file's name, so a new version starts a new file.
-const VERSION: u32 = 14;
+const VERSION: u32 = 16;
 
 const SCHEMA: &str = "
 CREATE TABLE threads (
@@ -84,7 +85,24 @@ CREATE TABLE successors (
     relation TEXT NOT NULL,
     PRIMARY KEY (source, handle, relation)
 ) WITHOUT ROWID;
-CREATE TABLE thread_aliases (old_id TEXT PRIMARY KEY, handle TEXT NOT NULL) WITHOUT ROWID;
+CREATE INDEX successors_by_handle ON successors (handle);
+-- What Python Meridian called a thread. In another project the same ID may have meant another one.
+CREATE TABLE thread_aliases (
+    old_id TEXT NOT NULL,
+    project TEXT NOT NULL,
+    handle TEXT NOT NULL,
+    PRIMARY KEY (old_id, project)
+) WITHOUT ROWID;
+CREATE INDEX thread_aliases_by_handle ON thread_aliases (handle);
+-- The threads that were sessions of Python Meridian's, for the next import (`import::KnownImport`).
+CREATE TABLE imports (
+    handle TEXT PRIMARY KEY,
+    chat TEXT,
+    spawn TEXT,
+    hash TEXT NOT NULL,
+    is_untouched INTEGER NOT NULL,
+    reports INTEGER NOT NULL
+) WITHOUT ROWID;
 -- The chats that TUIs have on their screens, each by the thread its TUI was started for. Not a column of
 -- the chat's: that thread's journal says it, and may be indexed before the chat's own.
 CREATE TABLE screens (
@@ -208,10 +226,27 @@ pub struct Summary<'a> {
     /// The key of the start in either case.
     pub start: Option<&'a str>,
     pub old_ids: &'a [String],
+    pub imported: Option<ImportRow<'a>>,
     /// Its reports that the index may have otherwise, each with all who are owed it.
     pub debts: Vec<(Owed, Vec<String>)>,
     /// The chats on the screens of its own TUIs. Absent for a spawn, which has none.
     pub shows: Option<Vec<&'a str>>,
+}
+
+/// See [`KnownImport`].
+pub struct ImportRow<'a> {
+    pub chat: Option<&'a str>,
+    pub spawn: Option<&'a str>,
+    pub hash: &'a str,
+    pub is_untouched: bool,
+    pub reports: usize,
+}
+
+/// A thread that an ID may mean.
+pub struct Named {
+    pub handle: String,
+    pub project: String,
+    pub is_imported: bool,
 }
 
 /// A thread in a list.
@@ -530,6 +565,65 @@ impl Index {
         done.map(drop).map_err(failed)
     }
 
+    /// Every thread there is, for an import.
+    pub fn every_thread(&self) -> io::Result<Vec<Known>> {
+        let query = "SELECT handle, project, harness, native_store, native_id, chat, spawn, hash, is_untouched, reports
+            FROM threads LEFT JOIN imports USING (handle)
+            WHERE journal_offset > 0 OR status = 'unreadable'";
+        let mut query = self.database.prepare(query).map_err(failed)?;
+        let rows = query.query_map([], |row| {
+            let native_id: Option<String> = row.get(4)?;
+            let store: Option<String> = row.get(3)?;
+            let harness: Option<String> = row.get(2)?;
+            let has_conversation = native_id.is_some();
+            let conversation = harness.zip(native_id);
+            let imported = match row.get::<_, Option<String>>(7)? {
+                None => None,
+                Some(hash) => Some(KnownImport {
+                    chat: row.get(5)?,
+                    spawn: row.get(6)?,
+                    hash,
+                    is_untouched: row.get(8)?,
+                    has_conversation,
+                    reports: row.get(9)?,
+                }),
+            };
+            Ok(Known {
+                handle: row.get(0)?,
+                project: row.get(1)?,
+                conversation: conversation
+                    .map(|(harness, native_id)| (harness, store.unwrap_or_default(), native_id)),
+                imported,
+            })
+        });
+        let rows = rows.map_err(failed)?;
+        rows.collect::<Result<_, _>>().map_err(failed)
+    }
+
+    /// Before the journal of a thread that an import brings is put in place: the index knows nothing of it but that it is open, as after
+    /// [`mark_open`](Self::mark_open). False when there is a thread that isn't the import's to replace.
+    pub fn forget_import(&self, handle: &str, project: &str) -> io::Result<bool> {
+        let transaction = self.database.unchecked_transaction().map_err(failed)?;
+        let query = "SELECT is_untouched FROM threads LEFT JOIN imports USING (handle)
+            WHERE handle = ? AND (journal_offset > 0 OR status = 'unreadable')";
+        let found = transaction.query_row(query, [handle], |row| row.get::<_, Option<bool>>(0));
+        if found
+            .optional()
+            .map_err(failed)?
+            .is_some_and(|it| it != Some(true))
+        {
+            return Ok(false);
+        }
+        for table in ["threads", "thread_aliases", "successors", "imports"] {
+            let statement = format!("DELETE FROM {table} WHERE handle = ?");
+            let mut statement = transaction.prepare_cached(&statement).map_err(failed)?;
+            statement.execute([handle]).map_err(failed)?;
+        }
+        self.mark_open(handle, project)?;
+        transaction.commit().map_err(failed)?;
+        Ok(true)
+    }
+
     /// One whose journal can't be read, found while everything is indexed again.
     pub fn add_unreadable(&self, handle: &str, project: &str) -> io::Result<()> {
         let statement = "INSERT INTO threads
@@ -594,8 +688,22 @@ impl Index {
         ]);
         done.map_err(failed)?;
         for old_id in thread.old_ids {
-            let statement = "INSERT OR IGNORE INTO thread_aliases VALUES (?, ?)";
-            let done = self.database.execute(statement, [old_id, thread.handle]);
+            let statement = "INSERT OR IGNORE INTO thread_aliases VALUES (?, ?, ?)";
+            let mut statement = self.database.prepare_cached(statement).map_err(failed)?;
+            let done = statement.execute([old_id, thread.project, thread.handle]);
+            done.map_err(failed)?;
+        }
+        if let Some(it) = &thread.imported {
+            let statement = "INSERT OR REPLACE INTO imports VALUES (?, ?, ?, ?, ?, ?)";
+            let mut statement = self.database.prepare_cached(statement).map_err(failed)?;
+            let done = statement.execute(params![
+                thread.handle,
+                it.chat,
+                it.spawn,
+                it.hash,
+                it.is_untouched,
+                it.reports,
+            ]);
             done.map_err(failed)?;
         }
         let from = thread.from_threads.iter().map(String::as_str);
@@ -808,20 +916,27 @@ impl Index {
         Ok(self.list(&["handle = ?"], vec![&handle], Some(1))?.pop())
     }
 
-    /// The thread that an ID means: its handle, what Python Meridian called it, or what its CLI calls its conversation.
-    pub fn resolve_handle(&self, id: &str) -> io::Result<Option<String>> {
-        let query = "SELECT handle FROM threads WHERE handle = ?1
-            UNION ALL SELECT handle FROM thread_aliases WHERE old_id = ?1 LIMIT 1";
-        let found = self.database.query_row(query, [id], |row| row.get(0));
-        let found = found.optional().map_err(failed)?;
-        match found {
-            Some(handle) => Ok(Some(handle)),
-            None => self.resolve_native(id),
-        }
+    /// The threads that an ID may mean by its handle or by what Python Meridian called it.
+    pub fn named(&self, id: &str) -> io::Result<Vec<Named>> {
+        let query = "WITH named(handle) AS (
+                SELECT ?1 UNION SELECT handle FROM thread_aliases WHERE old_id = ?1
+            )
+            SELECT handle, project, hash IS NOT NULL
+            FROM named CROSS JOIN threads USING (handle) LEFT JOIN imports USING (handle)";
+        let mut query = self.database.prepare_cached(query).map_err(failed)?;
+        let rows = query.query_map([id], |row| {
+            Ok(Named {
+                handle: row.get(0)?,
+                project: row.get(1)?,
+                is_imported: row.get(2)?,
+            })
+        });
+        let rows = rows.map_err(failed)?;
+        rows.collect::<Result<_, _>>().map_err(failed)
     }
 
-    /// Only what runs here: another machine's have IDs of their own there.
-    fn resolve_native(&self, id: &str) -> io::Result<Option<String>> {
+    /// By what its CLI calls its conversation. Only what runs here: another machine's have IDs of their own there.
+    pub fn resolve_native(&self, id: &str) -> io::Result<Option<String>> {
         // By the index, which begins with the harness.
         let harnesses = HarnessKind::ALL.map(|it| format!("'{}'", it.name()));
         let query = format!(
@@ -882,6 +997,7 @@ mod tests {
             started_for: None,
             start: None,
             old_ids: &[],
+            imported: None,
             debts: Vec::new(),
             shows: None,
         }

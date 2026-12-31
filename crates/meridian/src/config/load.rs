@@ -90,6 +90,11 @@ pub fn resolve_project_identity(
     }
 }
 
+/// Whether a project's ID is one that its own `meridian.toml` gave it.
+pub fn is_shared_project(id: &str) -> bool {
+    !id.starts_with(RESERVED)
+}
+
 /// What a project without an ID of its own is called, by the real path of its folder: `adhoc.<name>.<hash>`. Python Meridian
 /// calls it the same (`_adhoc_project_id` in `project_identity.py`), so this changes only together with that.
 fn id_of_folder(root: &Path) -> String {

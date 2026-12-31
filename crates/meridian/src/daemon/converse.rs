@@ -213,6 +213,7 @@ impl Daemon {
             return Err(self.not_running(asked, &borrowed, delivery, why, how));
         }
         if state.is_chat() {
+            state.must_be_ours()?;
             if state.native_id.is_none()
                 && let Some(shown) = process.shown.as_ref().map(|it| &it.thread)
             {

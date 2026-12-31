@@ -222,6 +222,7 @@ impl Client {
             origin: self.origin.clone(),
             key,
             asks_person: self.asks_person,
+            directory: std::env::current_dir().ok(),
             request,
         }));
         let home = Home::from_environment()?;

@@ -276,6 +276,7 @@ impl Home {
                 origin,
                 key: key.map(str::to_owned),
                 asks_person: false,
+                directory: None,
                 request,
             };
             let opening = Opening::Client(Box::new(hello));

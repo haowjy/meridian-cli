@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 /// One of the directories in `projects/`.
@@ -222,7 +223,7 @@ fn or_default<'de, D: serde::Deserializer<'de>, T: DeserializeOwned + Default>(
 pub enum PolicyRef {
     /// In `policies/`, by this name.
     Kept(String),
-    Read(Box<Policy>),
+    Read(Rc<Policy>),
 }
 
 impl PolicyRef {
@@ -234,14 +235,15 @@ impl PolicyRef {
     }
 
     fn of(hash: Option<String>, inline: Option<Box<Policy>>) -> Option<Self> {
-        hash.map(Self::Kept).or(inline.map(Self::Read))
+        hash.map(Self::Kept)
+            .or(inline.map(|it| Self::Read(it.into())))
     }
 }
 
 /// Many sessions have the same.
 struct Policies {
     directory: PathBuf,
-    read: BTreeMap<String, Option<Policy>>,
+    read: BTreeMap<String, Option<Rc<Policy>>>,
 }
 
 impl Policies {
@@ -253,7 +255,7 @@ impl Policies {
             let path = self.directory.join(format!("{name}.json"));
             let read = || io::Result::Ok(serde_json::from_slice(&fs::read(&path)?)?);
             match read() {
-                Ok(policy) => Some(policy),
+                Ok(policy) => Some(Rc::new(policy)),
                 Err(why) => {
                     problems.push(format!("{}: {why}", path.display()));
                     None
@@ -261,7 +263,7 @@ impl Policies {
             }
         });
         if let Some(read) = read {
-            *policy = Some(PolicyRef::Read(Box::new(read.clone())));
+            *policy = Some(PolicyRef::Read(read.clone()));
         }
     }
 }
