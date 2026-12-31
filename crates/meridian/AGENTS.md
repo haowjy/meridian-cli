@@ -108,7 +108,7 @@ is said at its head: read that before you change it.
   a refusal has that advice in its field `how`, apart from the `message`, and whoever shows it leaves it out. A message that is held or
   sent is on its way: then successors are only named, with no command. A spawn below any session of the chain only helped it, so it is
   never named.
-- **A state is made for a reader** (`requests::Reader`), and `Daemon::describe` is the only way to one that is shown.
+- **A state is made for a reader** (`describe::Reader`), and `Daemon::describe` is the only way to one that is shown.
   Text that hasn't arrived, held or sent, is in it only for those who may read it (`withhold`). `stands` has all of it.
   For another reader, make the state again.
 - **What runs below a thread, what it is owed, and what keeps its assignment open are three questions**

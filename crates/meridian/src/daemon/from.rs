@@ -9,9 +9,10 @@
 
 use super::Daemon;
 use super::converse::only_showed;
+use super::describe::Reader;
 use super::held::HeldMessage;
 use super::launch::{Profile, Wanted};
-use super::requests::{Asked, Reader, invalid, own_handle};
+use super::requests::{Asked, invalid, own_handle};
 use super::settings::Project;
 use super::state::{Runs, State};
 use crate::limits::Audience;

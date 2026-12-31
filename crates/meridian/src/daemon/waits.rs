@@ -6,7 +6,8 @@
 //! answer is journaled and nobody says that it was printed, nobody can tell whether the agent has it, so the reports in
 //! it are sent once more.
 
-use super::requests::{Asked, Reader, invalid};
+use super::describe::Reader;
+use super::requests::{Asked, invalid};
 use super::state::{Debt, Fact, State};
 use super::thread::Thread;
 use super::{Daemon, Shared};

@@ -9,6 +9,7 @@ mod context;
 mod converse;
 mod courier;
 mod deliver;
+mod describe;
 mod environment;
 mod fork;
 mod forward;

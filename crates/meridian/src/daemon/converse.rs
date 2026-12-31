@@ -8,13 +8,14 @@
 
 use super::clearance::{Before, Cleared, Launching, Seen};
 use super::deliver::{LONGEST, MOST_IN_CHAT};
+use super::describe::Reader;
 use super::environment::Environment;
 use super::held::HeldMessage;
 use super::instructions::price;
 use super::launch::{Profile, Texts, change_model, check_headless, must_be_takeable};
 use super::openings::{Opening, OpeningKind};
 use super::process::Start;
-use super::requests::{Asked, Reader, invalid, may_control};
+use super::requests::{Asked, invalid, may_control};
 use super::settings::Project;
 use super::state::{Fact, Message, ProcessEnd, Purpose, Recipe, State};
 use super::successors::{NOT_RUNNING, Wanted};
