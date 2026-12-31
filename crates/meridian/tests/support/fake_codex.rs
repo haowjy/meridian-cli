@@ -125,7 +125,10 @@ pub fn server(url: &str, secret_sha256: &str, config: &str) {
     });
     let listener = TcpListener::bind(address(url)).unwrap();
     let port = listener.local_addr().unwrap().port();
-    eprintln!("codex app-server (WebSockets)\n  listening on: ws://127.0.0.1:{port}");
+    // In color, as where the environment asks for it.
+    eprintln!(
+        "codex app-server (WebSockets)\n  \x1b[2mlistening on:\x1b[0m \x1b[32mws://127.0.0.1:{port}\x1b[0m"
+    );
     for stream in listener.incoming() {
         let (server, secret_sha256) = (server.clone(), secret_sha256.to_owned());
         std::thread::spawn(move || {

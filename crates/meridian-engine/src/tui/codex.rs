@@ -115,10 +115,12 @@ pub(super) fn server_plan(request: &TuiServerRequest) -> TuiServerPlan {
     }
 }
 
-/// `  listening on: ws://127.0.0.1:38741`
+/// `  listening on: ws://127.0.0.1:38741`. Where the environment asks for color (`FORCE_COLOR`), codes stand around the address.
 fn server_port(line: &str) -> Option<u16> {
-    let (_, port) = line.split_once("listening on: ws://127.0.0.1:")?;
-    port.trim_end().parse().ok()
+    let (_, address) = line.split_once("listening on:")?;
+    let (_, port) = address.split_once("ws://127.0.0.1:")?;
+    let end = port.find(|it: char| !it.is_ascii_digit());
+    port[..end.unwrap_or(port.len())].parse().ok()
 }
 
 /// Whether an argument narrows what Codex may do, or could: a profile may hold anything. Meridian's tool runs
