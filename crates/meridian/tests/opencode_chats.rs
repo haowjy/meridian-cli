@@ -677,7 +677,10 @@ fn a_report_survives_the_end_of_opencode_and_of_the_shim() {
             _ => json!({ "dies": dies }),
         };
         lead.test("next", next);
+        // In a turn, as the report could end the server before the agent has its answer.
+        lead.prompt();
         lead.spawn("the work");
+        lead.end("succeeded");
         if dies == "shim" {
             wait_for(|| lead.given().len() == 1);
             kill(home.shim("c1"));

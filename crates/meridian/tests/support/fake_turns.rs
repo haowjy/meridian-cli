@@ -1,7 +1,7 @@
 //! The turns of the stand-in for `codex app-server`. `turn/start` begins one or joins the one that runs, which goes on until
 //! `finish`. What it takes in it shows, and then saves in the thread's file. `next` says what goes otherwise with the next request
-//! for a turn: `refuse` with this error, or `die`, before it takes anything in, once it has shown it or once it has saved it. To one that `is_silent` it
-//! never answers, and doesn't tell what it takes in.
+//! for a turn: `refuse` with this error, or `die`, before it takes anything in, once it has shown it or once it has saved it. To one that `is_unsaved` it
+//! never answers, doesn't tell what it takes in, and leaves what it would save beside the thread's file, for the test to add.
 //! `ask` has the server send this request of its own, and returns what it was answered.
 
 use serde_json::{Value, json};
@@ -116,9 +116,9 @@ impl Turns {
             let turn = json!({ "id": turn });
             tell(sender, "turn/started", thread, json!({ "turn": turn }));
         }
-        let is_silent = next["is_silent"] == true;
+        let is_unsaved = next["is_unsaved"] == true;
         let taken_in = |item: Value| {
-            if is_silent {
+            if is_unsaved {
                 return;
             }
             let params = json!({ "turnId": turn, "item": item });
@@ -142,19 +142,21 @@ impl Turns {
             taken_in(json!({ "type": "userMessage", "clientId": id }));
         }
         dies("shown");
-        if is_silent {
-            // The shim looks into the file at once, and again only after a while.
-            std::thread::sleep(Duration::from_millis(300));
+        let items = texts
+            .into_iter()
+            .map(|it| json!({ "type": "function_call_output", "output": it }));
+        if is_unsaved {
+            let lines: String = items.map(|it| line(&it)).collect();
+            let file = super::history_file(thread);
+            // Whole once it is there.
+            std::fs::write(file.with_extension("part"), lines).unwrap();
+            std::fs::rename(file.with_extension("part"), file.with_extension("unsaved")).unwrap();
+            return None;
         }
-        for text in texts {
-            save(
-                thread,
-                &json!({ "type": "function_call_output", "output": text }),
-            );
-        }
+        items.for_each(|it| save(thread, &it));
         dies("saved");
         let result = json!({ "turn": { "id": turn } });
-        (!is_silent).then(|| json!({ "id": message["id"], "result": result }))
+        Some(json!({ "id": message["id"], "result": result }))
     }
 }
 
@@ -166,5 +168,9 @@ fn tell(sender: &Sender<String>, method: &str, thread: &str, mut params: Value) 
 fn save(thread: &str, payload: &Value) {
     let path = super::history_file(thread).with_extension("jsonl");
     let file = OpenOptions::new().create(true).append(true).open(path);
-    writeln!(file.unwrap(), "{}", json!({ "payload": payload })).unwrap();
+    write!(file.unwrap(), "{}", line(payload)).unwrap();
+}
+
+fn line(payload: &Value) -> String {
+    format!("{}\n", json!({ "payload": payload }))
 }
