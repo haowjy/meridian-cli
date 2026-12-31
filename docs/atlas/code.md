@@ -232,8 +232,8 @@ HTML with raw HTML off, because transcripts and reports are untrusted text.
 ## runtime
 
 Code that runs inside a harness, not inside Meridian: Claude Code plugins (`claude_runtime/`), Pi
-extensions in TypeScript (`pi_runtime/`), the tool-rule evaluator shared by Pi and Codex
-(`tool_policy_runtime/`), and Meridian's own Mars package (`mars/`: skills, agents, the agy hook). It reaches Meridian by running `meridian` commands.
+extensions in TypeScript (`pi_runtime/`), the tool-rule evaluator that Pi's extension and the hooks
+of Codex, Claude and agy run (`tool_policy_runtime/`), and Meridian's own Mars package (`mars/`: skills, agents, the agy hook). It reaches Meridian by running `meridian` commands.
 
 - Kind: package
 - Paths: `src/meridian/claude_runtime`, `src/meridian/pi_runtime`, `src/meridian/tool_policy_runtime`, `src/meridian/mars`

@@ -23,7 +23,8 @@ the person's list already has a rule for the same resource. `OPENCODE_CONFIG` na
 a file read in addition to the user config, so it is not edited. Pi has no permission file.
 
 agy adds the watcher and `mcp(meridian/meridian)` grants to `settings.json` and the user-wide
-MCP server to `mcp_config.json`. Unlike Claude
+MCP server to `mcp_config.json`, and a launch with denied commands the tool-rule hook to
+`hooks.json` (`agy/user_settings.py`). Unlike Claude
 and OpenCode's grants, agy needs these files at process start. The project hook also adds
 the entries for hand-started sessions, where they apply at the next start.
 
@@ -65,6 +66,12 @@ blocks the grants (reported partial). Headless spawns refuse calls requiring app
 reserved for a whole policy allowlist because it refuses every other tool. Ask rules hold
 even in bypass mode; plain deny and ask also hold under `auto` on Claude Haiku 5.5. An
 unscoped `'*': ask` under `approval: auto` runs as `acceptEdits`, so edits do not ask.
+
+Claude checks its rules after every `PreToolUse` hook, so a person's hook that rewrites a command
+decides what they see. The scoped Bash denies and asks therefore also go into a hook of ours in the
+same `--settings` file, which Claude runs beside the person's with the original command; the
+strictest answer wins. It is built from the emitted rule names, so the two can't disagree. Claude skips
+it under `disableAllHooks` or `--bare`, which skip the person's rewriting hook as well.
 
 Claude before 2.1.352 ignores an MCP parameter rule (`mcp__github__create_issue(repo:acme*)`) in
 `--settings` without a word, so the report depends on the version: too old is `unsupported`, unknown is

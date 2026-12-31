@@ -34,7 +34,12 @@ from meridian.lib.core.permission_policy import (
     network_policy_element,
     rule_element,
 )
+from meridian.lib.core.tools import ToolAction
 from meridian.lib.harness.agy.state import user_settings_path
+from meridian.lib.harness.projections.tool_extension_policy import (
+    ExtensionPolicy,
+    native_rules_hook_policy,
+)
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
 from meridian.lib.launch.permissions import meridian_tool_report
 
@@ -54,6 +59,8 @@ class AgyPermissions:
     lines: tuple[ReportLine, ...]
     unsandboxed: bool
     cli_args: tuple[str, ...]
+    # The carried shell rules again, for the user-level PreToolUse hook (``user_settings.py``).
+    tool_hook: ExtensionPolicy | None = None
 
 
 class AgyLaunchSpec(ResolvedLaunchSpec):
@@ -347,6 +354,7 @@ def compile_agy_permissions(
     lines = [line for line in decided if line is not None]
 
     carried: dict[str, list[str]] = {"deny": [], "ask": []}
+    hooked: list[tuple[str, str, ToolAction]] = []
     for rule in policy.rules:
         permissions = list(rule.native_permission)
         if rule.covered_by is not None or rule.action == "allow" or not permissions:
@@ -362,11 +370,18 @@ def compile_agy_permissions(
                 ReportLine(rule_element(rule), "unsupported", "your --settings cannot be read")
             )
             continue
+        hook_note = ""
+        # An interactive ask stays agy's alone: a later hook's ``allow`` drops a plain ``ask``, and
+        # ``force_ask`` takes agy's "always allow" choices away.
+        if action == "deny" and rule.capability == "bash" and rule.pattern is not None:
+            hook_note = "; a PreToolUse hook also checks the command before another hook changes it"
+            hooked.append((f"bash({rule.pattern})", rule.pattern, rule.action))
         lines.append(
             ReportLine(
                 rule_element(rule),
                 "partial" if action != rule.action else "native",
                 f"--settings permissions.{action}: {', '.join(permissions)}"
+                + hook_note
                 + (
                     "; ask becomes deny headless so the turn can continue"
                     if action != rule.action
@@ -440,7 +455,12 @@ def compile_agy_permissions(
     if settings is not None:
         flags += ["--settings", settings]
     return AgyPermissions(
-        settings, extra_args, tuple(lines), unsandboxed=unsandboxed, cli_args=tuple(flags)
+        settings,
+        extra_args,
+        tuple(lines),
+        unsandboxed=unsandboxed,
+        cli_args=tuple(flags),
+        tool_hook=native_rules_hook_policy(hooked, interactive=spec.interactive),
     )
 
 

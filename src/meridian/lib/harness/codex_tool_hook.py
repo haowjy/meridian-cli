@@ -16,41 +16,25 @@ from __future__ import annotations
 
 import hashlib
 import json
-import shlex
 from collections.abc import Mapping
-from functools import cache
 from typing import cast
 
 from meridian.lib.harness.projections.native_config import codex_toml_literal
-from meridian.lib.harness.projections.tool_extension_policy import evaluator_argv
+from meridian.lib.harness.projections.tool_extension_policy import (
+    HOOK_TIMEOUT_SECONDS,
+    hook_command,
+)
 
 # Where Codex files a hook that arrived as a `-c` flag.
 _HOOK_KEY = "/<session-flags>/config.toml:pre_tool_use:0:0"
 _MATCHER = "Bash"
-# The enforcer is linear in the command; Codex fails open on a timeout, so only a stuck
-# process reaches this.
-_TIMEOUT_SECONDS = 10
-
-
-@cache
-def hook_command() -> str:
-    """Run the enforcer with the launching interpreter, and block if it cannot decide.
-
-    ``-I`` keeps an agent-writable environment from steering its imports. The enforcer exits
-    2 to deny with its own reason; any other failure (missing interpreter or script, a crash)
-    gets a message here, because Codex otherwise lets the call run.
-    """
-
-    run = shlex.join(evaluator_argv())
-    message = "Blocked by Meridian policy: the shell policy hook failed to run; restart the launch."
-    return f"{run} || {{ [ $? -eq 2 ] || echo {shlex.quote(message)} >&2; exit 2; }}"
 
 
 def _hook_hash(command: str) -> str:
     identity = {
         "event_name": "pre_tool_use",
         "hooks": [
-            {"async": False, "command": command, "timeout": _TIMEOUT_SECONDS, "type": "command"}
+            {"async": False, "command": command, "timeout": HOOK_TIMEOUT_SECONDS, "type": "command"}
         ],
         "matcher": _MATCHER,
     }
@@ -68,7 +52,7 @@ def hook_config_args() -> tuple[str, ...]:
     definition = [
         {
             "matcher": _MATCHER,
-            "hooks": [{"type": "command", "command": command, "timeout": _TIMEOUT_SECONDS}],
+            "hooks": [{"type": "command", "command": command, "timeout": HOOK_TIMEOUT_SECONDS}],
         }
     ]
     state = {_HOOK_KEY: {"trusted_hash": _hook_hash(command)}}

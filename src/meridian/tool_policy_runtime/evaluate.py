@@ -1,17 +1,22 @@
 """The one evaluator of a launch's tool rules; stdlib only, run as a script per tool call.
 
-Pi's ``tool_call`` extension and Codex's ``PreToolUse`` hook both ask it, so a rule means the
-same on both (``tests/fixtures/tool_policy_cases.json`` is its decision table). It must not
-import Meridian: Codex starts it once per shell call (see #721 for what a CLI import costs).
+Pi's ``tool_call`` extension and the ``PreToolUse`` hooks of Codex, Claude and agy all ask it, so
+a rule means the same on each (``tests/fixtures/tool_policy_cases.json`` is its decision table).
+It must not import Meridian: a hook starts it once per shell call (see #721 for what a CLI import
+costs).
 It is a guard against accidents such as a careless ``git reset --hard``, not a sandbox.
 
-Request, on stdin: ``{"tool_name", "tool_input", "cwd"}`` (Codex's own payload shape; Codex's
-``Bash`` is ``bash``). Policy: ``tool_extension_policy.ExtensionPolicy`` as JSON in
-``_MERIDIAN_TOOL_POLICY``; a missing variable refuses. Answer, by caller:
+Request, on stdin: ``{"tool_name", "tool_input", "cwd"}`` (Codex's and Claude's own payload shape;
+their ``Bash`` is ``bash``), or agy's payload with ``--agy``. Policy:
+``tool_extension_policy.ExtensionPolicy`` as JSON in ``_MERIDIAN_TOOL_POLICY``; a missing variable
+refuses. Answer, by caller:
 
 * default (Codex): exit 0 to let the call run; exit 2 with the reason on stderr to refuse it.
   Codex cannot ask, so ``ask`` refuses. Any other exit is turned into a refusal by the hook
-  command's wrapper (``codex_tool_hook.hook_command``).
+  command's wrapper (``tool_extension_policy.hook_command``).
+* ``--claude``, ``--agy``: exit 0, with the harness's own JSON answer. A call no rule restricts
+  prints nothing: ``allow`` would skip the harness's own permission check. Claude can ask; agy
+  drops an ``ask`` when a later hook answers ``allow``, so there it refuses as for Codex.
 * ``--json`` (Pi): exit 0 and one JSON object on stdout, ``{"action", "detail", "reason"}``,
   ``action`` being ``allow``, ``ask`` or ``deny``. ``reason`` is what the model is told when
   the call is refused (for ``ask``, when nobody can be asked); ``detail`` is what a prompt
@@ -255,11 +260,27 @@ def _decide(
     )
 
 
-def _request(raw: str) -> tuple[str, dict[str, object], str]:
+def _agy_request(data: dict[str, object]) -> dict[str, object]:
+    """agy's payload in the common shape. Its ``run_command`` is ``bash``."""
+
+    call = cast("dict[str, object]", data["toolCall"])
+    if call["name"] != "run_command":
+        raise ValueError("the agy hook decides run_command only")
+    args = cast("dict[str, object]", call["args"])
+    return {
+        "tool_name": "bash",
+        "tool_input": {"command": args.get("CommandLine")},
+        "cwd": data.get("cwd"),
+    }
+
+
+def _request(raw: str, *, agy: bool) -> tuple[str, dict[str, object], str]:
     payload = json.loads(raw)
     if not isinstance(payload, dict):
         raise ValueError("request is not an object")
     data = cast("dict[str, object]", payload)
+    if agy:
+        data = _agy_request(data)
     name = data.get("tool_name")
     tool_input = data.get("tool_input")
     cwd = data.get("cwd")
@@ -280,7 +301,7 @@ def main(argv: list[str]) -> int:
             file=sys.stderr,
         )
         return 2
-    tool, tool_input, cwd = _request(sys.stdin.read())
+    tool, tool_input, cwd = _request(sys.stdin.read(), agy="--agy" in argv)
     decision = decide(cast("dict[str, object]", json.loads(raw_policy)), tool, tool_input, cwd)
     if "--json" in argv:
         answer = decision or Decision("allow", "", "")
@@ -289,6 +310,15 @@ def main(argv: list[str]) -> int:
         )
         return 0
     if decision is None or decision.action == "allow":
+        return 0
+    if "--agy" in argv:
+        print(json.dumps({"decision": "deny", "reason": decision.reason}))
+        return 0
+    if "--claude" in argv:
+        output = {"hookEventName": "PreToolUse", "permissionDecision": decision.action}
+        if decision.action == "deny":  # Claude words its own prompt for an ask
+            output["permissionDecisionReason"] = decision.reason
+        print(json.dumps({"hookSpecificOutput": output}))
         return 0
     print(decision.reason, file=sys.stderr)
     return 2

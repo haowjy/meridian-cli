@@ -94,6 +94,7 @@ from meridian.lib.harness.projections.project_claude import (
     project_claude_settings_json,
     project_claude_spec_to_cli_args,
 )
+from meridian.lib.harness.projections.tool_extension_policy import TOOL_POLICY_ENV
 from meridian.lib.harness.semantics import (
     MERIDIAN_CONNECTION_CLOSED_EVENT,
     EventSemantics,
@@ -675,6 +676,9 @@ class ClaudeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
         overrides.update(self.cache_env(interactive=spec.interactive, primary_mode=primary_mode))
         if spec.autocompact_pct is not None:
             overrides["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] = str(spec.autocompact_pct)
+        tool_hook = compile_claude_permissions(spec)[0].settings.tool_hook
+        if tool_hook is not None:
+            overrides[TOOL_POLICY_ENV] = tool_hook.model_dump_json()
         return overrides
 
     def blocked_child_env_vars(self) -> frozenset[str]:

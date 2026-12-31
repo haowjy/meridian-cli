@@ -1,13 +1,19 @@
-"""The tool-rule compile shared by harnesses that enforce scoped rules in their own process.
+"""The tool-rule compile shared by harnesses that ask Meridian's evaluator about a tool call.
 
-Pi's ``tool_call`` handler and Codex's ``PreToolUse`` hook both ask one evaluator
-(``tool_policy_runtime/evaluate.py``) and take the same rules; each harness owns only how the
-policy and the evaluator's command line reach it.
+Pi's ``tool_call`` handler and the ``PreToolUse`` hooks of Codex, Claude and agy all ask one
+evaluator (``tool_policy_runtime/evaluate.py``) and take the same rules; each harness owns only
+how the policy and the evaluator's command line reach it.
+
+Claude and agy also carry the rules natively, and need the hook because they check their own
+rules after every hook has run: another hook that rewrites a command would otherwise decide what
+the rules see. A hook of ours gets the command as the agent wrote it.
 """
 
 from __future__ import annotations
 
+import shlex
 import sys
+from collections.abc import Iterable
 from functools import cache
 from pathlib import Path
 
@@ -39,6 +45,27 @@ def evaluator_argv() -> tuple[str, ...]:
     return (sys.executable, "-I", str(_EVALUATOR))
 
 
+# The evaluator is linear in the command. Every hooked harness fails open on a timeout, so only a
+# stuck process may reach this.
+HOOK_TIMEOUT_SECONDS = 10
+HOOK_FAILED_MESSAGE = (
+    "Blocked by Meridian policy: the shell policy hook failed to run; restart the launch."
+)
+
+
+@cache
+def hook_command(*flags: str) -> str:
+    """Run the evaluator as a Codex or Claude hook, and block if it cannot decide.
+
+    The evaluator exits 2 to deny with its own reason; any other failure (missing interpreter or
+    script, a crash) gets a message here, because both otherwise let the call run.
+    """
+
+    run = shlex.join((*evaluator_argv(), *flags))
+    message = shlex.quote(HOOK_FAILED_MESSAGE)
+    return f"{run} || {{ [ $? -eq 2 ] || echo {message} >&2; exit 2; }}"
+
+
 class ExtensionRule(BaseModel):
     """One native tool rule evaluated by a harness-side permission enforcer."""
 
@@ -52,8 +79,7 @@ class ExtensionRule(BaseModel):
 
 
 class ExtensionPolicy(BaseModel):
-    """Launch-local input for the tool-policy evaluator, asked by Pi's ``tool_call`` handler and
-    Codex's ``PreToolUse`` hook."""
+    """Launch-local input for the tool-policy evaluator."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -63,6 +89,29 @@ class ExtensionPolicy(BaseModel):
     headless_reject_reason: str = HEADLESS_REJECT_REASON
     # Whether the evaluator refuses a bash command it cannot split into simple commands.
     bash_fail_closed: bool = False
+
+
+def native_rules_hook_policy(
+    rules: Iterable[tuple[str, str, ToolAction]], *, interactive: bool
+) -> ExtensionPolicy | None:
+    """The hook's copy of scoped shell rules the harness also carries, or None for none.
+
+    ``rules`` are ``(label, pattern, action)`` of each scoped deny and ask; a spawn has no one to
+    ask, so there an ask is a deny. No unscoped rule and
+    no fail-closed splitting: a call this policy has no opinion on goes on to the harness's own
+    rules, which read compound shell syntax better than the evaluator does.
+    """
+
+    carried: list[ExtensionRule] = []
+    for label, pattern, action in rules:
+        if action == "ask" and not interactive:
+            action, label = "deny", f"{label} (ask)"
+        carried.append(
+            ExtensionRule(
+                capability="bash", tool="bash", pattern=pattern, action=action, label=label
+            )
+        )
+    return ExtensionPolicy(rules=tuple(carried)) if carried else None
 
 
 def extension_rules(rules: tuple[ToolRule, ...]) -> tuple[ExtensionRule, ...]:
@@ -148,6 +197,8 @@ def needs_extension(
 
 
 __all__ = [
+    "HOOK_FAILED_MESSAGE",
+    "HOOK_TIMEOUT_SECONDS",
     "LEGACY_PI_POLICY_ENV",
     "TOOL_EVALUATOR_ENV",
     "TOOL_POLICY_ENV",
@@ -157,5 +208,7 @@ __all__ = [
     "command_grants",
     "evaluator_argv",
     "extension_rules",
+    "hook_command",
+    "native_rules_hook_policy",
     "needs_extension",
 ]

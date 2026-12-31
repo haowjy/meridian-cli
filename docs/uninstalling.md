@@ -53,8 +53,9 @@ everywhere below. Steps 1 to 7 need the `meridian` command, so do them before st
    For Antigravity, use `agy mcp remove meridian` to remove the user-wide entry.
    In ~/.gemini/antigravity-cli/settings.json (Antigravity's settings), remove the entries
    `read_file(<Meridian home>/agy/watch)` and `mcp(meridian/meridian)` from
-   `permissions.allow`, where <Meridian home> is ~/.meridian written out in full. Keep the
-   file valid JSON.
+   `permissions.allow`, where <Meridian home> is ~/.meridian written out in full. In
+   ~/.gemini/config/hooks.json, remove the key `!meridian-tool-rules` with its value. Keep
+   both files valid JSON.
 
 5. Harness user settings. In settings.json in ~/.claude (or $CLAUDE_CONFIG_DIR), remove
    the `mcp__meridian__meridian` allow and the entries of `permissions.allow` that start

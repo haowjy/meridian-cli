@@ -45,7 +45,12 @@ from meridian.lib.harness.agy.state import (
     read_json,
 )
 from meridian.lib.harness.agy.transcript import AgyReader, conversation_started_at
-from meridian.lib.harness.agy.user_settings import agy_user_settings
+from meridian.lib.harness.agy.user_settings import (
+    TOOL_HOOK_ENV,
+    agy_tool_hook_settings,
+    agy_user_settings,
+    tool_hook_command,
+)
 from meridian.lib.harness.bundle import (
     HarnessProjectionPorts,
     LaunchPorts,
@@ -54,6 +59,7 @@ from meridian.lib.harness.bundle import (
     register_harness,
 )
 from meridian.lib.harness.connections.agy_stdio import BASE_COMMAND_AGY_STREAMING, AgyConnection
+from meridian.lib.harness.projections.tool_extension_policy import TOOL_POLICY_ENV
 from meridian.lib.harness.user_settings import UserSettings
 from meridian.lib.launch.command import normalize_system_prompt_passthrough_args
 from meridian.lib.launch.composition import (
@@ -312,7 +318,10 @@ class AgyAdapter(AgyReader, BaseHarnessAdapter[ResolvedLaunchSpec]):
     def user_settings(
         self, *, spec: ResolvedLaunchSpec, child_env: Mapping[str, str], child_cwd: Path
     ) -> tuple[UserSettings, ...]:
-        return agy_user_settings()
+        assert isinstance(spec, AgyLaunchSpec) and spec.permissions is not None
+        if spec.permissions.tool_hook is None:
+            return agy_user_settings()
+        return (*agy_user_settings(), agy_tool_hook_settings())
 
     def launch_env_from_config(self, config: MeridianConfig) -> dict[str, str]:
         return {_CUSTOM_AGENT_ENV: str(config.harness.agy.custom_agent).lower()}
@@ -339,6 +348,10 @@ class AgyAdapter(AgyReader, BaseHarnessAdapter[ResolvedLaunchSpec]):
             overlay.update(fallback.launch_env(spec.agent_name))
         if spec.permission_policy.approval != "default":
             overlay[APPROVAL_ENV] = spec.permission_policy.approval
+        assert spec.permissions is not None  # set at bind
+        if (tool_hook := spec.permissions.tool_hook) is not None:
+            overlay[TOOL_POLICY_ENV] = tool_hook.model_dump_json()
+            overlay[TOOL_HOOK_ENV] = tool_hook_command()
         return overlay
 
 

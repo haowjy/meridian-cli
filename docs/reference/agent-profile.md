@@ -488,7 +488,7 @@ model policy; `tools` comes from the profile plus any `[agents.<name>.tools]` ov
 
 | Field | Status | How |
 |---|---|---|
-| `tools` | **Native**, with caveats | Plain and scoped `allow`/`deny`/`ask` use native permissions; a whole-policy allowlist also limits `--tools`. Claude checks file paths only through `Edit(path)` and `Read(path)`, so scoped `write`/`edit`/`notebook` rules become `Edit(path)` and scoped `read`/`glob`/`grep` rules become `Read(path)`: a scoped deny also refuses Claude's other file edits (or reads) at that path, and `--tools` still lists the tool itself (`Write`, `Grep`). An [MCP parameter rule](#deny-an-mcp-call-by-its-parameter) is **Not enforced** before Claude Code 2.1.352, and **Partial** when its version can't be read. A spawn's plain `bash: deny` under `approval: default` or `confirm` is **Partial**: Meridian carries it in Claude's `manual` mode so the platform grants can run, and that mode still auto-approves Read/Grep/Glob and Bash calls it classifies as read-only. Only a whole-policy `*: deny` allowlist uses `dontAsk`. |
+| `tools` | **Native**, with caveats | Plain and scoped `allow`/`deny`/`ask` use native permissions; a whole-policy allowlist also limits `--tools`. A scoped `bash` `deny` or `ask` is also [checked before your own hooks change the command](#denied-commands-and-your-own-hooks). Claude checks file paths only through `Edit(path)` and `Read(path)`, so scoped `write`/`edit`/`notebook` rules become `Edit(path)` and scoped `read`/`glob`/`grep` rules become `Read(path)`: a scoped deny also refuses Claude's other file edits (or reads) at that path, and `--tools` still lists the tool itself (`Write`, `Grep`). An [MCP parameter rule](#deny-an-mcp-call-by-its-parameter) is **Not enforced** before Claude Code 2.1.352, and **Partial** when its version can't be read. A spawn's plain `bash: deny` under `approval: default` or `confirm` is **Partial**: Meridian carries it in Claude's `manual` mode so the platform grants can run, and that mode still auto-approves Read/Grep/Glob and Bash calls it classifies as read-only. Only a whole-policy `*: deny` allowlist uses `dontAsk`. |
 | `sandbox` | **Partial** for `read-only` and `workspace-write`; **Native** for `danger-full-access` | The native sandbox confines Bash subprocesses, not Edit/Write. `danger-full-access` disables it. Meridian launches register the `meridian` MCP server outside the Bash sandbox. It accepts a fixed set of Meridian commands, not arbitrary shell calls. |
 | `network` | **Native** in an enabled sandbox; **Partial** in the cases below; **Not enforced** under `danger-full-access` | External host filtering uses `strictAllowlist`, `allowedDomains` and `deniedDomains`; denies win, and `**.x` becomes Claude's pair `x` plus `*.x`. A finite allowlist disables local binding and Unix sockets from ordinary user settings unless it contains `localhost` or `127.0.0.1`; either entry enables Claude's coarse switches for all local binding and all Unix sockets, which is **Partial**. On Linux, host localhost is **Partial**: it is reachable only through Claude's proxy, and clients honoring `NO_PROXY` bypass it (`curl --noproxy '' ...` uses it). Strict deny is **Partial** on Linux because processes inside the same sandbox can still connect over its private TCP loopback. In the user settings root selected by `CLAUDE_CONFIG_DIR`, a non-empty `sandbox.network.allowedDomains` or either proxy-port key produces a warning naming the file, because it can widen access beyond Meridian's projection; the permission report and child guardrail compare only Meridian's projected policy. `deniedDomains` there is narrowing and is not modelled; project `.claude/settings*.json` does not widen the launch-local strict allowlist. The Meridian MCP server runs outside the Bash sandbox and has host network access. |
 | `approval` | **Native** without an allowlist or `ask`; **Partial** with one | `auto` uses Claude's `--permission-mode auto`, where a classifier approves or refuses unmatched calls; `confirm` uses `manual`; `never` bypasses prompts. `deny` and `ask` rules hold under `auto`. Claude falls back to `manual` when the model or account does not offer `auto`, and a spawn's report then carries a warning. With an allowlist or `ask`, which stay authoritative instead of being bypassed, a profile that gates a tool through the mode (a plain `deny` or `ask` of Bash, or an unscoped `*: ask`) runs `auto` as `acceptEdits` or `manual`, and `dontAsk` for an allowlist, because the classifier would approve the gated calls. Under `auto`, a confined `sandbox` does not cover Edit/Write outside the working directories and `network: deny` does not cover WebFetch/WebSearch; the classifier decides those. |
@@ -528,7 +528,7 @@ agy headless spawns:
 
 | Field | Enforcement | Notes |
 |---|---|---|
-| Scoped `deny` | **Native** | Inline `--settings permissions.deny`; agy's permission matching limits still apply. |
+| Scoped `deny` | **Native** | Inline `--settings permissions.deny`; agy's permission matching limits still apply. A `bash` one is also [checked before your own hooks change the command](#denied-commands-and-your-own-hooks). |
 | Scoped `ask` | **Partial** | Becomes deny, so the turn can report a refusal instead of ending at an unanswerable prompt. |
 | Whole-tool denies / allowlists | **Native** only with a matching native agent file | Stale files are reported partial; no native agent means not enforced. |
 | `approval: never` | **Native** | `--dangerously-skip-permissions` (omits `--sandbox`); deny rules remain effective. `yolo` behaves identically. |
@@ -624,6 +624,42 @@ there is reported `unsupported`.
   parameter](#deny-an-mcp-call-by-its-parameter).
 - MCP rules grant or deny tools; they do not register servers. Package `mcp/<name>/mcp.toml`
   definitions are installed into harness config by `meridian mars sync`.
+
+### Denied commands and your own hooks
+
+To keep an agent off a command, deny it by the words it starts with:
+
+```yaml
+tools:
+  bash: allow
+  'bash(git stash *)': deny
+```
+
+The agent's `git stash list`, and `git fetch && git stash pop`, are refused, and it is told which
+rule refused them. This holds when a hook of your own rewrites commands (an output shortener that
+turns `git stash list` into `short git stash list`, say). Claude Code and Antigravity check their own
+rules after every hook has run, so they would see only the rewritten command. Meridian therefore
+checks a session's denied commands twice: in a `PreToolUse` hook of its own, against what the agent
+wrote, and in the harness's rules, against what your hooks made of it. Your hooks keep working on
+everything else.
+
+- **The rules are fixed when a session starts.** After you change them or upgrade Meridian, restart a
+  running session with `meridian --continue <chat id>`.
+- **A Claude Code or Antigravity session you start without Meridian isn't covered** by the hook.
+- **Antigravity's `ask` is checked once, after your hooks.** In an interactive session a hook that
+  rewrites a command can get it past an `ask`; `deny` it if it must not run. A spawn has no one to
+  ask, so there an `ask` is a denial and is checked twice.
+- **It guards against mistakes, not against an agent set on getting around it.** `sh -c '...'`,
+  scripts and options before the subcommand (`git -C <dir> stash`) can pass. In the other direction, a
+  line of a here-document that starts with a denied command is refused too; have the agent write that
+  file with its file tool.
+- **If the hook can't run, every shell command is refused** with `the shell policy hook failed to run`.
+  Restart the session with `meridian --continue`.
+
+Meridian adds nothing to Claude Code's settings for this. Antigravity takes no hook for a single
+launch, so the first launch with a denied command adds the entry `!meridian-tool-rules` to
+`~/.gemini/config/hooks.json`. It does nothing in sessions without Meridian. If Meridian can't write
+that file, the launch warns and only Antigravity's own rules hold.
 
 ### Deny an MCP call by its parameter
 
