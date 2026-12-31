@@ -14,7 +14,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub const COMMANDS: Commands = Commands {
-    usage: "meridian-next spawn --agent <name> | --skills <names> | --harness <name> | --fork [<handle>] | --from [<handle>]
+    usage: "  meridian-next spawn --agent <name> | --skills <names> | --harness <name> | --fork [<handle>] | --from [<handle>]
                       --prompt <text> [options]
       Run an agent and print its report.
       --agent <name>               one of the project's agents, as Mars knows it: its instructions, model and
