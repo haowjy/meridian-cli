@@ -21,7 +21,8 @@ the wire, or a CLI. A build may be older or newer than whoever wrote what it rea
     directory or a counter: the other program may have given it out.
   - **`machine.json` is made once and never written again** (`machine.rs`). Python renames a machine there, and keeps the fields that it
     doesn't know.
-  - **A folder without a committed project ID is called `adhoc.<name>.<hash>`** (`config/load.rs`).
+  - **A folder without a committed project ID is called `adhoc.<name>.<hash>`** (`id_of_folder` in `config/load.rs`), also one outside of any
+    project.
   - **`config.toml` is changed under `locks/user-config.lock`** (`config/edit.rs`).
 
   Python's own are `projects/`, `context/` and the rest: write nothing there. This program's own are `state/`, `run/`, `secrets/`, `hub/`, `clients/`

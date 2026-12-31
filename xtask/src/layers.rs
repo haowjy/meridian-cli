@@ -159,8 +159,8 @@ pub const RULES: Rules = Rules {
                 ("what is said", &["wire"]),
                 ("config and mars", &["config", "mars"]),
                 (
-                    "callers, this machine and the running file",
-                    &["image", "limits", "machine"],
+                    "callers, IDs, this machine and the running file",
+                    &["ids", "image", "limits", "machine"],
                 ),
                 ("git's files", &["git"]),
                 (

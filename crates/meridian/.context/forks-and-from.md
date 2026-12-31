@@ -32,8 +32,6 @@ nothing of a conversation.
 - **With an agent or skills, Mars decides what of it is used**, and what it skipped isn't recorded as chosen (`Profile::inherited`).
 - **A chat gets its account as a held message** (`HeldMessage::handoff`), with its person's first prompt if that comes within
   `HELD_DAYS`: a later one would be misled by it. A spawn gets it ahead of its task.
-- **Every directory outside of a project has the same project ID, so equal IDs don't mean one project.** Ask `Project::is_of`
-  whether a thread belongs to it.
 - **What a session came from is written on it alone**: `from_threads`, `forked_from`, and `moved_from` for one that its person went on
   in, as with `/clear`. The other way round is the index's table `successors`. A chat that shows a spawn's conversation isn't its
   successor.

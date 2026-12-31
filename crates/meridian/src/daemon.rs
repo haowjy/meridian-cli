@@ -91,9 +91,6 @@ use waits::Waits;
 
 type Shared = Rc<RefCell<Thread>>;
 
-/// Of a thread outside of any project.
-const PROJECT: &str = "default";
-
 struct Daemon {
     home: Home,
     key: DaemonKey,

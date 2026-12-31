@@ -74,9 +74,7 @@ impl Daemon {
                 let (caller_dir, named) = (request.caller_dir.take(), request.task_dir.take());
                 let is_named = named.is_some();
                 let (project, mut place) = self.placed(asked, caller_dir, named)?;
-                handoff = self
-                    .handoff(asked, &request.from, (&project, &place))
-                    .await?;
+                handoff = self.handoff(asked, &request.from, &project).await?;
                 match handoff.place().filter(|_| !is_named) {
                     Some(Ok(it)) => place = it,
                     Some(Err(gone)) => warnings.push(gone),

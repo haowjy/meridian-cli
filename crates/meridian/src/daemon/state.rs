@@ -376,6 +376,9 @@ impl Created {
     }
 }
 
+/// What every directory outside of any project was called before version 11.
+const OUTSIDE: &str = "default";
+
 /// Who asked for a thread.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -1403,6 +1406,9 @@ impl State {
         self.native_store.clone_from(&recipe.native_store);
         self.model = recipe.model.clone();
         self.task_dir = Some(recipe.places.task_dir.clone());
+        if !self.project_shared && self.project == OUTSIDE {
+            self.project = id_of_folder(&recipe.places.task_dir);
+        }
         self.cwd = Some(recipe.places.cwd.clone());
         if recipe.agent.is_some() {
             self.agent = recipe.agent.clone();
