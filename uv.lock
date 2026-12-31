@@ -922,6 +922,7 @@ templates = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "meridian-dev-commands" },
     { name = "pytest-xdist" },
     { name = "ruff" },
 ]
@@ -962,9 +963,15 @@ provides-extras = ["app", "dev", "templates"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "meridian-dev-commands", directory = "tools/dev-commands" },
     { name = "pytest-xdist", specifier = ">=3.8.0" },
     { name = "ruff", specifier = ">=0.15.11" },
 ]
+
+[[package]]
+name = "meridian-dev-commands"
+version = "0"
+source = { directory = "tools/dev-commands" }
 
 [[package]]
 name = "meridian-sync"
