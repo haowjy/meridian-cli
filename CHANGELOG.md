@@ -6,6 +6,17 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.46.9] - 2026-12-31
+
+### Fixed
+- `meridian` no longer warns about an unknown key `hub` at each command when the user's `config.toml` has the `[hub]` section that `meridian-next` writes.
+- **Denied shell commands stay denied when a hook of yours rewrites commands.** In Claude Code and Antigravity, a hook that turned `git stash list` into `short git stash list` got it past `'bash(git stash *)': deny`. Meridian now also checks what the agent wrote, before your hooks change it. Sessions already running keep the old behavior until you restart them with `meridian --continue <chat id>`. For Antigravity, the first launch with a denied command adds an entry named `meridian-tool-rules` to `~/.gemini/config/hooks.json`; it does nothing in sessions you start without Meridian. See [Denied commands and your own hooks](https://github.com/haowjy/meridian-cli/blob/main/docs/reference/agent-profile.md#denied-commands-and-your-own-hooks).
+- **Codex and Pi no longer refuse a command that only prints a denied one inside escaped quotes**, such as `printf "never \"cd x; git stash list\" here"`.
+- **Meridian warns when Antigravity can't read its settings.** Antigravity ignores all of `settings.json` or `hooks.json` when the file has comments or trailing commas. Meridian used to add its entries to such a `settings.json` without a word; it now leaves the file as it is and says what to remove.
+- **The message for a shell-rule hook that can't run says how to recover**: restart with `meridian --continue <chat id>`, or repair Meridian first if that command is missing.
+- `uv tool install meridian-cli` no longer puts Meridian's test runners, `pytest-llm` and `pytests`, on your `PATH`.
+- A source checkout installs on Python 3.15.
+
 ## [0.46.8] - 2026-12-30
 
 ### Added
