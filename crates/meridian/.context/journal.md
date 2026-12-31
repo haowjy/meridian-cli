@@ -8,9 +8,6 @@ What a thread is on disk, and in which order that is written. `state.rs` says wh
   `Thread::append` is the one place that writes a journal, and does both.
 - **A thread records its Work's directory, not its name** (`State::work_dir_name`): the directory's own name never changes, and a Work may be
   renamed. Today both are the same word, so nothing fails where you take one for the other. Compare and store the directory; show the name.
-- **A thread stays in the directory in `state/projects` that it began in** (`Thread::kept_in`), as agents were told its paths and shims have
-  its files open. That is called as the project was then, and what the project is called now is `State::project`: list and compare by this,
-  and use the other for the path alone.
 - **A CLI's session ID names a conversation only together with the CLI and the store that it is in** (`stores.rs`): a person may have a CLI's
   directory twice, for two accounts. `State::native_store` is set at each launch, from the environment that the CLI is given: always, as a
   whole path without links. It is absent only where nothing tells. Whether two are the same is asked of `stores::is_same` and never of the strings, since

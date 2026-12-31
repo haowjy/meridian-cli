@@ -17,14 +17,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// In the file's name, so a new version starts a new file.
-const VERSION: u32 = 15;
+const VERSION: u32 = 14;
 
 const SCHEMA: &str = "
 CREATE TABLE threads (
     handle TEXT PRIMARY KEY,
     project TEXT NOT NULL,
-    -- As `Thread::kept_in`.
-    kept_in TEXT NOT NULL,
     project_shared INTEGER NOT NULL DEFAULT 0,
     parent TEXT,
     forked_from TEXT,
@@ -156,7 +154,7 @@ pub struct Index {
 /// Where a thread is, and how much of its journal is indexed.
 pub struct Found {
     pub handle: String,
-    pub kept_in: String,
+    pub project: String,
     pub offset: u64,
     /// It is marked as open.
     pub open: bool,
@@ -173,7 +171,6 @@ pub struct ToolCall<'a> {
 pub struct Summary<'a> {
     pub handle: &'a str,
     pub project: &'a str,
-    pub kept_in: &'a str,
     pub project_shared: bool,
     pub parent: Option<&'a str>,
     pub forked_from: Option<&'a str>,
@@ -379,7 +376,7 @@ impl Index {
     fn found(row: &Row) -> rusqlite::Result<Found> {
         Ok(Found {
             handle: row.get(0)?,
-            kept_in: row.get(1)?,
+            project: row.get(1)?,
             offset: row.get(2)?,
             open: row.get(3)?,
         })
@@ -393,7 +390,7 @@ impl Index {
     }
 
     pub fn find(&self, handle: &str) -> io::Result<Option<Found>> {
-        let query = "SELECT handle, kept_in, journal_offset, open FROM threads WHERE handle = ?";
+        let query = "SELECT handle, project, journal_offset, open FROM threads WHERE handle = ?";
         let found = self.database.query_row(query, [handle], Self::found);
         found.optional().map_err(failed)
     }
@@ -406,7 +403,7 @@ impl Index {
         store: Option<&str>,
         native_id: &str,
     ) -> io::Result<Option<Found>> {
-        let query = "SELECT handle, kept_in, journal_offset, open, native_store FROM threads
+        let query = "SELECT handle, project, journal_offset, open, native_store FROM threads
             WHERE harness = ? AND native_id = ? ORDER BY created_at";
         let mut query = self.database.prepare_cached(query).map_err(failed)?;
         let mut rows = query.query([harness, native_id]).map_err(failed)?;
@@ -450,18 +447,8 @@ impl Index {
         rows.collect::<Result<_, _>>().map_err(failed)
     }
 
-    /// Every thread's handle, with its project's ID.
-    pub fn projects(&self) -> io::Result<Vec<(String, String)>> {
-        let query = "SELECT handle, project FROM threads";
-        let mut query = self.database.prepare(query).map_err(failed)?;
-        let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)));
-        rows.map_err(failed)?
-            .collect::<Result<_, _>>()
-            .map_err(failed)
-    }
-
     pub fn open_threads(&self) -> io::Result<Vec<Found>> {
-        let query = "SELECT handle, kept_in, journal_offset, open FROM threads WHERE open";
+        let query = "SELECT handle, project, journal_offset, open FROM threads WHERE open";
         let mut query = self.database.prepare(query).map_err(failed)?;
         let rows = query.query_map([], Self::found).map_err(failed)?;
         rows.collect::<Result<_, _>>().map_err(failed)
@@ -531,22 +518,22 @@ impl Index {
 
     /// Committed before anything is written to a thread's journal, so that a killed daemon leaves
     /// only open threads behind.
-    pub fn mark_open(&self, handle: &str, kept_in: &str) -> io::Result<()> {
+    pub fn mark_open(&self, handle: &str, project: &str) -> io::Result<()> {
         let statement = "INSERT INTO threads
-            (handle, project, kept_in, status, open, journal_offset, created_at, updated_at)
-            VALUES (?1, ?2, ?2, 'starting', 1, 0, 0, 0)
+            (handle, project, status, open, journal_offset, created_at, updated_at)
+            VALUES (?1, ?2, 'starting', 1, 0, 0, 0)
             ON CONFLICT (handle) DO UPDATE SET open = 1";
         let done = self.database.prepare_cached(statement);
-        let done = done.and_then(|mut statement| statement.execute(params![handle, kept_in]));
+        let done = done.and_then(|mut statement| statement.execute(params![handle, project]));
         done.map(drop).map_err(failed)
     }
 
     /// One whose journal can't be read, found while everything is indexed again.
-    pub fn add_unreadable(&self, handle: &str, kept_in: &str) -> io::Result<()> {
+    pub fn add_unreadable(&self, handle: &str, project: &str) -> io::Result<()> {
         let statement = "INSERT INTO threads
-            (handle, project, kept_in, status, open, journal_offset, created_at, updated_at)
-            VALUES (?1, ?2, ?2, 'unreadable', 0, 0, 0, 0)";
-        let done = self.database.execute(statement, params![handle, kept_in]);
+            (handle, project, status, open, journal_offset, created_at, updated_at)
+            VALUES (?1, ?2, 'unreadable', 0, 0, 0, 0)";
+        let done = self.database.execute(statement, params![handle, project]);
         done.map(drop).map_err(failed)
     }
 
@@ -565,16 +552,15 @@ impl Index {
         }
         let text = |path: Option<&Path>| path.map(|it| it.to_string_lossy().into_owned());
         let statement = "INSERT OR REPLACE INTO threads
-            (handle, project, kept_in, project_shared, parent, forked_from, status, harness, agent, model, work_dir_name,
+            (handle, project, project_shared, parent, forked_from, status, harness, agent, model, work_dir_name,
              description, project_root, task_dir, cwd, alive, open, journal_offset, created_at, updated_at,
              started_at, ended_at, idle_since_ms, cache_deadline_ms, native_id, native_store,
              waiting_permission, terminal_label, machine, started_for, start)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         let mut statement = self.database.prepare_cached(statement).map_err(failed)?;
         let done = statement.execute(params![
             thread.handle,
             thread.project,
-            thread.kept_in,
             thread.project_shared,
             thread.parent,
             thread.forked_from,
@@ -837,7 +823,6 @@ mod tests {
         Summary {
             handle,
             project: "default",
-            kept_in: "default",
             project_shared: false,
             parent: None,
             forked_from: None,

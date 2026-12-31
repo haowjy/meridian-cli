@@ -845,7 +845,10 @@ fn a_home_of_another_build_is_refused_and_left_as_it_is() {
         files.map(read).collect::<std::collections::BTreeSet<_>>()
     };
     for (number, words) in [
-        (9, ["an earlier development build", "Delete `state` in it"]),
+        (
+            number - 1,
+            ["an earlier development build", "Delete `state` in it"],
+        ),
         (number + 1, ["a newer build", "Upgrade this one"]),
     ] {
         std::fs::write(&version, number.to_string()).unwrap();

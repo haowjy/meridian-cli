@@ -3,7 +3,7 @@
 Before you add or change anything that another build may read or write: a fact, a log event, a field or a value on disk or on
 the wire, or a CLI. A build may be older or newer than whoever wrote what it reads.
 
-- **What a home holds is read by every later build**, from `state-version` 10 on (`STATE_VERSION` in `transport.rs`). A home with another
+- **What a home holds is read by every later build**, from `state-version` 11 on (`STATE_VERSION` in `transport.rs`). A home with another
   version than a build reads is refused, and nothing in it changes.
   - **Add freely** a fact, a log event or a field that an earlier build may ignore: it skips what it doesn't know, and then writes on
     below it. A new field is `#[serde(default)]` and left out while it is empty.

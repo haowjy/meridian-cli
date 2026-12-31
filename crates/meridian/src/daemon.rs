@@ -199,6 +199,10 @@ fn hold(home: Home, _lock: ShimLock, supervised: bool) -> io::Result<Left> {
     }
     let state = home.root.join("state");
     private_directory(&state, &home.root)?;
+    let version = state.join(VERSION_FILE);
+    if found != Some(STATE_VERSION) {
+        replace_private(&version, STATE_VERSION.to_string().as_bytes())?;
+    }
     let image = Image::own(&home)?;
     fs::create_dir_all(home.launchers())?;
     platform::link_program(&image.path, &home.launchers(), "meridian")?;
@@ -208,12 +212,6 @@ fn hold(home: Home, _lock: ShimLock, supervised: bool) -> io::Result<Left> {
         index_everything(&home, &index)?;
     }
     index.ready()?;
-    if found != Some(STATE_VERSION) {
-        // Before version 11 IDs were only counted, in the index. One that is killed here does it again.
-        Ids::new(&home.root).keep(index.projects()?.into_iter())?;
-        let version = STATE_VERSION.to_string();
-        replace_private(&state.join(VERSION_FILE), version.as_bytes())?;
-    }
     if let Err(error) = index::delete_others(&state) {
         daemon_log!("can't delete the index of another version: {error}");
     }
@@ -389,7 +387,7 @@ impl Daemon {
         let thread = unread_thread(
             &self.home,
             &self.index,
-            &found.kept_in,
+            &found.project,
             found.handle.clone(),
         );
         let thread = thread.load(Some(found))?;
@@ -661,11 +659,10 @@ fn projects(home: &Home) -> PathBuf {
     home.root.join("state").join("projects")
 }
 
-/// `kept_in` is one of the directories in [`projects`].
-fn unread_thread(home: &Home, index: &Rc<Index>, kept_in: &str, handle: String) -> Thread {
+fn unread_thread(home: &Home, index: &Rc<Index>, project: &str, handle: String) -> Thread {
     Thread::new(
-        &projects(home).join(kept_in),
-        kept_in,
+        &projects(home).join(project),
+        project,
         handle,
         index.clone(),
     )
@@ -673,15 +670,15 @@ fn unread_thread(home: &Home, index: &Rc<Index>, kept_in: &str, handle: String) 
 
 fn index_everything(home: &Home, index: &Rc<Index>) -> io::Result<()> {
     let projects = projects(home);
-    for kept_in in names_in(&projects)? {
-        for handle in names_in(&projects.join(&kept_in).join("threads"))? {
+    for project in names_in(&projects)? {
+        for handle in names_in(&projects.join(&project).join("threads"))? {
             if handle.starts_with('.') {
                 continue;
             }
-            if let Err(error) = unread_thread(home, index, &kept_in, handle.clone()).load(None) {
+            if let Err(error) = unread_thread(home, index, &project, handle.clone()).load(None) {
                 daemon_log!("{error}");
                 // So that whoever asks for it is told.
-                index.add_unreadable(&handle, &kept_in)?;
+                index.add_unreadable(&handle, &project)?;
             }
         }
     }
