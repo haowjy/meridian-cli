@@ -13,40 +13,53 @@
 mod fake_turns;
 
 use fake_turns::Turns;
+use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, ErrorKind, Write, stdin, stdout};
-use std::net::{TcpListener, TcpStream};
+use std::io::{BufRead, BufReader, Write, stdin, stdout};
+use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::net::TcpStream;
+use tokio::runtime::Runtime;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
-use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
-use tokio_tungstenite::tungstenite::{Error, Message, WebSocket, accept_hdr_with_config, client};
+use tokio_tungstenite::{WebSocketStream, accept_hdr_async, client_async};
 
-/// Every message goes through here, both ways, until the other side is gone.
-fn talk(mut socket: WebSocket<TcpStream>, sends: &Receiver<String>, hear: impl Fn(&str)) {
-    let turn = Duration::from_millis(2);
-    socket.get_ref().set_read_timeout(Some(turn)).unwrap();
+/// Every message goes through here, both ways, until the other side is gone. Never with a read timeout: on Windows a socket on which
+/// one has expired can fail at a later read, with error 997.
+async fn talk(
+    socket: WebSocketStream<TcpStream>,
+    mut sends: UnboundedReceiver<String>,
+    hear: impl Fn(&str),
+) {
+    let (mut write, mut read) = socket.split();
     loop {
-        for message in sends.try_iter() {
-            if socket.send(Message::text(message)).is_err() {
-                return;
+        tokio::select! {
+            Some(message) = sends.recv() => {
+                if write.send(Message::text(message)).await.is_err() {
+                    return;
+                }
             }
-        }
-        match socket.read() {
-            Ok(Message::Text(text)) => hear(&text),
-            Ok(_) => {}
-            Err(Error::Io(error))
-                if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
-            Err(_) => return,
+            message = read.next() => match message {
+                Some(Ok(Message::Text(text))) => hear(&text),
+                Some(Ok(_)) => {}
+                Some(Err(_)) | None => return,
+            },
         }
     }
+}
+
+fn runtime() -> Runtime {
+    let mut runtime = tokio::runtime::Builder::new_current_thread();
+    runtime.enable_all().build().unwrap()
 }
 
 fn address(url: &str) -> &str {
@@ -58,18 +71,22 @@ pub fn tui(url: &str, secret_variable: &str, resume: Option<&str>) {
     let mut request = url.into_client_request().unwrap();
     let bearer = format!("Bearer {secret}").parse().unwrap();
     request.headers_mut().insert("Authorization", bearer);
-    let stream = TcpStream::connect(address(url)).unwrap();
-    let (socket, _) = client(request, stream).expect("the proxy lets it in");
-    let (sender, sends) = channel();
+    let runtime = runtime();
+    let (socket, _) = runtime.block_on(async {
+        let stream = TcpStream::connect(address(url)).await.unwrap();
+        let opened = client_async(request, stream).await;
+        opened.expect("the proxy lets it in")
+    });
+    let (sender, sends) = unbounded_channel();
     std::thread::spawn(move || {
-        talk(socket, &sends, |message| {
+        runtime.block_on(talk(socket, sends, |message| {
             let message: Value = serde_json::from_str(message).unwrap();
             // One without a turn is the shim's, for the person.
             let is_event = message["id"].is_null() && message["params"]["turnId"] != "meridian";
             if !is_event {
                 let _ = writeln!(stdout(), "{message}");
             }
-        });
+        }));
         let _ = writeln!(stdout(), "DISCONNECTED");
     });
     let _ = writeln!(stdout(), "READY {}", std::process::id());
@@ -141,13 +158,18 @@ pub fn server(url: &str, secret_sha256: &str, config: &str) {
                 assert_eq!(hash.collect::<String>(), secret_sha256);
                 Ok(response)
             };
-            let config = Some(WebSocketConfig::default());
-            let socket = accept_hdr_with_config(stream.unwrap(), check, config).unwrap();
-            let (sender, sends) = channel();
-            talk(socket, &sends, |message| {
+            let (sender, sends) = unbounded_channel();
+            let hear = |message: &str| {
                 let (server, sender) = (server.clone(), sender.clone());
                 let message: Value = serde_json::from_str(message).unwrap();
                 std::thread::spawn(move || server.answer(message, &sender));
+            };
+            runtime().block_on(async {
+                let stream = stream.unwrap();
+                stream.set_nonblocking(true).unwrap();
+                let stream = TcpStream::from_std(stream).unwrap();
+                let socket = accept_hdr_async(stream, check).await.unwrap();
+                talk(socket, sends, hear).await;
             });
         });
     }
@@ -258,7 +280,7 @@ pub fn headless() {
 }
 
 impl Server {
-    fn answer(&self, message: Value, sender: &Sender<String>) {
+    fn answer(&self, message: Value, sender: &UnboundedSender<String>) {
         let params = &message["params"];
         let thread = params["threadId"].as_str().unwrap_or_default();
         if self.turns.answer(&message, sender) {

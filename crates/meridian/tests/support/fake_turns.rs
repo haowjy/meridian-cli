@@ -11,6 +11,7 @@ use std::io::Write;
 use std::sync::Mutex;
 use std::sync::mpsc::{Sender, channel};
 use std::time::Duration;
+use tokio::sync::mpsc::UnboundedSender;
 
 #[derive(Default)]
 pub struct Turns(Mutex<State>);
@@ -26,7 +27,7 @@ struct State {
 
 impl Turns {
     /// Whether it is about a turn. Then it is answered.
-    pub fn answer(&self, message: &Value, sender: &Sender<String>) -> bool {
+    pub fn answer(&self, message: &Value, sender: &UnboundedSender<String>) -> bool {
         let params = &message["params"];
         let thread = params["threadId"].as_str().unwrap_or_default();
         let result = match message["method"].as_str() {
@@ -81,7 +82,7 @@ impl Turns {
         true
     }
 
-    fn start(&self, message: &Value, sender: &Sender<String>) -> Option<Value> {
+    fn start(&self, message: &Value, sender: &UnboundedSender<String>) -> Option<Value> {
         let mut state = self.0.lock().unwrap();
         let params = &message["params"];
         let thread = params["threadId"].as_str().unwrap();
@@ -160,7 +161,7 @@ impl Turns {
     }
 }
 
-fn tell(sender: &Sender<String>, method: &str, thread: &str, mut params: Value) {
+fn tell(sender: &UnboundedSender<String>, method: &str, thread: &str, mut params: Value) {
     params["threadId"] = json!(thread);
     let _ = sender.send(json!({ "method": method, "params": params }).to_string());
 }
