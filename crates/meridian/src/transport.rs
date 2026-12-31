@@ -49,7 +49,7 @@ pub const BUILD: &str = env!("CARGO_PKG_VERSION");
 pub(crate) const STATE_VERSION: u32 = 11;
 
 /// The first that every later build reads. Those before it are of development builds.
-const OLDEST_READ: u32 = 10;
+const OLDEST_READ: u32 = 11;
 
 pub(crate) const VERSION_FILE: &str = "state-version";
 

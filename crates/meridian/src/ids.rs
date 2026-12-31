@@ -11,7 +11,6 @@
 
 use crate::platform;
 use crate::transport::{error, names_in, replace};
-use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -60,32 +59,15 @@ impl Ids {
         last = last.max(self.counted(&self.projects.join(project), kind));
         loop {
             let number = last + 1;
-            if let Some(directory) = self.claim(kind, number, project)? {
-                platform::sync_directory(&directory)?;
+            if self.claim(kind, number, project)? {
                 return Ok(format!("{kind}{number}"));
             }
             last = self.last(kind)?.unwrap_or_default().max(number);
         }
     }
 
-    /// Those that a build gave out which made no claims, each with its project.
-    pub fn keep(&self, given: impl Iterator<Item = (String, String)>) -> io::Result<()> {
-        let mut changed = BTreeSet::new();
-        for (id, project) in given {
-            let kind = id.chars().next().filter(|it| matches!(it, 'p' | 'c'));
-            let numbered = kind.and_then(|kind| Some((kind, number(id.strip_prefix(kind)?)?)));
-            if let Some((kind, number)) = numbered {
-                self.check_format()?;
-                changed.extend(self.claim(kind, number, &project)?);
-            }
-        }
-        changed
-            .iter()
-            .try_for_each(|it| platform::sync_directory(it))
-    }
-
-    /// Make this claim, and return the directory that it is in. `None` when somebody has it.
-    fn claim(&self, kind: char, number: u64, project: &str) -> io::Result<Option<PathBuf>> {
+    /// Make this claim, to stay. False when somebody has it.
+    fn claim(&self, kind: char, number: u64, project: &str) -> io::Result<bool> {
         let of_kind = self.claims.join(kind.to_string());
         let directory = of_kind.join((number / IN_ONE_DIRECTORY).to_string());
         if !directory.is_dir() {
@@ -94,9 +76,11 @@ impl Ids {
         }
         let target = format!("../../../../projects/{project}");
         match platform::claim(target.as_ref(), &directory.join(format!("{kind}{number}"))) {
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(None),
-            made => made.map(|()| Some(directory)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
+            made => made?,
         }
+        platform::sync_directory(&directory)?;
+        Ok(true)
     }
 
     fn check_format(&self) -> io::Result<()> {

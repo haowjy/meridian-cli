@@ -8,7 +8,6 @@ use super::from::Chosen;
 use super::held::{HeldMessage, HeldMessages};
 use super::offers::{ChatOffer, Offers};
 use super::receipts::Receipts;
-use crate::config::load::id_of_folder;
 use crate::hub::keys::Kind;
 use crate::limits::{Audience, Limits, Who, is_handle};
 use crate::places::Places;
@@ -365,19 +364,7 @@ impl Created {
             asked_by: None,
         }
     }
-
-    /// The project's ID as it is now. Before version 11 a folder that has none of its own had another one, so for such a
-    /// project the folder counts, and not what was written.
-    fn project(&self) -> String {
-        match &self.project_root {
-            Some(root) if !self.project_shared => id_of_folder(root),
-            _ => self.project.clone(),
-        }
-    }
 }
-
-/// What every directory outside of any project was called before version 11.
-const OUTSIDE: &str = "default";
 
 /// Who asked for a thread.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1168,8 +1155,8 @@ impl State {
     fn apply_fact(&mut self, fact: Fact, ts_ms: u64) {
         match fact {
             Fact::ThreadCreated(created) => {
-                self.project = created.project();
                 self.handle = created.handle;
+                self.project = created.project;
                 self.parent = created.parent;
                 self.depth_at_birth = created.remaining_depth;
                 self.created_ms = ts_ms;
@@ -1406,9 +1393,6 @@ impl State {
         self.native_store.clone_from(&recipe.native_store);
         self.model = recipe.model.clone();
         self.task_dir = Some(recipe.places.task_dir.clone());
-        if !self.project_shared && self.project == OUTSIDE {
-            self.project = id_of_folder(&recipe.places.task_dir);
-        }
         self.cwd = Some(recipe.places.cwd.clone());
         if recipe.agent.is_some() {
             self.agent = recipe.agent.clone();
