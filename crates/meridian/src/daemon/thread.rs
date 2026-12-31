@@ -578,7 +578,7 @@ impl Thread {
                         && let LogEvent::Harness(event) = line.event
                         && !is_kept(&event)
                     {
-                        see_for_state(&mut self.state, event, line.ts_ms);
+                        self.state.see(event, line.ts_ms, line.ts_ms);
                     }
                     continue;
                 }
@@ -622,7 +622,7 @@ impl Thread {
             self.state.with_process(proc_num, |state| {
                 state.advance(read);
                 if let Some((event, ts_ms)) = seen {
-                    see_for_state(state, event, ts_ms);
+                    state.see(event, ts_ms, ts_ms);
                 }
             });
         }
@@ -1103,79 +1103,67 @@ fn is_kept(event: &HarnessEvent) -> bool {
     )
 }
 
-/// Child tools are seen in the feed, not in the parent's execution state.
-fn see_for_state(state: &mut State, event: HarnessEvent, ts_ms: u64) {
-    if !matches!(
-        event,
-        HarnessEvent::ToolStart {
-            subagent: Some(_),
-            ..
-        } | HarnessEvent::ToolEnd {
-            subagent: Some(_),
-            ..
-        }
-    ) {
-        state.see(event, ts_ms, ts_ms);
-    }
-}
-
-/// The state only needs the identity of a tool call. The feed reads the original log line.
 fn log_for_state(line: &[u8]) -> serde_json::Result<LogLine> {
-    if line.len() >= 4096 {
-        #[derive(serde::Deserialize)]
-        struct Header {
-            line: u64,
-            ts_ms: u64,
-            event: ToolHeader,
+    use serde::de::{
+        DeserializeSeed, IgnoredAny, IntoDeserializer, MapAccess, Visitor,
+        value::MapAccessDeserializer,
+    };
+    use serde::{Deserialize, Deserializer};
+
+    #[derive(Deserialize)]
+    struct StateLine {
+        line: u64,
+        ts_ms: u64,
+        #[serde(deserialize_with = "event")]
+        event: LogEvent,
+    }
+
+    // Skip feed-only fields before the internally tagged enum buffers the map. This works
+    // even when the log puts a payload before its type, without a second pass or a second enum.
+    struct WithoutToolPayload<M>(M);
+    impl<'de, M: MapAccess<'de>> MapAccess<'de> for WithoutToolPayload<M> {
+        type Error = M::Error;
+
+        fn next_key_seed<K: DeserializeSeed<'de>>(
+            &mut self,
+            key: K,
+        ) -> Result<Option<K::Value>, M::Error> {
+            while let Some(name) = self.0.next_key::<std::borrow::Cow<'de, str>>()? {
+                if matches!(name.as_ref(), "input" | "result") {
+                    self.0.next_value::<IgnoredAny>()?;
+                } else {
+                    return key.deserialize(name.into_deserializer()).map(Some);
+                }
+            }
+            Ok(None)
         }
-        #[derive(serde::Deserialize)]
-        struct ToolHeader {
-            #[serde(rename = "type")]
-            kind: String,
-            id: Option<String>,
-            name: Option<String>,
-            subagent: Option<String>,
-            is_error: Option<bool>,
+
+        fn next_value_seed<V: DeserializeSeed<'de>>(
+            &mut self,
+            value: V,
+        ) -> Result<V::Value, M::Error> {
+            self.0.next_value_seed(value)
         }
-        if let Ok(Header {
-            line,
-            ts_ms,
-            event:
-                ToolHeader {
-                    kind,
-                    id: Some(id),
-                    name: Some(name),
-                    subagent,
-                    is_error,
-                },
-        }) = serde_json::from_slice::<Header>(line)
-        {
-            let event = match (kind.as_str(), is_error) {
-                ("tool.start", _) => Some(HarnessEvent::ToolStart {
-                    id,
-                    name,
-                    subagent,
-                    input: None,
-                }),
-                ("tool.end", Some(is_error)) => Some(HarnessEvent::ToolEnd {
-                    id,
-                    name,
-                    subagent,
-                    is_error,
-                    result: None,
-                }),
-                _ => None,
-            };
-            if let Some(event) = event {
-                return Ok(LogLine {
-                    line,
-                    ts_ms,
-                    event: LogEvent::Harness(event),
-                });
+    }
+
+    fn event<'de, D: Deserializer<'de>>(reader: D) -> Result<LogEvent, D::Error> {
+        struct StateEvent;
+        impl<'de> Visitor<'de> for StateEvent {
+            type Value = LogEvent;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an event object")
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<LogEvent, M::Error> {
+                LogEvent::deserialize(MapAccessDeserializer::new(WithoutToolPayload(map)))
             }
         }
+        reader.deserialize_map(StateEvent)
     }
-    serde_json::from_slice(line)
+
+    let StateLine { line, ts_ms, event } = serde_json::from_slice(line)?;
+    Ok(LogLine { line, ts_ms, event })
 }
 
 /// The whole lines of a log, from a byte on. The last may be half written, and is then left alone.

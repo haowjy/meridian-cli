@@ -313,6 +313,18 @@ enum ToolStage {
     Ended { is_error: bool },
 }
 
+impl ToolStage {
+    fn of(kind: &str) -> Option<Self> {
+        Some(match kind {
+            "session.tool.input.started" => Self::Reading,
+            "session.tool.called" => Self::Called,
+            "session.tool.success" => Self::Ended { is_error: false },
+            "session.tool.failed" => Self::Ended { is_error: true },
+            _ => return None,
+        })
+    }
+}
+
 struct Ask {
     session_id: String,
     /// Of a form, its fields.
@@ -349,6 +361,7 @@ struct Look {
     since: Option<u64>,
     /// Our session is active.
     active: bool,
+    active_children: BTreeSet<String>,
     /// By part, but for those two. The transcript is newest first.
     found: BTreeMap<&'static str, Vec<Value>>,
     /// What came meanwhile. In one that counts, that is only of the running execution and its requests.
@@ -894,10 +907,10 @@ impl OpenCodeAdapter {
         let of_execution = kind.starts_with("session.execution.");
         if session_id.is_some_and(|id| id != self.session_id) || self.session_id.is_empty() {
             if let Some(id) = session_id.filter(|id| self.subagents.contains(*id)) {
-                if kind.starts_with("session.tool.") {
+                if let Some(stage) = ToolStage::of(kind) {
                     let tools = self.subagent_tools.entry(id.into()).or_default();
-                    Self::on_tool_event(tools, kind, data, Some(id), out);
-                } else if of_execution && kind != "session.execution.started" {
+                    Self::on_tool_event(tools, stage, data, Some(id), out);
+                } else if of_execution {
                     self.subagent_tools.remove(id);
                 }
             }
@@ -1011,12 +1024,9 @@ impl OpenCodeAdapter {
                     _ => self.changed("a text without its words"),
                 }
             }
-            "session.tool.input.started"
-            | "session.tool.called"
-            | "session.tool.success"
-            | "session.tool.failed" => {
+            kind if let Some(stage) = ToolStage::of(kind) => {
                 if let Some(execution) = &mut self.execution {
-                    Self::on_tool_event(&mut execution.tools, kind, data, None, out);
+                    Self::on_tool_event(&mut execution.tools, stage, data, None, out);
                 }
             }
             _ => out.report_unless(IGNORED, kind, event),
@@ -1106,20 +1116,13 @@ impl OpenCodeAdapter {
 
     fn on_tool_event(
         tools: &mut Tools,
-        kind: &str,
+        stage: ToolStage,
         call: &Value,
         subagent: Option<&str>,
         out: &mut AdapterStep,
     ) {
         let Some(message) = text(call, "/assistantMessageID") else {
             return;
-        };
-        let stage = match kind {
-            "session.tool.input.started" => ToolStage::Reading,
-            "session.tool.called" => ToolStage::Called,
-            "session.tool.success" => ToolStage::Ended { is_error: false },
-            "session.tool.failed" => ToolStage::Ended { is_error: true },
-            _ => return,
         };
         Self::report_tool(tools, message, call, call, stage, subagent, out);
     }
@@ -1347,6 +1350,7 @@ impl OpenCodeAdapter {
         self.stream = Stream::Looks(Look {
             since: None,
             active: false,
+            active_children: BTreeSet::new(),
             found: BTreeMap::new(),
             held: Vec::new(),
         });
@@ -1405,6 +1409,12 @@ impl OpenCodeAdapter {
             }
             ("active", _, Some(Value::Object(active))) => {
                 look.active = active.contains_key(&self.session_id);
+                look.active_children = self
+                    .subagent_tools
+                    .keys()
+                    .filter(|id| active.contains_key(*id))
+                    .cloned()
+                    .collect();
                 &Vec::new()
             }
             (_, _, Some(Value::Array(items))) if part != "active" => items,
@@ -1500,6 +1510,8 @@ impl OpenCodeAdapter {
     /// asks for, and at the end what came meanwhile.
     fn settle(&mut self, look: Look, before: &Passing, out: &mut AdapterStep) {
         self.looked = look.since;
+        self.subagent_tools
+            .retain(|id, _| look.active_children.contains(id));
         self.results.clear();
         self.jobs.clear();
         for job in &look.found["jobs"] {

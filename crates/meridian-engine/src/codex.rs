@@ -662,6 +662,10 @@ impl CodexAdapter {
             }
         }
         if of != thread_id {
+            if matches!(method, "turn/completed" | "thread/closed") {
+                self.subagents.remove(of);
+                return;
+            }
             let tools = self.subagents.get_mut(of).expect("a known subagent");
             match method {
                 "item/started" | "item/completed" => {
@@ -672,7 +676,6 @@ impl CodexAdapter {
                         tools.report(kind, item, method == "item/completed", Some(of), out);
                     }
                 }
-                "turn/completed" => tools.0.clear(),
                 _ => {}
             }
             return;

@@ -1490,6 +1490,19 @@ impl State {
 
     /// Take in an event of the log: when it was taken in, and when it happened, which may be long before.
     pub fn see(&mut self, event: HarnessEvent, ts_ms: u64, at_ms: u64) {
+        // Child tools belong to the feed, not to the parent's execution.
+        if matches!(
+            event,
+            HarnessEvent::ToolStart {
+                subagent: Some(_),
+                ..
+            } | HarnessEvent::ToolEnd {
+                subagent: Some(_),
+                ..
+            }
+        ) {
+            return;
+        }
         if let Some(execution) = &mut self.process.execution {
             execution.said.take_in(&event);
             execution.is_answered |= matches!(

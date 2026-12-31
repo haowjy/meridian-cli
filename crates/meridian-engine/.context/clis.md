@@ -25,6 +25,10 @@ Both ends use the harness's call ID. Only a child of the followed conversation c
 its tools don't split the parent's text. Input or result may be absent if the CLI doesn't provide it,
 and a CLI killed during a call may never send the end.
 
+Child call tracking ends at Claude's idle boundary, at a Codex child turn or thread end, and at an
+OpenCode child execution boundary. After a gap, OpenCode keeps in-flight child calls only for sessions
+still reported active; it cannot recover missed child tool events from the parent's transcript.
+
 | CLI | Input and output | Native transcript compared to the stream |
 | --- | --- | --- |
 | Claude | `tool_use.input` and matching `tool_result.content`; the child stream identifies its parent tool call. | The long shell result was already a persisted-output notice in JSONL and stream, not the complete shell output. The native sidecar holds the rest. |

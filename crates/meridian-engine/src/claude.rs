@@ -568,6 +568,9 @@ impl ClaudeAdapter {
     }
 
     fn finish(&mut self, mut out: AdapterStep) -> AdapterStep {
+        if self.execution.is_none() && matches!(self.background, Background::None) {
+            self.tools.clear();
+        }
         let interrupting = |it: &Execution| it.interrupting;
         let interrupted = self.execution.as_ref().is_some_and(interrupting);
         let end = (
