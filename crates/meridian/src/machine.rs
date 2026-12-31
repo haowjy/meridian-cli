@@ -1,11 +1,11 @@
 //! This machine's identity: `machine.json` in the home, in the form Python Meridian writes it. The ID
-//! changes only when a hub is left. The name is worked out once and kept, since a host's name can change by itself.
+//! never changes, and the name is worked out once, since a host's name can change by itself.
 //!
-//! **`machine.json` is never made again when it is damaged.** The machine would get another ID. Only `leave` gives it
-//! one (`Machine::forget`), always: the hub goes on holding the old one for its key, and takes no other key for it.
+//! **This program only ever makes `machine.json`, and never writes one that is there**, not even a damaged one. The
+//! machine would get another ID, and what a newer Meridian wrote in it would be lost.
 
 use crate::platform;
-use crate::transport::{Home, error, replace, write_beside};
+use crate::transport::{Home, error, write_beside};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
@@ -69,25 +69,6 @@ impl Machine {
         }
         create(&path)?;
         parse(&path, &fs::read(&path)?)
-    }
-
-    /// Be another machine from now on, of the same name. A file that can't be read goes: its ID was to be forgotten.
-    pub fn forget(home: &Home) -> io::Result<()> {
-        let path = home.root.join("machine.json");
-        if let Ok(Some(machine)) = Self::read(home) {
-            let id = new_id()?;
-            return replace(&path, &Self { id, ..machine }.contents()?, None);
-        }
-        match fs::remove_file(path) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => platform::sync_directory(&home.root),
-        }
-    }
-
-    fn contents(&self) -> io::Result<Vec<u8>> {
-        let mut json = serde_json::to_vec(self)?;
-        json.push(b'\n');
-        Ok(json)
     }
 
     /// `None` until something has needed an identity.
@@ -155,10 +136,10 @@ fn create(path: &Path) -> io::Result<()> {
         name: first_name(),
         was: Vec::new(),
     };
-    write_beside(path, &machine.contents()?, None, |it| {
-        match fs::hard_link(it, path) {
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-            linked => linked,
-        }
+    let mut json = serde_json::to_vec(&machine)?;
+    json.push(b'\n');
+    write_beside(path, &json, None, |it| match fs::hard_link(it, path) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        linked => linked,
     })
 }

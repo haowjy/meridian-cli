@@ -41,11 +41,10 @@ pub const USAGE: &str = "\
       --ca-cert <path>             trust this certificate too, in PEM, for a hub with one of its own
       --no-service                 don't: the daemon then runs from the next `meridian-next` command on
   meridian-next hub leave
-      Leave the hub, delete this machine's key and ID here, and remove the service. It works without the hub
-      too. The machines trusted here stay trusted. When it joins again it is a new machine, which the others
-      have to trust anew. If there is a copy of this home, it stays in the hub, as it has the key too. When
-      nobody is to use that key again, because this machine was stolen or you give this home away, run
-      `hub revoke` on the hub's computer.
+      Leave the hub, and remove the service. It works without the hub too. This machine keeps its ID and its
+      key, and the machines trusted here stay trusted: when it joins again, it is the machine that the others
+      know and trust. When nobody is to use that key again, because this machine was stolen or you give this
+      home away, run `hub revoke` on the hub's computer.
   meridian-next hub status
       How the connection stands, what is wrong and what to do about it, and this machine's fingerprint.
   meridian-next hub list
@@ -64,7 +63,7 @@ pub const USAGE: &str = "\
       lets them ask for nothing new.
       --fingerprint <fingerprint>  the one `hub status` shows there, instead of comparing here. For one
                                    machine, and needed without a terminal
-      --replace                    trust its new key in place of the old one, after it has joined again.
+      --replace                    trust its new key in place of the old one, which was revoked or lost.
                                    With --fingerprint this works without the hub
   meridian-next hub trust --all
       Trust every machine the hub shows now, without comparing. This believes the hub, this once: whoever
@@ -230,6 +229,7 @@ async fn join(
         hub_id,
         kind,
         supervised,
+        key_replaced,
     } = match patiently(&format!("waiting for the hub at {url}"), client.ask(enroll)).await? {
         ClientResponse::HubEnrolled(enrolled) => enrolled,
         other => return Err(unexpected(&other)),
@@ -249,6 +249,13 @@ async fn join(
     };
     let mut standing = patiently(&waits, standing(client, home, join)).await?;
     standing.status.problems.extend(no_service);
+    standing.status.problems.extend(key_replaced.then(|| HubProblem {
+        code: "key_replaced".to_owned(),
+        message: "this machine has a new key, as the old one was revoked or was for another hub.kind".to_owned(),
+        next_step: "Those that trusted it have to trust the new one: `meridian-next hub trust --replace` there, after comparing \
+                    fingerprints."
+            .to_owned(),
+    }));
     Ok(standing)
 }
 
@@ -560,24 +567,18 @@ fn describe_left(departure: &Departure) -> String {
     let id = &left.machine_id;
     if !left.was_joined {
         let mut lines = vec!["This machine is in no hub.".to_owned()];
-        if left.was_unfinished {
-            lines.push(format!(
-                "A join was cut off here, and its key and ID are deleted. If the hub took this machine in all the same, it still \
-                 lists it: `meridian-next hub revoke {id}` on the hub's computer ends that."
-            ));
-        }
         lines.extend(service);
         return lines.join("\n");
     }
-    let mut lines = vec!["Left the hub, and deleted this machine's key and ID.".to_owned()];
+    let mut lines = vec!["Left the hub.".to_owned()];
     if let Some(why) = &left.hub_not_told {
         lines.push(format!(
             "The hub couldn't be told, so it goes on listing this machine: {why}."
         ));
     }
     lines.push(format!(
-        "If there is a copy of this home, it stays in the hub, as it has the key too. If nobody is to use that key again, run \
-         `meridian-next hub revoke {id}` on the hub's computer."
+        "This machine keeps its ID and its key: when it joins again, the others know and trust it as before. If nobody is to \
+         use that key again, run `meridian-next hub revoke {id}` on the hub's computer."
     ));
     if left.trusted.is_none_or(|it| it > 0) {
         lines.push(
@@ -586,10 +587,6 @@ fn describe_left(departure: &Departure) -> String {
                 .to_owned(),
         );
     }
-    lines.push(
-        "When this home joins again it is a new machine, which the others have to trust anew."
-            .to_owned(),
-    );
     lines.extend(service);
     lines.join("\n")
 }
