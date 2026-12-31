@@ -16,16 +16,19 @@ mod server;
 pub use fork::fork_attempt;
 
 use crate::ShimLock;
+use crate::policy_file::{policy_hook, read_policy};
 use crate::transport::{Home, START_LIMIT, random_id};
 use crate::wire::{
     BUILD, COMMANDS, CommandKind, DaemonHello, LogEvent, LogLine, LogNotice, Opening, ShimCommand,
     ShimHello, ShimLaunch, now_ms,
 };
 use fork::Forking;
-use meridian_engine::adapter::{LaunchPlan, LaunchRequest, SessionMode, capabilities, plan_launch};
+use meridian_engine::adapter::{
+    LaunchPlan, LaunchRequest, Policy, PolicyHook, SessionMode, capabilities, plan_launch,
+};
 use meridian_engine::core::{Engine, EngineStep, Input};
 use meridian_engine::events::HarnessEvent;
-use meridian_engine::setup::task_dir_settings;
+use meridian_engine::setup::{policy_settings, task_dir_settings};
 use meridian_engine::{
     AttemptSpec, DEFAULT_GRACE, EngineError, ExitOutcome, LaunchMode, RunningCli, own_birth,
     start_cli,
@@ -163,12 +166,24 @@ fn session_mode(launch: &ShimLaunch) -> SessionMode {
     }
 }
 
+/// What the agent is held to, and the hook that decides by it.
+fn policy(launch: &ShimLaunch) -> io::Result<(Policy, Option<PolicyHook>)> {
+    let Some(file) = &launch.policy_file else {
+        return Ok((Policy::default(), None));
+    };
+    let hook = policy_hook(&launch.daemon_image, file)?;
+    Ok((read_policy(file)?, Some(hook)))
+}
+
 fn request(launch: &ShimLaunch) -> io::Result<LaunchRequest> {
     let system_prompt = launch.system_prompt_file.as_ref();
     // Its record is `procs/<n>.pid` in there.
     let thread_directory = launch.record_path.ancestors().nth(2);
+    let (policy, policy_hook) = policy(launch)?;
     Ok(LaunchRequest {
         model: launch.model.clone(),
+        policy,
+        policy_hook,
         task_dir: launch.task_dir.clone(),
         system_prompt: system_prompt.map(fs::read_to_string).transpose()?,
         system_prompt_file: launch.system_prompt_file.clone(),
@@ -184,13 +199,14 @@ fn request(launch: &ShimLaunch) -> io::Result<LaunchRequest> {
 /// the user's own setup holds their logins**, so it stays in this program.
 fn plan(launch: &ShimLaunch) -> io::Result<(LaunchRequest, LaunchPlan)> {
     let mut request = request(launch)?;
+    let environment = environment(launch.env.clone(), |_| false);
     if request.task_dir.is_some() {
-        let environment = environment(launch.env.clone(), |_| false);
         // A CLI may read a file that we can't. The agent then only works there as it could without this.
         request.task_dir_settings = task_dir_settings(&request, &environment)
             .inspect_err(|error| eprintln!("the agent isn't let into its directory: {error}"))
             .unwrap_or_default();
     }
+    request.policy_settings = policy_settings(&request, &environment)?;
     let plan = plan_launch(&request).map_err(io::Error::other)?;
     Ok((request, plan))
 }

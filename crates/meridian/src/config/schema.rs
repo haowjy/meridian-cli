@@ -10,6 +10,7 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 use mars_schema::agent::EffortRequest;
+use meridian_engine::adapter::Approval;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
@@ -32,9 +33,8 @@ pub enum ConfigScope {
     UserOnly,
     /// Each of these is judged by what a clone could do with it, in `JUDGED` in `tests/config.rs`.
     Project,
-    /// Not from the committed `meridian.toml`.
-    UserAndLocal,
-    /// From there only as its owner has agreed to it (`daemon/confirmed.rs`). It is read into [`Merged::project_env`] until then.
+    /// From the committed `meridian.toml` only as its owner has agreed to it (`daemon/confirmed.rs`). Until then it is read into
+    /// [`Merged::project_env`] and [`Merged::project_folders`].
     Agreed,
 }
 
@@ -210,7 +210,7 @@ const fn not(key: &'static str) -> Alias {
 }
 
 use ApplyTier::{Live, NextSpawn, Restart};
-use ConfigScope::{Agreed, Project, UserAndLocal, UserOnly};
+use ConfigScope::{Agreed, Project, UserOnly};
 use MergeOp::{MergeByKey, Min, Strictest, Union};
 use ReadBy::{Client, Daemon, Launch};
 use ValueKind::{Bool, Choice, FlooredCount, Id, Integer, PathList, RawText, Text, TextList};
@@ -355,8 +355,8 @@ pub const KEY_CATALOG: &[ConfigKeyMeta] = &[
     key("context.<name>.autosync", Bool, UNSET, Project, Live, Daemon).merged(MergeByKey),
     // Or a repository could make a directory writable that the user gave read-only.
     key("context.<name>.access", ACCESS, UNSET, Project, Restart, Launch).merged(Strictest),
-    key("workspace.<name>.path", ValueKind::Path, UNSET, UserAndLocal, Restart, Launch).merged(MergeByKey),
-    key("workspace.<name>.access", ACCESS, UNSET, UserAndLocal, Restart, Launch).merged(Strictest),
+    key("workspace.<name>.path", ValueKind::Path, UNSET, Agreed, Restart, Launch).merged(MergeByKey),
+    key("workspace.<name>.access", ACCESS, UNSET, Project, Restart, Launch).merged(Strictest),
     key("message.people", TextList, UNSET, UserOnly, Live, Daemon),
     key("inbox.router.model", Text, UNSET, UserOnly, NextSpawn, Launch).merged(MergeByKey),
     key("inbox.router.harness", Text, UNSET, UserOnly, NextSpawn, Launch).merged(MergeByKey),
@@ -496,6 +496,7 @@ pub struct PrimaryConfig {
     pub account: Option<String>,
     pub effort: Option<EffortRequest>,
     pub sandbox: Option<Sandbox>,
+    #[serde(default, deserialize_with = "approval")]
     pub approval: Option<Approval>,
     pub auto_update: AutoUpdate,
     pub autocompact: Option<u64>,
@@ -512,14 +513,9 @@ pub enum Sandbox {
     Default,
 }
 
-/// Strictest first, `Default` being unknown.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Approval {
-    Confirm,
-    Auto,
-    Never,
-    Default,
+/// By the names of [`APPROVAL`].
+fn approval<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<Approval>, D::Error> {
+    Ok(Approval::named(&String::deserialize(from)?))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -700,10 +696,11 @@ pub enum Access {
     Rw,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceConfig {
-    pub path: PathBuf,
+    /// Absent while only its access is set, as beside a project's own that its owner hasn't agreed to.
+    pub path: Option<PathBuf>,
     #[serde(default)]
     pub access: Access,
 }
@@ -862,6 +859,8 @@ pub struct Merged {
     pub warnings: Vec<ConfigWarning>,
     /// `[env]` of the project's `meridian.toml`, which is in none of the others.
     pub project_env: BTreeMap<String, String>,
+    /// The same of its `[workspace]`: each folder's path.
+    pub project_folders: BTreeMap<String, String>,
 }
 
 type KeyPath = Vec<String>;
@@ -885,12 +884,16 @@ pub fn merge(layers: &[LayerInput], places: &Places) -> Result<Merged, Vec<Confi
         .collect();
 
     let mut settings = defaults();
-    let mut project_env = BTreeMap::new();
+    let (mut project_env, mut project_folders) = (BTreeMap::new(), BTreeMap::new());
     for (source, values) in &read {
         for (path, (meta, value)) in values {
             if meta.scope == Agreed && source.layer == Layer::Project {
-                let text = value.as_str().expect("a variable is text");
-                project_env.insert(path[1].clone(), text.to_owned());
+                let text = value.as_str().expect("a variable is text, as a path is");
+                let aside = match path[0].as_str() {
+                    "env" => &mut project_env,
+                    _ => &mut project_folders,
+                };
+                aside.insert(path[1].clone(), text.to_owned());
                 continue;
             }
             if source.layer != Layer::User && leads_outside(path, value, &read, places) {
@@ -949,6 +952,7 @@ pub fn merge(layers: &[LayerInput], places: &Places) -> Result<Merged, Vec<Confi
         provenance,
         warnings: reader.warnings,
         project_env,
+        project_folders,
     })
 }
 
@@ -1314,7 +1318,6 @@ impl Reader<'_> {
             return None;
         }
         let may_be_here = match meta.scope {
-            UserAndLocal => matches!(layer, Layer::User | Layer::Local),
             Agreed => layer != Layer::Request,
             UserOnly | Project => true,
         };
@@ -1323,7 +1326,7 @@ impl Reader<'_> {
                            change this file. Move it to one of those";
             let code = match path[0].as_str() {
                 "env" => "ignored_env",
-                _ => "ignored_workspace_in_project",
+                _ => "ignored_workspace",
             };
             self.warn(code, written, source, message);
             return None;

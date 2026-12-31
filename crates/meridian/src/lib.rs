@@ -12,6 +12,7 @@ pub mod machine;
 mod mars;
 pub mod places;
 pub mod plain;
+pub mod policy_file;
 pub mod registry;
 pub mod service;
 pub mod shim;

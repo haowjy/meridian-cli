@@ -13,7 +13,7 @@ use super::run_there::name_there;
 use super::settings::Project;
 use super::spawn_start::{Prepared, Source};
 use super::state::Recipe;
-use crate::limits::{Audience, Caller, refused};
+use crate::limits::{Audience, Caller, Limits, refused};
 use crate::places::Place;
 use crate::wire::{ClientResponse, Task};
 use meridian_engine::LaunchMode;
@@ -40,10 +40,10 @@ enum Calling {
 }
 
 impl Copied {
-    /// For a process of the fork's own, with no more levels of spawns below it than below its parent.
-    pub fn recipe_within(&self, depth: u32) -> Recipe {
+    /// For a process of the fork's own, which gets no more than its parent has.
+    pub fn recipe_within(&self, limits: Limits) -> Recipe {
         let mut recipe = self.recipe.clone();
-        recipe.limits.remaining_depth = recipe.limits.remaining_depth.min(depth);
+        recipe.limits = recipe.limits.and(limits);
         recipe
     }
 
@@ -189,7 +189,7 @@ impl Daemon {
         Ok(Copied {
             parent: handle.clone(),
             recipe,
-            before: Before::of(state),
+            before: Before::of(&parent),
             calling,
         })
     }

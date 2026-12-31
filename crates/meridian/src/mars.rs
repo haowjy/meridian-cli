@@ -114,6 +114,9 @@ pub struct LaunchBundleArgs {
     /// It adds those that these bring along.
     pub skills: Vec<String>,
     pub model: Option<String>,
+    pub effort: Option<String>,
+    /// For what neither the agent nor its model says one.
+    pub config_effort: Option<String>,
     pub harness: Option<String>,
     pub excluded_harnesses: Vec<String>,
     pub inherited: Inherited,
@@ -124,6 +127,7 @@ pub struct LaunchBundleArgs {
 pub struct Inherited {
     pub harness: Option<String>,
     pub model: Option<String>,
+    pub effort: Option<String>,
     /// They go before what the agent's profile says.
     pub outranks_profile: bool,
 }
@@ -139,17 +143,23 @@ impl LaunchBundleArgs {
         let agent = self.agent.iter().map(|it| ("--agent", it));
         let skills = self.skills.iter().map(|it| ("--skill", it));
         let model = self.model.iter().map(|it| ("--model", it));
+        let effort = self.effort.iter().map(|it| ("--effort", it));
+        let config = self.config_effort.iter();
+        let effort = effort.chain(config.map(|it| ("--config-effort", it)));
         let harness = self.harness.iter().map(|it| ("--harness", it));
         let excluded = self.excluded_harnesses.iter();
         let excluded = excluded.map(|it| ("--exclude-harness", it));
         let Inherited {
             harness: from_harness,
             model: from_model,
+            effort: from_effort,
             outranks_profile,
         } = &self.inherited;
         let from_harness = from_harness.iter().map(|it| ("--inherited-harness", it));
         let from_model = from_model.iter().map(|it| ("--inherited-model", it));
-        let mut from = from_harness.chain(from_model).peekable();
+        let from_effort = from_effort.iter().map(|it| ("--inherited-effort", it));
+        let from = from_harness.chain(from_model).chain(from_effort);
+        let mut from = from.peekable();
         if from.peek().is_some() {
             let rank = match outranks_profile {
                 true => "above-profile",
@@ -160,6 +170,7 @@ impl LaunchBundleArgs {
         let own = agent
             .chain(skills)
             .chain(model)
+            .chain(effort)
             .chain(harness)
             .chain(excluded);
         for (option, value) in own.chain(from) {
@@ -542,6 +553,8 @@ mod tests {
             agent: Some("coder".to_owned()),
             skills: Vec::new(),
             model: None,
+            effort: None,
+            config_effort: None,
             harness: None,
             excluded_harnesses: Vec::new(),
             inherited: Inherited::default(),
@@ -556,6 +569,8 @@ mod tests {
             agent: Some("coder".to_owned()),
             skills: ["testing", "git"].map(str::to_owned).to_vec(),
             model: Some("sonnet".to_owned()),
+            effort: None,
+            config_effort: None,
             harness: Some("claude".to_owned()),
             excluded_harnesses: vec!["codex".to_owned()],
             inherited: Inherited::default(),

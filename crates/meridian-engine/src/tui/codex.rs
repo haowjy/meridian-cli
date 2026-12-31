@@ -14,10 +14,11 @@ use super::{
 use crate::ATTEMPT_VARIABLE;
 use crate::codex::{
     ADD_TO_HISTORY, Approval, Codex, HOME_VARIABLE, INSTRUCTIONS, NO_LOGIN_SHELL, add_instructions,
-    config_params, new_instructions,
+    config_params, new_instructions, policy,
 };
 use crate::contract::{Harness, NESTED_VARIABLE, text};
 use crate::events::HarnessEvent;
+use crate::policy::{Policy, PolicyHook};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -105,10 +106,11 @@ pub(super) fn server_plan(request: &TuiServerRequest) -> TuiServerPlan {
         "-c",
         &server,
     ];
-    let args = args.into_iter().chain(NO_LOGIN_SHELL);
+    let args = args.into_iter().chain(NO_LOGIN_SHELL).map(str::to_owned);
+    let ours = policy::args(request.policy, request.policy_hook, request.cwd);
     TuiServerPlan {
         program: Codex.name().into(),
-        args: args.map(str::to_owned).collect(),
+        args: args.chain(ours).collect(),
         env: Vec::new(),
         env_remove: Vec::new(),
         connection: TuiConnection::WebSocket,
@@ -123,16 +125,18 @@ fn server_port(line: &str) -> Option<u16> {
     port[..end.unwrap_or(port.len())].parse().ok()
 }
 
-/// Whether an argument narrows what Codex may do, or could: a profile may hold anything. Meridian's tool runs
-/// outside Codex's sandbox and needs no approval, so what it starts wouldn't be narrowed.
+/// Whether an argument says what Codex may do, or could: a profile may hold anything. The agents that this one starts are held to
+/// its approval mode, so Meridian has to know that.
 fn restricts(passed: &[String]) -> bool {
-    const OPTIONS: [&str; 4] = [
+    const OPTIONS: [&str; 5] = [
+        "--dangerously-bypass-approvals-and-sandbox",
         "--sandbox",
         "--ask-for-approval",
         "--approve-for-me",
         "--profile",
     ];
-    const SETTINGS: [&str; 6] = [
+    const SETTINGS: [&str; 7] = [
+        "approvals_reviewer",
         "sandbox_mode",
         "sandbox_workspace_write",
         "approval_policy",
@@ -204,9 +208,8 @@ fn args(request: &TuiRequest) -> Result<Vec<String>, &'static str> {
     }
     if restricts(request.passed) {
         return Err(
-            "Meridian can't yet hold the agents that this Codex starts to its sandbox or approvals, so \
-             --sandbox, --ask-for-approval, --approve-for-me, --profile and the settings behind them \
-             can't be given. Restricted Codex chats come in a later version; until then run codex itself",
+            "what this chat may do without asking is said with --approval, so --sandbox, --ask-for-approval, --approve-for-me, \
+             --profile and the settings behind them can't be given",
         );
     }
     let session = request.native_id.filter(|_| request.is_resume);
@@ -221,9 +224,19 @@ fn args(request: &TuiRequest) -> Result<Vec<String>, &'static str> {
     Ok(args.chain(request.passed.iter().cloned()).collect())
 }
 
+/// What holds the agents of a chat's server to their policy.
+#[derive(Debug, Clone, Default)]
+pub struct Held {
+    pub policy: Policy,
+    pub hook: Option<PolicyHook>,
+}
+
 /// One connection of a TUI's, with its requests for a thread that aren't answered yet.
 #[derive(Debug, Default)]
 pub struct TuiLink {
+    held_to: Held,
+    /// Requests that wait for whether Codex runs our hook where they are to be opened.
+    checking: BTreeMap<String, Value>,
     asked: BTreeMap<String, Asked>,
     /// Requests that wait for the person's configuration.
     held: BTreeMap<String, Value>,
@@ -303,6 +316,13 @@ struct Envelope {
 }
 
 impl TuiLink {
+    pub fn new(held_to: Held) -> Self {
+        Self {
+            held_to,
+            ..Self::default()
+        }
+    }
+
     /// A message of the TUI's.
     pub fn from_tui(&self, message: &str, talk: &mut Talk) -> FromTui {
         const OPENS: [&str; 3] = ["thread/start", "thread/resume", "thread/fork"];
@@ -327,9 +347,11 @@ impl TuiLink {
         }
     }
 
-    /// What the server gets for it: first the question how the person has configured Codex.
+    /// What the server gets for it: first the question whether it runs our hook, if there is one, and then how the person has configured
+    /// Codex.
     pub fn open(&mut self, opening: Opening, telling: Telling) -> String {
-        let Opening { id, request } = opening;
+        let Opening { id, mut request } = opening;
+        policy::add_to(&mut request["params"], &self.held_to.policy);
         // Its `create_thread` tool opens one that the person doesn't go to.
         let by_a_tool = id.as_str().is_some_and(|id| id.starts_with("tui-dynamic-"));
         let asked = Asked {
@@ -339,11 +361,37 @@ impl TuiLink {
             longest_part: None,
         };
         self.asked.insert(id.to_string(), asked);
-        // Under the same ID, so that an error answers the TUI's own request.
+        if policy::needs_hook(&self.held_to.policy) {
+            let params = policy::list_params(&request["params"]["cwd"]);
+            // Under the same ID, so that an error answers the TUI's own request.
+            let question = json!({ "id": id, "method": policy::LIST, "params": params });
+            self.checking.insert(id.to_string(), request);
+            return question.to_string();
+        }
+        self.ask_configuration(&id, request)
+    }
+
+    fn ask_configuration(&mut self, id: &Value, request: Value) -> String {
         let params = config_params(&request["params"]["cwd"]);
         let question = json!({ "id": id, "method": "config/read", "params": params });
         self.held.insert(id.to_string(), request);
         question.to_string()
+    }
+
+    /// The answer to whether Codex runs our hook. None where nobody asked.
+    fn on_checked(&mut self, id: &Value, message: &str) -> Option<Instead> {
+        let request = self.checking.remove(&id.to_string())?;
+        let answer = serde_json::from_str::<Value>(message).unwrap_or_default();
+        let Held { policy, hook } = &self.held_to;
+        Some(
+            match policy::check(policy, hook.as_ref(), &answer["result"]) {
+                Ok(()) => Instead::ToServer(self.ask_configuration(id, request)),
+                Err(why) => {
+                    self.asked.remove(&id.to_string());
+                    Instead::ToTui(refusal(id, &why))
+                }
+            },
+        )
     }
 
     /// The TUI's answer, for one that isn't to be opened.
@@ -367,6 +415,12 @@ impl TuiLink {
         let parse = || serde_json::from_str::<Value>(message).unwrap_or_default();
         match (envelope.id, envelope.method) {
             (Some(id), None) => {
+                if let Some(instead) = self.on_checked(&id, message) {
+                    return Told {
+                        events: Vec::new(),
+                        instead: Some(instead),
+                    };
+                }
                 let key = id.to_string();
                 if let Some(request) = self.release(&key, message) {
                     let instead = Some(Instead::ToServer(request));

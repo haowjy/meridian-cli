@@ -454,6 +454,8 @@ impl Daemon {
                                 program: continued.program,
                                 args: continued.args,
                                 model: continued.model,
+                                effort: continued.effort,
+                                approval: continued.approval,
                                 work: task.work,
                             }),
                         };

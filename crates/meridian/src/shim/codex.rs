@@ -20,7 +20,7 @@ use crate::wire::LogEvent;
 use futures_util::stream::FuturesUnordered;
 use futures_util::{SinkExt, StreamExt};
 use meridian_engine::adapter::Telling;
-use meridian_engine::adapter::codex_tui::{FromTui, Instead, TuiLink};
+use meridian_engine::adapter::codex_tui::{FromTui, Held, Instead, TuiLink};
 use std::cell::RefCell;
 use std::io;
 use std::net::Ipv4Addr;
@@ -43,6 +43,8 @@ pub struct Link {
     pub secret: String,
     /// For the agent of a conversation that begins here.
     pub telling: Telling,
+    /// What each agent behind it is held to.
+    pub held: Held,
     pub daemon: Asker,
     pub record: Rc<RefCell<Record>>,
     pub client: Rc<Client>,
@@ -97,7 +99,7 @@ impl Link {
 
         let (mut to_tui, mut from_tui) = tui.split();
         let (mut to_server, mut from_server) = server.split();
-        let link = RefCell::new(TuiLink::default());
+        let link = RefCell::new(TuiLink::new(self.held.clone()));
         let (release, mut released) = mpsc::unbounded_channel();
         let (to_person, mut told) = mpsc::unbounded_channel();
         let present = Present {

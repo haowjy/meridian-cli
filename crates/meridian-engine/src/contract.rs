@@ -4,6 +4,7 @@
 use crate::checkouts::{System, UserFiles};
 use crate::events::HarnessEvent;
 use crate::own_files::OwnFiles;
+use crate::policy::{Approval, Call, HookRefusal, Policy, PolicyHook};
 pub use crate::surroundings::Surroundings;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -61,6 +62,36 @@ pub trait Harness: Sync {
     /// The settings that let its agent work in [`LaunchRequest::task_dir`], where it needs any. An error where the person's files
     /// don't tell whether that would open what they close.
     fn task_dir_settings(&self, _: &LaunchRequest, _: &UserFiles) -> Result<Option<Value>, String> {
+        Ok(None)
+    }
+    /// Whether its agent can be held to this. One that can't runs open.
+    fn holds(&self, approval: Approval) -> bool {
+        approval.is_open()
+    }
+    /// What of a policy its agent isn't held to, beside an approval that it can't hold: each as the end of a sentence about the CLI.
+    /// It is said at the start.
+    fn leaves_open(&self, policy: &Policy) -> Vec<String> {
+        all_of(policy)
+    }
+    /// What its hook for the policy is told of a call. None where that isn't what the CLI says, and then the call is refused.
+    fn asked_hook(&self, payload: &Value) -> Option<Call> {
+        const SHELLS: [&str; 3] = ["Bash", "PowerShell", "Monitor"];
+        let tool = text(payload, "/tool_name")?.to_owned();
+        let is_shell = SHELLS.contains(&tool.as_str());
+        let command = text(payload, "/tool_input/command").filter(|_| is_shell);
+        // One without its command can't be judged.
+        (!is_shell || command.is_some()).then(|| Call {
+            command: command.map(str::to_owned),
+            tool,
+        })
+    }
+    /// How the hook has a call refused.
+    fn hook_refusal(&self, why: String) -> HookRefusal {
+        HookRefusal::Fail(why)
+    }
+    /// The part of its settings that holds its agent to the policy, where that takes a place of the person's own settings: a CLI
+    /// may count only one of two lists. An error where theirs can't be read, as theirs would then be lost.
+    fn policy_settings(&self, _: &LaunchRequest, _: &UserFiles) -> Result<Option<Value>, String> {
         Ok(None)
     }
     /// What is launched in this one's place to make a fork, where [`HarnessCapabilities::forks_apart`].
@@ -187,7 +218,11 @@ pub struct LaunchRequest {
     pub kind: HarnessKind,
     pub mode: SessionMode,
     pub model: Option<String>,
-    pub effort: Option<String>,
+    pub policy: Policy,
+    /// Without one a launch is refused whose policy needs it.
+    pub policy_hook: Option<PolicyHook>,
+    /// From [`crate::setup::policy_settings`]. The same.
+    pub policy_settings: Option<Value>,
     pub cwd: PathBuf,
     /// Where the agent works, if not in `cwd`.
     pub task_dir: Option<PathBuf>,
@@ -228,7 +263,9 @@ impl LaunchRequest {
             kind,
             mode,
             model: None,
-            effort: None,
+            policy: Policy::default(),
+            policy_hook: None,
+            policy_settings: None,
             cwd,
             task_dir: None,
             task_dir_settings: None,
@@ -407,6 +444,17 @@ impl LaunchPlan {
     }
 }
 
+/// For a CLI that takes nothing of a policy but the effort.
+pub(crate) fn all_of(policy: &Policy) -> Vec<String> {
+    let named =
+        |what: &str, it: &[String]| (!it.is_empty()).then(|| format!("{what} {}", it.join(", ")));
+    let has_limit = policy.compact_tokens.is_some() || policy.compact_percent.is_some();
+    let limit = has_limit.then(|| "the compaction limit".to_owned());
+    let tools = named("the denied tools", &policy.denied_tools);
+    let commands = named("the denied commands", &policy.denied_commands);
+    tools.into_iter().chain(commands).chain(limit).collect()
+}
+
 fn is_uuid(id: &str) -> bool {
     let groups = id.split('-').map(|group| {
         let is_hex = group.bytes().all(|it| it.is_ascii_hexdigit());
@@ -432,6 +480,10 @@ pub enum LaunchError {
         cli: &'static str,
         setting: &'static str,
     },
+    /// The host left out what would hold the agent to its policy.
+    PolicyNotHeld {
+        cli: &'static str,
+    },
 }
 
 impl fmt::Display for LaunchError {
@@ -448,6 +500,9 @@ impl fmt::Display for LaunchError {
                 )
             }
             Self::SettingUnsupported { cli, setting } => write!(f, "{cli} can't take {setting}"),
+            Self::PolicyNotHeld { cli } => {
+                write!(f, "nothing would hold this {cli} to what its agent may do")
+            }
         }
     }
 }

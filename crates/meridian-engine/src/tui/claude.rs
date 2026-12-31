@@ -1,7 +1,7 @@
 //! Claude's TUI, and the hooks that tell Meridian where it is.
 
-use super::{CHAT, Instructions, Plugin, Sessions, Surroundings, Tui, TuiRequest, utf8};
-use crate::claude::{Claude, NOT_THE_FIRST};
+use super::{CHAT, Instructions, Plugin, Sessions, Surroundings, Tui, TuiRequest, names_any, utf8};
+use crate::claude::{Claude, NOT_THE_FIRST, policy as claude_policy};
 use crate::contract::Harness;
 use serde_json::{Value, json};
 
@@ -82,10 +82,23 @@ fn args(request: &TuiRequest) -> Result<Vec<String>, &'static str> {
         meridian,
         plugin,
         instructions_changed,
+        policy,
+        policy_hook,
         passed,
         ..
     } = *request;
     let native_id = native_id.ok_or("Claude needs an ID for its session")?;
+    if names_any(
+        passed,
+        &["--permission-mode", "--dangerously-skip-permissions"],
+    ) {
+        return Err(
+            "what this chat may do without asking is said with --approval, so Claude's own options for that can't be given",
+        );
+    }
+    if !policy.denied_commands.is_empty() && policy_hook.is_none() {
+        return Err("nothing would hold this Claude to what its agent may do");
+    }
     let is_settings = |arg: &String| arg == "--settings" || arg.starts_with("--settings=");
     if passed.iter().any(is_settings) {
         return Err(
@@ -95,7 +108,9 @@ fn args(request: &TuiRequest) -> Result<Vec<String>, &'static str> {
     }
     let server = json!({ "command": meridian, "args": ["mcp"] });
     let servers = json!({ "mcpServers": { "meridian": server } }).to_string();
-    let settings = hooks(meridian).to_string();
+    let mut settings = hooks(meridian);
+    claude_policy::merge(&mut settings, claude_policy::settings(policy, policy_hook));
+    let settings = settings.to_string();
     let session = if request.is_resume {
         "--resume"
     } else {
@@ -110,6 +125,6 @@ fn args(request: &TuiRequest) -> Result<Vec<String>, &'static str> {
     let changed = instructions_changed.then_some(NOT_THE_FIRST);
     let args = args.chain([session, native_id]).chain(model);
     let args = args.chain(changed.into_iter().flatten());
-    let args = args.map(str::to_owned);
+    let args = args.map(str::to_owned).chain(claude_policy::args(policy));
     Ok(args.chain(passed.iter().cloned()).collect())
 }

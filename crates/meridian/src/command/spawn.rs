@@ -1,6 +1,6 @@
 //! `spawn`: start an agent, wait for it and print its report.
 
-use super::args::{Args, absolute, parse_harness, parse_program};
+use super::args::{Args, absolute, parse_approval, parse_effort, parse_harness, parse_program};
 use super::wait::Waiting;
 use super::{Action, Commands, Common, DONE, Reply, action, environment, say_warnings};
 use crate::client::{Client, unexpected};
@@ -24,7 +24,8 @@ pub const COMMANDS: Commands = Commands {
       --harness <name>             claude, codex, agy, pi or opencode
       --fork [<handle>]            a copy of this conversation, a spawn's or a chat's, or of your own: it knows all
                                    that was said there, and the original goes on undisturbed. It runs just as that
-                                   does, so it takes no other agent, skills, harness, model, instructions, directory or --arg.
+                                   does, so it takes no other agent, skills, harness, model, effort, approval,
+                                   instructions, directory or --arg.
                                    With most harnesses it reads the conversation from the prompt cache; where it
                                    can't, a warning says so. An agent forks itself and its own spawns
       --from [<handle>]            start a new agent that is told where the work of this session, a spawn's or a chat's,
@@ -37,6 +38,11 @@ pub const COMMANDS: Commands = Commands {
       --prompt-file <path>         read the prompt from a file, or from stdin with -
       --system-prompt-file <path>  give the agent these instructions. Not with --agent or --skills, which bring their own
       --model <name>               which of the harness's models
+      --effort <level>             how hard it thinks: low, medium, high, xhigh or max, as far as the model has it; auto leaves
+                                   that to the harness. By default the agent's own
+      --approval <mode>            what it does unasked: open (everything), auto (a model of the harness's own decides) or
+                                   confirm (a person does, in `attach`). By default the agent's own mode, or open. What an
+                                   agent starts is never more open than the agent itself. pi and opencode only run open
       --program <path>             run this instead of the harness's own program
       --arg <argument>             pass this to it; repeatable
       --task-dir <path>            the directory it works in; by default yours if you are an agent, else the one you
@@ -66,6 +72,8 @@ const FIXED_IN_A_FORK: &[&str] = &[
     "--skills",
     "--harness",
     "--model",
+    "--effort",
+    "--approval",
     "--program",
     "--arg",
     "--task-dir",
@@ -155,6 +163,8 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
         it => (it, None),
     };
     let model = args.value("--model")?;
+    let effort = parse_effort(&mut args)?;
+    let approval = parse_approval(&mut args)?;
     let (prompt, prompt_file) = match (args.value("--prompt")?, args.value("--prompt-file")?) {
         (Some(prompt), None) => (prompt, None),
         (None, Some(path)) => (String::new(), Some(path)),
@@ -169,6 +179,8 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
             program,
             args: passed,
             model,
+            effort,
+            approval,
         }),
         (None, None) if !names_another && agent.is_none() && sources.is_empty() => {
             return Err("--agent, --skills, --harness, --fork or --from is required".to_owned());
@@ -178,6 +190,8 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
             program,
             args: passed,
             model,
+            effort,
+            approval,
             system_prompt: None,
             caller_dir: Some(absolute(".")?),
             task_dir: task_dir.map(absolute).transpose()?,

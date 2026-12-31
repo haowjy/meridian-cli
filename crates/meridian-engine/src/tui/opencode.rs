@@ -11,6 +11,7 @@ use crate::contract::{Harness, HttpRequest, text};
 use crate::opencode::{
     NESTED, OpenCode, PASSWORD_VARIABLE, encoded, instructions, provider_and_model,
 };
+use crate::policy::Policy;
 use serde_json::{Value, json};
 
 pub use crate::opencode::{REST_LIMIT_MS, Rest, Said};
@@ -63,6 +64,13 @@ impl Tui for OpenCode {
     /// `opencode serve` takes none of them.
     fn headless_args(&self, _passed: &[String]) -> Vec<String> {
         Vec::new()
+    }
+
+    /// The TUI has no option for an effort.
+    fn chat_leaves_open(&self, policy: &Policy) -> Vec<String> {
+        let effort = policy.effort.as_ref().map(|it| format!("the effort {it}"));
+        let effort = effort.into_iter();
+        effort.chain(self.leaves_open(policy)).collect()
     }
 
     fn secret_variable(&self) -> Option<&'static str> {

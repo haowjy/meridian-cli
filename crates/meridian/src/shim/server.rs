@@ -16,13 +16,13 @@
 //! secret, those could drive the person's TUI.
 
 use super::proxy::{Asker, let_in};
-use super::{Complaint, Event, Log, codex, connect, environment, opencode};
+use super::{Complaint, Event, Log, codex, connect, environment, opencode, policy};
 use super::{read_complaints, read_lines};
 use crate::limits::{TOKEN_VARIABLE, for_itself};
 use crate::transport::{Home, hash, random_id};
 use crate::wire::{CommandKind, LogEvent, SERVER_COMMANDS, ShimCommand, ShimLaunch, ShimOf};
 use meridian_engine::adapter::{
-    Telling, TuiConnection, TuiServerRequest, plan_tui_server, tui_server_port,
+    Telling, TuiConnection, TuiServerRequest, codex_tui, plan_tui_server, tui_server_port,
 };
 use meridian_engine::{
     AttemptSpec, DEFAULT_GRACE, EngineError, ExitOutcome, LaunchMode, RunningCli, start_cli,
@@ -103,6 +103,7 @@ struct Server {
 /// What it takes to let TUIs in.
 struct Before {
     telling: Telling,
+    held: codex_tui::Held,
     daemon: Asker,
     /// What a TUI must know.
     secret: String,
@@ -213,12 +214,16 @@ impl Server {
             token: token.1.clone(),
         };
         let secret_hash = hash(&secret);
+        let (policy, policy_hook) = policy(&self.launch)?;
         let plan = plan_tui_server(&TuiServerRequest {
             kind: harness,
             secret_sha256: &secret_hash,
             meridian,
             env: &self.launch.env,
             model: self.launch.model.as_deref(),
+            policy: &policy,
+            policy_hook: policy_hook.as_ref(),
+            cwd: &self.launch.cwd,
         });
         let plan = plan.map_err(io::Error::other)?;
         let env = for_itself(std::mem::take(&mut self.launch.env), plan.env)?;
@@ -251,6 +256,10 @@ impl Server {
         self.stdin = stdio.stdin;
         self.before = Some(Before {
             telling,
+            held: codex_tui::Held {
+                policy,
+                hook: policy_hook,
+            },
             daemon,
             secret,
             password,
@@ -296,6 +305,7 @@ impl Server {
         let record = self.record.clone();
         let Before {
             telling,
+            held,
             daemon,
             secret,
             password,
@@ -310,6 +320,7 @@ impl Server {
                     port,
                     secret,
                     telling,
+                    held,
                     daemon,
                     record,
                     client,
@@ -428,6 +439,7 @@ mod tests {
             resume: None,
             fork: None,
             system_prompt_file: None,
+            policy_file: None,
             instructions_name: String::new(),
             instructions_changed: false,
             env: Vec::new(),

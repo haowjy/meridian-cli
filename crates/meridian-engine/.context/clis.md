@@ -308,6 +308,42 @@ without an account. Run it after each update of `agy`. As seen with 1.6.5 on Lin
 - **`agy server` and `--server` run conversations in a process that all windows of a home share**, and that finds the person's sign-in in
   the system's keyring, whatever `HOME` is. Never start one in a test without a dead proxy and a dead session bus.
 
+## What holds an agent to its policy
+
+An agent's `Policy` becomes arguments, settings and a hook in `<cli>/policy.rs`. Seen on Linux with Claude 2.1.358, Codex 0.180.0,
+`agy` 1.6.7 and OpenCode 2.6.7.
+
+**Denied commands are refused by a hook of ours.** A hook of the person's may rewrite a command (`rtk git stash list` for `git stash list`), and a
+CLI's own rules see only what comes out of it. In Claude and Codex all hooks get the command as the model wrote it. `agy` runs them in the order
+of their names, each with what the last one made of it, so ours begins with a control character. A refusal counts in every mode. Claude and `agy` get the rules
+of their own too, for a command that another hook turns into a denied one, and for when hooks are off. Codex has none for one launch.
+
+**No CLI refuses by itself when the hook fails.** So the command of the hook ends in what refuses (`refusing_command`, `guarded`), for a program that
+is gone or crashes. A hook that takes too long is worse: each CLI then lets the call run. So the hook has its own, much shorter deadline
+(`DECIDES_WITHIN_SECS`), and the CLI's limit is an hour.
+
+- **Claude**: exit code 2 refuses, any other failure lets the call run. Our hook is in the one `--settings` that counts, beside the
+  person's hooks, which stay. `--disallowedTools` holds with `--dangerously-skip-permissions` too.
+- **Codex leaves out a hook that it doesn't trust, without a word.** It trusts one whose hash it was given, which we compute as it does. A
+  new version may do that in another way, so the launch asks `hooks/list` and doesn't start unless ours is there and runs.
+  - The hook sees no tool that runs at the provider, and not `update_plan`. A setting takes those away (`SWITCHES`).
+  - An agent that asks has a permission profile and not `workspace-write`, in which no agent can commit in a main checkout: Codex closes each
+    `.git`. With a rule for the repository it can. Its hooks and `config` stay closed, since they name programs that git runs outside of
+    the sandbox later.
+  - **A conversation that is resumed or copied keeps the permissions it was saved with**, whatever the server's arguments say. So each request that
+    opens one names ours (`add_to`), also those of a chat's TUI, which names none itself.
+- **`agy --mode auto` works headless.** It runs a command in its sandbox, and a model decides on one that is to leave that. A refusal ends the
+  turn, and so does each command that asks in a spawn in `confirm`, as nobody can answer there.
+  - Rules for `write_file(<directory>)` open and close directories for the sandbox too. So it can commit there, with the repository's hooks and
+    `config` closed. `meridian` doesn't reach the daemon from the sandbox: the agent runs it outside, once the model lets it.
+  - **A `toolPermission` of `always-proceed` that the person saved goes above every mode**, so a launch in `auto` or `confirm` names its own. The
+    default mode is `auto` now, so `confirm` has to be said as `agentMode: ""`. It asks about commands, and not about edits.
+  - A shared server runs hooks in its own environment, without our marker. So a spawn and a chat both have `--no-server`.
+  - Our hook is in the directory with its instructions, which counts as a workspace: its sandbox would let the agent change the hook. A deny rule
+    for `write_file(<directory>)` closes it, for the shell too. `agy` runs it beside the person's hooks, and only it can refuse
+    `run_workflow` and `invoke_subagent`: `permissions.deny` doesn't know them.
+- **OpenCode**: deny rules in `OPENCODE_CONFIG_CONTENT` didn't stop `git stash list`. So none is given, and `leaves_open` says it.
+
 ## An agent that works elsewhere than its CLI starts
 
 Seen on Linux with real CLIs and a scripted model, each started in a main checkout for an agent that works in a linked

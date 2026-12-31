@@ -8,7 +8,7 @@ nothing of a conversation.
 - **New and forked spawns begin on one path** (`Daemon::begin`). A fork differs in what it is given (`daemon/fork.rs`):
   its parent's recipe, `Recipe::fork`, and a note ahead of its task. A request holds a new spawn, a continued one or a
   fork as a variant of `SpawnFrom`, each with only the fields that it allows, so it can't give a fork another recipe.
-- **A fork works where its parent does and may start what its parent may, no deeper** (`Copied::recipe_within`).
+- **A fork works where its parent does and may start what its parent may, no deeper and no more open** (`Copied::recipe_within`).
 - **A fork takes its parent's `Recipe` whole**, so a field that you add to `Recipe` is frozen with it. Whatever changes
   the beginning of the prompt loses the provider's cache, and with it what a fork is for. So all that is the fork's own
   goes into its first message, and an option that would change that beginning is refused (`FIXED_IN_A_FORK`).
@@ -25,8 +25,9 @@ nothing of a conversation.
   (`Rest::of`). All that is taken from a source goes through `harmless` or `one_line`, or it could end the block.
 - **Only what was chosen for the first source is taken over** (`State::chosen`), and only on this machine and in one project. What
   a spawn or a chat then starts with is settled in one place (`Daemon::settle`). A recipe therefore says what was chosen:
-  `harness_chosen`, `model_override`. An agent in it always was. `recipe.model` doesn't say it: that may come from a profile. A new
+  `harness_chosen`, `model_override`, `effort_override`, `approval_override`. An agent in it always was. `recipe.model` doesn't say it: that may come from a profile. A new
   option of a launch goes into the recipe, `Chosen` and `Inherited`.
+- **An approval is taken over only where it is stricter** than what the new session would get by itself (`Daemon::settle`).
 - **Limits, `--program` and `--arg` are never taken over.** Those are the caller's, as for any new thread. Nor are `--skills`: they are
   for the one session that they were named for.
 - **With an agent or skills, Mars decides what of it is used**, and what it skipped isn't recorded as chosen (`Profile::inherited`).

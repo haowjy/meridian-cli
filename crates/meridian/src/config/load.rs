@@ -137,18 +137,20 @@ pub struct CompiledConfig {
     pub warnings: Vec<ConfigWarning>,
     /// `None` outside any project.
     pub project_identity: Option<ProjectIdentity>,
-    pub project_env: ProjectEnv,
+    pub project_env: Aside,
+    pub project_folders: Aside,
 }
 
-/// `[env]` of the project's `meridian.toml`, which an agent or a clone may have written. **As it is read it is in no other field**:
-/// only [`CompiledConfig::count_project_env`] puts it there.
+/// `[env]` or `[workspace]` of the project's `meridian.toml`, which an agent or a clone may have written. **As it is read it is in no
+/// other field**: only [`CompiledConfig::count_project_env`] and [`CompiledConfig::count_project_folders`] put it there.
 #[derive(Debug, Clone, Default)]
-pub struct ProjectEnv {
-    pub variables: BTreeMap<String, String>,
+pub struct Aside {
+    /// The variables, or the folders' paths, by name.
+    pub values: BTreeMap<String, String>,
     pub standing: EnvStanding,
 }
 
-/// What the project's owner has said of exactly these variables.
+/// What the project's owner has said of exactly these.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum EnvStanding {
@@ -158,10 +160,17 @@ pub enum EnvStanding {
     Counts,
 }
 
-impl ProjectEnv {
+impl Aside {
+    fn new(values: BTreeMap<String, String>) -> Self {
+        Self {
+            values,
+            standing: EnvStanding::default(),
+        }
+    }
+
     /// Its owner has still to look at them.
     pub fn is_open(&self) -> bool {
-        !self.variables.is_empty() && self.standing == EnvStanding::Unanswered
+        !self.values.is_empty() && self.standing == EnvStanding::Unanswered
     }
 }
 
@@ -182,26 +191,39 @@ impl CompiledConfig {
     /// Have the project's own variables count, before the user's and behind those of its `meridian.local.toml`.
     pub fn count_project_env(&mut self) {
         self.project_env.standing = EnvStanding::Counts;
-        for (name, value) in &self.project_env.variables {
-            let key = render_key(&["env".to_owned(), name.clone()]);
-            let is_local = |it: &FileSource| it.layer == Layer::Local;
-            if self
-                .provenance
-                .get(&key)
-                .is_some_and(|it| it.iter().any(is_local))
-            {
-                continue;
+        for (name, value) in self.project_env.values.clone() {
+            if self.takes_from_project(&["env", &name], &value) {
+                self.effective_config.env.insert(name, value);
             }
-            let source = FileSource {
-                layer: Layer::Project,
-                path: None,
-            };
-            self.provenance.insert(key.clone(), vec![source]);
-            self.values.insert(key, value.as_str().into());
-            self.effective_config
-                .env
-                .insert(name.clone(), value.clone());
         }
+    }
+
+    /// The same for the folders that it names.
+    pub fn count_project_folders(&mut self) {
+        self.project_folders.standing = EnvStanding::Counts;
+        for (name, path) in self.project_folders.values.clone() {
+            if self.takes_from_project(&["workspace", &name, "path"], &path) {
+                let folder = self.effective_config.workspace.entry(name);
+                folder.or_default().path = Some(path.into());
+            }
+        }
+    }
+
+    /// Unless the `meridian.local.toml` beside it has another.
+    fn takes_from_project(&mut self, key: &[&str], value: &str) -> bool {
+        let key: Vec<_> = key.iter().map(|it| (*it).to_owned()).collect();
+        let key = render_key(&key);
+        let sources = self.provenance.get(&key).into_iter().flatten();
+        if sources.into_iter().any(|it| it.layer == Layer::Local) {
+            return false;
+        }
+        let source = FileSource {
+            layer: Layer::Project,
+            path: None,
+        };
+        self.provenance.insert(key.clone(), vec![source]);
+        self.values.insert(key, value.into());
+        true
     }
 
     /// With the `MERIDIAN_*` variables that whoever asks has set. Only for the one request: the daemon keeps
@@ -404,6 +426,7 @@ fn compile(
         provenance,
         warnings,
         project_env,
+        project_folders,
     } = merge(layers, &places)?;
     let user = layers
         .iter()
@@ -420,9 +443,7 @@ fn compile(
         provenance,
         warnings,
         project_identity,
-        project_env: ProjectEnv {
-            variables: project_env,
-            ..ProjectEnv::default()
-        },
+        project_env: Aside::new(project_env),
+        project_folders: Aside::new(project_folders),
     })
 }

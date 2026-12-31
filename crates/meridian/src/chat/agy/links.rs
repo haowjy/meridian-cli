@@ -11,8 +11,10 @@
 //! It is made here and not by the daemon, since this program has the person's environment, and so their home.
 
 use super::saved;
+use meridian::policy_file::{policy_hook, read_policy};
 use meridian::wire::{ChatLaunch, ToFollow};
 use meridian::{is_link, link};
+use meridian_engine::adapter::Policy;
 use meridian_engine::adapter::agy_tui::{self, Talk};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -46,14 +48,16 @@ pub fn prepare(launch: &mut ChatLaunch, hook: &str) -> io::Result<Option<Links>>
     let home = home.ok_or_else(|| io::Error::other("nothing says where your home is"))?;
     let persons = home.join(agy_tui::PERSONS);
     let saved = text_of(&persons.join(agy_tui::SETTINGS))?;
+    let policy = follow.policy.as_deref().map(read_policy).transpose()?;
+    let policy = policy.unwrap_or_default();
     let named = |path: &str| fs::read_to_string(launch.cwd.join(path));
-    let args = agy_tui::with_settings(std::mem::take(&mut launch.args), &saved, named);
+    let args = agy_tui::with_settings(std::mem::take(&mut launch.args), &saved, &policy, named);
     launch.args = args.map_err(io::Error::other)?;
     if !is_set_up(&persons) {
         set_up(&persons, launch)?;
     }
     let name = format!("{}-{}-{}", agy_tui::PLUGIN, launch.handle, launch.proc_num);
-    let made = lay(&persons, &follow, &name, hook)?;
+    let made = lay(&persons, &follow, &name, hook, &policy)?;
     let talk = agy_tui::opened(&launch.args).map(|native_id| {
         let look = Talk::default().look(native_id);
         let seen = saved::look(&saved::of(&persons, native_id), &look);
@@ -115,13 +119,18 @@ fn lay(
     follow: &ToFollow,
     name: &str,
     hook: &str,
+    policy: &Policy,
 ) -> io::Result<BTreeMap<PathBuf, Option<PathBuf>>> {
     let ToFollow {
         directory,
         meridian,
         instructions,
+        policy: policy_file,
         ..
     } = follow;
+    let policy_file = policy_file.as_ref();
+    let policy_hook = policy_file.map(|it| policy_hook(meridian.as_ref(), it));
+    let policy_hook = policy_hook.transpose()?;
     let taken = persons.join(agy_tui::INSTALLED);
     if taken.symlink_metadata().is_ok() {
         return Err(io::Error::other(format!(
@@ -172,6 +181,7 @@ fn lay(
         prompt.as_deref(),
         registered.as_deref(),
         &["hook", "agy", hook],
+        (policy, policy_hook.as_ref()),
     );
     for (path, text) in files {
         fs::create_dir_all(path.parent().expect("it is in one"))?;

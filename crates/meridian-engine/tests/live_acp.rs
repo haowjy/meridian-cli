@@ -40,7 +40,7 @@ fn drive(agent: &Agent, cli: &LiveCli) {
     let start = |mode, model: &str| {
         let mut request = cli.request(HarnessKind::Acp, mode);
         request.model = Some(model.into());
-        request.effort = Some("low".into());
+        request.policy.effort = Some("low".into());
         request.system_prompt = Some("The code word is HERON-58. Remember it.".into());
         request.cli_path = Some(name.into());
         request.acp = Some(AcpProgram {

@@ -10,7 +10,7 @@ pub use hub::*;
 pub use listed::*;
 
 use crate::limits::Origin;
-use meridian_engine::adapter::{HarnessKind, HookedInstructions};
+use meridian_engine::adapter::{Approval, HarnessKind, HookedInstructions};
 use meridian_engine::events::HarnessEvent;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -108,6 +108,9 @@ pub struct ShimLaunch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork: Option<String>,
     pub system_prompt_file: Option<PathBuf>,
+    /// The file with what the agent is held to (`meridian_engine::policy::Policy`). It is open without one, as an older build has all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_file: Option<PathBuf>,
     /// What a recipe calls them (`Recipe::instructions`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub instructions_name: String,
@@ -638,6 +641,10 @@ pub struct RemoteStart {
     /// How many more levels of spawns fit below it, if an agent asks. For a person this machine decides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remaining_depth: Option<u32>,
+    /// How much it may do unasked, at the most, as whoever asks does.
+    #[schemars(with = "Option<String>")]
+    #[serde(default, skip_serializing_if = "Approval::is_open")]
+    pub approval: Approval,
     /// The ID of the project that it was asked for in, when its directory was named instead of that. Only to say so if
     /// that directory is in another.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -730,6 +737,11 @@ pub struct NewSpawn {
     pub program: Option<PathBuf>,
     pub args: Vec<String>,
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[schemars(with = "Option<String>")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<Approval>,
     pub system_prompt: Option<String>,
     /// The directory that whoever asks is in. It says which project a person means.
     pub caller_dir: Option<PathBuf>,
@@ -764,6 +776,11 @@ pub struct Continued {
     pub program: Option<PathBuf>,
     pub args: Vec<String>,
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[schemars(with = "Option<String>")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<Approval>,
 }
 
 /// A thread that a new one begins from.
@@ -785,6 +802,11 @@ pub struct ChatStartRequest {
     pub program: Option<PathBuf>,
     pub args: Vec<String>,
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[schemars(with = "Option<String>")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<Approval>,
     /// As in [`NewSpawn`].
     #[serde(default)]
     pub caller_dir: Option<PathBuf>,
@@ -877,6 +899,9 @@ pub struct ToFollow {
     /// The file with those for its agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<PathBuf>,
+    /// The same as [`ShimLaunch::policy_file`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<PathBuf>,
 }
 
 /// A line of one process's log.

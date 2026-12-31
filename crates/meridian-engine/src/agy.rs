@@ -1,5 +1,6 @@
 //! Antigravity's CLI, as `agy -p` with stream-json both ways.
 
+pub(crate) mod policy;
 pub(crate) mod rules;
 mod task_dir;
 
@@ -11,7 +12,8 @@ use crate::contract::{
 };
 use crate::events::HarnessEvent;
 use crate::own_files::OwnFiles;
-use serde_json::{Value, json};
+use crate::policy::{Approval, Call, HookRefusal, Policy};
+use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -41,6 +43,8 @@ const IGNORED: &str = "step_update/system_message step_update/error_message step
 
 /// Below the person's home directory.
 pub const PERSONS: &str = ".gemini";
+/// In there, what they saved.
+pub const SETTINGS: &str = "antigravity-cli/settings.json";
 
 pub(crate) struct Agy;
 
@@ -87,14 +91,24 @@ impl Harness for Agy {
                 setting: "a system prompt without a directory of the conversation's own",
             });
         }
+        let given = request.policy_hook.as_ref();
+        let hooks = policy::hooks_file(&request.policy, given);
+        let lacks_hook =
+            policy::needs_hook(&request.policy) && (hooks.is_none() || request.own_dir.is_none());
+        let lacks_settings =
+            policy::needs_settings(&request.policy) && request.policy_settings.is_none();
+        if lacks_hook || lacks_settings {
+            let cli = self.name();
+            return Err(LaunchError::PolicyNotHeld { cli });
+        }
         let mut plan = LaunchPlan::new(self, request, PROGRAM, args(request), None)?;
         if let Some(directory) = &request.own_dir {
             // A conversation remembers the directory that it began with, so an old text would count again: all of it is replaced.
             let files = prompt.map(|it| rules::rules(it, directory));
-            let files: Vec<_> =
-                within(Path::new(".agents/rules"), files.unwrap_or_default()).collect();
+            let rules = within(Path::new(".agents/rules"), files.unwrap_or_default());
+            let files: Vec<_> = rules.chain(hooks).collect();
             if !files.is_empty() {
-                // It takes the rules of a directory that it is given, beside the person's and the project's.
+                // It takes the rules and the hooks of a directory that it is given, beside the person's and the project's.
                 plan.args
                     .extend(["--add-dir".into(), directory.clone().into()]);
             }
@@ -121,13 +135,61 @@ impl Harness for Agy {
         });
         server.extra_env.push(runner_marker());
         // They are for the process that resumes the fork.
-        (server.model, server.effort) = (None, None);
+        server.model = None;
+        server.policy = Policy::default();
         Some(server)
     }
 
     /// Its first turn read nothing from the cache each time that it was measured.
     fn forks_cold(&self, _model: Option<&str>) -> bool {
         true
+    }
+
+    fn holds(&self, _: Approval) -> bool {
+        true
+    }
+
+    fn leaves_open(&self, policy: &Policy) -> Vec<String> {
+        policy::leaves_open(policy)
+    }
+
+    fn asked_hook(&self, payload: &Value) -> Option<Call> {
+        const SHELL: &str = "run_command";
+        let tool = text(payload, "/toolCall/name")?.to_owned();
+        let command = text(payload, "/toolCall/args/CommandLine").filter(|_| tool == SHELL);
+        (tool != SHELL || command.is_some()).then(|| Call {
+            command: command.map(str::to_owned),
+            tool,
+        })
+    }
+
+    fn hook_refusal(&self, why: String) -> HookRefusal {
+        HookRefusal::Print(policy::refusal(&why).to_string())
+    }
+
+    fn policy_settings(
+        &self,
+        request: &LaunchRequest,
+        files: &UserFiles,
+    ) -> Result<Option<Value>, String> {
+        if !policy::needs_settings(&request.policy) {
+            return Ok(None);
+        }
+        let saved = files.read(&files.home.join(PERSONS).join(SETTINGS))?;
+        // `agy` ignores one that isn't JSON too.
+        let saved = serde_json::from_str(&saved).unwrap_or_default();
+        let mut settings = Map::new();
+        // What the other settings of a launch have ([`task_dir`]) is the saved list, too.
+        if let Some(Value::Object(given)) = &request.task_dir_settings {
+            settings.clone_from(given);
+        }
+        policy::add_settings(&mut settings, &saved, &request.policy)?;
+        if let Some(ours) = &request.own_dir {
+            // It would be one of the agent's own folders, with the hook that holds it.
+            let rule = format!("write_file({})", ours.display());
+            policy::add_rule(&mut settings, &saved, "deny", rule)?;
+        }
+        Ok(Some(settings.into()))
     }
 
     fn task_dir_settings(
@@ -173,7 +235,7 @@ pub(crate) fn within(
 
 /// Else the Python Meridian's plugin, where a person has it, takes the conversation for one of theirs.
 pub fn runner_marker() -> (OsString, OsString) {
-    ("_MERIDIAN_AGY_RUNNER".into(), "1".into())
+    (policy::MARKER.into(), "1".into())
 }
 
 fn args(request: &LaunchRequest) -> Vec<OsString> {
@@ -191,12 +253,15 @@ fn args(request: &LaunchRequest) -> Vec<OsString> {
     if let Some(model) = &request.model {
         flag("--model", model);
     }
-    if let Some(effort) = &request.effort {
-        flag("--effort", effort);
-    }
-    if let Some(settings) = &request.task_dir_settings {
+    let settings = request.policy_settings.as_ref();
+    if let Some(settings) = settings.or(request.task_dir_settings.as_ref()) {
         flag("--settings", &settings.to_string());
     }
+    args.extend(
+        policy::args(&request.policy)
+            .into_iter()
+            .map(OsString::from),
+    );
     args
 }
 

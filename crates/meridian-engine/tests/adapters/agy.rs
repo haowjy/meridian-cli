@@ -49,7 +49,8 @@ fn agy_is_launched_so_that_it_alone_writes_and_reads_no_commands() {
     assert_eq!(
         args[2..].join(" "),
         "--input-format stream-json --output-format stream-json --no-server \
-         --disable-slash-commands --conversation native --model gemini-4-hydrogen-low"
+         --disable-slash-commands --conversation native --model gemini-4-hydrogen-low \
+         --dangerously-skip-permissions"
     );
     request.account_dir = Some("/accounts/work".into());
     let refusal = plan_launch(&request).unwrap_err().to_string();

@@ -18,7 +18,7 @@ const EFFORT: &str = "low";
 fn request(opencode: &LiveCli, mode: SessionMode) -> LaunchRequest {
     let mut request = opencode.request(HarnessKind::OpenCode, mode);
     request.model = Some(MODEL.into());
-    request.effort = Some(EFFORT.into());
+    request.policy.effort = Some(EFFORT.into());
     request
 }
 

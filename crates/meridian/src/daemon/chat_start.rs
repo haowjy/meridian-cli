@@ -15,13 +15,14 @@ use super::state::{
 };
 use super::thread::Thread;
 use super::{Daemon, Shared};
-use crate::limits::{Audience, PROXY_SECRET_VARIABLE, with_configured};
+use crate::limits::{Audience, Limits, PROXY_SECRET_VARIABLE, with_configured};
 use crate::places::{Place, Places};
+use crate::policy_file::{policy_hook, read_policy};
 use crate::transport::{error, random_uuid};
 use crate::wire::{BUILD, ChatLaunch, ChatStartRequest, ClientResponse, ToFollow, refused_as};
 use meridian_engine::adapter::{
-    ChatClient, HarnessKind, Surroundings, TuiPlan, TuiRequest, TuiServer, capabilities,
-    is_session_saved, plan_tui, takes_new_session_id, tui_secret_variable,
+    Approval, ChatClient, HarnessKind, Policy, Surroundings, TuiPlan, TuiRequest, TuiServer,
+    capabilities, is_session_saved, plan_tui, takes_new_session_id, tui_secret_variable,
 };
 use meridian_engine::events::HarnessEvent;
 use meridian_engine::{LaunchMode, plain_path};
@@ -44,6 +45,7 @@ enum Begun {
 
 /// What a TUI has beside the recipe, of which each kind has one.
 struct PlannedFor<'a> {
+    policy: &'a Policy,
     own_dir: Option<&'a Path>,
     server: Option<TuiServer<'a>>,
 }
@@ -88,12 +90,12 @@ impl Daemon {
         let project = project.with_variables(&asked.caller, &request.env)?;
         let profile = match &thread {
             Some(thread) => {
-                let model = request.model.as_deref();
+                let asked = (request.model.as_deref(), request.effort.as_deref());
                 let profile = self.profile_again(
                     thread,
                     &project,
                     LaunchMode::NativeTui,
-                    model,
+                    asked,
                     &request.env,
                 );
                 let profile = profile.await?;
@@ -105,6 +107,8 @@ impl Daemon {
                     agent: request.agent.take(),
                     harness: request.harness,
                     model: request.model.take(),
+                    effort: request.effort.take(),
+                    approval: request.approval,
                 };
                 let skills = std::mem::take(&mut request.skills);
                 let choice = handoff.choose(asked, skills, Some(DEFAULT_HARNESS));
@@ -118,6 +122,7 @@ impl Daemon {
                 );
                 let settled = settled.await?;
                 (request.harness, request.model) = (settled.harness, settled.model);
+                (request.effort, request.approval) = (settled.effort, settled.approval);
                 warnings.extend(settled.warnings);
                 settled.profile
             }
@@ -140,7 +145,7 @@ impl Daemon {
                 (Some(thread), _) => {
                     let (native_id, recipe) =
                         self.continued_chat(asked, thread, &request, project, profile, is_saved)?;
-                    (native_id, recipe, Some(Before::of(&thread.borrow().state)))
+                    (native_id, recipe, Some(Before::of(&thread.borrow())))
                 }
                 (None, place) => {
                     let place = place.as_ref().expect("a new chat has one");
@@ -225,11 +230,11 @@ impl Daemon {
         profile: Option<&Profile>,
     ) -> io::Result<(Option<String>, (Recipe, Texts))> {
         let max_depth = project.config.effective_config.spawn.max_depth;
-        let (task_dir, depth) = asked.caller.chat(place, max_depth)?;
+        let (task_dir, limits) = asked.caller.chat(place, max_depth)?;
         let harness = profile.map(|it| it.harness).or(request.harness);
         let harness = harness.unwrap_or(DEFAULT_HARNESS);
         let places = Places::new(project.root.as_deref(), task_dir)?;
-        let mut recipe = Recipe::new(harness, LaunchMode::NativeTui, places, depth);
+        let mut recipe = Recipe::new(harness, LaunchMode::NativeTui, places, limits);
         recipe.harness_chosen = request.harness.is_some();
         let mut texts = Texts::default();
         change_by(&mut recipe, request, profile, &mut texts);
@@ -266,8 +271,9 @@ impl Daemon {
             None => Rc::new(RefCell::new(self.next_thread(&project.id, 'c')?)),
         };
         warnings.append(&mut cleared.warnings);
+        warnings.append(&mut cleared.policy_notes);
         let recipe = cleared.recipe();
-        let instructions_changed = cleared.instructions_changed;
+        let (instructions_changed, at_birth) = (cleared.instructions_changed, cleared.at_birth);
         warnings.extend(where_a_chat_works(recipe));
         let before = continued.as_ref().unwrap_or(&thread);
         warnings.extend(price(
@@ -285,6 +291,7 @@ impl Daemon {
             native_id.as_deref(),
             instructions_changed,
             PlannedFor {
+                policy: &cleared.policy,
                 own_dir: follow.as_ref().map(|it| &*it.directory),
                 server: None,
             },
@@ -338,7 +345,7 @@ impl Daemon {
                 from_threads: handoff.ids(),
                 work_dir_name: handoff.work(),
                 asked_by: Some(self.caller_record(asked)),
-                ..project.created(handle.clone(), recipe.limits.remaining_depth)
+                ..project.created(handle.clone(), at_birth)
             };
             // The CLI is told it, so it is known from the start.
             let mut bound = None;
@@ -402,6 +409,10 @@ impl Daemon {
             directory: plain_path(&thread.process_file(proc_num, "links")),
             meridian: self.own_path()?.to_owned(),
             instructions: instructions.map(|hash| thread.input_path(hash)),
+            policy: recipe
+                .held_to_hash
+                .as_ref()
+                .map(|hash| thread.input_path(hash)),
         }))
     }
 
@@ -411,11 +422,20 @@ impl Daemon {
         recipe: &Recipe,
         native_id: Option<&str>,
         instructions_changed: bool,
-        PlannedFor { own_dir, server }: PlannedFor,
+        PlannedFor {
+            policy,
+            own_dir,
+            server,
+        }: PlannedFor,
     ) -> io::Result<TuiPlan> {
         let meridian = self.own_path()?;
         let instructions = recipe.system_prompt_hash.as_ref();
         let instructions = instructions.map(|hash| thread.input_path(hash));
+        let hook = recipe.held_to_hash.as_ref().map(|hash| {
+            let file = thread.input_path(hash);
+            policy_hook(meridian.as_ref(), &file)
+        });
+        let hook = hook.transpose()?;
         let plugin = plugins::directory(&self.home, recipe.harness, meridian)?;
         let plan = plan_tui(&TuiRequest {
             kind: recipe.harness,
@@ -428,6 +448,8 @@ impl Daemon {
             instructions: instructions.as_deref(),
             instructions_changed,
             server,
+            policy,
+            policy_hook: hook.as_ref(),
             passed: &recipe.args,
         });
         plan.map_err(invalid)
@@ -469,7 +491,11 @@ impl Daemon {
                             secret_variable: variable.unwrap_or(PROXY_SECRET_VARIABLE),
                         };
                         let native_id = recipe.resume.as_deref();
+                        let policy = recipe.held_to_hash.as_ref();
+                        let policy = policy.map(|hash| read_policy(&thread.input_path(hash)));
+                        let policy = policy.transpose()?.unwrap_or_default();
                         let on = PlannedFor {
+                            policy: &policy,
                             own_dir: None,
                             server: Some(server),
                         };
@@ -540,7 +566,10 @@ impl Daemon {
         let thread = thread.borrow();
         let (handle, state) = (&thread.handle, &thread.state);
         let recipe = state.recipe_to_go_on()?;
-        let at_birth = state.depth_at_birth;
+        let mut at_birth = state.at_birth();
+        if asked.caller.is_owner() && request.approval.is_some() {
+            at_birth.approval = Approval::Open;
+        }
         self.must_be_free(handle)?;
         let is_chat = state.is_chat();
         let native_id = match is_chat {
@@ -559,10 +588,12 @@ impl Daemon {
         let mut recipe = recipe.clone();
         recipe.mode = LaunchMode::NativeTui;
         let max_depth = project.config.effective_config.spawn.max_depth;
-        recipe.limits.remaining_depth =
-            asked
-                .caller
-                .waking_depth(at_birth, &recipe.places, false, max_depth)?;
+        let caller = &asked.caller;
+        let most = caller.waking(at_birth, &recipe.places, false, max_depth)?;
+        recipe.limits = Limits {
+            may_spawn: recipe.limits.may_spawn,
+            ..most
+        };
         recipe.resume = native_id.clone().filter(|_| is_saved);
         let mut texts = Texts::default();
         change_by(&mut recipe, request, profile, &mut texts);
@@ -628,5 +659,7 @@ fn change_by(
         recipe.args = request.args.clone();
     }
     recipe.terminal = Some(request.terminal.clone());
-    change_model(recipe, request.model.as_deref(), profile, texts);
+    let asked = (request.model.as_deref(), request.effort.as_deref());
+    change_model(recipe, asked, profile, texts);
+    recipe.approval_override = request.approval.or(recipe.approval_override);
 }

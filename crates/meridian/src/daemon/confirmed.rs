@@ -1,8 +1,10 @@
-//! What the owner has said of the variables that a project gives to every agent in it: `[env]` of its `meridian.toml`.
+//! What the owner has said of what a project gives to every agent in it: the variables in `[env]` of its `meridian.toml`, and the folders
+//! in `[workspace]`.
 //!
-//! **A clone can bring them, and one can have any program run any code**, so they are asked about in every project. They count only while
-//! they are what the owner has said yes to, which [`Daemon::configuration`] sees to for all that reads them. Without an answer
-//! everything starts without them, and says so ([`open_env`]).
+//! **A clone can bring them. A variable can have any program run any code, and in a folder an agent works without a question**, so they
+//! are asked about in every project, the folders only where the agent asks before it acts. They count only while they are what the owner has said
+//! yes to, which [`Daemon::configuration`] sees to for all that reads them. Without an answer everything starts without them, and says
+//! so ([`unconfirmed`]).
 //!
 //! **The start itself raises the question** ([`Daemon::clear`]), and has left no trace by then. With its owner at a terminal the answer is a
 //! review instead ([`Daemon::ask_instead`]), and their client asks for the same start again once the answer is kept. So nothing foresees
@@ -15,7 +17,7 @@
 use super::Daemon;
 use super::requests::Asked;
 use super::settings::Project;
-use crate::config::load::{CompiledConfig, EnvStanding};
+use crate::config::load::{Aside, CompiledConfig, EnvStanding};
 use crate::git::PROJECT_FILE;
 use crate::transport::{hash, replace_private};
 use crate::wire::{ClientResponse, EnvChange, EnvReview, EnvVariable, Refusal, refused_as};
@@ -37,14 +39,16 @@ struct Record {
     env: BTreeMap<PathBuf, EnvAnswer>,
 }
 
-/// To the `[env]` of a project's `meridian.toml`, for exactly these variables.
+/// To the `[env]` and the `[workspace]` of a project's `meridian.toml`, for exactly these.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct EnvAnswer {
     counts: bool,
     variables: Hashes,
+    #[serde(default, skip_serializing_if = "Hashes::is_empty")]
+    folders: Hashes,
 }
 
-/// Each variable's, by its name.
+/// Each one's, by its name.
 type Hashes = BTreeMap<String, String>;
 
 fn hashes(variables: &BTreeMap<String, String>) -> Hashes {
@@ -53,16 +57,16 @@ fn hashes(variables: &BTreeMap<String, String>) -> Hashes {
         .collect()
 }
 
-/// What the owner has said of these variables.
-fn standing_of(answer: Option<&EnvAnswer>, now: &Hashes) -> EnvStanding {
-    match answer.filter(|it| it.variables == *now) {
+/// What the owner has said, where that is about these.
+fn standing_of(answer: Option<&EnvAnswer>, is_about: impl Fn(&EnvAnswer) -> bool) -> EnvStanding {
+    match answer.filter(|it| is_about(it)) {
         Some(it) if it.counts => EnvStanding::Counts,
         Some(_) => EnvStanding::Declined,
         None => EnvStanding::Unanswered,
     }
 }
 
-/// Why this goes without its variables: the owner of the project at this root hasn't answered for them.
+/// Why this goes without what its project sets: the owner of the project at this root hasn't answered for it.
 pub fn unanswered(root: &Path, message: String) -> io::Error {
     let refusal = Refusal {
         unanswered: Some(root.to_owned()),
@@ -71,34 +75,43 @@ pub fn unanswered(root: &Path, message: String) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, refusal)
 }
 
-fn env_review(
-    place: &Path,
-    seen: String,
-    variables: BTreeMap<String, String>,
-    answer: Option<&EnvAnswer>,
-) -> EnvReview {
-    let hashes = hashes(&variables);
-    let standing = standing_of(answer, &hashes);
-    let last = answer.map(|it| &it.variables);
+/// What of one part of the file is new or another than the last answer was about, and the names of what is gone.
+fn compared(now: &Aside, last: Option<&Hashes>) -> (Vec<EnvVariable>, Vec<String>) {
+    let hashes = hashes(&now.values);
     let gone = last.into_iter().flat_map(BTreeMap::keys);
-    let gone = gone.filter(|it| !variables.contains_key(*it));
-    let gone = gone.cloned().collect();
+    let gone = gone.filter(|it| !hashes.contains_key(*it));
     let change = |name: &String| match last?.get(name) {
         None => Some(EnvChange::New),
         Some(known) => (*known != hashes[name]).then_some(EnvChange::Changed),
     };
-    let variables = variables.into_iter().map(|(name, value)| EnvVariable {
-        change: change(&name),
-        name,
-        value,
+    let each = now.values.iter().map(|(name, value)| EnvVariable {
+        change: change(name),
+        name: name.clone(),
+        value: value.clone(),
     });
-    EnvReview {
-        place: place.to_owned(),
-        seen,
+    (each.collect(), gone.cloned().collect())
+}
+
+fn env_review(
+    root: &Path,
+    config: &CompiledConfig,
+    answer: Option<&EnvAnswer>,
+) -> io::Result<EnvReview> {
+    let (env, folders) = (&config.project_env, &config.project_folders);
+    let standing = standing_of(answer, |it| {
+        it.variables == hashes(&env.values) && it.folders == hashes(&folders.values)
+    });
+    let (variables, mut gone) = compared(env, answer.map(|it| &it.variables));
+    let (folders, no_folders) = compared(folders, answer.map(|it| &it.folders));
+    gone.extend(no_folders.iter().map(|it| format!("[workspace.{it}]")));
+    Ok(EnvReview {
+        place: root.to_owned(),
+        seen: seen(root, config)?,
         standing,
-        variables: variables.collect(),
+        variables,
+        folders,
         gone,
-    }
+    })
 }
 
 fn listed<'a>(names: impl ExactSizeIterator<Item = &'a str>) -> String {
@@ -111,24 +124,37 @@ fn listed<'a>(names: impl ExactSizeIterator<Item = &'a str>) -> String {
     }
 }
 
-/// The variables of this project that wait for its owner to look at them, by name, and how they do that. For everyone, so without
-/// the values.
-pub fn open_env(project: &Project) -> Option<String> {
+/// What this project sets and waits for its owner to look at it, by name, and how they do that. For everyone, so without the values.
+/// The folders matter only to an agent that `asks` before it acts.
+pub fn unconfirmed(project: &Project, asks: bool) -> Option<String> {
     let root = plain_path(project.root.as_ref()?);
-    let env = &project.config.project_env;
-    env.is_open().then(|| {
+    let (env, folders) = (&project.config.project_env, &project.config.project_folders);
+    let mut open = Vec::new();
+    for (section, part, counts) in [("env", env, true), ("workspace", folders, asks)] {
+        if counts && part.is_open() {
+            let names = listed(part.values.keys().map(String::as_str));
+            open.push(format!("`[{section}]`: {names}"));
+        }
+    }
+    (!open.is_empty()).then(|| {
         format!(
-            "these variables in `[env]` of {} don't count until the user has looked at them: {}. `meridian-next config confirm` in {} \
-             shows them at a terminal, and asks",
+            "this in {} doesn't count until the user has looked at it: {}. `meridian-next config confirm` in {} shows it at a \
+             terminal, and asks",
             root.join(PROJECT_FILE).display(),
-            listed(env.variables.keys().map(String::as_str)),
+            open.join(", "),
             root.display()
         )
     })
 }
 
-fn seen(root: &Path, variables: &BTreeMap<String, String>) -> io::Result<String> {
-    Ok(hash(serde_json::to_vec(&(root, variables))?))
+fn seen(root: &Path, config: &CompiledConfig) -> io::Result<String> {
+    let env = &config.project_env.values;
+    let folders = &config.project_folders.values;
+    Ok(hash(serde_json::to_vec(&(root, env, folders))?))
+}
+
+fn has_none(config: &CompiledConfig) -> bool {
+    config.project_env.values.is_empty() && config.project_folders.values.is_empty()
 }
 
 impl Daemon {
@@ -144,22 +170,15 @@ impl Daemon {
         }
     }
 
-    /// Of the project at this root, with its file as it was last taken in. `None` where it sets no variables. For its owner alone, or its
-    /// names for anyone.
+    /// Of the project at this root, with its file as it was last taken in. `None` where it sets none of it. For its owner alone, or
+    /// its names for anyone.
     pub fn review(&self, root: &Path) -> io::Result<Option<EnvReview>> {
         let config = self.unanswered_configuration(Some(root))?;
-        let variables = config.project_env.variables.clone();
-        if variables.is_empty() {
+        if has_none(&config) {
             return Ok(None);
         }
-        let seen = seen(root, &variables)?;
         let record = self.confirmed()?;
-        Ok(Some(env_review(
-            root,
-            seen,
-            variables,
-            record.env.get(root),
-        )))
+        env_review(root, &config, record.env.get(root)).map(Some)
     }
 
     /// Where this says what its owner hasn't answered for and they are there, the question.
@@ -180,38 +199,48 @@ impl Daemon {
     pub fn confirm(&self, root: &Path, shown: &str, counts: bool) -> io::Result<()> {
         self.reread(Some(root))?;
         let config = self.unanswered_configuration(Some(root))?;
-        let variables = &config.project_env.variables;
-        if seen(root, variables)? != shown {
+        if seen(root, &config)? != shown {
             return Err(refused_as(
                 CHANGED_MEANWHILE,
                 "the files of this project have changed since they were shown, so nothing is confirmed",
             ));
         }
         let mut record = self.confirmed()?;
-        let variables = hashes(variables);
-        let answer = EnvAnswer { counts, variables };
+        let answer = EnvAnswer {
+            counts,
+            variables: hashes(&config.project_env.values),
+            folders: hashes(&config.project_folders.values),
+        };
         record.env.insert(root.to_owned(), answer);
         replace_private(&self.confirmed_path(), &serde_json::to_vec(&record)?)
     }
 
-    /// The configuration of this root, with the project's own variables in it if its owner has said yes to just these.
+    /// The configuration of this root, with the project's own variables and folders in it if its owner has said yes to just these.
     pub fn with_project_env(
         &self,
         root: Option<&Path>,
         config: Arc<CompiledConfig>,
     ) -> io::Result<Arc<CompiledConfig>> {
-        let variables = &config.project_env.variables;
-        let Some(root) = root.filter(|_| !variables.is_empty()) else {
+        let Some(root) = root.filter(|_| !has_none(&config)) else {
             return Ok(config);
         };
-        let standing = standing_of(self.confirmed()?.env.get(root), &hashes(variables));
-        if standing == EnvStanding::Unanswered {
+        let record = self.confirmed()?;
+        let answer = record.env.get(root);
+        // By itself each, as an answer to one holds while the other changes.
+        let env = hashes(&config.project_env.values);
+        let env = standing_of(answer, |it| it.variables == env);
+        let folders = hashes(&config.project_folders.values);
+        let folders = standing_of(answer, |it| it.folders == folders);
+        if (env, folders) == (EnvStanding::Unanswered, EnvStanding::Unanswered) {
             return Ok(config);
         }
         let mut config = CompiledConfig::clone(&config);
-        match standing {
-            EnvStanding::Counts => config.count_project_env(),
-            other => config.project_env.standing = other,
+        (config.project_env.standing, config.project_folders.standing) = (env, folders);
+        if env == EnvStanding::Counts {
+            config.count_project_env();
+        }
+        if folders == EnvStanding::Counts {
+            config.count_project_folders();
         }
         Ok(Arc::new(config))
     }

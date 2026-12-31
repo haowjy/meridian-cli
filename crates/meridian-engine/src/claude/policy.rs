@@ -1,0 +1,79 @@
+//! A [`Policy`] as Claude's own arguments, headless and in a TUI.
+
+use crate::policy::{Approval, HOOK_LIMIT_SECS, Policy, PolicyHook};
+use serde_json::{Value, json};
+
+/// The tools that run a command in a shell, each with it as `command`.
+const SHELLS: &str = "Bash|PowerShell|Monitor";
+/// What `--autocompact` takes. Claude refuses to start with less.
+const COMPACT_TOKENS: std::ops::RangeInclusive<u32> = 100_000..=1_000_000;
+const COMPACT_PERCENT: &str = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE";
+
+pub(crate) fn args(policy: &Policy) -> Vec<String> {
+    let mut args: Vec<String> = match policy.approval {
+        Approval::Open => vec!["--dangerously-skip-permissions".into()],
+        Approval::Auto => vec!["--permission-mode".into(), "auto".into()],
+        Approval::Confirm => vec!["--permission-mode".into(), "manual".into()],
+    };
+    if !policy.denied_tools.is_empty() {
+        // In one argument, as it takes every one that follows for another tool. It holds in all modes.
+        let denied = policy.denied_tools.join(",");
+        args.push(format!("--disallowedTools={denied}"));
+    }
+    if let Some(effort) = &policy.effort {
+        args.extend(["--effort".into(), effort.clone()]);
+    }
+    let tokens = policy.compact_tokens;
+    if let Some(tokens) = tokens.filter(|it| COMPACT_TOKENS.contains(it)) {
+        args.extend(["--autocompact".into(), tokens.to_string()]);
+    }
+    args
+}
+
+/// Null where there is nothing. Claude counts only the last `--settings`, so this goes into whatever else is given ([`merge`]).
+pub(crate) fn settings(policy: &Policy, hook: Option<&PolicyHook>) -> Value {
+    let mut settings = Value::Null;
+    if !policy.denied_commands.is_empty()
+        && let Some(hook) = hook
+    {
+        let command = hook.refusing_command("claude");
+        let hook = json!([{ "type": "command", "command": command, "timeout": HOOK_LIMIT_SECS }]);
+        let hooks = json!({ "PreToolUse": [{ "matcher": SHELLS, "hooks": hook }] });
+        merge(&mut settings, json!({ "hooks": hooks }));
+        // For what another hook makes of a command, and where hooks are turned off.
+        let denied = policy.denied_commands.iter();
+        let denied: Vec<_> = denied.map(|it| format!("Bash({it})")).collect();
+        merge(&mut settings, json!({ "permissions": { "deny": denied } }));
+    }
+    if !policy.approval.is_open() && !policy.folders.is_empty() {
+        let folders = json!({ "additionalDirectories": policy.folders });
+        merge(&mut settings, json!({ "permissions": folders }));
+    }
+    if let Some(percent) = policy.compact_percent {
+        let env = json!({ COMPACT_PERCENT: percent.to_string() });
+        merge(&mut settings, json!({ "env": env }));
+    }
+    settings
+}
+
+/// Two lists of the same name become one, as Claude does with those of its files.
+pub(crate) fn merge(into: &mut Value, more: Value) {
+    match (into, more) {
+        (_, Value::Null) => {}
+        (Value::Object(into), Value::Object(more)) => {
+            for (name, value) in more {
+                merge(into.entry(name).or_insert(Value::Null), value);
+            }
+        }
+        (Value::Array(into), Value::Array(more)) => into.extend(more),
+        (into, more) => *into = more,
+    }
+}
+
+pub(crate) fn leaves_open(policy: &Policy) -> Vec<String> {
+    let tokens = policy.compact_tokens;
+    let tokens = tokens.filter(|it| !COMPACT_TOKENS.contains(it));
+    let tokens = tokens
+        .map(|it| format!("the limit of {it} tokens, as it takes one from 100000 to 1000000 only"));
+    tokens.into_iter().collect()
+}

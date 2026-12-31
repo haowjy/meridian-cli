@@ -8,6 +8,7 @@ pub use crate::contract::{
 };
 pub use crate::fake::FakeLine;
 pub use crate::own_files::OwnFiles;
+pub use crate::policy::{Approval, HookRefusal, Policy, PolicyHook};
 /// What stands in for a person's `~/.gemini` while `agy` runs in a chat.
 pub use crate::tui::agy as agy_tui;
 /// What goes between Codex's TUI and its server.
@@ -17,11 +18,13 @@ pub use crate::tui::opencode as opencode_tui;
 pub use crate::tui::{
     Fate, HookedInstructions, Surroundings, Telling, ToolCaller, TuiConnection, TuiHook, TuiPlan,
     TuiRequest, TuiServer, TuiServerPlan, TuiServerRequest, caller_of_tool, headless_args,
-    is_session_saved, plan_tui, plan_tui_server, read_tui_hook, takes_new_session_id, tui_plugin,
-    tui_resumes_by, tui_secret_variable, tui_server_port, tui_takes_instructions,
+    is_session_saved, plan_tui, plan_tui_server, read_tui_hook, takes_new_session_id,
+    tui_leaves_open, tui_plugin, tui_resumes_by, tui_secret_variable, tui_server_port,
+    tui_takes_instructions,
 };
 
 use crate::contract::{CliAdapter, Harness};
+use crate::policy::undecided;
 use crate::resolve::plain_path;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::path::PathBuf;
@@ -146,6 +149,45 @@ pub(crate) fn harness(kind: HarnessKind) -> &'static dyn Harness {
 /// Whether a fork on this model, by the harness's name for it, is known to begin without its parent's prompt cache.
 pub fn forks_cold(kind: HarnessKind, model: Option<&str>) -> bool {
     kind.harness().forks_cold(model)
+}
+
+/// Whether this CLI's agent can be held to this. One that can't runs open.
+pub fn holds(kind: HarnessKind, approval: Approval) -> bool {
+    kind.harness().holds(approval)
+}
+
+/// What of a policy a spawn's agent isn't held to in this CLI, to be said at its start.
+pub fn leaves_open(kind: HarnessKind, policy: &Policy) -> Vec<String> {
+    kind.harness().leaves_open(policy)
+}
+
+/// What the program of the hook answers, by the policy's file and what the CLI told it. None lets the call run. Whatever can't be read
+/// refuses it.
+pub fn decide(
+    kind: HarnessKind,
+    policy: Result<String, String>,
+    payload: &str,
+) -> Option<HookRefusal> {
+    let harness = kind.harness();
+    let read = || -> Result<_, String> {
+        let policy: Policy = serde_json::from_str(&policy?).map_err(|it| it.to_string())?;
+        let payload = serde_json::from_str(payload).map_err(|it| it.to_string())?;
+        let call = harness.asked_hook(&payload);
+        let call = call.ok_or_else(|| {
+            format!(
+                "this Meridian can't read what {} says of it",
+                harness.name()
+            )
+        })?;
+        Ok(policy.refuses(&call))
+    };
+    let why = read().unwrap_or_else(|why| Some(undecided(&why)))?;
+    Some(harness.hook_refusal(why))
+}
+
+/// What it answers where it can't decide.
+pub fn cannot_decide(kind: HarnessKind, why: &str) -> HookRefusal {
+    kind.harness().hook_refusal(undecided(why))
 }
 
 /// Why a spawn's CLI can't be given this message, for whoever sends it. The CLI's adapter refuses it too.

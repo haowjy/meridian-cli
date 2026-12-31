@@ -3,9 +3,10 @@
 use crate::contract::{
     AdapterStep, ChatClient, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan,
     LaunchRequest, NewInstructions, Owed, Phase, Readiness, SessionMode, Surroundings, Timer,
-    Usage, cancelled, failed, text, withdrawn,
+    Usage, all_of, cancelled, failed, text, withdrawn,
 };
 use crate::events::HarnessEvent;
+use crate::policy::Policy;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -112,8 +113,17 @@ impl Harness for Pi {
         model.is_some_and(|model| model.starts_with("openai") || model.contains("gpt"))
     }
 
+    /// Only an extension could refuse a command.
+    fn leaves_open(&self, policy: &Policy) -> Vec<String> {
+        let scoped = policy.scoped_tools().map(str::to_owned).collect();
+        all_of(&Policy {
+            denied_tools: scoped,
+            ..policy.clone()
+        })
+    }
+
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
-        let effort = request.effort.as_deref();
+        let effort = request.policy.effort.as_deref();
         for (setting, refused) in [
             (
                 "an effort other than off, minimal, low, medium, high, xhigh or max",
@@ -139,6 +149,15 @@ impl Harness for Pi {
     }
 }
 
+/// Headless and in a TUI.
+pub(crate) fn policy_args(policy: &Policy) -> Vec<String> {
+    let effort = policy.effort.iter();
+    let effort = effort.flat_map(|it| ["--thinking".to_owned(), it.clone()]);
+    let denied: Vec<_> = policy.whole_tools().collect();
+    let denied = (!denied.is_empty()).then(|| ["--exclude-tools".to_owned(), denied.join(",")]);
+    effort.chain(denied.into_iter().flatten()).collect()
+}
+
 fn args(request: &LaunchRequest) -> Vec<OsString> {
     // An extension can start an execution of its own at any time. Without those the user set up, an
     // execution's end proves that Pi is done.
@@ -157,9 +176,6 @@ fn args(request: &LaunchRequest) -> Vec<OsString> {
     if let Some(model) = &request.model {
         flag("--model", model.into());
     }
-    if let Some(effort) = &request.effort {
-        flag("--thinking", effort.into());
-    }
     // Pi doesn't save it, so a resume and a fork need it again.
     match (&request.system_prompt_file, &request.system_prompt) {
         (Some(file), _) => flag("--append-system-prompt", file.into()),
@@ -172,6 +188,7 @@ fn args(request: &LaunchRequest) -> Vec<OsString> {
     for extension in &request.extensions {
         flag("--extension", extension.into());
     }
+    args.extend(policy_args(&request.policy).into_iter().map(OsString::from));
     args
 }
 

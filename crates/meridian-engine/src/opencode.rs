@@ -141,7 +141,9 @@ impl Harness for OpenCode {
         let cli = self.name();
         let unsupported = |setting| Err(LaunchError::SettingUnsupported { cli, setting });
         match &request.model {
-            None if request.effort.is_some() => return unsupported("an effort without a model"),
+            None if request.policy.effort.is_some() => {
+                return unsupported("an effort without a model");
+            }
             Some(model) if provider_and_model(model).is_none() => {
                 return unsupported("a model without its provider: provider/model");
             }
@@ -577,7 +579,7 @@ impl OpenCodeAdapter {
             return;
         };
         let mut model = json!({ "providerID": provider, "id": model });
-        if let Some(effort) = &self.request.effort {
+        if let Some(effort) = &self.request.policy.effort {
             model["variant"] = json!(effort);
         }
         self.model = Model::Setting;

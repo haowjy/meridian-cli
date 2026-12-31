@@ -209,11 +209,11 @@ pub struct ConfigReloaded {
     pub changed: BTreeMap<String, Vec<String>>,
     pub warnings: Vec<ConfigNotice>,
     pub forced: Option<ForcedRebuild>,
-    /// The variables of the project's `[env]` that its owner hasn't answered for, by name. They count once they have.
+    /// What of the project's `[env]` and `[workspace]` its owner hasn't answered for, by name. They count once they have.
     pub unconfirmed: Vec<String>,
 }
 
-/// `[env]` in the project's `meridian.toml`, which is one question. **It has values, which may be secret**: only its owner is given
+/// `[env]` and `[workspace]` in the project's `meridian.toml`, which are one question. **It has values, which may be secret**: only its owner is given
 /// one, and shows it nowhere but at their terminal.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct EnvReview {
@@ -223,6 +223,9 @@ pub struct EnvReview {
     pub seen: String,
     pub standing: EnvStanding,
     pub variables: Vec<EnvVariable>,
+    /// The folders' paths.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<EnvVariable>,
     /// Those that the last answer was about too, and that are there no more.
     pub gone: Vec<String>,
 }
@@ -230,10 +233,15 @@ pub struct EnvReview {
 impl EnvReview {
     /// What of it has no answer yet, without a value.
     pub fn open(&self) -> Vec<String> {
-        let names = self.variables.iter().map(|it| &it.name);
-        names
+        let variables = self.variables.iter().map(|it| format!("[env] {}", it.name));
+        let folders = self
+            .folders
+            .iter()
+            .map(|it| format!("[workspace.{}]", it.name));
+        variables
+            .chain(folders)
             .filter(|_| self.standing == EnvStanding::Unanswered)
-            .map(|it| format!("`[env] {it}` in {PROJECT_FILE}"))
+            .map(|it| format!("`{it}` in {PROJECT_FILE}"))
             .collect()
     }
 }

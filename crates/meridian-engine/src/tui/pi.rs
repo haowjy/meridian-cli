@@ -2,7 +2,7 @@
 
 use super::{CHAT, Instructions, Plugin, Sessions, Surroundings, Tui, TuiRequest, utf8};
 use crate::contract::Harness;
-use crate::pi::{Pi, SESSIONS_VARIABLE};
+use crate::pi::{Pi, SESSIONS_VARIABLE, policy_args};
 
 /// Pi shows this name at each start.
 const EXTENSION: &str = "meridian-next.ts";
@@ -27,6 +27,7 @@ impl Tui for Pi {
         let model = request.model.map(|model| ["--model", model]);
         let ours = [extension.map(|it| ["--extension", it]), session, model];
         let args = ours.into_iter().flatten().flatten().map(str::to_owned);
+        let args = args.chain(policy_args(request.policy));
         Ok(args.chain(request.passed.iter().cloned()).collect())
     }
 

@@ -35,6 +35,7 @@ mod peers;
 mod permissions;
 mod place;
 mod plugins;
+mod policy;
 mod process;
 pub mod receipts;
 mod remote;

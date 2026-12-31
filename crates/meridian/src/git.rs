@@ -85,6 +85,8 @@ fn is_head(path: &Path) -> bool {
 pub struct Linked {
     /// What all worktrees share: the main checkout's `.git`, or a bare repository.
     pub common: PathBuf,
+    /// Its own part of that.
+    pub git_dir: PathBuf,
     /// The `.git` file that the repository has for it, where there is one: a worktree that was moved or deleted has left
     /// its registration behind.
     pub registered: Option<PathBuf>,
@@ -105,6 +107,7 @@ impl Linked {
         Some(Self {
             registered: registered.filter(|it| it.is_file()),
             common,
+            git_dir,
         })
     }
 
@@ -112,6 +115,20 @@ impl Linked {
     pub fn is_registered_at(&self, checkout: &Path) -> bool {
         self.registered.is_some() && self.registered == fs::canonicalize(checkout.join(".git")).ok()
     }
+}
+
+/// Where git writes what is committed in this directory: the `.git` of its checkout, or for a linked worktree what it shares with the
+/// main one, and its own part of that. Empty where nothing confirms that the checkout is that repository's.
+pub fn repository_of(directory: &Path) -> Vec<PathBuf> {
+    let Some(checkout) = directory.ancestors().find(|at| is_checkout(at)) else {
+        return Vec::new();
+    };
+    let git = checkout.join(".git");
+    if !git.is_file() {
+        return fs::canonicalize(git).into_iter().collect();
+    }
+    let linked = Linked::read(checkout).filter(|it| it.is_registered_at(checkout));
+    linked.map_or_else(Vec::new, |it| vec![it.common, it.git_dir])
 }
 
 /// The path in a file, after what stands before it. Like git, up to the end of the line and with every space in it.

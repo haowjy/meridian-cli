@@ -1,6 +1,7 @@
 //! Codex as `codex app-server --stdio`: JSON-RPC both ways.
 
 mod approvals;
+pub(crate) mod policy;
 
 use crate::contract::{
     AdapterStep, ChatClient, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan,
@@ -8,6 +9,7 @@ use crate::contract::{
     cancelled, failed, text, text_if_any, withdrawn,
 };
 use crate::events::{HarnessEvent, recorded_payload};
+use crate::policy::{Approval as Asks, Policy};
 pub(crate) use approvals::Approval;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -27,6 +29,7 @@ const REFUSALS: [i64; 2] = [-32600, -32602];
 /// Our own requests' IDs. A message's request carries the message's ID.
 const INITIALIZE: &str = "engine:initialize";
 const CONFIG: &str = "engine:config";
+const HOOKS: &str = "engine:hooks";
 const PARENT: &str = "engine:parent";
 const THREAD: &str = "engine:thread";
 const NEW_INSTRUCTIONS: &str = "engine:new-instructions";
@@ -104,7 +107,13 @@ impl Harness for Codex {
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
         let mut args = vec!["app-server", "--stdio"];
         args.extend(NO_LOGIN_SHELL);
-        let args: Vec<_> = args.into_iter().map(OsString::from).collect();
+        let ours = policy::args(&request.policy, request.policy_hook.as_ref(), &request.cwd);
+        if policy::needs_hook(&request.policy) && request.policy_hook.is_none() {
+            let cli = self.name();
+            return Err(LaunchError::PolicyNotHeld { cli });
+        }
+        let args = args.into_iter().map(str::to_owned).chain(ours);
+        let args: Vec<_> = args.map(OsString::from).collect();
         LaunchPlan::new(self, request, "codex", args, Some(HOME_VARIABLE))
     }
 
@@ -125,6 +134,14 @@ impl Harness for Codex {
             owed: Owed::default(),
             configured: None,
         })
+    }
+
+    fn holds(&self, _: Asks) -> bool {
+        true
+    }
+
+    fn leaves_open(&self, _: &Policy) -> Vec<String> {
+        Vec::new()
     }
 
     /// Codex's key for the cache is the thread's ID, and a fork has a new one.
@@ -384,7 +401,7 @@ impl CodexAdapter {
         let failure = line.get("error").filter(|error| !error.is_null());
         let error = failure.map(|error| text(error, "/message").unwrap_or("unnamed error"));
         match id {
-            INITIALIZE | CONFIG if error.is_some() => {
+            INITIALIZE | HOOKS | CONFIG if error.is_some() => {
                 self.give_up("handshake_failed", error.unwrap_or_default(), out);
             }
             INITIALIZE if !result.is_object() => {
@@ -392,10 +409,19 @@ impl CodexAdapter {
             }
             INITIALIZE => {
                 out.write(json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }));
-                if self.request.system_prompt.is_some() {
-                    self.read_config(out);
-                } else {
-                    self.find_thread(out);
+                match policy::needs_hook(&self.request.policy) {
+                    true => {
+                        let params = policy::list_params(&json!(self.request.cwd));
+                        self.call(HOOKS, policy::LIST, params, out);
+                    }
+                    false => self.read_config(out),
+                }
+            }
+            HOOKS => {
+                let hook = self.request.policy_hook.as_ref();
+                match policy::check(&self.request.policy, hook, result) {
+                    Ok(()) => self.read_config(out),
+                    Err(why) => self.give_up("handshake_failed", &why, out),
                 }
             }
             CONFIG => self.on_config(result, out),
@@ -411,7 +437,11 @@ impl CodexAdapter {
         }
     }
 
+    /// Only our instructions need it.
     fn read_config(&mut self, out: &mut AdapterStep) {
+        if self.request.system_prompt.is_none() {
+            return self.find_thread(out);
+        }
         let params = config_params(&json!(self.request.cwd));
         self.call(CONFIG, "config/read", params, out);
     }
@@ -443,7 +473,8 @@ impl CodexAdapter {
         }
         let of_parent = |name: &str| text(&result["thread"], name).map(str::to_owned);
         request.model = of_parent("/model").or(request.model.take());
-        request.effort = of_parent("/reasoningEffort").or(request.effort.take());
+        let effort = &mut request.policy.effort;
+        *effort = of_parent("/reasoningEffort").or(effort.take());
         if request.model.is_none() {
             let problem = "thread/read without the model that the parent runs on";
             return self.give_up("protocol_changed", problem, out);
@@ -454,6 +485,7 @@ impl CodexAdapter {
     fn open_thread(&mut self, out: &mut AdapterStep) {
         let request = &self.request;
         let mut params = json!({ "cwd": request.cwd });
+        policy::add_to(&mut params, &request.policy);
         if let Some(model) = &request.model {
             params["model"] = json!(model);
         }
@@ -1036,7 +1068,7 @@ impl CliAdapter for CodexAdapter {
             params["expectedTurnId"] = json!(execution.turn_id);
             "turn/steer"
         } else {
-            if let Some(effort) = &self.request.effort {
+            if let Some(effort) = &self.request.policy.effort {
                 params["effort"] = json!(effort);
             }
             "turn/start"

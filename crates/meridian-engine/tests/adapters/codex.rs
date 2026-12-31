@@ -366,7 +366,7 @@ fn codex_gets_instructions_beside_the_persons_own() {
     ] {
         let mut request = LaunchRequest::new(HarnessKind::Codex, mode, "/work".into());
         request.model = Some("gpt-5.6-luna".into());
-        request.effort = Some("low".into());
+        request.policy.effort = Some("low".into());
         request.system_prompt = Some("Be brief.".into());
         let mut run = Run::codex("");
         run.engine = Engine::new(&request, None);

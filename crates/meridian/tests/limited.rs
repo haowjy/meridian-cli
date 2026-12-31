@@ -126,7 +126,7 @@ fn a_sandbox_that_a_profile_asks_for_is_said_not_to_be_applied() {
             "{output:?}"
         );
         assert!(
-            warned.contains("doesn't apply helper's sandbox"),
+            warned.contains("doesn't apply the profile's sandbox"),
             "{warned}"
         );
     }
@@ -136,7 +136,7 @@ fn a_sandbox_that_a_profile_asks_for_is_said_not_to_be_applied() {
         &["spawn", "--agent", "helper", "--prompt", "one", "--json"],
     );
     assert!(
-        answer.contains("doesn't apply helper's sandbox"),
+        answer.contains("doesn't apply the profile's sandbox"),
         "{answer}"
     );
 }
