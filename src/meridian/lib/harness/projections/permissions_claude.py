@@ -47,6 +47,10 @@ from meridian.lib.harness.projections.network_claude import (
     claude_network_line,
     project_claude_network,
 )
+from meridian.lib.harness.projections.tool_extension_policy import (
+    ExtensionPolicy,
+    native_rules_hook_policy,
+)
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
 from meridian.lib.launch.permissions import shell_commands
 from meridian.lib.launch.text_utils import dedupe_nonempty, split_csv_entries
@@ -92,6 +96,9 @@ class ClaudeSettings:
     ask: tuple[str, ...] = ()
     additional_directories: tuple[str, ...] = ()
     sandbox: ClaudeSandboxSettings | None = None
+    # The scoped Bash rules again, for a PreToolUse hook: Claude checks its own after every
+    # hook, so against what another hook made of the command.
+    tool_hook: ExtensionPolicy | None = None
 
     @property
     def empty(self) -> bool:
@@ -101,6 +108,7 @@ class ClaudeSettings:
             or self.ask
             or self.additional_directories
             or self.sandbox is not None
+            or self.tool_hook is not None
         )
 
 
@@ -391,6 +399,25 @@ def _compile_channels(policy: PermissionPolicy, passthrough: _Passthrough) -> _C
     )
 
 
+def _compile_tool_hook(channels: _Channels, *, interactive: bool) -> ExtensionPolicy | None:
+    """The scoped Bash denies and asks as emitted."""
+
+    channel_actions: tuple[tuple[tuple[str, ...], ToolAction], ...] = (
+        ((*channels.disallowed, *channels.deny), "deny"),
+        (channels.ask, "ask"),
+    )
+    rules: list[tuple[str, str, ToolAction]] = []
+    for natives, action in channel_actions:
+        for native in natives:
+            base, pattern = split_native(native)
+            if base == "Bash" and pattern is not None:
+                # Claude's older spelling of a trailing ` *`, which a passthrough flag may use.
+                if pattern.endswith(":*"):
+                    pattern = pattern.removesuffix(":*") + " *"
+                rules.append((native, pattern, action))
+    return native_rules_hook_policy(rules, interactive=interactive)
+
+
 def _available_tools(policy: PermissionPolicy) -> tuple[str, ...]:
     if not policy.is_allowlist:
         return ()
@@ -597,6 +624,8 @@ def _tool_rule_line(
             partial = True
             continue
         placed.append((channel, native))
+        if rule.action != "allow" and split_native(native)[0] == "Bash" and rule.is_scoped:
+            notes.append("a PreToolUse hook also checks the command before another hook changes it")
         if blocker is not None:
             notes.append(f"Claude checks {blocker} first, so {native} never applies")
             partial = True
@@ -858,6 +887,7 @@ def compile_claude_permissions(
             ask=channels.ask,
             additional_directories=tuple(root.as_posix() for root in spec.projected_roots),
             sandbox=sandbox,
+            tool_hook=_compile_tool_hook(channels, interactive=spec.interactive),
         ),
         passthrough_args=passthrough.args,
     )

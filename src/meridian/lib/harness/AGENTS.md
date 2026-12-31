@@ -206,6 +206,24 @@ out of interactive launches under `approval: never`/`yolo` or `always-proceed`. 
 `tool_rules_recorded=False` (nothing recorded, as against recorded-none): replay asks Mars with `--agent` and no
 `--agent-tool-rules`, so the agent's current profile rules apply.
 
+agy checks those rules after its hooks have run, so a person's hook that rewrites a command hides a denied
+one from them (1.6.7). The denied shell patterns therefore also go to a `PreToolUse` hook. agy takes no
+hook for one launch: `--settings` refuses `hooks`, and a hook in an `--add-dir` folder loads but widens the
+workspace, can be rewritten from inside the terminal sandbox, and stays with the conversation when it is
+resumed without Meridian. So `agy/user_settings.py` keeps one entry in `~/.gemini/config/hooks.json`, added
+by the first launch that needs it, which does nothing unless `_MERIDIAN_AGY_TOOL_HOOK` is in agy's environment.
+agy runs hooks in the order of their names across all files, each seeing the last one's rewrite: the entry's
+name starts with a control character so that it sorts first. Its text must stay the same in every build, since
+an entry that differs is left alone; what changes goes in the variable. A session attached to agy's shared server
+(1.6.0 on, off by default) runs hooks in the server's environment, where ours does nothing. An interactive
+launch with denied commands therefore sets `AGY_CLI_EMBEDDED=1`, which overrides a `sharedServer` setting. agy
+refuses that together with `--server`, so when the person passes `--server` the launch leaves the hook out, warns,
+and reports the rules as held by agy's own check only. agy never uses the server for a spawn.
+agy reads `hooks.json` and `settings.json` as plain JSON and ignores a whole file with comments or trailing
+commas (`mcp_config.json` may have them); `UserSettings.strict_json` makes the launch warn instead of adding
+an entry nothing would read. agy also loads no hook from a `hooks.json` that is plain JSON but has a hook of the
+wrong shape (`"mine": []`). That isn't checked: the person's rewriting hooks in it don't load either.
+
 agy registers launch and process ports. Its stream connection uses managed stdio;
 `agy/events.py` owns outcome, report and cumulative usage extraction. `init.permission_mode`
 reports agy's approval policy (`request-review`, or `always-proceed` under
@@ -224,7 +242,7 @@ hook-registered conversation. Runner-owned spawns use the same server with the
 runner's inherited identity; they never adopt or register a row. agy's default shell
 sandbox makes Meridian writes read-only even without `--sandbox`.
 
-Both of agy's user files sit under the OS home, while the watcher grant names a path under
+agy's user files sit under the OS home, while the watcher grant names a path under
 `MERIDIAN_HOME`. A test run with a scratch `MERIDIAN_HOME` but the real `HOME` writes a grant
 for its scratch watch directory into the person's real agy settings, where it outlives the
 directory. Give a live agy test its own `HOME` too.

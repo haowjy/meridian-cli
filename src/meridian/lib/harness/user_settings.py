@@ -208,6 +208,9 @@ class UserSettings:
         "Sessions you start without Meridian will ask before running Meridian's "
         "commands; this launch carries its own."
     )
+    # The harness itself can't read comments or trailing commas in this file, so an entry added to a
+    # file that has them would do nothing.
+    strict_json: bool = False
 
 
 def _insert(text: str, node: _Node, pieces: list[str], style: _Style) -> str:
@@ -319,7 +322,16 @@ def _planned(settings: UserSettings) -> tuple[Path, str | None, str]:
 
     target = settings.path.resolve()
     original = _read_text(target)
-    return target, original, _updated_document(original, settings.entries)
+    updated = _updated_document(original, settings.entries)
+    if settings.strict_json:
+        try:
+            json.loads(updated.removeprefix(_BOM))
+        except ValueError as error:
+            raise _ParseError(
+                "it has comments or trailing commas, and its harness can read none of the file "
+                "until you remove them"
+            ) from error
+    return target, original, updated
 
 
 def _updated_document(

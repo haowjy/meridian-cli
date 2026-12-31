@@ -25,6 +25,7 @@ BLOCKED_CHILD_ENV_VARS: Final[frozenset[str]] = frozenset(
         # The scoped-tool policy is compiled afresh for each launch.
         "_MERIDIAN_TOOL_POLICY",
         "_MERIDIAN_TOOL_EVALUATOR",
+        "_MERIDIAN_AGY_TOOL_HOOK",
     }
 )
 

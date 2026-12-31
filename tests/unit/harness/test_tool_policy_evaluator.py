@@ -1,4 +1,4 @@
-"""The one tool-policy evaluator that Pi's extension and Codex's hook both ask."""
+"""The one tool-policy evaluator that Pi's extension and the other CLIs' hooks ask."""
 
 from __future__ import annotations
 
@@ -12,7 +12,17 @@ from types import ModuleType
 
 import pytest
 
-from meridian.lib.harness.projections.tool_extension_policy import evaluator_argv
+from meridian.lib.core.permission_policy import PermissionPolicy
+from meridian.lib.core.tools import ToolRule
+from meridian.lib.core.types import HarnessId
+from meridian.lib.harness.agy.adapter import AgyAdapter, AgyLaunchSpec
+from meridian.lib.harness.agy.permissions import compile_agy_permissions
+from meridian.lib.harness.claude import ClaudeAdapter
+from meridian.lib.harness.projections.tool_extension_policy import (
+    TOOL_POLICY_ENV,
+    evaluator_argv,
+)
+from meridian.lib.launch.launch_types import ResolvedLaunchSpec
 
 _PATH = Path(evaluator_argv()[-1])
 
@@ -85,6 +95,54 @@ def _slow_pattern_policy() -> dict[str, object]:
 )
 def test_decision_table(policy: dict[str, object], command: str, denied: bool) -> None:
     assert (_action(policy, command) == "deny") is denied
+
+
+@pytest.mark.parametrize("harness", [HarnessId.CLAUDE, HarnessId.AGY])
+def test_hook_policy_holds_every_scoped_shell_deny_of_a_spawn(
+    harness: HarnessId, tmp_path: Path
+) -> None:
+    scoped = {"git stash *": "deny", "git worktree remove *": "deny", "git push *": "ask"}
+    policy = PermissionPolicy(
+        rules=(
+            ToolRule(capability="bash", native=("Bash",), action="allow"),
+            *(
+                ToolRule(
+                    capability="bash",
+                    pattern=pattern,
+                    action=action,
+                    native=(f"Bash({pattern})",),
+                    native_permission=(f"command({pattern.removesuffix(' *')})",),
+                )
+                for pattern, action in scoped.items()
+            ),
+        )
+    )
+    refused = ["git stash list", "git worktree remove x", "git push origin"]
+    if harness == HarnessId.CLAUDE:
+        adapter = ClaudeAdapter()
+        spec = ResolvedLaunchSpec(
+            harness=harness,
+            permission_policy=policy,
+            extra_args=("--disallowedTools", "Bash(rm -rf *),Bash(npm publish:*)"),
+        )
+        refused += ["rm -rf x", "npm publish --tag x"]
+    else:
+        adapter = AgyAdapter()
+        spec = AgyLaunchSpec(harness=harness, permission_policy=policy)
+        spec = spec.model_copy(update={"permissions": compile_agy_permissions(spec, tmp_path)})
+
+    env = adapter.project_launch_env(
+        spec=spec,
+        system_prompt_path=tmp_path / "prompt.md",
+        env={"MERIDIAN_SPAWN_ID": "p1"},
+        primary_mode=False,
+    )
+
+    hook_policy = json.loads(env[TOOL_POLICY_ENV])
+    assert {command: _action(hook_policy, command) for command in refused} == dict.fromkeys(
+        refused, "deny"
+    )
+    assert _action(hook_policy, "git status") is None
 
 
 def test_strictest_matching_rule_wins_and_star_only_when_none_matches() -> None:
