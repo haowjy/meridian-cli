@@ -653,13 +653,25 @@ everything else.
   scripts and options before the subcommand (`git -C <dir> stash`) can pass. In the other direction, a
   line of a here-document that starts with a denied command is refused too; have the agent write that
   file with its file tool.
-- **If the hook can't run, every shell command is refused** with `the shell policy hook failed to run`.
-  Restart the session with `meridian --continue`.
+- **If the hook can't run, every shell command is refused** with `the shell policy hook failed to run`,
+  usually because Meridian was moved or removed while the session was open. Restart the session with
+  `meridian --continue <chat id>`. If that command is missing or fails, repair or reinstall Meridian
+  first.
 
 Meridian adds nothing to Claude Code's settings for this. Antigravity takes no hook for a single
-launch, so the first launch with a denied command adds the entry `!meridian-tool-rules` to
-`~/.gemini/config/hooks.json`. It does nothing in sessions without Meridian. If Meridian can't write
-that file, the launch warns and only Antigravity's own rules hold.
+launch, so the first launch with a denied command adds the entry `\u0001meridian-tool-rules` to
+`~/.gemini/config/hooks.json`; the control character in front makes it run before your hooks. It does
+nothing in sessions without Meridian.
+
+In two cases only Antigravity's own rules hold, so a hook of yours can get a denied command past them.
+The launch warns, and the rule's line under `Permissions:` in `meridian agy -a NAME --dry-run` says so:
+
+- **Meridian can't add the entry.** Most often `hooks.json` has comments or trailing commas.
+  Antigravity then ignores the whole file, your own hooks included, so remove them.
+- **You pass `--server`** to join Antigravity's shared server, whose hooks don't know which session's
+  rules to apply. Leave it out. If you turned the shared server on in Antigravity's settings, there is
+  nothing to do: Meridian starts a session with denied commands outside it. Such a session can't be
+  left running with `/detach`.
 
 ### Deny an MCP call by its parameter
 

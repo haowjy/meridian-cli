@@ -30,6 +30,7 @@ from meridian.lib.harness.agy.permissions import (
     AgyLaunchSpec,
     agy_permission_report,
     compile_agy_permissions,
+    rules_shared_server_unhooks,
 )
 from meridian.lib.harness.agy.process_identity import agy_rows_dir
 from meridian.lib.harness.agy.state import (
@@ -46,6 +47,7 @@ from meridian.lib.harness.agy.state import (
 )
 from meridian.lib.harness.agy.transcript import AgyReader, conversation_started_at
 from meridian.lib.harness.agy.user_settings import (
+    STANDALONE_ENV,
     TOOL_HOOK_ENV,
     agy_tool_hook_settings,
     agy_user_settings,
@@ -299,21 +301,32 @@ class AgyAdapter(AgyReader, BaseHarnessAdapter[ResolvedLaunchSpec]):
         )
 
     def launch_spec_warnings(self, spec: ResolvedLaunchSpec) -> tuple[CompositionWarning, ...]:
-        skipped = _split_roots(spec)[1]
-        if not skipped:
-            return ()
-        roots = [root.as_posix() for root in skipped]
-        return (
-            CompositionWarning(
-                code="agy_workspace_root_skipped",
-                message=(
-                    "Skipped from the agy workspace (loads its own customizations): "
-                    f"{', '.join(roots)}. "
-                    "Their hooks and MCP servers do not load; the directories stay reachable "
-                    "by absolute path; under --sandbox they may not be writable."
-                ),
-            ),
-        )
+        warnings: list[CompositionWarning] = []
+        if skipped := _split_roots(spec)[1]:
+            roots = [root.as_posix() for root in skipped]
+            warnings.append(
+                CompositionWarning(
+                    code="agy_workspace_root_skipped",
+                    message=(
+                        "Skipped from the agy workspace (loads its own customizations): "
+                        f"{', '.join(roots)}. "
+                        "Their hooks and MCP servers do not load; the directories stay reachable "
+                        "by absolute path; under --sandbox they may not be writable."
+                    ),
+                )
+            )
+        if rules := rules_shared_server_unhooks(spec):
+            warnings.append(
+                CompositionWarning(
+                    code="agy_shared_server_tool_rules",
+                    message=(
+                        "With --server only agy's own rules hold these, and a hook of yours that "
+                        f"rewrites commands can get one past them: {', '.join(rules)}. "
+                        "Leave --server out to have Meridian's hook check them too."
+                    ),
+                )
+            )
+        return tuple(warnings)
 
     def user_settings(
         self, *, spec: ResolvedLaunchSpec, child_env: Mapping[str, str], child_cwd: Path
@@ -352,6 +365,8 @@ class AgyAdapter(AgyReader, BaseHarnessAdapter[ResolvedLaunchSpec]):
         if (tool_hook := spec.permissions.tool_hook) is not None:
             overlay[TOOL_POLICY_ENV] = tool_hook.model_dump_json()
             overlay[TOOL_HOOK_ENV] = tool_hook_command()
+            if spec.interactive:
+                overlay[STANDALONE_ENV] = "1"
         return overlay
 
 

@@ -213,9 +213,15 @@ workspace, can be rewritten from inside the terminal sandbox, and stays with the
 resumed without Meridian. So `agy/user_settings.py` keeps one entry in `~/.gemini/config/hooks.json`, added
 by the first launch that needs it, which does nothing unless `_MERIDIAN_AGY_TOOL_HOOK` is in agy's environment.
 agy runs hooks in the order of their names across all files, each seeing the last one's rewrite: the entry's
-name must sort first. Its text must stay the same in every build, since an entry that differs is left alone;
-what changes goes in the variable. A session attached to agy's shared server (off by default) probably runs
-hooks in the server's environment, which would leave only the native rules; that wasn't tried.
+name starts with a control character so that it sorts first. Its text must stay the same in every build, since
+an entry that differs is left alone; what changes goes in the variable. A session attached to agy's shared server
+(1.6.0 on, off by default) runs hooks in the server's environment, where ours does nothing. An interactive
+launch with denied commands therefore sets `AGY_CLI_EMBEDDED=1`, which overrides a `sharedServer` setting. agy
+refuses that together with `--server`, so when the person passes `--server` the launch leaves the hook out, warns,
+and reports the rules as held by agy's own check only. agy never uses the server for a spawn.
+agy reads `hooks.json` and `settings.json` as plain JSON and ignores a whole file with comments or trailing
+commas (`mcp_config.json` may have them); `UserSettings.strict_json` makes the launch warn instead of adding
+an entry nothing would read.
 
 agy registers launch and process ports. Its stream connection uses managed stdio;
 `agy/events.py` owns outcome, report and cumulative usage extraction. `init.permission_mode`

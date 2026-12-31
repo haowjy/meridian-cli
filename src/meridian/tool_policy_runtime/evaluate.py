@@ -36,13 +36,25 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from dataclasses import dataclass
 from typing import cast
 
 POLICY_ENV = "_MERIDIAN_TOOL_POLICY"
 DENIAL_PREFIX = "Blocked by Meridian policy: "
-_SEPARATORS = frozenset(";|&\n")
+_SEPARATORS = frozenset({";", "|", "&", "&&", "\n"})
+_QUOTES = frozenset("'\"")
+# A quoted string is one token. A quote that never closes is a token of its own, so what follows it
+# is still split. A backslash before a newline escapes nothing here: the newline splits.
+_TOKENS = re.compile(
+    r"""\\[^\n] | \$\$ | \$'(?:\\.|[^'\\])*' | "(?:\\.|[^"\\])*" | '[^']*' | && | .""",
+    re.DOTALL | re.VERBOSE,
+)
+# Comments, here-documents and substitutions have quoting of their own, which this doesn't follow.
+# There an escaped quote ends the string, as an escape read wrongly could hide the rest.
+_OWN_QUOTING = ("#", "<<", "$(", "`")
+_LITERAL_BACKSLASH = re.compile(r""""[^"]*" | '[^']*' | && | .""", re.DOTALL | re.VERBOSE)
 # Shell syntax outside quotes that an allowlist will not vouch for.
 _STRICT_UNQUOTED = frozenset("\\$`()<>#{}\r")
 _STRICT_IN_DOUBLE = frozenset("$`\\")
@@ -70,7 +82,6 @@ def split_segments(src: str, *, strict: bool) -> list[str] | None:
 
     segments: list[str] = []
     current: list[str] = []
-    quote = ""
 
     def flush() -> None:
         text = "".join(current).strip()
@@ -78,30 +89,21 @@ def split_segments(src: str, *, strict: bool) -> list[str] | None:
             segments.append(text)
         current.clear()
 
-    skip = False
-    for index, ch in enumerate(src):
-        if skip:
-            skip = False
-            continue
-        if quote:
-            if ch == quote:
-                quote = ""
-            elif strict and quote == '"' and ch in _STRICT_IN_DOUBLE:
-                return None
-        elif ch in "'\"":
-            quote = ch
-        elif ch in _SEPARATORS:
-            if ch == "&" and src[index + 1 : index + 2] == "&":
-                skip = True
-            elif ch == "&" and strict:
-                return None
-            flush()
-            continue
-        elif strict and ch in _STRICT_UNQUOTED:
+    tokens = _LITERAL_BACKSLASH if any(mark in src for mark in _OWN_QUOTING) else _TOKENS
+    for token in tokens.findall(src):
+        if strict and (
+            token == "&"
+            or token in _QUOTES
+            or token[0] in _STRICT_UNQUOTED
+            or (token[0] == '"' and not _STRICT_IN_DOUBLE.isdisjoint(token))
+        ):
             return None
-        current.append(ch)
+        if token in _SEPARATORS:
+            flush()
+        else:
+            current.append(token)
     flush()
-    return None if strict and (quote or not segments) else segments
+    return None if strict and not segments else segments
 
 
 def _glob_matches(pattern: str, value: str) -> bool:

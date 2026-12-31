@@ -24,8 +24,13 @@ _MERIDIAN_MCP_ALLOW = "mcp(meridian/meridian)"
 # names no path and must stay the same in every build: an entry that differs is left alone.
 TOOL_HOOK_ENV = "_MERIDIAN_AGY_TOOL_HOOK"
 # agy runs all hooks one after another in the order of their names, whatever file they are in, and
-# each gets the command as the one before left it. ``!`` sorts before letters and digits.
-_TOOL_HOOK_NAME = "!meridian-tool-rules"
+# each gets the command as the one before left it. The control character sorts before any name a
+# person would type.
+_TOOL_HOOK_LABEL = "meridian-tool-rules"
+_TOOL_HOOK_NAME = f"\x01{_TOOL_HOOK_LABEL}"
+# Keeps an interactive session out of agy's shared server (1.6.0 on), whose hooks get the server's
+# environment instead of the launch's. Older versions ignore it, unlike ``--no-server``.
+STANDALONE_ENV = "AGY_CLI_EMBEDDED"
 _TOOL_HOOK_ENTRY = {
     "PreToolUse": [
         {
@@ -55,7 +60,7 @@ def tool_hook_command() -> str:
 def _tool_hook_conflict(value: object) -> str | None:
     if value == _TOOL_HOOK_ENTRY:
         return None
-    return f"keeping the existing {_TOOL_HOOK_NAME} hook, which differs from Meridian's"
+    return f"keeping the existing {_TOOL_HOOK_LABEL} hook, which differs from Meridian's"
 
 
 def agy_tool_hook_settings() -> UserSettings:
@@ -69,6 +74,7 @@ def agy_tool_hook_settings() -> UserSettings:
             "agy still applies the agent's shell rules itself, but a hook that rewrites commands "
             "can get a denied one past them."
         ),
+        strict_json=True,
     )
 
 
@@ -94,6 +100,7 @@ def agy_user_settings() -> tuple[UserSettings, ...]:
             ),
             description="its watcher and Meridian tool grants",
             problem_hint="The message watcher or Meridian tool may need approval.",
+            strict_json=True,
         ),
         UserSettings(
             get_home_path() / ".gemini" / "config" / "mcp_config.json",

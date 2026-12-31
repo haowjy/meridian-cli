@@ -49,7 +49,9 @@ def evaluator_argv() -> tuple[str, ...]:
 # stuck process may reach this.
 HOOK_TIMEOUT_SECONDS = 10
 HOOK_FAILED_MESSAGE = (
-    "Blocked by Meridian policy: the shell policy hook failed to run; restart the launch."
+    "Blocked by Meridian policy: the shell policy hook failed to run, so this session can run no "
+    "shell command. Tell the user to restart it with `meridian --continue <chat id>`, and if that "
+    "command is missing or fails, to repair or reinstall Meridian first."
 )
 
 
@@ -57,13 +59,15 @@ HOOK_FAILED_MESSAGE = (
 def hook_command(*flags: str) -> str:
     """Run the evaluator as a Codex or Claude hook, and block if it cannot decide.
 
-    The evaluator exits 2 to deny with its own reason; any other failure (missing interpreter or
-    script, a crash) gets a message here, because both otherwise let the call run.
+    The evaluator exits 2 to deny with its own reason; any other failure (missing interpreter, a
+    crash) gets a message here, because both otherwise let the call run. Python also exits 2 when
+    the script is missing.
     """
 
     run = shlex.join((*evaluator_argv(), *flags))
+    script = shlex.quote(str(_EVALUATOR))
     message = shlex.quote(HOOK_FAILED_MESSAGE)
-    return f"{run} || {{ [ $? -eq 2 ] || echo {message} >&2; exit 2; }}"
+    return f"{run} || {{ [ $? -eq 2 ] && [ -f {script} ] || echo {message} >&2; exit 2; }}"
 
 
 class ExtensionRule(BaseModel):
