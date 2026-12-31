@@ -112,12 +112,12 @@ fn install_agent(home: &Home) {
     home::put_program(AGENT.as_ref(), &home.file("bin").join(name));
 }
 
-/// Without arguments, as no agent names one for another machine: it always gets these.
+/// Without arguments, as no agent names one for another machine: it finds these beside itself.
 fn install_agent_with(home: &Home, args: &[&str]) {
-    let name = std::path::Path::new(AGENT).file_name().unwrap();
-    let args: Vec<_> = args.iter().map(|it| format!("'{it}'")).collect();
-    let script = format!("#!/bin/sh\nexec '{AGENT}' \"$@\" {}\n", args.join(" "));
-    home::put_script(&home.file("bin").join(name), &script);
+    install_agent(home);
+    let agent = home.file("bin").join(Path::new(AGENT).file_name().unwrap());
+    let args = serde_json::to_string(args).unwrap();
+    std::fs::write(agent.with_extension("args"), args).unwrap();
 }
 
 /// Its files are its owner's to look at, and there is where that is done.

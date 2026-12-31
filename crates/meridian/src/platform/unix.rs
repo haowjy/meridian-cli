@@ -418,13 +418,11 @@ const LONGEST_SOCKET_PATH: usize = 100;
 
 fn socket(home: &Path, id: &str) -> io::Result<PathBuf> {
     let name = format!("{id}.sock");
-    Ok(socket_directory(home, id)?
-        .expect("there is one")
-        .join(name))
+    Ok(socket_directory(home, id)?.join(name))
 }
 
 /// Where the daemon's socket is. It is made if it isn't there.
-pub fn socket_directory(home: &Path, id: &str) -> io::Result<Option<PathBuf>> {
+fn socket_directory(home: &Path, id: &str) -> io::Result<PathBuf> {
     let mut directory = home.join("s");
     if directory.join(format!("{id}.sock")).as_os_str().len() > LONGEST_SOCKET_PATH {
         // SAFETY: it only reads this process's user.
@@ -432,7 +430,7 @@ pub fn socket_directory(home: &Path, id: &str) -> io::Result<Option<PathBuf>> {
     }
     let is_in_home = directory.starts_with(home);
     private_directory(&directory, if is_in_home { home } else { &directory })?;
-    Ok(Some(directory))
+    Ok(directory)
 }
 
 pub struct Listener {
