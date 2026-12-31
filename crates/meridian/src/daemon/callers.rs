@@ -24,7 +24,7 @@ use super::{Daemon, Shared};
 use crate::limits::{Caller, Claim, Origin, TOKEN_VARIABLE, refused};
 use crate::places::{Place, look_at};
 use crate::platform::{ServerStream, client_pid};
-use crate::registry::{OperationSpec, lookup};
+use crate::registry::OperationSpec;
 use crate::transport::error;
 use crate::wire::{ClientHello, ClientResponse, LeftBehind, now_ms, refused_as};
 use meridian_engine::adapter::{ChatClient, NewInstructions, capabilities};
@@ -33,6 +33,7 @@ use meridian_engine::{
     AttemptFile, AttemptRecord, LaunchMode, agent_behind, is_child_of, read_attempt,
 };
 use std::io;
+use std::path::PathBuf;
 
 /// Which project whoever asks is in, and where what it starts works unless that is said. A person has neither: the
 /// directory that they ask from says it.
@@ -147,7 +148,7 @@ impl Daemon {
                  person, run it in a terminal outside of that session"
             ),
         );
-        let operation = lookup(hello.request.op()).expect("every request has a row");
+        let operation = hello.request.operation();
         let target = hello.request.target_mut().map(|it| it.as_str());
         if let Err(error) = thread.refuse(operation.name, target, &why.to_string()) {
             super::daemon_log!("can't write {handle}'s journal: {error}");
@@ -361,6 +362,24 @@ impl Daemon {
         let own = session.and_then(|it| it.task_dir.clone());
         base.place = own.map(Place::Named).or(base.place);
         Ok(base)
+    }
+
+    /// The project that a new thread is to begin in, and where it is to work. **The project never follows from `--task-dir`**,
+    /// which may name another repository.
+    pub fn placed(
+        &self,
+        asked: &Asked,
+        caller_dir: Option<PathBuf>,
+        named: Option<PathBuf>,
+    ) -> io::Result<(Project, Place)> {
+        let nowhere = || invalid("no directory says where it is to work");
+        let stands_in = caller_dir.or_else(|| named.clone()).ok_or_else(nowhere)?;
+        let base = self.base(asked)?;
+        let project = base
+            .project
+            .map_or_else(|| self.project_at(&stands_in), Ok)?;
+        let place = named.map(Place::Named).or(base.place);
+        Ok((project, place.unwrap_or(Place::Named(stands_in))))
     }
 
     /// A call may be here before what its process's log says of its conversation, which is on disk by then.

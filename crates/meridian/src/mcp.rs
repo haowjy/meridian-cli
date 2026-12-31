@@ -6,7 +6,7 @@
 //! (`claudecode/toolUseId`), and its `PreToolUse` hook has reported before which conversation that call is from.
 
 use crate::client::{Client, Preferences, code_of, usage_here};
-use crate::command::{Command, JSON_USAGE, Reply, USAGE, asks_for_help, asks_for_json, error_json};
+use crate::command::{Command, JSON_USAGE, Reply, asks_for_help, asks_for_json, error_json};
 use crate::hub_commands;
 use meridian::limits::Origin;
 use meridian_engine::adapter::caller_of_tool;
@@ -179,6 +179,7 @@ enum Program {
 }
 
 fn usage() -> String {
-    let usage = format!("{USAGE}\n{}\n\n{JSON_USAGE}", hub_commands::AGENT_USAGE);
+    let commands = crate::command::usage();
+    let usage = format!("{commands}\n{}\n\n{JSON_USAGE}", hub_commands::AGENT_USAGE);
     usage_here(&usage)
 }

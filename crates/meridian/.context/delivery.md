@@ -1,0 +1,52 @@
+# What a thread is sent
+
+Messages, reports, waits and permission requests, for a spawn and for a chat alike. How a chat's own client carries them is in
+[chats.md](chats.md).
+
+- **One function decides whether a thread is too cold to be woken** (`Daemon::holds_back`). A spawn then refuses the
+  message, also while its assignment is open, and keeps only the text: nothing but `--wake --held` sends that. Only a chat
+  has messages held for it that go by themselves, for `HELD_DAYS`: that they have expired follows from when they were
+  journaled, and isn't journaled itself. A cold spawn isn't ended for that: it would lose the reports that it
+  waits for.
+- **Who carries a session's work on is told to whoever sends it a message that it doesn't take** (`daemon/successors.rs`), and written
+  nowhere. While one of them is open, a cold chat refuses too: its person may have left it for good. A fork doesn't count for
+  that, as it was told that the work stays with its parent. `--wake` means this very session, so nobody else's work keeps it from that.
+  To name them never fails a message or loses its answer, whatever is wrong with their projects or journals: that is logged.
+- **Never offer a command that has two sessions do the same work** (`sent.rs`). While a successor is open, nothing says how the addressed
+  one is continued, and with several no `command` in the JSON picks one. The sender's machine may be the one that knows of a successor, so
+  a refusal has that advice in its field `how`, apart from the `message`, and whoever shows it leaves it out. A message that is held or
+  sent is on its way: then successors are only named, with no command. A spawn below any session of the chain only helped it, so it is
+  never named.
+- **What runs below a thread, what it is owed, and what keeps its assignment open are three questions**
+  (`running_below`, `all_owed_to`, `holds_of`). A report is owed from the message that asked for it, also when another
+  thread has adopted the spawn since. So never cancel a spawn because a report of it is owed.
+- **What became of a report is in the journal of the thread that is owed it** (`receipts.rs`), never in the spawn's. An
+  intent names its reports before anything is sent. Its text is fixed then: don't rebuild it from how things stand
+  later. A resend is a new intent.
+- **An offer to a person's chat is an intent too, and also carries held messages**
+  (`offers.rs`). It belongs to the conversation that is owed them, whichever process shows that. Only the chat's client,
+  or the end of the process that took it, says what became of it: no clock does. `specs/chat_delivery.qnt` is its model.
+- **While a client is asked what became of an offer, no report that was in it is offered again** (`Daemon::in_question` in
+  `daemon/chats.rs`): the proof may be about to come. Only an open `spawn wait` gets it then, as its agent asked for it.
+- **Whether a chat takes something now, and why not, is `Daemon::held_up`.** Everything that shows or refuses it asks that.
+  A chat works, is free, or waits for its person, whose next prompt alone opens it (`ChatWord::Waits`): after an Esc, an
+  error or a "no", and before their first prompt since it was opened. So `--wake` can't promise a turn there.
+- **A chat has no assignment, and is given something only while its client says that it can be** (`chats.rs`: `Ready`, or
+  the person's `Prompt`). Which conversation is meant follows from what the TUI last reported to show, never from the
+  client's word. An offer is journaled before it is sent, and has to fit into `deliver::LONGEST` with its mark.
+- **Whether a message is for a chat is asked of the screens** (`Daemon::shown_in`), never of the thread's kind: a person
+  can open a spawn's conversation in a chat. It is then journaled as held, whatever the chat does at that moment, and
+  `follow_up` alone gives it.
+- **`follow_up` runs after every change**, so it may cost only what is still open: `Index::owed_to` keeps the reports that
+  aren't over in memory, and reads the others once.
+- **A message has arrived once it is saved** (`Message::is_saved`), and not when an execution begins with it.
+- **An open `spawn wait` goes first** (`waits.rs`). A caller that can only look takes no reports and acknowledges no
+  unreachable machine. Otherwise a wait claims its reports before its first `await`, journals them before
+  it answers, and counts them as given once the client says `Printed`. A command that prints reports calls
+  `Reply::confirm` when it is done, or they are sent again.
+- **Only the person answers permission requests** (`thread.answer` is `CallerPolicy::Owner` in `registry.rs`): in `attach`
+  or with `spawn answer`. No agent is told of them: `permissions::keep_from_agents` takes them out of every answer to one,
+  after this machine has noted what another said. No chat shows a notice for them.
+- **Whether a thread is cold comes from `State::cold_at`**, never from `is_warm_or_live`: a process that runs and does
+  nothing keeps no cache warm. Every execution's end writes `idle.marked`, at the time of the log's line. A chat's client says when
+  its turn ended, and that writes it.

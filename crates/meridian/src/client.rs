@@ -6,7 +6,6 @@ use meridian::config::schema::{OutputFormat, ReadBy};
 use meridian::image::Image;
 use meridian::limits::{Audience, Claim, Origin};
 use meridian::plain::aside;
-use meridian::registry::lookup;
 use meridian::transport::{ClientStream, Connection, Home, error, random_id};
 use meridian::wire::{
     BUILD, ClientHello, ClientRequest, ClientResponse, EnvReview, Opening, Refusal, SpawnFrom,
@@ -99,7 +98,7 @@ impl Client {
 
     /// Whether this must not be asked a second time by itself: it is for another machine, and may have been done.
     fn asks_once(&self, request: &mut ClientRequest) -> bool {
-        let is_repeatable = lookup(request.op()).is_some_and(|it| it.idempotent);
+        let is_repeatable = request.operation().idempotent;
         let target = request.target_mut();
         let is_elsewhere = self.machine.is_some() || target.is_some_and(|it| it.contains('/'));
         // A new spawn is this machine's, wherever it runs, and its key makes asking again safe.
@@ -198,7 +197,7 @@ impl Client {
     }
 
     fn unknown_outcome(&self, request: &mut ClientRequest) -> io::Error {
-        let operation = lookup(request.op()).expect("every request has a row");
+        let operation = request.operation();
         let handle = request.target_mut().map(|it| self.name_here(it));
         operation.unknown_outcome(handle.as_deref(), program())
     }

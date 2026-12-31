@@ -6,7 +6,8 @@
 //! answer is journaled and nobody says that it was printed, nobody can tell whether the agent has it, so the reports in
 //! it are sent once more.
 
-use super::requests::{Asked, LOOK_AGAIN, Reader, invalid};
+use super::describe::Reader;
+use super::requests::{Asked, invalid};
 use super::state::{Debt, Fact, State};
 use super::thread::Thread;
 use super::{Daemon, Shared};
@@ -29,6 +30,9 @@ use tokio::time::{Instant, interval_at, sleep};
 /// The states in one answer, which has to fit in one line.
 const LONGEST: usize = 3 << 20;
 const INTENT: &str = "wait.";
+
+/// How often whoever waits for a spawn elsewhere has that machine asked how it stands.
+const LOOK_AGAIN: Duration = Duration::from_secs(30);
 
 /// Whether an intent is the answer to a wait, and not a message.
 pub fn is_of_wait(intent: &str) -> bool {

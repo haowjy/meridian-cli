@@ -23,7 +23,7 @@ use crate::mars::{
 };
 use crate::places::Places;
 use crate::transport::{error, hash};
-use meridian_engine::adapter::{HarnessKind, tui_takes_instructions};
+use meridian_engine::adapter::{HarnessKind, refuses_message, tui_takes_instructions};
 use meridian_engine::{LaunchMode, plain_path};
 use serde_json::json;
 use std::io;
@@ -185,6 +185,11 @@ pub fn check_headless(config: &MeridianConfig, harness: HarnessKind) -> io::Resu
     }
 }
 
+/// Asked before anything is journaled: a message the CLI refuses fails the assignment it joins.
+pub fn must_be_takeable(harness: HarnessKind, message: &str) -> io::Result<()> {
+    refuses_message(harness, message).map_or(Ok(()), |why| Err(invalid(why)))
+}
+
 fn denies_headless(config: &MeridianConfig, harness: &str) -> bool {
     let mut denied = config.spawn.deny_headless.iter();
     denied.any(|it| it.eq_ignore_ascii_case(harness))
@@ -199,6 +204,27 @@ pub fn give_instructions(recipe: &mut Recipe, texts: &mut Texts, own: Option<Str
     let all: Vec<_> = own.into_iter().chain(places).collect();
     let all = Some(all.join("\n\n")).filter(|it| !it.is_empty());
     recipe.system_prompt_hash = all.map(|it| texts.add(it));
+}
+
+/// Go on by a new profile, or with another model where the thread has none. A model by another of its names
+/// changes nothing.
+pub fn change_model(
+    recipe: &mut Recipe,
+    model: Option<&str>,
+    profile: Option<&Profile>,
+    texts: &mut Texts,
+) {
+    if let Some(profile) = profile {
+        return profile.apply(recipe, texts);
+    }
+    let Some(model) = model else {
+        return;
+    };
+    if !is_model_of(recipe, model) {
+        recipe.model = Some(model.to_owned());
+        recipe.harness_model = None;
+    }
+    recipe.model_override = Some(model.to_owned());
 }
 
 /// For a chat's person, before it starts, when its CLI starts elsewhere than it works.
@@ -409,7 +435,7 @@ impl Daemon {
 }
 
 /// Whether going on with this model changes nothing, by any of the names that the thread's own has.
-pub fn is_model_of(recipe: &Recipe, model: &str) -> bool {
+fn is_model_of(recipe: &Recipe, model: &str) -> bool {
     let own = [&recipe.model, &recipe.harness_model, &recipe.model_override];
     let mut own = own.into_iter().flatten();
     own.any(|it| models_equivalent(it, model))

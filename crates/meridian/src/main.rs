@@ -74,7 +74,11 @@ Exit codes: 0 done, 1 failed, cancelled or refused, 2 wrong usage, 3 not finishe
 State is kept in $MERIDIAN_NEXT_HOME, or ~/.meridian-next without it.";
 
 fn usage() -> String {
-    let commands = format!("{CHAT_USAGE}{}\n{}", command::USAGE, hub_commands::usage());
+    let commands = format!(
+        "{CHAT_USAGE}{}\n{}",
+        command::usage(),
+        hub_commands::usage()
+    );
     // The end names the directory of the state, which is called the same for everyone.
     format!("{}\n{JSON_USAGE}\n{END_OF_USAGE}", usage_here(&commands))
 }

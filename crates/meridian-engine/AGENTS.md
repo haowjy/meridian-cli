@@ -44,7 +44,7 @@ Then name it in `HarnessKind`, in `register!` in `adapter.rs`, as a `mod` in `li
 it) and `pure_files` (no I/O). To open it for a person in their terminal, implement
 `Tui` for it in a module of `tui/`, name it in `tui_of`, say in `HarnessCapabilities::chat_client` which program follows such a chat, and put what Meridian runs inside it into `clients/`, where `chat.ts` has all
 that isn't the CLI's own. Say in `Harness::store` where it keeps its conversations: without that, two accounts' conversations with one ID are taken
-for the same. Whether Meridian's `STATE_VERSION` rises for it is in the guide of `crates/meridian`. A CLI that takes no plugin for one launch, but another directory for its settings, gets that (`tui/agy.rs`). A CLI with a server needs nothing inside it: what Codex's two halves say to each other is read in `tui/codex.rs`
+for the same. Whether Meridian's `STATE_VERSION` rises for it is in [`crates/meridian`](../meridian/.context/formats.md). A CLI that takes no plugin for one launch, but another directory for its settings, gets that (`tui/agy.rs`). A CLI with a server needs nothing inside it: what Codex's two halves say to each other is read in `tui/codex.rs`
 and `tui/codex/talk.rs`, and what a chat's client does with that is the same for any such CLI (`shim/chat.rs` in `meridian`). Its tests are a module of `tests/adapters/`, its sign-in and sessions go into
 `tests/support/live_cli.rs`, and what you found of it into `.context/clis.md`.
 

@@ -1,12 +1,14 @@
 //! Asking another machine for a client here. The request goes on as it is, but for who asks and what only this machine
 //! knows, and every answer comes back with the names that work here. The other side of it is `remote.rs`.
 
+use super::control::may_control;
+use super::describe::Reader;
 use super::hub_problems::{failed, invalid, problem};
 use super::link::Phase;
 use super::peers::{Known, TrustedPeer};
 use super::permissions::keep_from_agents;
 use super::remote::{Via, finish};
-use super::requests::{Asked, Reader, goes_to_runner, may_control};
+use super::requests::Asked;
 use super::state::Fact;
 use super::{Daemon, Shared, refusal};
 use crate::hub::frame::CircuitEnd;
@@ -14,7 +16,6 @@ use crate::hub::peer::{self, Failed, Peer};
 use crate::limits::{Audience, Origin, Who, is_handle, refused};
 use crate::machine::is_machine_id;
 use crate::platform::ServerStream;
-use crate::registry::lookup;
 use crate::transport::Connection;
 use crate::wire::{
     ChatStartRequest, ClientHello, ClientRequest, ClientResponse, Continued, Opening, RemoteScope,
@@ -109,6 +110,18 @@ enum Sent {
     There(Box<There>),
     /// No connection with a machine that is trusted, and why.
     Nowhere(io::Error),
+}
+
+/// What only the machine that runs a spawn can do or say of it while it runs.
+pub fn goes_to_runner(request: &ClientRequest) -> bool {
+    matches!(
+        request,
+        ClientRequest::Attach { .. }
+            | ClientRequest::Answer { .. }
+            | ClientRequest::Interrupt { .. }
+            | ClientRequest::Done { .. }
+            | ClientRequest::Message { .. }
+    )
 }
 
 impl Daemon {
@@ -244,7 +257,7 @@ impl Daemon {
         to: &Addressee,
     ) -> io::Result<()> {
         let Addressee { machine, spawn } = to;
-        let operation = lookup(hello.request.op()).expect("every request has a row");
+        let operation = hello.request.operation();
         let mut answers = match &hello.request {
             ClientRequest::Answer { request_id, .. } => Some(request_id.clone()),
             _ => None,
@@ -378,7 +391,7 @@ impl Daemon {
         Addressee { machine, spawn }: &Addressee,
     ) -> io::Result<Sent> {
         let name = &machine.name;
-        let operation = lookup(hello.request.op()).expect("every request has a row");
+        let operation = hello.request.operation();
         if operation.remote_scope == RemoteScope::None {
             if let ClientRequest::Spawn(SpawnRequest {
                 from: SpawnFrom::Continued(Continued { handle: there, .. }),
