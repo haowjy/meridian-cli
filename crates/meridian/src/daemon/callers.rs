@@ -18,8 +18,8 @@ use super::process::tui_attempt;
 use super::remote::Via;
 use super::requests::{Asked, invalid};
 use super::settings::Project;
-use super::state::{Conversation, Created, Debt, Fact, ProcessState, Recipe};
-use super::thread::{GoesBy, Learned, Thread, Visit, Visited};
+use super::state::{Conversation, Created, Debt, Fact, ProcessEnd, ProcessState, Recipe};
+use super::thread::{GoesBy, Thread, Visit, Visited};
 use super::{Daemon, Shared};
 use crate::limits::{Caller, Claim, Origin, TOKEN_VARIABLE, refused};
 use crate::places::{Place, look_at};
@@ -45,16 +45,19 @@ pub struct Base {
 /// What this thread's conversation goes by in a TUI with the recipe `own`. **Only a start that is made for it changes that**: the TUI's, where
 /// it was started to show it. In any other it goes by its thread's own last start, and keeps the instructions that it is known to hold, as
 /// another TUI may have given it those.
-fn goes_on_by(own: &Recipe, thread: &Thread) -> Option<Recipe> {
+fn goes_on_by(own: &Recipe, thread: &Thread) -> Recipe {
     let state = &thread.state;
     if own.resume.is_some() && own.resume == state.native_id {
-        return Some(own.clone());
+        return own.clone();
     }
-    let mut recipe = state.process.recipe()?.clone();
+    // One that nobody knows how it was started goes by the TUI, as one that no thread has.
+    let Some(mut recipe) = state.process.recipe().cloned() else {
+        return own.clone();
+    };
     if let Some(held) = &state.instructions_held {
         recipe.system_prompt_hash = Some(held.clone()).filter(|it| !it.is_empty());
     }
-    Some(recipe)
+    recipe
 }
 
 impl Daemon {
@@ -144,7 +147,7 @@ impl Daemon {
                  person, run it in a terminal outside of that session"
             ),
         );
-        let operation = lookup(hello.request.wire_op()).expect("every request has a row");
+        let operation = lookup(hello.request.op()).expect("every request has a row");
         let target = hello.request.target_mut().map(|it| it.as_str());
         if let Err(error) = thread.refuse(operation.name, target, &why.to_string()) {
             super::daemon_log!("can't write {handle}'s journal: {error}");
@@ -278,8 +281,7 @@ impl Daemon {
         };
         let other = self.thread(handle)?;
         let recipe = goes_on_by(&own, &other.borrow());
-        let nobody = || invalid(format!("nothing says how {handle} was started"));
-        Ok((other, recipe.ok_or_else(nobody)?))
+        Ok((other, recipe))
     }
 
     /// For the server behind a TUI, before a conversation goes on there, itself or as a copy. **This decides whose directories it
@@ -298,9 +300,11 @@ impl Daemon {
         let (thread, proc_num) = self.token_process(token)?;
         let (_, process) = self.told_by(&thread, proc_num, None)?;
         let own = thread.borrow().handle.clone();
-        let found = self
-            .index
-            .find_by_native(process.harness.name(), native_id)?;
+        let found = self.index.find_by_native(
+            process.harness.name(),
+            process.native_store.as_deref(),
+            native_id,
+        )?;
         let conversation = found.map(|it| it.handle);
         let (teller, recipe) = self.told_by(&thread, proc_num, conversation.as_deref())?;
         recipe.places.must_be_there()?;
@@ -314,7 +318,7 @@ impl Daemon {
         let told_by = conversation.filter(|_| teller.handle != own);
         Ok(ClientResponse::ChatInstructions {
             file,
-            name: Some(name),
+            name,
             told_by,
             is_changed,
         })
@@ -402,14 +406,10 @@ impl Daemon {
             process.and_then(|it| it.shown.clone())
         };
         let visited = self.visit(&thread.borrow(), proc_num, visit);
-        let Visited {
-            handle,
-            facts,
-            learned,
-        } = visited?;
+        let Visited { handle, facts } = visited?;
         let is_new = !facts.is_empty();
         let mut borrowed = thread.borrow_mut();
-        borrowed.record_visit(Some(proc_num), facts, learned)?;
+        borrowed.record_visit(proc_num, facts)?;
         drop(borrowed);
         let own = thread.borrow().handle.clone();
         if let Some(id) = tool_use_id {
@@ -459,7 +459,7 @@ impl Daemon {
         let shown = self.thread(shown)?;
         let shown = shown.borrow();
         let own = goes_on_by(recipe, &shown);
-        let is_other = own.is_some_and(|it| it.instructions() != recipe.instructions());
+        let is_other = own.instructions() != recipe.instructions();
         Ok(is_other.then(|| thread.handle.clone()))
     }
 
@@ -536,25 +536,24 @@ impl Daemon {
         let process = thread.state.running_process(proc_num);
         let process = process.ok_or_else(gone)?;
         let mut recipe = process.recipe().cloned().ok_or_else(gone)?;
+        let is_news = |name: &String| thread.state.instructions_held.as_ref() != Some(name);
         if !process.is_tui() {
+            let held = match goes_by {
+                GoesBy::Told(name) => Some(name).filter(is_news),
+                _ => None,
+            };
+            let held = held.map(|name| Fact::InstructionsHeld { name });
             return Ok(Visited {
                 handle: thread.handle.clone(),
-                facts: Vec::new(),
-                learned: Learned {
-                    instructions_held: match goes_by {
-                        GoesBy::Told(name) => Some(name),
-                        _ => None,
-                    },
-                    ..Learned::default()
-                },
+                facts: held.into_iter().collect(),
             });
         }
         let is_it = |it: &&Conversation| it.native_id == native_id;
         let held = process.held.iter().find(is_it).cloned();
         let is_held = held.is_some();
         let is_shown = process.shown.as_ref().filter(is_it).is_some();
-        let harness = recipe.harness.name();
-        let known = |id: &str| self.index.find_by_native(harness, id);
+        let (harness, store) = (recipe.harness.name(), recipe.native_store.clone());
+        let known = |id: &str| self.index.find_by_native(harness, store.as_deref(), id);
         // Where the harness names it, the first conversation to show is this thread's own.
         let is_own = shown
             && told_by.is_none()
@@ -562,8 +561,7 @@ impl Daemon {
             && known(&native_id)?.is_none();
         let teller = told_by.map(|it| self.thread(&it)).transpose()?;
         if let Some(teller) = &teller {
-            let told = goes_on_by(&recipe, &teller.borrow());
-            recipe = recipe.of_copy(told.ok_or_else(gone)?);
+            recipe = recipe.of_copy(goes_on_by(&recipe, &teller.borrow()));
         }
         let instructions_held = match (goes_by, &process.shown) {
             (GoesBy::Told(name), _) => Some(name),
@@ -582,7 +580,6 @@ impl Daemon {
         let before = process.shown.as_ref().map(|it| &it.thread).or(own);
         let moved_from = before.filter(|_| begins).cloned();
         let mut facts = Vec::new();
-        let mut learned = Learned::default();
         let conversation = match held {
             Some(held) => held,
             None if is_own => {
@@ -590,7 +587,7 @@ impl Daemon {
                     native_id: native_id.clone(),
                 };
                 facts.push(Fact::Log { event, at_ms: None });
-                learned.moved_from = moved_from;
+                facts.extend(moved_from.map(|thread| Fact::MovedFrom { thread }));
                 Conversation {
                     thread: thread.handle.clone(),
                     native_id,
@@ -609,23 +606,18 @@ impl Daemon {
             (false, false) => facts.push(Fact::ProcessHeld(conversation)),
             (false, true) => {}
         }
-        let mut visited = Visited {
-            handle,
-            facts,
-            learned,
-        };
         match instructions_held {
-            Some(name) if visited.handle == thread.handle => {
-                visited.learned.instructions_held =
-                    Some(name).filter(|it| thread.state.instructions_held.as_ref() != Some(it));
+            Some(name) if handle == thread.handle => {
+                let held = Some(name).filter(is_news);
+                facts.extend(held.map(|name| Fact::InstructionsHeld { name }));
             }
             Some(name) => {
-                let other = self.thread(&visited.handle)?;
+                let other = self.thread(&handle)?;
                 other.borrow_mut().hold_instructions(name)?;
             }
             None => {}
         }
-        Ok(visited)
+        Ok(Visited { handle, facts })
     }
 
     /// The thread of a conversation: a new one with this recipe, unless it has one. The new one is in the project of the
@@ -637,9 +629,11 @@ impl Daemon {
         mut recipe: Recipe,
         moved_from: Option<String>,
     ) -> io::Result<Conversation> {
-        let found = self
-            .index
-            .find_by_native(recipe.harness.name(), &native_id)?;
+        let found = self.index.find_by_native(
+            recipe.harness.name(),
+            recipe.native_store.as_deref(),
+            &native_id,
+        )?;
         if let Some(found) = found {
             let thread = found.handle;
             return Ok(Conversation { thread, native_id });
@@ -651,8 +645,6 @@ impl Daemon {
         let project = beside.project.clone();
         let created = Created::new(handle.clone(), project, recipe.limits.remaining_depth);
         let created = Fact::ThreadCreated(Box::new(Created {
-            task_dir: Some(recipe.places.task_dir.clone()),
-            cwd: Some(recipe.places.cwd.clone()),
             recipe: Some(recipe),
             project_shared: beside.project_shared,
             project_root: beside.project_root.clone(),
@@ -662,12 +654,10 @@ impl Daemon {
         let event = HarnessEvent::NativeBound {
             native_id: native_id.clone(),
         };
-        let learned = Learned {
-            moved_from,
-            ..Learned::default()
-        };
-        let bound = Fact::Log { event, at_ms: None };
-        thread.record_visit(None, vec![created, bound], learned)?;
+        let mut facts = vec![created, Fact::Log { event, at_ms: None }];
+        facts.extend(moved_from.map(|thread| Fact::MovedFrom { thread }));
+        facts.push(Fact::ProcessEnded(ProcessEnd::default()));
+        thread.record(facts)?;
         Ok(Conversation {
             thread: handle,
             native_id,

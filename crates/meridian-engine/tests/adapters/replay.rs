@@ -69,6 +69,7 @@ pub fn brief(event: &Event) -> Option<String> {
         Event::ActivityKnown { is_known } => format!("activity known {is_known}"),
         Event::InstructionsHeld { native_id, .. } => format!("instructions held {native_id}"),
         Event::UnknownMessage { kind, .. } => format!("reported {kind}"),
+        Event::Unknown => "unknown".into(),
     })
 }
 

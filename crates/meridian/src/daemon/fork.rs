@@ -5,7 +5,7 @@
 //! the provider's cache is hit only while that stays the same. What is the fork's own goes into its first message.
 
 use super::Daemon;
-use super::clearance::Seen;
+use super::clearance::{Before, Seen};
 use super::environment::Environment;
 use super::from::Handoff;
 use super::requests::{Asked, Prepared, Source, invalid};
@@ -24,8 +24,7 @@ use std::rc::Rc;
 pub struct Copied {
     pub parent: String,
     pub recipe: Recipe,
-    /// What the parent's conversation goes by.
-    pub instructions_held: Option<String>,
+    pub before: Before,
     calling: Calling,
 }
 
@@ -168,13 +167,12 @@ impl Daemon {
                 "{handle} hasn't got as far as a conversation, so there is nothing to fork"
             ))
         })?;
-        let recipe = state.process.recipe().cloned();
         let mut recipe = Recipe {
             mode: LaunchMode::Contained,
             terminal: None,
             resume: None,
             fork: Some(native_id),
-            ..recipe.ok_or_else(|| invalid("no recipe"))?
+            ..state.recipe_to_go_on()?.clone()
         };
         recipe.places.must_be_there()?;
         if state.is_chat() {
@@ -190,7 +188,7 @@ impl Daemon {
         Ok(Copied {
             parent: handle.clone(),
             recipe,
-            instructions_held: state.instructions_held.clone(),
+            before: Before::of(state),
             calling,
         })
     }

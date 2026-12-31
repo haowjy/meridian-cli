@@ -116,7 +116,7 @@ impl Daemon {
             project: scope.id.as_deref(),
             view,
             status: status.as_deref(),
-            work: work.as_deref(),
+            work_dir_name: work.as_deref(),
             limit,
         })?;
         Ok(self.thread_list(&scope, rows, Some(count)))
@@ -227,7 +227,7 @@ fn summarize(row: ThreadRow, ttl_ms: u64, now: u64) -> ThreadSummary {
         harness: row.harness,
         agent: row.agent,
         model: row.model,
-        work_id: row.work,
+        work_id: row.work_dir_name,
         desc: row.description,
         parent: row.parent,
         forked_from: row.forked_from,

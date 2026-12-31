@@ -966,7 +966,7 @@ fn schema(name: Option<&str>, json: bool) -> io::Result<String> {
     let schemas = describe_operations(name).ok_or_else(|| {
         let name = name.unwrap_or_default();
         let problem = format!("there is no operation {name}; `schema` lists them");
-        refusal(problem, Some("not_found".to_owned()))
+        refusal(problem, "not_found".to_owned())
     })?;
     Ok(match (name, json) {
         (None, false) => listing::operations(&schemas),
@@ -1387,7 +1387,9 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
     if waited.is_none()
         && let (Some(harness), Some(native)) = (state.harness, &state.native_id)
     {
-        lines.push(format!("{} session {native}", harness.name()));
+        let store = state.native_store.as_ref();
+        let store = store.map_or(String::new(), |it| format!(" in {it}"));
+        lines.push(format!("{} session {native}{store}", harness.name()));
     }
     if state.may_not_have_arrived {
         lines.push(
@@ -1524,7 +1526,9 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
         ));
     }
     let is_chat = state.assignment.is_empty();
-    if is_chat && state.ended {
+    if let Some(why) = &state.cannot_continue {
+        lines.extend(waited.is_none().then(|| why.clone()));
+    } else if is_chat && state.ended {
         let (place, handle) = at_home(state);
         // One without a conversation of its own only showed another.
         let shown = state.moved_to.as_deref();

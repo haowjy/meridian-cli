@@ -48,9 +48,9 @@ impl Preferences {
     /// error.
     pub fn here() -> Result<Self, String> {
         let read = || {
-            let home = Home::from_environment().ok()?;
+            let root = Home::environment_root().ok()?;
             let project = resolve_project_root(&std::env::current_dir().ok()?);
-            load(&home.root, project.as_deref(), None).ok()
+            load(&root, project.as_deref(), None).ok()
         };
         let config = Arc::new(read().unwrap_or_else(CompiledConfig::defaults));
         // Nothing that a client reads is only for a person to set.
@@ -99,7 +99,7 @@ impl Client {
 
     /// Whether this must not be asked a second time by itself: it is for another machine, and may have been done.
     fn asks_once(&self, request: &mut ClientRequest) -> bool {
-        let is_repeatable = lookup(request.wire_op()).is_some_and(|it| it.idempotent);
+        let is_repeatable = lookup(request.op()).is_some_and(|it| it.idempotent);
         let target = request.target_mut();
         let is_elsewhere = self.machine.is_some() || target.is_some_and(|it| it.contains('/'));
         // A new spawn is this machine's, wherever it runs, and its key makes asking again safe.
@@ -182,7 +182,7 @@ impl Client {
         match daemon.receive().await {
             Ok(Some(ClientResponse::Error {
                 message,
-                code: Some(code),
+                code,
                 how,
                 successors,
             })) if how.is_some() || !successors.is_empty() => Err(io::Error::other(Refusal {
@@ -198,7 +198,7 @@ impl Client {
     }
 
     fn unknown_outcome(&self, request: &mut ClientRequest) -> io::Error {
-        let operation = lookup(request.wire_op()).expect("every request has a row");
+        let operation = lookup(request.op()).expect("every request has a row");
         let handle = request.target_mut().map(|it| self.name_here(it));
         operation.unknown_outcome(handle.as_deref(), program())
     }

@@ -52,14 +52,7 @@ impl State {
                 harness: recipe.harness_chosen.then_some(recipe.harness),
                 model: recipe.model_override.clone(),
             },
-            Some(Runs::There(remote)) => {
-                let asked = &remote.asked.start.spawn;
-                Chosen {
-                    agent: asked.agent.clone(),
-                    harness: asked.harness,
-                    model: asked.model.clone(),
-                }
-            }
+            Some(Runs::There(remote)) => remote.asked.chosen(),
             None => Chosen::default(),
         }
     }
@@ -234,10 +227,10 @@ impl Handoff {
         self.sources.iter().map(|it| it.id.clone()).collect()
     }
 
-    /// The first work item that is one of the new session's project.
+    /// The directory's name of the first Work that is one of the new session's project.
     pub fn work(&self) -> Option<String> {
         self.sources.iter().find_map(|it| match &it.work {
-            Some(Work::Here(work)) => Some(work.name.clone()),
+            Some(Work::Here(work)) => work.dir_name(),
             _ => None,
         })
     }
@@ -334,8 +327,10 @@ impl Source {
         lines.extend(machine.map(|it| format!("**Machine:** {it}")));
         if let (Some(harness), Some(session)) = (state.harness, &state.native_id) {
             let (harness, session) = (harness.name(), one_line(session));
+            let store = state.native_store.as_ref();
+            let store = store.map_or(String::new(), |it| format!(", in {}", one_line(it)));
             lines.push(format!(
-                "**Harness:** {harness} | **Harness session:** {session}"
+                "**Harness:** {harness} | **Harness session:** {session}{store}"
             ));
         }
         let mut more = Vec::new();
@@ -499,13 +494,13 @@ impl Daemon {
         self.look_there(&handle).await?;
         self.identify_again(asked)?;
         let thread = self.thread(&handle)?;
-        let (state, chosen) = {
+        let (state, chosen, work_dir_name) = {
             let state = self.describe(&thread, None, Reader::Successor)?;
-            let thread = thread.borrow();
-            (state, thread.state.chosen())
+            let own = &thread.borrow().state;
+            (state, own.chosen(), own.work_dir_name.clone())
         };
         let is_same = project.is_of(place, &state);
-        let work = match state.work.clone() {
+        let work = match work_dir_name {
             None => None,
             // An agent on another machine is told of its own project's only.
             Some(name) if !is_same && asked.caller.is_held() => Some(Work::Unknown(name)),
@@ -572,8 +567,8 @@ mod tests {
     #[test]
     fn skills_alone_keep_the_default_harness_unless_the_source_says_more() {
         let state = json!({"handle": "p1", "assignment": "x", "status": "ok", "report": "", "unfinished_text": "",
-            "ended": true, "permissions": [], "waiting_for": [], "undelivered": [], "leftovers": [],
-            "leftovers_may_be_incomplete": false, "cursor": {"proc_num": 1, "line": 1}});
+            "ended": true, "permissions": [], "waiting_for": [], "undelivered": [], "conflicted_with": [],
+            "leftovers": [], "leftovers_may_be_incomplete": false, "project": "x", "project_shared": true, "cursor": {"proc_num": 1, "line": 1}});
         let harness = |model: Option<&str>| {
             let source = Source {
                 id: "p1".to_owned(),

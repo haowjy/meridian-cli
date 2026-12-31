@@ -826,30 +826,189 @@ fn without_its_key_no_daemon_starts_while_a_thread_is_open() {
 
 /// What runs in it goes on, for the build that knows it.
 #[test]
-fn a_home_of_an_earlier_build_is_refused_and_left_as_it_is() {
+fn a_home_of_another_build_is_refused_and_left_as_it_is() {
     let home = Home::new();
     let (handle, _) = home.start_execution("one", "600000", &[]);
-    let version = home.root.path().join("state/state-version");
+    let version = home.state().join("state-version");
     let now = std::fs::read_to_string(&version).unwrap();
-    let journal = || std::fs::read(home.journal(&handle)).unwrap();
-    let earlier = now.trim().parse::<u32>().unwrap() - 1;
-    std::fs::write(&version, earlier.to_string()).unwrap();
+    let number = now.trim().parse::<u32>().unwrap();
     // Each daemon looks at that as it starts.
     home.kill_daemon();
-    let before = journal();
-    let refused = home.refusal(&["spawn", "list"]);
-    assert!(
-        refused.contains("written by an earlier build") && refused.contains("MERIDIAN_NEXT_HOME"),
-        "{refused}"
-    );
-    assert_eq!(
-        std::fs::read_to_string(&version).unwrap(),
-        earlier.to_string()
-    );
-    assert!(journal() == before);
+    let state = || {
+        let files = std::fs::read_dir(home.state()).unwrap();
+        let files = files.map(|it| it.unwrap().path()).filter(|it| it.is_file());
+        let files = files.chain([
+            home.journal(&handle),
+            home.root.path().join("run/daemon.log"),
+        ]);
+        let read = |it: std::path::PathBuf| (std::fs::read(&it).unwrap(), it);
+        files.map(read).collect::<std::collections::BTreeSet<_>>()
+    };
+    for (number, words) in [
+        (9, ["an earlier development build", "Delete `state` in it"]),
+        (number + 1, ["a newer build", "Upgrade this one"]),
+    ] {
+        std::fs::write(&version, number.to_string()).unwrap();
+        let before = state();
+        let refused = home.refusal(&["spawn", "list"]);
+        assert!(words.iter().all(|it| refused.contains(it)), "{refused}");
+        assert!(state() == before);
+    }
     std::fs::write(&version, now).unwrap();
     assert_eq!(home.show(&handle).status, Status::Running);
     home.cancel(&handle);
+}
+
+/// As an import of older history will write them. A CLI that runs here has begun neither.
+#[test]
+fn threads_that_were_over_when_they_got_here_are_shown_and_say_what_goes_on_with_them() {
+    use serde_json::{Value, json};
+    let home = Home::new();
+    let handle = home.start("one", &[]);
+    home.end(&handle);
+    let session = home.show(&handle).native_id.unwrap();
+    let journal = std::fs::read_to_string(home.journal(&handle)).unwrap();
+    let mut lines = journal
+        .lines()
+        .map(|it| serde_json::from_str::<Value>(it).unwrap());
+    let recipe = lines.find_map(|line| {
+        let mut facts = line["facts"].as_array().unwrap().iter();
+        facts.find_map(|it| it.get("recipe").cloned())
+    });
+    let recipe = recipe.unwrap();
+    home.kill_daemon();
+    let write = |handle: &str, recipe: Value, end: Value| {
+        let mut created = json!({"type": "thread.created", "handle": handle, "project": home.project().file_name().unwrap().to_str(),
+            "parent": null, "remaining_depth": 2, "description": "from before", "old_ids": [format!("old-{handle}")]});
+        match recipe.is_null() {
+            true => (created["harness"], created["agent"]) = (json!("claude"), json!("helper")),
+            false => created["recipe"] = recipe,
+        }
+        let bound = json!({"type": "log", "event": {"type": "native.bound", "native_id": format!("{session}{}", &handle[2..])}});
+        let mut ended = json!({"type": "process.ended", "error": null, "cancelled": false, "leftovers": [],
+            "leftovers_may_be_incomplete": false});
+        ended
+            .as_object_mut()
+            .unwrap()
+            .extend(end.as_object().unwrap().clone());
+        let journal = home.journal(handle);
+        std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+        let line = json!({"ts_ms": 1_000, "facts": [created, bound, ended]});
+        std::fs::write(journal, format!("{line}\n")).unwrap();
+    };
+    let mut resumed = recipe;
+    resumed["resume"] = json!(session);
+    write("p2", resumed, json!({}));
+    write("p33", Value::Null, json!({}));
+    write("p34", Value::Null, json!({"error": "it crashed"}));
+    write("p35", Value::Null, json!({"cancelled": true}));
+    write("c36", Value::Null, json!({}));
+    home.delete_index();
+
+    let listed = home.run(&["spawn", "list", "--view", "all", "--json"]);
+    let listed: Value = serde_json::from_str(&listed).unwrap();
+    let listed = listed["spawns"].as_array().unwrap().iter();
+    let listed: std::collections::BTreeMap<_, _> = listed
+        .map(|it| {
+            (
+                it["handle"].as_str().unwrap(),
+                it["status"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    let expected = [
+        ("p1", "ok"),
+        ("p2", "ok"),
+        ("p33", "ok"),
+        ("p34", "failed"),
+        ("p35", "cancelled"),
+    ];
+    assert_eq!(listed, expected.into());
+    let shown = home.show("old-p34");
+    assert_eq!(
+        (shown.handle.as_str(), shown.reason.as_deref()),
+        ("p34", Some("it crashed"))
+    );
+    let shown = home.run(&["spawn", "show", "p33"]);
+    for words in ["claude", "helper", "from before", &format!("{session}3")] {
+        assert!(shown.contains(words), "{shown}");
+    }
+    assert!(home.run(&["spawn", "show", "c36"]).contains("from before"));
+
+    let why = "nothing here says how";
+    for args in [
+        &["spawn", "--continue", "p33", "--prompt", "two"][..],
+        &["spawn", "--fork", "p33", "--prompt", "two"],
+        &["message", "p33", "two", "--wake"],
+        &["--continue", "c36"],
+        &["attach", "--tui", "p33"],
+    ] {
+        let refused = home.refusal(args);
+        let whose = format!(
+            "{why} {}",
+            if args.contains(&"c36") { "c36" } else { "p33" }
+        );
+        assert!(
+            refused.contains(&whose) && refused.contains(&session),
+            "{args:?}: {refused}"
+        );
+    }
+    home.run(&["spawn", "--continue", "p2", "--prompt", "two", "--bg"]);
+    assert_eq!(home.end("p2").report, "echo: two");
+}
+
+/// One that only Python Meridian ran, or that a later build knows and has left open.
+#[test]
+fn threads_of_a_cli_that_this_build_does_not_know_are_shown_and_not_continued() {
+    use serde_json::{Value, json};
+    let home = Home::new();
+    let handle = home.start("one", &[]);
+    home.end(&handle);
+    home.kill_daemon();
+    let project = home.project();
+    let project = project.file_name().unwrap().to_str();
+    let created = json!({"type": "thread.created", "handle": "p2", "project": project, "parent": null, "remaining_depth": 2,
+        "description": "from before", "old_ids": ["p1234"], "harness": "cursor", "native_store": "/theirs/elsewhere"});
+    let bound = json!({"type": "log", "event": {"type": "native.bound", "native_id": "chat-7"}});
+    let ended = json!({"type": "process.ended", "error": null, "cancelled": false, "leftovers": [], "leftovers_may_be_incomplete": false});
+    let line = json!({"ts_ms": 1_000, "facts": [created, bound, ended]});
+    let journal = home.journal("p2");
+    std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+    std::fs::write(journal, format!("{line}\n")).unwrap();
+    // As a later build writes it: with a recipe.
+    let known = std::fs::read_to_string(home.journal(&handle)).unwrap();
+    let is_named = known.contains(r#""harness":"fake""#);
+    assert!(is_named, "{known}");
+    let later = known.replace(r#""harness":"fake""#, r#""harness":"later""#);
+    std::fs::write(home.journal(&handle), later).unwrap();
+    home.delete_index();
+
+    let listed = home.run(&["spawn", "list", "--view", "all", "--json"]);
+    let listed: Value = serde_json::from_str(&listed).unwrap();
+    let listed = listed["spawns"].as_array().unwrap().iter();
+    let mut listed: Vec<_> = listed
+        .map(|it| ["handle", "harness"].map(|key| it[key].as_str().unwrap()))
+        .collect();
+    listed.sort_unstable();
+    assert_eq!(listed, [["p1", "later"], ["p2", "cursor"]]);
+    let shown = home.run(&["spawn", "show", "p1234"]);
+    for words in [
+        "cursor session chat-7 in /theirs/elsewhere",
+        "can't run cursor",
+    ] {
+        assert!(shown.contains(words), "{shown}");
+    }
+    for (thread, cli) in [("p2", "cursor"), ("p1", "later")] {
+        for args in [
+            &["spawn", "--continue", thread, "--prompt", "two"][..],
+            &["spawn", "--fork", thread, "--prompt", "two"],
+            &["message", thread, "two", "--wake"],
+        ] {
+            let refused = home.refusal(args);
+            let why = format!("can't run {cli}");
+            assert!(refused.contains(&why), "{args:?}: {refused}");
+        }
+    }
 }
 
 #[test]
@@ -932,7 +1091,7 @@ fn a_cli_starts_in_the_project_wherever_its_agent_works() {
         let mut threads = home.every_thread().into_iter();
         let thread = threads.find(|it| it.ends_with(handle)).unwrap();
         let journal = std::fs::read_to_string(thread.join("journal.jsonl")).unwrap();
-        let told = journal.rsplit_once("\"system_prompt\":\"").unwrap().1;
+        let told = journal.rsplit_once("\"system_prompt_hash\":\"").unwrap().1;
         let hash = told.split('"').next().unwrap().to_owned();
         let inputs = thread.join("../../inputs");
         (std::fs::read_to_string(inputs.join(&hash)).unwrap(), hash)

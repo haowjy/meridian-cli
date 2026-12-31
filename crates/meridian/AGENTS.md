@@ -14,6 +14,18 @@ is said at its head: read that before you change it.
 
 ## What was promised to other builds and other programs
 
+- **What a home holds is read by every later build**, from `state-version` 10 on (`STATE_VERSION` in `transport.rs`). A home with another
+  version than a build reads is refused, and nothing in it changes.
+  - **Add freely** a fact, a log event or a field that an earlier build may ignore: it skips what it doesn't know, and then writes on
+    below it. A new field is `#[serde(default)]` and left out while it is empty.
+  - **Raise `STATE_VERSION`** for a fact without which a thread would be taken for something it isn't, for a new value of a field that is
+    here (another status or reason), and for another name or meaning of anything. The new build still reads what is there.
+  - **Another CLI needs no higher version, and neither does one that is dropped.** A build reads any CLI's name (`HarnessKind::Unknown`). It
+    lists and shows such threads, says that it can't run that CLI, and starts nothing in them. Raise the version only for a CLI whose open
+    chat isn't followed from inside its TUI (another `ChatClient` than `InTheTui`): an earlier build would follow the wrong program.
+  - **A file that is written whole again loses what its writer doesn't know** (`machine.json`, all of `hub/`, `confirmed.json`). A field
+    there that must not be lost raises that file's own `v`, or `STATE_VERSION` where it has none.
+  - What only the index has is no promise. Raise `index::VERSION` when a list shows something new, and it is made again from the journals.
 - **The shim's part of `wire.rs` is a promise once `meridian-next` is released**: what its stdin carries, the
   greeting, the commands and the log's lines. A shim keeps its build while daemons are replaced, so either side may be
   the older one. Add a name; never change or reuse one.
@@ -22,8 +34,8 @@ is said at its head: read that before you change it.
   before sending any other.
 - **A build refuses a start that it can't read all of**, from a program on its own machine and from another one: `NewSpawn`,
   `ChatStartRequest` and what else a start is made of have `deny_unknown_fields`, and so has every type inside them, as it doesn't reach into those. Leave out a new field there where it has no value
-  (`skip_serializing_if`), or an older build refuses every start. Starts are journaled too, so raise
-  `STATE_VERSION` where an older build would misread one that has the new field. Everywhere else on the wire an unknown field is skipped: what an older
+  (`skip_serializing_if`), or an older build refuses every start. One for another machine is journaled as it was asked for (`There::start`): a build that
+  doesn't know all of it still shows the thread, and doesn't send it. Everywhere else on the wire an unknown field is skipped: what an older
   build must not overlook there needs a new operation.
 - **A code belongs in `Refusal`, not only in the text** (`wire::refused_as`). A refused request is journaled in the
   thread that asked (`Daemon::note_refusal`), and for that its error has to be `PermissionDenied`, as
@@ -44,6 +56,17 @@ is said at its head: read that before you change it.
 - **The daemon learns what a CLI did only from the log**, never from the connection, so a restarted daemon catches up
   the same way. A dropped connection means nothing. A shim holds the lock on its
   log for as long as it lives, so a free one means that it is dead.
+- **A thread records its Work's directory, not its name** (`State::work_dir_name`): the directory's own name never changes, and a Work may be
+  renamed. Today both are the same word, so nothing fails where you take one for the other. Compare and store the directory; show the name.
+- **A CLI's session ID names a conversation only together with the CLI and the store that it is in** (`stores.rs`): a person may have a CLI's
+  directory twice, for two accounts. `State::native_store` is set at each launch, from the environment that the CLI is given: always, as a
+  whole path without links. It is absent only where nothing tells. Whether two are the same is asked of `stores::is_same` and never of the strings, since
+  a directory may have been moved with a link left behind. Never look a thread up by the ID alone, and never start a CLI on a conversation of
+  another store: it would find none, or another one. A store of another machine's thread is a path there: show it, and resolve or compare it nowhere here.
+- **A thread can get here when it is already over** (`Created`): then a `process.ended` is in its journal's first line. Without a recipe it is
+  listed and shown, and whatever would continue or copy it asks `State::recipe_to_go_on`, whose error says why that can't be.
+- **A hook will attach to two places, and nothing is built for it yet**: `Thread::append`, where every fact is written, for what happened, and
+  `Daemon::follow_up` for what comes of it. A change to a Work itself is in the Work's own files and passes through neither.
 - **`daemon/state.rs` decides and does no I/O.** What it says must follow from the journal, the log and, for a cancel,
   the journal of the thread it was asked of. `tests/state_trace.rs` holds it to that, and is the only reason the
   module is public.
@@ -132,8 +155,7 @@ is said at its head: read that before you change it.
 - **Ask which of the two a new piece of code means.** Limits, lists, and what a spawn gets by default go by `task_dir`.
   Only what the CLI itself looks up goes by `cwd`: its skills, hooks, trust and saved sessions.
 - **`choose_cwd` in `places.rs` alone picks `cwd`, once, for a new thread.** Whatever goes on with a thread or forks it takes
-  the thread's own `Places`: most CLIs find a session only from the directory it began in. Threads from before `cwd` and
-  `task_dir` were two have one directory for both, and stay there.
+  the thread's own `Places`: most CLIs find a session only from the directory it began in.
 - **An agent's own shell stands in `cwd`, so its directory never says where the agent works.** A request carries it as
   `caller_dir`. `Daemon::base` says which project an agent is in and where what it starts works by default, and
   `Daemon::placed` adds what the request names. The project never follows from `--task-dir`. The one exception is a start
@@ -157,8 +179,6 @@ is said at its head: read that before you change it.
   the history.
 - **Limit: a Codex that is frozen for longer than `ASK_LIMIT` may still write the text that nobody waits for any more.** If
   the session went on elsewhere meanwhile, that older text is then the last one in its history, and the journal doesn't know.
-- **Limit: a chat's proxy from an older build gives no changed instructions** until its window is started again. Nothing is
-  recorded as held then, so that start gives them.
 - **Limit: a Claude conversation that `/resume` opens in another chat's window has its own first text**, while its children
   go by the window's directory. A window that was started with changed instructions tells it the same as its own agent,
   and Claude's hook then tells the person how to open it with those of its own (`Daemon::goes_by_another`).
@@ -177,8 +197,7 @@ is said at its head: read that before you change it.
 
 - **Which instructions a conversation has is journaled with its thread** (`State::instructions_held`, by the name in
   `inputs/`), and `State::may_lack` alone says from that whether the next process has to give them anew. Unknown counts
-  as lacking, so a kill between giving them and the record gives them twice and never not at all. Older journals say it too: it
-  follows from their recipes.
+  as lacking, so a kill between giving them and the record gives them twice and never not at all.
 - **To have none is known like any other text**, under an empty name (`Recipe::instructions`), and an agent is told when its
   instructions are taken away. Never take an absent name for that: it means that nobody knows.
 - **Only the start of a thread's first conversation says what that holds.** Any other start may fail, or go on with one that
@@ -304,7 +323,7 @@ does that.
 - **A secret goes in `secrets/`**. The daemon's key, which signs every token and every shim's
   key, is there, and only the daemon reads it (`DaemonKey`).
 - **No environment is written to disk or to a log**, nor are a chat's token and proxy secret, though the answer to
-  `chat.begin` is journaled. An environment goes from the caller to the shim's stdin, and `[env]` only into processes
+  `chat.start` is journaled. An environment goes from the caller to the shim's stdin, and `[env]` only into processes
   that are being started.
 - **An enrollment token stays on the machine that enrolls.** Never send it or suggest it as an argument, and print it
   only in `token create`.

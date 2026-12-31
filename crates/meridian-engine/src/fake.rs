@@ -2,11 +2,14 @@
 
 use crate::contract::{
     AdapterStep, ChatClient, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan,
-    LaunchRequest, NewInstructions, SessionMode,
+    LaunchRequest, NewInstructions, SessionMode, Surroundings,
 };
 use crate::events::HarnessEvent;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::path::PathBuf;
+
+const HOME: &str = "FAKE_HOME";
 
 pub(crate) struct Fake;
 
@@ -17,6 +20,14 @@ impl Harness for Fake {
 
     fn session_variable(&self) -> Option<&'static str> {
         None
+    }
+
+    fn store(&self, cli: Surroundings) -> Option<PathBuf> {
+        Some(cli.set(HOME).unwrap_or_else(|| cli.home().join(".fake")))
+    }
+
+    fn store_variables(&self) -> &'static [&'static str] {
+        &[HOME]
     }
 
     fn capabilities(&self) -> HarnessCapabilities {
@@ -44,7 +55,7 @@ impl Harness for Fake {
             SessionMode::Fork(id) => vec!["--fork".into(), id.into()],
             SessionMode::Fresh => Vec::new(),
         };
-        LaunchPlan::new(self, request, "fake_agent", args, Some("FAKE_HOME"))
+        LaunchPlan::new(self, request, "fake_agent", args, Some(HOME))
     }
 
     fn adapter(&self, _: &LaunchRequest) -> Box<dyn CliAdapter> {

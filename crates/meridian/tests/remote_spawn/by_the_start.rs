@@ -28,7 +28,7 @@ fn all_about(target: &str) -> Vec<ClientRequest> {
     });
     let requests = remote.map(|it| {
         let request = json!({
-            "op": it.wire_op, "handle": target, "assignment": "x", "timeout_ms": 1000, "text": "for the first",
+            "op": it.name, "handle": target, "assignment": "x", "timeout_ms": 1000, "text": "for the first",
             "may_join": true, "env": [], "request_id": "ask-1", "allow": true, "limit": 1,
         });
         serde_json::from_value::<ClientRequest>(request).expect(it.name)
@@ -38,7 +38,7 @@ fn all_about(target: &str) -> Vec<ClientRequest> {
         .collect();
     assert!(requests.len() >= 8, "{requests:?}");
     // After it there is nothing left to ask.
-    requests.sort_by_key(|it| it.wire_op() == "cancel");
+    requests.sort_by_key(|it| it.op() == "spawn.cancel");
     requests
 }
 
@@ -57,7 +57,7 @@ fn nothing_passes(desk: &Home, laptop: &Hand, there: &str, check: impl Fn(&str, 
     desk.wait_until(there, |it| !it.permissions.is_empty());
     let before = desk.said(there);
     for request in all_about(K) {
-        let op = request.wire_op();
+        let op = request.op();
         let answer = laptop.ask(None, request);
         let told = json!(answer).to_string();
         for words in ["its owner", "/etc/hosts", "\"proc_num\":2"] {
@@ -81,7 +81,7 @@ fn what_is_asked_of_a_spawn_never_reaches_what_its_thread_does_afterwards() {
     let there = handle_of(laptop.ask(Some(K), started(&LONG)));
     desk.wait_until(&there, |it| it.native_id.is_some());
     // One that is attached all the while.
-    let attach = json!({"op": "attach", "handle": K});
+    let attach = json!({"op": "thread.attach", "handle": K});
     let attached = laptop.send(None, Who::Owner, serde_json::from_value(attach).unwrap());
     let first = attached.recv_timeout(LIMIT).unwrap();
     assert!(
@@ -94,11 +94,11 @@ fn what_is_asked_of_a_spawn_never_reaches_what_its_thread_does_afterwards() {
     let _owed = laptop.next();
     asks(&desk, &["--continue", &there]);
     nothing_passes(&desk, &laptop, &there, |op, answer| match (op, answer) {
-        ("show", ClientResponse::Thread(it))
-        | ("wait", ClientResponse::Waited { thread: it, .. }) => {
+        ("spawn.show", ClientResponse::Thread(it))
+        | ("spawn.wait", ClientResponse::Waited { thread: it, .. }) => {
             assert_eq!((it.status, it.ended), (Status::Cancelled, true));
         }
-        (_, ClientResponse::Error { code, .. }) if code.as_deref() == Some("superseded") => {}
+        (_, ClientResponse::Error { code, .. }) if code == "superseded" => {}
         other => panic!("{other:?}"),
     });
     let all: Vec<_> = attached.iter().flatten().collect();
@@ -123,7 +123,7 @@ fn a_machine_that_was_set_back_takes_no_other_spawn_for_the_one_that_is_meant() 
     asks(&desk, &["--harness", "fake", "--program", AGENT]);
     // It has the same name, and so has its assignment.
     nothing_passes(&desk, &laptop, &there, |op, answer| match answer {
-        ClientResponse::Error { code, .. } => assert_eq!(code.unwrap(), NEVER_STARTED, "{op}"),
+        ClientResponse::Error { code, .. } => assert_eq!(code, NEVER_STARTED, "{op}"),
         other => panic!("{op}: {other:?}"),
     });
 }
@@ -141,7 +141,7 @@ fn whatever_is_asked_of_a_spawn_elsewhere_names_its_start() {
     answer_of(asked);
     desk.hears_looks();
     for request in all_about("p2") {
-        let op = request.wire_op();
+        let op = request.op();
         std::thread::scope(|scope| {
             let sent = scope.spawn(|| laptop.ask(Claim::Owner, None, request));
             let mut heard = desk.next();

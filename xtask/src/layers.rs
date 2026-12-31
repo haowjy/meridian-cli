@@ -117,10 +117,13 @@ pub const RULES: Rules = Rules {
                 ("a person's TUI", &["tui"]),
                 (
                     "CLIs",
-                    &["acp", "agy", "claude", "codex", "fake", "opencode", "pi"],
+                    &[
+                        "acp", "agy", "claude", "codex", "fake", "opencode", "pi", "unknown",
+                    ],
                 ),
                 ("connections to CLIs", &["connection", "http"]),
                 ("adapter contract", &["contract"]),
+                ("what a CLI is started in", &["surroundings"]),
                 ("events", &["events"]),
                 ("starting and cleaning up", &["lib"]),
                 ("system", &["platform", "resolve"]),
@@ -160,7 +163,10 @@ pub const RULES: Rules = Rules {
                     &["image", "limits", "machine"],
                 ),
                 ("git's files", &["git"]),
-                ("where an agent works", &["places"]),
+                (
+                    "where an agent works, and a CLI keeps it",
+                    &["places", "stores"],
+                ),
                 ("reading for an agent", &["files"]),
                 ("which version a CLI is", &["version"]),
                 ("connections and the home", &["transport"]),

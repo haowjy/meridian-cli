@@ -168,6 +168,14 @@ pub struct WorkItem {
     pub work_dir: PathBuf,
 }
 
+impl WorkItem {
+    /// What its threads know it by.
+    pub fn dir_name(&self) -> Option<String> {
+        let name = self.work_dir.file_name()?;
+        Some(name.to_string_lossy().into_owned())
+    }
+}
+
 /// The orders that a project's people have for its agents, and the work of whoever asks.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct StandingOrders {
@@ -202,7 +210,6 @@ pub struct ConfigReloaded {
     pub warnings: Vec<ConfigNotice>,
     pub forced: Option<ForcedRebuild>,
     /// The variables of the project's `[env]` that its owner hasn't answered for, by name. They count once they have.
-    #[serde(default)]
     pub unconfirmed: Vec<String>,
 }
 
@@ -306,8 +313,6 @@ pub struct OperationSchemas {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct OperationSchema {
     pub name: String,
-    /// What `op` is on the wire.
-    pub wire_op: String,
     /// Absent for one that only Meridian's own programs use.
     pub cli_command: Option<String>,
     pub internal: bool,

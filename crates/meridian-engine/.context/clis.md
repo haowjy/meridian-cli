@@ -3,6 +3,22 @@
 Found by running them. None of it shows in the code as a mistake when it is broken. What holds for all is in the
 crate's `AGENTS.md`.
 
+## Where each keeps its conversations
+
+`Harness::store` gives this. It is what a person sets, not a directory inside it with the transcripts, which a CLI may rename.
+OpenCode's is from its source and wasn't tried with the program.
+
+| CLI | Store | Without the variable |
+|---|---|---|
+| Claude | `$CLAUDE_CONFIG_DIR` | `~/.claude` |
+| Codex | `$CODEX_HOME` | `~/.codex` |
+| Pi | `$PI_CODING_AGENT_SESSION_DIR`, else `sessions` in `$PI_CODING_AGENT_DIR` | `~/.pi/agent/sessions` |
+| OpenCode | its database, a file: `$OPENCODE_DB`, where a relative path is to `opencode` in `$XDG_DATA_HOME`, else `opencode.db` there | `~/.local/share/opencode/opencode.db` |
+| `agy` | it has no variable | `~/.gemini` |
+| an ACP agent | nothing tells | |
+
+Not seen from outside: Pi's `sessionDir` setting and `--session-dir`, and a wrapper program that sets one of the variables itself.
+
 ## Claude
 
 - **A message that starts an execution goes to Claude as `priority: "later"`**, or one Claude starts by itself

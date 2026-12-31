@@ -53,7 +53,8 @@ use crate::limits::Origin;
 use crate::platform::{self, ServerStream, client_pid, private_directory};
 use crate::service;
 use crate::transport::{
-    Connection, DaemonKey, HOME_VARIABLE, Home, Listener, error, replace_private,
+    Connection, DaemonKey, HOME_VARIABLE, Home, Listener, STATE_VERSION, VERSION_FILE,
+    check_version, error, replace_private,
 };
 use crate::version;
 use crate::wire::{ClientRequest, ClientResponse, Opening, Refusal};
@@ -82,16 +83,6 @@ use tokio::time::{Instant, interval, sleep};
 use waits::Waits;
 
 type Shared = Rc<RefCell<Thread>>;
-
-/// Of everything under `state/`, and of where the daemon's key is. A daemon refuses a home with a higher one, so raise it
-/// for whatever an earlier build would get wrong. In 1 the key was `run/key`. In 2 no journal said what a thread is owed or
-/// was given, and a build of then takes one that does for damaged. In 3 a CLI started where its agent worked, and a
-/// build of then knows nothing of a task directory. In 4 no chat was offered anything, and a build of then would never
-/// settle an offer. In 5 a process had one `workspace` and no grants, and a build of then takes these for damaged.
-/// In 6 no limited agent was started, and a build of then would skip its policy. In 7 a thread's limits said what its profile
-/// allows too, and a build of then would start an agent without the sandbox of its profile, or without its skills. In 8 an agent
-/// could have a sandbox, which this build would drop, so it takes no earlier home.
-const STATE_VERSION: u32 = 9;
 
 /// Of a thread outside of any project.
 const PROJECT: &str = "default";
@@ -200,12 +191,16 @@ pub fn run_as_service() -> io::Result<ExitCode> {
 }
 
 fn hold(home: Home, _lock: ShimLock, supervised: bool) -> io::Result<Left> {
+    let found = check_version(&home.root)?;
     if let Err(error) = platform::raise_file_limit() {
         daemon_log!("can't raise the limit on open files: {error}");
     }
     let state = home.root.join("state");
     private_directory(&state, &home.root)?;
-    check_version(&state)?;
+    let version = state.join(VERSION_FILE);
+    if found != Some(STATE_VERSION) {
+        replace_private(&version, STATE_VERSION.to_string().as_bytes())?;
+    }
     let image = Image::own(&home)?;
     fs::create_dir_all(home.launchers())?;
     platform::link_program(&image.path, &home.launchers(), "meridian")?;
@@ -215,8 +210,8 @@ fn hold(home: Home, _lock: ShimLock, supervised: bool) -> io::Result<Left> {
         index_everything(&home, &index)?;
     }
     index.ready()?;
-    if let Err(error) = index::delete_older(&state) {
-        daemon_log!("can't delete the index of an older version: {error}");
+    if let Err(error) = index::delete_others(&state) {
+        daemon_log!("can't delete the index of another version: {error}");
     }
     let mut config = ConfigStore::new(&home.root);
     if let Err(problem) = config.reload(None) {
@@ -257,31 +252,6 @@ fn hold(home: Home, _lock: ShimLock, supervised: bool) -> io::Result<Left> {
     let left = result?;
     index.mark_stopped()?;
     Ok(left)
-}
-
-/// Written before anything else in a new home. An earlier one is refused, as this build doesn't know all that is in it.
-fn check_version(state: &Path) -> io::Result<()> {
-    let path = state.join("state-version");
-    let found = match fs::read_to_string(&path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        found => Some(found?.trim().parse::<u32>()),
-    };
-    match found {
-        Some(Ok(STATE_VERSION)) => Ok(()),
-        None => replace_private(&path, STATE_VERSION.to_string().as_bytes()),
-        Some(Ok(..STATE_VERSION)) => {
-            let problem = format!(
-                "{} was written by an earlier build of meridian-next, which this one can't read. Set {HOME_VARIABLE} to a new directory, or move \
-                 this one away",
-                state.display()
-            );
-            Err(error(io::ErrorKind::Unsupported, problem))
-        }
-        Some(_) => {
-            let problem = format!("{} was written by a newer Meridian", state.display());
-            Err(error(io::ErrorKind::Unsupported, problem))
-        }
-    }
 }
 
 impl Daemon {
@@ -731,7 +701,7 @@ fn refusal(error: &io::Error) -> ClientResponse {
     ClientResponse::Error {
         message: said.map_or_else(|| error.to_string(), |it| it.message.clone()),
         how: said.and_then(|it| it.how.clone()),
-        code: Some(code.to_owned()),
+        code: code.to_owned(),
         successors: said.map(|it| it.successors.clone()).unwrap_or_default(),
     }
 }

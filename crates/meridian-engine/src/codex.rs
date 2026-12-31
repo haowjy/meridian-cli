@@ -4,14 +4,15 @@ mod approvals;
 
 use crate::contract::{
     AdapterStep, ChatClient, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan,
-    LaunchRequest, NewInstructions, Owed, Phase, Readiness, SessionMode, Usage, cancelled, failed,
-    text, text_if_any, withdrawn,
+    LaunchRequest, NewInstructions, Owed, Phase, Readiness, SessionMode, Surroundings, Usage,
+    cancelled, failed, text, text_if_any, withdrawn,
 };
 use crate::events::HarnessEvent;
 pub(crate) use approvals::Approval;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::path::PathBuf;
 
 /// Where Codex keeps its settings and sessions, instead of `~/.codex`.
 pub(crate) const HOME_VARIABLE: &str = "CODEX_HOME";
@@ -65,6 +66,15 @@ pub(crate) struct Codex;
 impl Harness for Codex {
     fn name(&self) -> &'static str {
         "codex"
+    }
+
+    fn store(&self, cli: Surroundings) -> Option<PathBuf> {
+        let set = cli.set(HOME_VARIABLE);
+        Some(set.unwrap_or_else(|| cli.home().join(".codex")))
+    }
+
+    fn store_variables(&self) -> &'static [&'static str] {
+        &[HOME_VARIABLE]
     }
 
     fn session_variable(&self) -> Option<&'static str> {
@@ -436,7 +446,7 @@ impl CodexAdapter {
             return self.give_up(request.mode.failure(), &why, out);
         }
         let native_id = id.clone();
-        let name = Some(request.instructions_name.clone());
+        let name = request.instructions_name.clone();
         self.link = Link::Ready(native_id.clone());
         out.events.push(HarnessEvent::InstructionsHeld {
             native_id,

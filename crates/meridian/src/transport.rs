@@ -39,6 +39,40 @@ use tokio::time::{Instant, sleep};
 pub use platform::{ClientStream, Listener, ServerStream};
 
 pub const HOME_VARIABLE: &str = "MERIDIAN_NEXT_HOME";
+pub const BUILD: &str = env!("CARGO_PKG_VERSION");
+
+/// Of every file in a home that another build reads. **Raise it for whatever an earlier build would get wrong**, and have this one read
+/// what is there all the same: nothing of a home is lost by an upgrade. A daemon refuses a home with a higher one, so only what an
+/// earlier build may ignore comes without that ([`Fact`](crate::daemon::state::Fact)).
+pub(crate) const STATE_VERSION: u32 = 10;
+
+/// The first that every later build reads. Those before it are of development builds.
+const OLDEST_READ: u32 = 10;
+
+pub(crate) const VERSION_FILE: &str = "state-version";
+
+pub(crate) fn check_version(home: &Path) -> io::Result<Option<u32>> {
+    let path = home.join("state").join(VERSION_FILE);
+    let found = match fs::read_to_string(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        found => found?,
+    };
+    let found = found.trim();
+    let (home, path) = (home.display(), path.display());
+    let problem = match found.parse::<u32>() {
+        Ok(version @ OLDEST_READ..=STATE_VERSION) => return Ok(Some(version)),
+        Ok(..OLDEST_READ) => format!(
+            "{home} is from an earlier development build of meridian-next, and no later build reads its threads. Delete \
+             `state` in it to begin anew. Your configuration stays, and so do the CLIs' own sessions"
+        ),
+        Ok(_) => format!(
+            "{home} is from a newer build of meridian-next than this one ({BUILD}), which can't read it. Upgrade this one, or \
+             set {HOME_VARIABLE} to another directory"
+        ),
+        Err(_) => format!("{path} is damaged: it says {found:?}, which is no version"),
+    };
+    Err(error(io::ErrorKind::Unsupported, problem))
+}
 
 /// From a daemon's start until it answers. The first run of a new program can take half a minute where a virus scanner
 /// reads it on a busy machine, and building the index again from a long history takes as long.
@@ -101,6 +135,13 @@ pub struct Home {
 
 impl Home {
     pub fn from_environment() -> io::Result<Self> {
+        let root = Self::environment_root()?;
+        check_version(&root)?;
+        Self::open(&root)
+    }
+
+    /// Stopping a service must work even when its daemon can't read this home.
+    pub fn environment_root() -> io::Result<PathBuf> {
         let set = std::env::var_os(HOME_VARIABLE).filter(|home| !home.is_empty());
         let root = match set {
             Some(root) => PathBuf::from(root),
@@ -118,7 +159,7 @@ impl Home {
                 return Err(error(io::ErrorKind::InvalidInput, problem));
             }
         }
-        Self::open(&root)
+        Ok(root)
     }
 
     pub fn open(root: &Path) -> io::Result<Self> {

@@ -19,7 +19,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const BUILD: &str = env!("CARGO_PKG_VERSION");
+pub use crate::transport::BUILD;
 
 pub fn now_ms() -> u64 {
     SystemTime::now()
@@ -122,7 +122,6 @@ pub struct ShimLaunch {
     /// What to start when no daemon answers: the installed program, not the shim's own older one.
     pub daemon_image: PathBuf,
     /// It is the server behind a person's TUI, and not a CLI that the daemon gives messages.
-    #[serde(default)]
     pub tui_server: bool,
     /// Of such a server: what lets a TUI in. Never in `env`, which everything the agent runs gets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -250,9 +249,6 @@ pub enum LogEvent {
     },
     #[serde(untagged)]
     Harness(HarnessEvent),
-    /// From a newer build, or not as this one knows it. Only ever read.
-    #[serde(untagged)]
-    Unknown(Value),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -272,28 +268,26 @@ pub struct ClientHello {
     pub request: ClientRequest,
 }
 
-/// `op` is an operation's name, which `registry.rs` has too. Those that are named otherwise here are from
-/// before it, and an older build knows only that name.
+/// `op` is an operation's one name, which `registry.rs` has too.
 ///
-/// **A build refuses a start that it can't read all of**: nothing in one may be unknown (`deny_unknown_fields`), and what has come to
-/// it later is left out while it is empty. So no start runs without something that it was to have. The three `*.begin` are named so
-/// for the builds from before that, which skip what they don't know.
+/// **A build refuses a start that it can't read all of**: nothing in one may be unknown (`deny_unknown_fields`), and what comes to
+/// it later is left out while it is empty. So no start runs without something that it was to have.
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "op", rename_all = "snake_case")]
+#[serde(tag = "op")]
 pub enum ClientRequest {
-    #[serde(alias = "daemon.ping")]
+    #[serde(rename = "daemon.ping")]
     Ping,
-    #[serde(rename = "spawn.begin", alias = "spawn.create", alias = "spawn")]
+    #[serde(rename = "spawn.create")]
     Spawn(SpawnRequest),
     /// Allow this client to start a chat's CLI in its own terminal. Then it tells how that went.
-    #[serde(rename = "chat.begin", alias = "chat.start", alias = "chat_start")]
+    #[serde(rename = "chat.start")]
     ChatStart(ChatStartRequest),
     /// The attempt's record is there.
-    #[serde(alias = "chat.started")]
+    #[serde(rename = "chat.started")]
     ChatStarted { handle: String, proc_num: u32 },
     /// Answered with [`ClientResponse::ChatExited`] once the process counts as ended. Without a code or a
     /// signal, its CLI never ran.
-    #[serde(alias = "chat.exited")]
+    #[serde(rename = "chat.exited")]
     ChatExited {
         handle: String,
         proc_num: u32,
@@ -302,7 +296,7 @@ pub enum ClientRequest {
     },
     /// A TUI's own hook says that the TUI is in this conversation, and with `shown` that it is on the
     /// screen. Answered once that is on disk.
-    #[serde(alias = "chat.report_conversation")]
+    #[serde(rename = "chat.report_conversation")]
     ReportConversation {
         native_id: String,
         shown: bool,
@@ -329,14 +323,14 @@ pub enum ClientRequest {
     /// [`ClientResponse::ChatInstructions`].
     #[serde(rename = "chat.instructions")]
     ChatInstructions { native_id: String },
-    #[serde(alias = "spawn.show")]
+    #[serde(rename = "spawn.show")]
     Show {
         handle: String,
         /// Absent for the latest.
         assignment: Option<String>,
     },
     /// Answered once these assignments have their reports, or, to a person, a permission request is open.
-    #[serde(alias = "spawn.wait")]
+    #[serde(rename = "spawn.wait")]
     Wait {
         handle: String,
         assignment: String,
@@ -357,13 +351,13 @@ pub enum ClientRequest {
     #[serde(rename = "spawn.owed")]
     Owed,
     /// The thread as it stands, then every log line after that.
-    #[serde(alias = "thread.attach")]
+    #[serde(rename = "thread.attach")]
     Attach {
         handle: String,
         /// The last line the caller has: the lines after it follow instead.
         after: Option<Cursor>,
     },
-    #[serde(alias = "thread.message")]
+    #[serde(rename = "thread.message")]
     Message {
         handle: String,
         text: String,
@@ -377,7 +371,7 @@ pub enum ClientRequest {
         /// In case it starts the CLI.
         env: Vec<(String, String)>,
     },
-    #[serde(alias = "thread.answer")]
+    #[serde(rename = "thread.answer")]
     Answer {
         handle: String,
         request_id: String,
@@ -385,18 +379,18 @@ pub enum ClientRequest {
         message: Option<String>,
     },
     /// End the running reply, and leave the conversation open.
-    #[serde(alias = "thread.interrupt")]
+    #[serde(rename = "thread.interrupt")]
     Interrupt { handle: String },
-    #[serde(alias = "spawn.cancel")]
+    #[serde(rename = "spawn.cancel")]
     Cancel {
         handle: String,
         /// Of a spawn on another machine: end it here now, and have that machine cancel it once it can be reached.
         #[serde(default)]
         give_up: bool,
     },
-    #[serde(alias = "spawn.done")]
+    #[serde(rename = "spawn.done")]
     Done { handle: String },
-    #[serde(alias = "daemon.stop")]
+    #[serde(rename = "daemon.stop")]
     DaemonStop,
     /// The spawns that aren't over and the chats that are open, here and on the trusted machines.
     #[serde(rename = "thread.live")]
@@ -558,7 +552,7 @@ pub enum ClientRequest {
     HubCancelDrain,
     /// The three that machines ask each other for by themselves, until they are answered. This one runs a spawn of the
     /// other's. Its request key names it for good, so that asking again is safe.
-    #[serde(rename = "remote.begin", alias = "remote.start")]
+    #[serde(rename = "remote.start")]
     RemoteStart(Box<RemoteStart>),
     /// Answered with how it stands once the cancel is on disk, or with an error of the code [`NEVER_STARTED`].
     #[serde(rename = "remote.cancel")]
@@ -603,6 +597,7 @@ pub struct RemoteStart {
     /// The ID of the project, which is the same on both machines. Absent when the directory alone says where.
     pub project: Option<String>,
     /// How many more levels of spawns fit below it, if an agent asks. For a person this machine decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remaining_depth: Option<u32>,
     /// The ID of the project that it was asked for in, when its directory was named instead of that. Only to say so if
     /// that directory is in another.
@@ -633,27 +628,27 @@ impl ClientRequest {
         (program.as_deref(), args)
     }
 
-    /// What `op` is.
-    pub fn wire_op(&self) -> &'static str {
+    /// What `op` is: the operation's name in `registry.rs`.
+    pub fn op(&self) -> &'static str {
         match self {
-            Self::Ping => "ping",
-            Self::Spawn(_) => "spawn.begin",
-            Self::ChatStart(_) => "chat.begin",
-            Self::ChatStarted { .. } => "chat_started",
-            Self::ChatExited { .. } => "chat_exited",
-            Self::ReportConversation { .. } => "report_conversation",
+            Self::Ping => "daemon.ping",
+            Self::Spawn(_) => "spawn.create",
+            Self::ChatStart(_) => "chat.start",
+            Self::ChatStarted { .. } => "chat.started",
+            Self::ChatExited { .. } => "chat.exited",
+            Self::ReportConversation { .. } => "chat.report_conversation",
             Self::ChatFollow => "chat.follow",
             Self::ChatInstructions { .. } => "chat.instructions",
-            Self::Show { .. } => "show",
-            Self::Wait { .. } => "wait",
+            Self::Show { .. } => "spawn.show",
+            Self::Wait { .. } => "spawn.wait",
             Self::Owed => "spawn.owed",
-            Self::Attach { .. } => "attach",
-            Self::Message { .. } => "message",
-            Self::Answer { .. } => "answer",
-            Self::Interrupt { .. } => "interrupt",
-            Self::Cancel { .. } => "cancel",
-            Self::Done { .. } => "done",
-            Self::DaemonStop => "daemon_stop",
+            Self::Attach { .. } => "thread.attach",
+            Self::Message { .. } => "thread.message",
+            Self::Answer { .. } => "thread.answer",
+            Self::Interrupt { .. } => "thread.interrupt",
+            Self::Cancel { .. } => "spawn.cancel",
+            Self::Done { .. } => "spawn.done",
+            Self::DaemonStop => "daemon.stop",
             Self::Live { .. } => "thread.live",
             Self::SpawnList { .. } => "spawn.list",
             Self::ThreadListSummary => "thread.list_summary",
@@ -676,7 +671,7 @@ impl ClientRequest {
             Self::HubDistrust { .. } => "hub.distrust",
             Self::HubDrain { .. } => "hub.drain",
             Self::HubCancelDrain => "hub.cancel_drain",
-            Self::RemoteStart(_) => "remote.begin",
+            Self::RemoteStart(_) => "remote.start",
             Self::RemoteCancel { .. } => "remote.cancel",
             Self::RemoteKnown { .. } => "remote.known",
             Self::RemoteReport { .. } => "remote.report",
@@ -721,7 +716,7 @@ pub struct SpawnRequest {
 #[serde(deny_unknown_fields)]
 pub struct Task {
     pub prompt: String,
-    /// Absent for the caller's own, and for that of a continued spawn.
+    /// Its Work, by the name of that one's directory. Absent for the caller's own, and for that of a continued spawn.
     pub work: Option<String>,
     /// A continued spawn keeps its own.
     pub description: Option<String>,
@@ -750,8 +745,7 @@ pub struct NewSpawn {
     /// The directory that whoever asks is in. It says which project a person means.
     pub caller_dir: Option<PathBuf>,
     /// Where it is to work, if that was said: else where the agent that asks works, or the person is. Of a start on another
-    /// machine, its place below the project's root there. An earlier build knows it by this name, and starts the CLI in it.
-    #[serde(rename = "cwd")]
+    /// machine, its place below the project's root there.
     pub task_dir: Option<PathBuf>,
     /// One of the project's agents, which Mars knows.
     pub agent: Option<String>,
@@ -760,7 +754,6 @@ pub struct NewSpawn {
     pub skills: Vec<String>,
     /// A directory on the machine that is to run it, when that is another one. Without it, the one that is to the project
     /// there what the task directory is to it here.
-    #[serde(rename = "cwd_there")]
     pub task_dir_there: Option<String>,
     /// The sessions whose work it is to know of. The first one's agent, harness and model stand in for those that are absent here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -806,7 +799,7 @@ pub struct ChatStartRequest {
     /// As in [`NewSpawn`].
     #[serde(default)]
     pub caller_dir: Option<PathBuf>,
-    #[serde(default, alias = "cwd")]
+    #[serde(default)]
     pub task_dir: Option<PathBuf>,
     pub terminal: TerminalInfo,
     /// For the server behind the TUI, for Mars, to ask a CLI for its version, and for where it keeps its sessions. Where none of that is needed, only what sets
@@ -823,16 +816,17 @@ pub struct ChatStartRequest {
     pub from: Vec<ThreadRef>,
 }
 
-/// Where a chat's CLI runs.
+/// Where a chat's CLI runs. Only lists show it, so of what isn't known here nothing is lost that a chat needs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TerminalInfo {
-    /// With braces, or serde takes unknown fields in it.
-    Plain {},
     Herdr {
         id: String,
         name: Option<String>,
     },
+    /// One that has no name, or that this build doesn't know.
+    #[serde(other)]
+    Plain,
 }
 
 /// The one attempt a client may start. The environment is the client's own to make, with `env` below it.
@@ -939,7 +933,6 @@ pub enum ChatWord {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         why: Option<HeldUp>,
         /// Only whether the CLI takes anything has changed, by `why`. This says nothing of a turn, and comes whatever goes on.
-        /// An older daemon takes the chat for idle until the next word.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         only_why: bool,
     },
@@ -985,11 +978,6 @@ pub enum ChatAnswer {
     Refused { message: String },
 }
 
-/// Of what an older build doesn't say, where the other answer would claim something.
-fn unknown() -> bool {
-    true
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ClientResponse {
@@ -997,7 +985,6 @@ pub enum ClientResponse {
         build: String,
         pid: u32,
         /// It runs as the home's service.
-        #[serde(default)]
         supervised: bool,
     },
     Accepted(Accepted),
@@ -1023,7 +1010,6 @@ pub enum ClientResponse {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         on_their_way: Vec<String>,
         /// The caller's TUI went on in another conversation, which may be given this instead.
-        #[serde(default)]
         caller_moved: bool,
     },
     Owed {
@@ -1044,13 +1030,11 @@ pub enum ClientResponse {
     ChatInstructions {
         /// Holds them. Absent when its agent is told nothing of ours.
         file: Option<PathBuf>,
-        /// What the log is to say that the conversation holds. An older daemon doesn't say it, and is told nothing by that.
-        #[serde(default)]
-        name: Option<String>,
+        /// What the log is to say that the conversation holds.
+        name: String,
         /// The thread that they are of, unless it is the TUI's own.
         told_by: Option<String>,
-        /// The conversation may not go by them yet, as it does where an older daemon doesn't say it.
-        #[serde(default = "unknown")]
+        /// The conversation may not go by them yet.
         is_changed: bool,
     },
     /// While attached. `line` is a [`LogLine`], perhaps from a newer shim than the daemon.
@@ -1087,9 +1071,8 @@ pub enum ClientResponse {
     HubTrust(HubTrust),
     Error {
         message: String,
-        /// Says for a program what `message` says for people. An older build has none.
-        #[serde(default)]
-        code: Option<String>,
+        /// Says for a program what `message` says for people.
+        code: String,
         /// How it goes on all the same. **Only for as long as nobody else carries the work on**, or two would do it. The one who shows
         /// it knows that best: another machine may have added to `successors`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1258,7 +1241,6 @@ pub struct HeldBack {
     /// How long its conversation is, if that is known.
     pub context_tokens: Option<u64>,
     /// The prompt cache of its conversation has expired, or `idle.wake` says that nothing wakes it.
-    #[serde(default)]
     pub is_cold: bool,
     /// Who carries its work on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1313,12 +1295,17 @@ pub struct ThreadState {
     pub machine: Option<String>,
     pub parent: Option<String>,
     /// Absent while another machine runs it and hasn't said which.
-    #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub harness: Option<HarnessKind>,
     pub model: Option<String>,
     pub native_id: Option<String>,
-    /// Empty for a chat, which has none.
+    /// Where its harness keeps that conversation: a whole path without links, on its own machine. Absent where nothing tells.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_store: Option<String>,
+    /// Why Meridian can't go on with it, however it is asked to, and what can. Of one that is over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cannot_continue: Option<String>,
+    /// Empty where there is none: of a chat, and of a spawn that was over when it got here.
     pub assignment: String,
     pub status: Status,
     /// Why it failed, was cancelled or was interrupted.
@@ -1335,7 +1322,6 @@ pub struct ThreadState {
     /// Spawns whose reports the assignment waits for.
     pub waiting_for: Vec<String>,
     /// The latest that was taken for it, whether or not the CLI has it yet.
-    #[serde(default)]
     pub last_message: Option<LastMessage>,
     /// Messages the CLI never got, or may not have. One whose text was held is among those instead.
     pub undelivered: Vec<Undelivered>,
@@ -1362,13 +1348,10 @@ pub struct ThreadState {
     pub sequence: Option<u64>,
     /// Of a chat whose own TUI has gone on to another conversation: the one that it shows. Also after its end, where it never had
     /// one of its own.
-    #[serde(default)]
     pub moved_to: Option<String>,
     /// The threads whose programs have the same conversation open as this one's.
-    #[serde(default)]
     pub conflicted_with: Vec<String>,
     /// The thread whose conversation it began as a copy of.
-    #[serde(default)]
     pub forked_from: Option<String>,
     /// The threads whose work it was told of at its start (`--from`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1376,24 +1359,17 @@ pub struct ThreadState {
     /// The thread that its person went on from: they began this one in the same TUI, as with `/clear`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved_from: Option<String>,
-    #[serde(default)]
     pub agent: Option<String>,
-    #[serde(default)]
+    /// What its Work is called, for whoever reads it. What it is known by for good, only its journal has.
     pub work: Option<String>,
-    #[serde(default)]
     pub description: Option<String>,
-    #[serde(default)]
     pub project: String,
     /// The project has the same ID on every machine.
-    #[serde(default)]
     pub project_shared: bool,
-    #[serde(default)]
     pub project_root: Option<PathBuf>,
     /// Where it works.
-    #[serde(default)]
     pub task_dir: Option<PathBuf>,
     /// Where its CLI starts.
-    #[serde(default)]
     pub cwd: Option<PathBuf>,
     /// Of a spawn that was started from here on another machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1475,7 +1451,6 @@ pub struct LastMessage {
 pub struct Undelivered {
     pub message: String,
     /// As in [`LastMessage`].
-    #[serde(default)]
     pub from: String,
     pub text: String,
     /// It may have been read. When false it certainly wasn't, and can be sent again.
@@ -1503,7 +1478,6 @@ pub struct Held {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal: Option<String>,
     /// Whoever this is said to may have it sent now, by its ID.
-    #[serde(default)]
     pub may_wake: bool,
 }
 
@@ -1636,8 +1610,8 @@ pub fn refused_as(code: &str, message: impl Into<String>) -> std::io::Error {
     std::io::Error::new(kind, Refusal::new(code, message))
 }
 
-/// Of what [`ClientResponse::Error`] holds. An older daemon gives no code.
-pub fn refusal(message: String, code: Option<String>) -> std::io::Error {
+/// Of what [`ClientResponse::Error`] holds.
+pub fn refusal(message: String, code: String) -> std::io::Error {
     // It names every operation or field that it does know.
     let is_unread = ["unknown variant", "unknown field"];
     if is_unread.iter().any(|it| message.starts_with(it)) {
@@ -1647,6 +1621,5 @@ pub fn refusal(message: String, code: Option<String>) -> std::io::Error {
              `meridian-next daemon stop`, and the next command starts the new one",
         );
     }
-    let code = code.unwrap_or_else(|| "failed".to_owned());
     std::io::Error::other(Refusal::new(code, message))
 }

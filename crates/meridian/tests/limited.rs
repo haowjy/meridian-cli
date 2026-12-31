@@ -192,7 +192,7 @@ fn skills_are_asked_for_again_as_they_were_named() {
         .map(|(it, may_spawn)| {
             assert_eq!(it["skills"], json!(["testing", "gone"]));
             assert!(it["agent"].is_null(), "{it}");
-            let told = it["system_prompt"].as_str().unwrap();
+            let told = it["system_prompt_hash"].as_str().unwrap();
             let told = std::fs::read_to_string(home.project().join("inputs").join(told)).unwrap();
             (told, may_spawn)
         });
@@ -240,7 +240,7 @@ fn in_a_worktree_what_mars_goes_by_is_that_of_the_main_checkout() {
     home.run(&[&start[..], &there].concat());
     home.run_in(&tree, &start);
     for handle in ["p1", "p2"] {
-        let told = home.starts(handle)[0]["recipe"]["system_prompt"].take();
+        let told = home.starts(handle)[0]["recipe"]["system_prompt_hash"].take();
         let told = home.project().join("inputs").join(told.as_str().unwrap());
         let told = std::fs::read_to_string(told).unwrap();
         assert!(told.contains("Of the main checkout."), "{told}");

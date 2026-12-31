@@ -221,7 +221,7 @@ fn a_request_that_a_daemon_doesnt_know_or_may_not_take_is_refused_in_words() {
         };
         let hello = |claim: Value, request: Value| json!({"client": {"build": "9.0.0", "claim": claim, "key": null, "request": request}});
         let owner = json!({"elsewhere": "owner"});
-        let ping = json!({"op": "ping"});
+        let ping = json!({"op": "daemon.ping"});
         // One that this build has never heard of, though what is new in one that it knows is no matter.
         let answer = ask(hello(
             owner.clone(),
@@ -249,10 +249,10 @@ fn a_request_that_a_daemon_doesnt_know_or_may_not_take_is_refused_in_words() {
             assert_eq!(answer["error"]["code"], "refused", "{claim}: {answer}");
         }
         for request in [
-            json!({"op": "daemon_stop"}),
+            json!({"op": "daemon.stop"}),
             json!({"op": "config.show"}),
             json!({"op": "hub.trust", "machine": "x", "fingerprint": "x"}),
-            json!({"op": "chat_exited", "handle": "c1", "proc_num": 1, "code": null, "signal": null}),
+            json!({"op": "chat.exited", "handle": "c1", "proc_num": 1, "code": null, "signal": null}),
         ] {
             let answer = ask(hello(owner.clone(), request.clone())).await;
             assert_eq!(
@@ -261,7 +261,7 @@ fn a_request_that_a_daemon_doesnt_know_or_may_not_take_is_refused_in_words() {
             );
         }
         // Nothing is passed on to a third.
-        let show = json!({"op": "show", "handle": "other/p1", "assignment": null});
+        let show = json!({"op": "spawn.show", "handle": "other/p1", "assignment": null});
         assert_eq!(
             ask(hello(owner.clone(), show)).await["error"]["code"],
             "refused"
@@ -289,8 +289,7 @@ fn an_answer_that_a_client_cant_read_is_no_reason_to_ask_again() {
             })
         });
         let answers = [
-            // An older build has no code.
-            json!({"error": {"message": "this machine's Meridian does nothing for other machines yet"}}),
+            json!({"error": {"code": "failed", "message": "this machine's Meridian does nothing for other machines yet"}}),
             json!({"accepted_later": {"in": "a moment"}}),
         ];
         for text in texts {

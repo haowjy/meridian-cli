@@ -47,26 +47,18 @@ pub struct Record {
     pub identity: Identity,
     /// What the hub calls it: no two machines that are here have the same.
     pub name: String,
-    #[serde(default)]
     pub was: Vec<String>,
     /// IDs of the tokens it was enrolled with, one for each time. How often a token was used is counted here, so that
     /// one file, written whole, is all there is to an enrollment.
-    #[serde(default)]
     pub tokens: Vec<TokenId>,
     /// Without `retires_in`, which was only true when it was said: `retire_at` is that by this hub's clock.
-    #[serde(default)]
     pub status: Status,
-    #[serde(default)]
     pub retire_at: Option<u64>,
-    #[serde(default)]
     pub last_seen: Option<u64>,
-    #[serde(default)]
     pub quarantined: bool,
-    #[serde(default)]
     pub revoked_at: Option<u64>,
     /// A home that is this machine has left. Its key is good all the same: whoever comes with it is another home that
     /// still has it, and then this is over.
-    #[serde(default)]
     pub left: bool,
 }
 

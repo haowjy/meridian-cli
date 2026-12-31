@@ -291,7 +291,7 @@ fn chat_request(args: &mut Args) -> Result<Box<ChatStartRequest>, String> {
 }
 
 async fn stop_daemon(client: &Client, json: bool) -> io::Result<ExitCode> {
-    let home = Home::from_environment()?;
+    let home = Home::open(&Home::environment_root()?)?;
     let was_running = service::stop(&home, client.origin.clone()).await?;
     match (json, was_running) {
         (true, _) => println!("{}", json!({"was_running": was_running})),

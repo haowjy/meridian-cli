@@ -18,7 +18,7 @@ pub use talk::{
 };
 
 /// Where it keeps all that is the person's, below their home.
-pub const PERSONS: &str = ".gemini";
+pub use crate::agy::PERSONS;
 /// What each start of `agy` leaves in the person's home. Where one is missing, it would set up the launch's directory in its place:
 /// move what older versions kept elsewhere into that, and save the conversations there. [`SET_UP`] is such a start, without a turn,
 /// a window or a sign-in.

@@ -23,7 +23,7 @@ pub const PROJECT_VARIABLE: &str = "MERIDIAN_PROJECT_DIR";
 /// a file, and what the agent runs could open the server with it.
 pub const PROXY_SECRET_VARIABLE: &str = "MERIDIAN_NEXT_PROXY_SECRET";
 /// In the environment of a chat's server: what Meridian has set there for that server alone, and what was there before
-/// ([`Before`]). An older build drops what begins with `MERIDIAN_` and leaves the rest, so this doesn't.
+/// ([`Before`]). What begins with `MERIDIAN_` isn't handed on ([`child_environment`]), and this has to be.
 const BEFORE_VARIABLE: &str = "BEFORE_MERIDIAN_NEXT";
 const PYTHON_BOUNDARY: &str = "_MERIDIAN_CALLER_BOUNDARY";
 /// How many spawns deep a person's own go in Python Meridian, unless its session says otherwise.

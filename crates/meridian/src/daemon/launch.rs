@@ -301,9 +301,10 @@ impl Daemon {
         let name = name_of(agent.as_ref());
         let routed = HarnessKind::named(&bundle.routing.harness);
         let routed = routed.ok_or_else(|| {
+            let names = harnesses_that(is_here).join(", ");
+            let wrong = &bundle.routing.harness;
             invalid(format!(
-                "{name} runs in {}, which this build can't start",
-                bundle.routing.harness
+                "the harness of {name} is one of {names}, not {wrong}"
             ))
         })?;
         if let Some(wanted) = harness.filter(|it| *it != routed) {
@@ -396,14 +397,14 @@ impl Daemon {
         }
     }
 
-    /// The work item of a new thread: what is asked for, else its caller's.
+    /// The directory's name of a new thread's Work: that of the one asked for, else of its caller's. A Work is asked for by it too, so far.
     pub fn work_of(&self, asked: &Asked, wanted: Option<String>) -> io::Result<Option<String>> {
         if let Some(work) = &wanted {
             check_work(work)?;
             return Ok(wanted);
         }
         let caller = self.calling_thread(asked)?;
-        Ok(caller.and_then(|it| it.borrow().state.work.clone()))
+        Ok(caller.and_then(|it| it.borrow().state.work_dir_name.clone()))
     }
 }
 

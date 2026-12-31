@@ -180,8 +180,6 @@ impl World {
             request: None,
             process: None,
             facts,
-            instructions_held: None,
-            moved_from: None,
         };
         self.journal.push(serde_json::to_string(&entry).unwrap());
         self.state.apply(entry);
@@ -859,38 +857,38 @@ fn view(state: &State, sent: u64) -> String {
     )
 }
 
-/// As they were written when only waits gave reports.
+/// The thread was refused something last, which any fact that means something here would settle.
 #[test]
-fn what_a_wait_gave_is_read_from_an_older_journal() {
-    let facts = [
-        r#"{"type":"reports.given","id":"wait.1","debts":[{"spawn":"t2","assignment":"t2-1.2"}]}"#,
-        r#"{"type":"reports.lost","id":"wait.1"}"#,
-    ];
-    let mut state = State::default();
-    for (at, fact) in facts.iter().enumerate() {
-        let line = format!(r#"{{"ts_ms":{at},"facts":[{fact}]}}"#);
-        state.apply(serde_json::from_str(&line).unwrap());
-        assert_eq!(state.receipts.is_on_its_way(&debt()), at == 0);
-    }
-    assert!(state.receipts.may_have_arrived(&debt()) && state.offers.open().next().is_none());
-}
-
-/// As they were written when a cold spawn was sent what was held for it by itself.
-#[test]
-fn what_a_spawn_was_sent_by_itself_is_read_from_an_older_journal() {
+fn what_a_later_build_wrote_changes_nothing_and_what_is_damaged_is_no_such_thing() {
+    let read = |line: serde_json::Value| serde_json::from_value::<Entry>(line);
+    let refusal = json!({"type": "request.refused", "op": "spawn.create", "target": null, "reason": "no", "count": 1});
     let mut world = World::new();
     world.run(Op::Start { owed: true }, true);
-    let id = world.state.next_id();
-    let held = json!({"type": "message.held", "id": "h1", "from": "t0", "introduction": "from t0", "text": "kept",
-        "goes_along": true});
-    let sent = json!({"type": "message.accepted", "id": id, "from": "meridian", "purpose": "held", "owed": false,
-        "text": "kept", "may_join": true, "carries": ["h1"]});
-    let saved = json!({"type": "log", "event": {"type": "message.saved", "ids": [id]}});
-    for (fact, is_listed) in [(held, true), (sent, false), (saved, false)] {
-        world.record(vec![serde_json::from_value(fact).unwrap()]);
-        assert_eq!(world.state.held.listed().next().is_some(), is_listed);
+    world.record(vec![serde_json::from_value(refusal).unwrap()]);
+    let event = json!({"type": "from.the.future", "ids": ["t1-1.2"]});
+    for facts in [
+        json!([{"type": "from.the.future", "handle": "p9", "proc_num": 7}]),
+        json!([{"type": "log", "event": event, "at_ms": 5}]),
+    ] {
+        let before = format!("{:?}", world.state);
+        let line = json!({"ts_ms": 9_999, "facts": facts, "mood": "good"});
+        world.state.apply(read(line).unwrap());
+        assert_eq!(format!("{:?}", world.state), before);
     }
-    assert!(world.state.held.named("h1").is_none());
+    // It counts with what it doesn't know left out.
+    let known = json!({"type": "work.changed", "work_dir_name": "w", "since": "today"});
+    let line = json!({"ts_ms": 9_999, "facts": [{"type": "from.the.future"}, known]});
+    world.state.apply(read(line).unwrap());
+    assert_eq!(world.state.work_dir_name.as_deref(), Some("w"));
+    assert!(world.state.last_refusal.is_none() && world.state.updated_ms == 9_999);
+
+    for damaged in [
+        json!({"ts_ms": 1, "facts": [{"type": "cli.authorized"}]}),
+        json!({"ts_ms": 1, "facts": [{"no": "type"}]}),
+        json!({"facts": []}),
+    ] {
+        assert!(read(damaged.clone()).is_err(), "{damaged}");
+    }
 }
 
 proptest! {

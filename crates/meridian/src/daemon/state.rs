@@ -4,12 +4,14 @@
 //! **After `harness.exited` an assignment ends only with its process.** Until cleanup is done nobody can say why the
 //! CLI died, and the lines just before it look like an ordinary failure.
 
+use super::from::Chosen;
 use super::held::{HeldMessage, HeldMessages};
 use super::offers::{ChatOffer, Offers};
 use super::receipts::Receipts;
 use crate::hub::keys::Kind;
 use crate::limits::{Audience, Limits, Who, is_handle};
 use crate::places::Places;
+use crate::transport::error;
 use crate::wire::Fate;
 use crate::wire::{
     Awaited, CommandKind, LeftoverProcess, Permission, RemoteStart, ShimCommand, Status,
@@ -20,7 +22,9 @@ use meridian_engine::adapter::{ChatClient, HarnessKind, LaunchRequest, SessionMo
 use meridian_engine::core::ExecutionText;
 use meridian_engine::events::HarnessEvent;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 use std::path::PathBuf;
 
 /// How far into a process's log something goes: past this line, which ends at this byte.
@@ -32,7 +36,11 @@ pub struct Position {
     pub taken: u64,
 }
 
-/// One line of the journal. All of it takes effect or none of it does.
+/// One line of the journal. All of it takes effect or none of it does. Lines are only ever added, and none is written again.
+///
+/// **A build reads past what a later one wrote and it doesn't know**: a field, a [`Fact`] or an event in one. Nothing of the
+/// thread's state changes by that ([`State::apply`]), and the build goes on and adds its own lines below. So what may come without another
+/// [`STATE_VERSION`](super::STATE_VERSION) is only what still holds when a build that ignored it has written on.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Entry {
     pub ts_ms: u64,
@@ -47,12 +55,6 @@ pub struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process: Option<u32>,
     pub facts: Vec<Fact>,
-    /// The conversation is known to go by these from here on. It is no [`Fact`], which an older build couldn't read past.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub instructions_held: Option<String>,
-    /// The person began the thread's conversation in a TUI that showed this thread, and went on there. No [`Fact`] either.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub moved_from: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,7 +63,7 @@ pub struct RequestRecord {
     pub key: String,
     pub input_hash: String,
     /// What the client was answered.
-    pub answer: serde_json::Value,
+    pub answer: Value,
 }
 
 /// How a process was started. No environment, and nothing secret.
@@ -85,15 +87,15 @@ pub struct Recipe {
     pub places: Places,
     /// Its profile and skills say whether it may start spawns. One without any may.
     pub limits: Limits,
-    /// The name of a file in `inputs/`, which is the hash of what it holds. Older builds know it
-    /// only by the shorter name.
-    #[serde(rename = "system_prompt", alias = "system_prompt_hash")]
+    /// See [`State::native_store`]. Of the launch itself, whatever it goes on from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_store: Option<String>,
+    /// The name of a file in `inputs/`, which is the hash of what it holds.
     pub system_prompt_hash: Option<String>,
     pub resume: Option<String>,
     /// Without one to resume: the native session that the thread begins as a copy of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork: Option<String>,
-    #[serde(default)]
     pub mode: LaunchMode,
     /// Of a chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -159,6 +161,7 @@ impl Recipe {
             args: self.args.clone(),
             mode: self.mode,
             terminal: self.terminal.clone(),
+            native_store: self.native_store.clone(),
             fork: None,
             ..parent
         }
@@ -179,6 +182,7 @@ impl Recipe {
                 may_spawn: true,
                 remaining_depth: depth,
             },
+            native_store: None,
             system_prompt_hash: None,
             resume: None,
             fork: None,
@@ -223,7 +227,7 @@ pub struct Remote {
 impl Remote {
     fn new(asked: There) -> Self {
         Self {
-            harness: asked.start.spawn.harness,
+            harness: asked.chosen().harness,
             asked,
             handle: None,
             warnings: Vec::new(),
@@ -242,13 +246,54 @@ pub struct There {
     pub key: String,
     /// Whom it is for. That machine is told so each time.
     pub who: Who,
-    /// How many more levels of spawns fit below it, as this machine has it.
-    pub remaining_depth: u32,
-    /// All that machine is asked for, except for the prompt, which is the first message.
-    pub start: RemoteStart,
+    /// The [`RemoteStart`], except for the prompt, which is the first message. As it was written: of one that says more than this build
+    /// knows the rest counts too, so it isn't sent by this one.
+    start: Value,
 }
 
-/// The first line of every journal.
+impl There {
+    pub fn new(
+        machine: String,
+        key: String,
+        who: Who,
+        start: &RemoteStart,
+    ) -> serde_json::Result<Self> {
+        let mut start = serde_json::to_value(start)?;
+        start["task"]
+            .as_object_mut()
+            .expect("a serialized Task is an object")
+            .remove("prompt");
+        Ok(Self {
+            machine,
+            key,
+            who,
+            start,
+        })
+    }
+
+    /// An error when this build doesn't know all of it.
+    pub fn start(&self, prompt: &str) -> serde_json::Result<RemoteStart> {
+        let mut start = self.start.clone();
+        if let Some(task) = start.get_mut("task").and_then(Value::as_object_mut) {
+            task.insert("prompt".into(), Value::from(prompt));
+        }
+        serde_json::from_value(start)
+    }
+
+    pub fn chosen(&self) -> Chosen {
+        let spawn = &self.start["spawn"];
+        let text = |name: &str| spawn[name].as_str().map(str::to_owned);
+        Chosen {
+            agent: text("agent"),
+            harness: HarnessKind::deserialize(&spawn["harness"]).ok(),
+            model: text("model"),
+        }
+    }
+}
+
+/// The first fact of every journal. A thread that was over when it got here, and of which no process ran by itself, has a
+/// [`Fact::ProcessEnded`] in the same line: a conversation that began in another chat's TUI, or a session of Python Meridian's. Without a
+/// recipe it is listed and shown, and [`State::recipe_to_go_on`] says why nothing continues it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Created {
     pub handle: String,
@@ -256,7 +301,7 @@ pub struct Created {
     pub parent: Option<String>,
     /// How many more levels of spawns fit below it, at the most and for good.
     pub remaining_depth: u32,
-    /// Of a chat that began in another chat's TUI: how to open it in one of its own.
+    /// Of one that was over when it got here: how to continue it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipe: Option<Recipe>,
     /// The thread whose conversation it began as a copy of.
@@ -270,6 +315,7 @@ pub struct Created {
     pub project_shared: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_root: Option<PathBuf>,
+    /// This and the next five are for a thread without a recipe. Every other's says them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_dir: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -277,7 +323,14 @@ pub struct Created {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub work: Option<String>,
+    pub harness: Option<HarnessKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_store: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// See [`State::work_dir_name`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_dir_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// What Python Meridian called it. They mean this thread for good.
@@ -285,9 +338,6 @@ pub struct Created {
     pub old_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked_by: Option<CallerRecord>,
-    /// Of a fork: the instructions that its parent's conversation went by, as in the state.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub instructions_held: Option<String>,
 }
 
 impl Created {
@@ -305,11 +355,13 @@ impl Created {
             task_dir: None,
             cwd: None,
             agent: None,
-            work: None,
+            harness: None,
+            native_store: None,
+            model: None,
+            work_dir_name: None,
             description: None,
             old_ids: Vec::new(),
             asked_by: None,
-            instructions_held: None,
         }
     }
 }
@@ -327,7 +379,6 @@ pub enum CallerRecord {
     },
     /// It had no token: a person, or an agent that lost its own.
     Local {
-        #[serde(default)]
         program: Option<String>,
     },
 }
@@ -365,6 +416,10 @@ pub struct Idle {
     pub context_tokens: Option<u64>,
 }
 
+/// One that a build before it may ignore can come without more. So can a field that such a build may ignore: it is left out while it is
+/// empty, and is `#[serde(default)]`. **Anything else raises [`STATE_VERSION`](super::STATE_VERSION)**: a fact without which a thread would be
+/// taken for something it isn't, such as one that starts, ends, owes or asks a process for something, another value for a field that is
+/// here, and another meaning or name of anything. What lists show of it raises `index::VERSION` too.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum Fact {
@@ -433,10 +488,7 @@ pub enum Fact {
     /// `spawn done`: nothing but its own messages keeps the assignment open. The debts are let go of for good, and
     /// keep no later one open either.
     #[serde(rename = "assignment.waived")]
-    AssignmentWaived {
-        #[serde(default)]
-        debts: Vec<Debt>,
-    },
+    AssignmentWaived { debts: Vec<Debt> },
     #[serde(rename = "assignment.ended")]
     AssignmentEnded {
         outcome: Outcome,
@@ -482,7 +534,6 @@ pub enum Fact {
     #[serde(rename = "there.accepted")]
     AcceptedThere {
         handle: String,
-        #[serde(default)]
         warnings: Vec<String>,
     },
     /// That machine couldn't be reached for so long that whoever waits is told, once.
@@ -513,9 +564,31 @@ pub enum Fact {
     #[serde(rename = "request.refused")]
     RequestRefused(Refusal),
     #[serde(rename = "work.changed")]
-    WorkChanged { work: Option<String> },
+    WorkChanged { work_dir_name: Option<String> },
     #[serde(rename = "idle.marked")]
     IdleMarked(Idle),
+    /// The conversation is known to go by the instructions with this name from here on.
+    #[serde(rename = "instructions.held")]
+    InstructionsHeld { name: String },
+    /// The person began the thread's conversation in a TUI that showed this other thread, and went on there.
+    #[serde(rename = "thread.moved_from")]
+    MovedFrom { thread: String },
+    /// From a later build. Only ever read.
+    #[serde(other, skip_serializing)]
+    Unknown,
+}
+
+impl Fact {
+    fn is_known(&self) -> bool {
+        let unknown_event = matches!(
+            self,
+            Self::Log {
+                event: HarnessEvent::Unknown,
+                ..
+            }
+        );
+        !unknown_event && !matches!(self, Self::Unknown)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -581,7 +654,6 @@ pub struct ProcessEnd {
 pub struct Message {
     pub id: String,
     pub from: String,
-    #[serde(default)]
     pub purpose: Purpose,
     /// The sender is a thread that gets the report.
     pub owed: bool,
@@ -615,22 +687,15 @@ pub struct Message {
 }
 
 /// Why a message is sent.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Purpose {
     /// The assignment is to answer it.
-    #[default]
     Request,
     /// Something to know about somebody else's request.
     Note,
     /// Reports that the thread is owed. One that doesn't arrive is sent again.
     Reports,
-    /// Messages that were held for it. Only in journals from when a spawn was sent them by itself.
-    Held,
-}
-
-fn sandbox() -> Kind {
-    Kind::Sandbox
 }
 
 /// A start as the machine that asked for it knows it.
@@ -638,8 +703,7 @@ fn sandbox() -> Kind {
 pub struct ReportTo {
     /// Its ID.
     pub machine: String,
-    /// What it was when it asked. A journal from before this was kept doesn't say, and then the one that may do less counts.
-    #[serde(default = "sandbox")]
+    /// What it was when it asked.
     pub kind: Kind,
     pub key: String,
     /// What the spawn is called there.
@@ -801,10 +865,13 @@ pub struct State {
     pub handle: String,
     pub project: String,
     pub parent: Option<String>,
-    pub depth_at_birth: Option<u32>,
+    pub depth_at_birth: u32,
     pub created_ms: u64,
     pub updated_ms: u64,
+    /// With `harness` and `native_store` it names the conversation for good.
     pub native_id: Option<String>,
+    /// Where its harness keeps it, as [`crate::stores`] writes that. Absent where nothing tells.
+    pub native_store: Option<String>,
     /// Its harness has something of it on disk. A CLI names a conversation before it has written any of it.
     is_saved: bool,
     pub assignments: Vec<Assignment>,
@@ -822,12 +889,16 @@ pub struct State {
     pub moved_from: Option<String>,
     pub project_shared: bool,
     pub project_root: Option<PathBuf>,
-    /// As last set, by a process's recipe too. So are `cwd`, `agent` and `model`.
+    /// As last set, by a process's recipe too. So are `cwd`, `agent`, `harness` and `model`.
     pub task_dir: Option<PathBuf>,
     pub cwd: Option<PathBuf>,
     pub agent: Option<String>,
+    /// Absent of one that another machine runs.
+    pub harness: Option<HarnessKind>,
     pub model: Option<String>,
-    pub work: Option<String>,
+    /// Which Work it is for: what the Work's directory is called, below `context.work.path` or its archive. **It never changes, and isn't
+    /// the Work's name**, though the two are the same word as long as nothing names a Work otherwise.
+    pub work_dir_name: Option<String>,
     pub description: Option<String>,
     pub old_ids: Vec<String>,
     pub asked_by: Option<CallerRecord>,
@@ -859,7 +930,7 @@ pub enum Server {
 /// Of one process alone: the next one starts with none of it.
 #[derive(Debug, Default)]
 pub struct ProcessState {
-    /// 0 stands for the TUI of another chat, in which this conversation began.
+    /// 0 for none: the thread's conversation ran somewhere else before it got here.
     pub proc_num: u32,
     pub attempt_id: String,
     /// Absent before the first.
@@ -944,17 +1015,6 @@ impl ProcessState {
         }
     }
 
-    pub fn limits(&self) -> Option<Limits> {
-        self.runs.as_ref().map(|runs| match runs {
-            Runs::Here(recipe) => recipe.limits,
-            // What its profile says only that machine knows.
-            Runs::There(remote) => Limits {
-                may_spawn: true,
-                remaining_depth: remote.asked.remaining_depth,
-            },
-        })
-    }
-
     pub fn is_tui(&self) -> bool {
         self.recipe()
             .is_some_and(|recipe| recipe.mode == LaunchMode::NativeTui)
@@ -1003,11 +1063,25 @@ impl ProcessState {
 }
 
 impl State {
+    pub fn limits(&self) -> Option<Limits> {
+        self.process.runs.as_ref().map(|runs| match runs {
+            Runs::Here(recipe) => recipe.limits,
+            // What its profile says only that machine knows.
+            Runs::There(_) => Limits {
+                may_spawn: true,
+                remaining_depth: self.depth_at_birth,
+            },
+        })
+    }
+
     pub fn apply(&mut self, entry: Entry) {
-        self.updated_ms = entry.ts_ms;
-        let is_refusal = |fact: &Fact| matches!(fact, Fact::RequestRefused(_));
-        if !entry.facts.iter().any(is_refusal) {
-            self.last_refusal = None;
+        // One may be the effect of a request and have no fact.
+        if entry.facts.is_empty() || entry.facts.iter().any(Fact::is_known) {
+            self.updated_ms = entry.ts_ms;
+            let is_refusal = |fact: &Fact| matches!(fact, Fact::RequestRefused(_));
+            if !entry.facts.iter().any(is_refusal) {
+                self.last_refusal = None;
+            }
         }
         let last = self.process.proc_num;
         self.with_process(entry.process.unwrap_or(last), |state| {
@@ -1018,10 +1092,6 @@ impl State {
                 state.apply_fact(fact, entry.ts_ms);
             }
         });
-        if entry.instructions_held.is_some() {
-            self.instructions_held = entry.instructions_held;
-        }
-        self.moved_from = entry.moved_from.or(self.moved_from.take());
         self.moved_on.retain(|it| it.ended.is_none());
         self.settle_brought();
     }
@@ -1088,25 +1158,26 @@ impl State {
                 self.handle = created.handle;
                 self.project = created.project;
                 self.parent = created.parent;
-                self.depth_at_birth = Some(created.remaining_depth);
+                self.depth_at_birth = created.remaining_depth;
                 self.created_ms = ts_ms;
                 self.forked_from = created.forked_from;
                 self.from_threads = created.from_threads;
                 self.project_shared = created.project_shared;
                 self.project_root = created.project_root;
-                self.task_dir = created.task_dir;
-                self.work = created.work;
+                self.work_dir_name = created.work_dir_name;
                 self.description = created.description;
                 self.old_ids = created.old_ids;
                 self.asked_by = created.asked_by;
-                self.instructions_held = created.instructions_held;
-                if let Some(recipe) = &created.recipe {
-                    self.follow_recipe(recipe);
-                    self.process.ended = Some(ProcessEnd::default());
+                self.task_dir = created.task_dir;
+                self.cwd = created.cwd;
+                self.agent = created.agent;
+                self.harness = created.harness;
+                self.native_store = created.native_store;
+                self.model = created.model;
+                if let Some(recipe) = created.recipe {
+                    self.follow_recipe(&recipe);
+                    self.process.runs = Some(Runs::Here(Box::new(recipe)));
                 }
-                self.process.runs = created.recipe.map(|it| Runs::Here(Box::new(it)));
-                self.cwd = created.cwd.or(self.cwd.take());
-                self.agent = created.agent.or(self.agent.take());
             }
             Fact::ThreadAdopted { parent } => self.parent = parent,
             Fact::ProcessStarted {
@@ -1287,12 +1358,15 @@ impl State {
             Fact::CancelCompleted => self.cancel = None,
             Fact::RecipeRebuildOnNextStart => self.rebuild_recipe_on_next_start = true,
             Fact::RequestRefused(refusal) => self.last_refusal = Some(refusal),
-            Fact::WorkChanged { work } => self.work = work,
+            Fact::WorkChanged { work_dir_name } => self.work_dir_name = work_dir_name,
             Fact::IdleMarked(idle) => {
                 self.context_tokens = idle.context_tokens;
                 self.last_idle = Some(idle.clone());
                 self.idle = Some(idle);
             }
+            Fact::InstructionsHeld { name } => self.instructions_held = Some(name),
+            Fact::MovedFrom { thread } => self.moved_from = Some(thread),
+            Fact::Unknown => {}
         }
     }
 
@@ -1315,6 +1389,8 @@ impl State {
 
     fn follow_recipe(&mut self, recipe: &Recipe) {
         self.is_saved |= recipe.resume.is_some();
+        self.harness = Some(recipe.harness);
+        self.native_store.clone_from(&recipe.native_store);
         self.model = recipe.model.clone();
         self.task_dir = Some(recipe.places.task_dir.clone());
         self.cwd = Some(recipe.places.cwd.clone());
@@ -1379,6 +1455,32 @@ impl State {
         self.context_tokens
     }
 
+    /// How its next process, or a copy's, is started. Why there can't be one says what is known of the conversation: whoever wants to can go on
+    /// with it in its harness.
+    pub fn recipe_to_go_on(&self) -> io::Result<&Recipe> {
+        let handle = &self.handle;
+        let unknown = self.harness.filter(|it| !it.is_known());
+        let mut why = match (unknown, self.process.recipe()) {
+            (None, Some(recipe)) => return Ok(recipe),
+            (Some(cli), _) => format!(
+                "this build of Meridian can't run {}, so it can't continue {handle}",
+                cli.name()
+            ),
+            (None, None) => {
+                format!("nothing here says how {handle} was started, so Meridian can't continue it")
+            }
+        };
+        if let (Some(harness), Some(native_id)) = (self.harness, &self.native_id) {
+            let store = self.native_store.as_ref();
+            why += &format!(
+                ". Its conversation is {native_id} in {}{}, which can resume it",
+                harness.name(),
+                store.map_or(String::new(), |it| format!(" ({it})")),
+            );
+        }
+        Err(error(io::ErrorKind::InvalidInput, why))
+    }
+
     /// Its conversation in its harness, unless it ended before there was one to go on with. Of a chat only the harness
     /// itself knows that.
     pub fn conversation(&self) -> Option<&String> {
@@ -1400,6 +1502,8 @@ impl State {
         match event {
             // For good: what the CLI does later can't make it another conversation.
             HarnessEvent::NativeBound { native_id } => {
+                // Whoever says it of one that ran somewhere else found it there.
+                self.is_saved |= self.process.proc_num == 0;
                 self.native_id.get_or_insert(native_id);
                 self.show_own();
             }
@@ -1517,7 +1621,8 @@ impl State {
             | HarnessEvent::InstructionsHeld { .. }
             | HarnessEvent::Phase { .. }
             | HarnessEvent::Stream { .. }
-            | HarnessEvent::UnknownMessage { .. } => {}
+            | HarnessEvent::UnknownMessage { .. }
+            | HarnessEvent::Unknown => {}
         }
     }
 
@@ -1761,7 +1866,7 @@ impl State {
                 || it.is_saved
                 || match it.purpose {
                     Purpose::Request => true,
-                    Purpose::Note | Purpose::Held => false,
+                    Purpose::Note => false,
                     Purpose::Reports => is_refused,
                 }
         };
@@ -1817,8 +1922,8 @@ impl State {
         self.process.is_tui()
     }
 
-    /// How a chat stands by its own last process, and why that didn't end well.
-    pub fn chat_status(&self) -> (Status, Option<String>) {
+    /// How a thread without assignments stands by its own last process, and why that didn't end well.
+    pub fn status_of_process(&self) -> (Status, Option<String>) {
         let code = self.process.exit.as_ref().and_then(|exit| exit.code);
         match (&self.process.ended, code) {
             (None, _) => {
@@ -1831,7 +1936,7 @@ impl State {
                 };
                 (Status::Running, problem)
             }
-            (Some(_), _) if self.process.proc_num == 0 => (Status::Ok, None),
+            (Some(end), _) if end.cancelled => (Status::Cancelled, None),
             (Some(_), Some(0)) => (Status::Ok, None),
             // Nobody saw how it exited, which is no failure.
             (Some(end), None) if end.error.is_none() && !self.process.is_exit_known() => {

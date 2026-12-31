@@ -10,11 +10,11 @@ mod pi;
 use crate::agy::Agy;
 use crate::claude::Claude;
 use crate::codex::Codex;
+pub use crate::contract::Surroundings;
 use crate::contract::{Harness, HarnessKind, NESTED_VARIABLE, text};
 use crate::fake::Fake;
 use crate::opencode::OpenCode;
 use crate::pi::Pi;
-use crate::{HOME_VARIABLE, same_variable};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::ffi::OsStr;
@@ -133,26 +133,6 @@ struct Plugin {
 }
 
 const CHAT: &str = include_str!("../clients/chat.ts");
-
-/// What a program finds its files by: a path in its environment may be relative to where it runs.
-#[derive(Clone, Copy)]
-pub struct Surroundings<'a> {
-    pub env: &'a [(String, String)],
-    pub directory: &'a Path,
-}
-
-impl Surroundings<'_> {
-    fn set(self, name: &str) -> Option<PathBuf> {
-        let mut env = self.env.iter();
-        let (_, value) = env.find(|(it, _)| same_variable(OsStr::new(it), name))?;
-        (!value.is_empty()).then(|| self.directory.join(value))
-    }
-
-    fn home(self) -> PathBuf {
-        let home = self.set(HOME_VARIABLE).or_else(std::env::home_dir);
-        home.unwrap_or_default()
-    }
-}
 
 /// Where a CLI keeps its sessions, each in one file.
 struct Sessions {
@@ -375,8 +355,8 @@ pub fn headless_args(kind: HarnessKind, passed: &[String]) -> Vec<String> {
 pub struct Telling {
     /// Ours for its agent, if there are any.
     pub instructions: Option<String>,
-    /// What the host calls them, or that there are none. Absent where nobody said.
-    pub name: Option<String>,
+    /// What the host calls them. Empty where there are none.
+    pub name: String,
     /// The thread whose instructions they are, unless it is the TUI's own.
     pub told_by: Option<String>,
     /// The conversation goes on, and may go by others.

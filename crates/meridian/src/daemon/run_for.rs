@@ -58,7 +58,7 @@ pub fn is_final(answer: &ClientResponse) -> bool {
     let ClientResponse::Error { code, .. } = answer else {
         return true;
     };
-    !matches!(code.as_deref(), Some("not_trusted" | NOT_NOW))
+    !matches!(code.as_str(), "not_trusted" | NOT_NOW)
 }
 
 /// Of the machine that asks.

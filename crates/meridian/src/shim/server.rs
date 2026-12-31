@@ -201,7 +201,7 @@ impl Server {
         let file = self.launch.system_prompt_file.as_ref();
         let telling = Telling {
             instructions: file.map(fs::read_to_string).transpose()?,
-            name: Some(self.launch.instructions_name.clone()),
+            name: self.launch.instructions_name.clone(),
             ..Telling::default()
         };
         let token = self.launch.env.iter();

@@ -6,7 +6,7 @@
 //! the client asks the next one again, environment included, and nothing is lost. One whose client leaves first is
 //! dropped, with nothing journaled.
 
-use super::clearance::{Cleared, Launching, Seen};
+use super::clearance::{Before, Cleared, Launching, Seen};
 use super::deliver::{LONGEST, MOST_IN_CHAT};
 use super::environment::Environment;
 use super::held::HeldMessage;
@@ -164,9 +164,9 @@ impl Daemon {
                             let (project, profile) = (&ready.project, ready.profile.as_ref());
                             let (recipe, note) =
                                 self.woken(asked, &thread, takeover, project, profile)?;
-                            let held = thread.borrow().state.instructions_held.clone();
+                            let before = Before::of(&thread.borrow().state);
                             let launching =
-                                Launching::new(recipe, held.as_deref(), project, &ready.env);
+                                Launching::new(recipe, Some(&before), project, &ready.env)?;
                             return Ok(Seen::Launch(launching, (ready.clone(), note)));
                         }
                         // A login shell and Mars run only for what isn't refused already. A variable only ever narrows what it goes by.
@@ -365,6 +365,7 @@ impl Daemon {
                 )));
             }
         }
+        state.recipe_to_go_on()?;
         conversation(state).map(drop)
     }
 
@@ -537,10 +538,8 @@ impl Daemon {
                 return Err(refused(format!("{handle} is above this session")));
             }
             let native_id = conversation(state)?.clone();
-            let recipe = state.process.recipe().cloned();
-            let mut recipe = recipe.ok_or_else(|| invalid("no recipe"))?;
+            let mut recipe = state.recipe_to_go_on()?.clone();
             let at_birth = state.depth_at_birth;
-            let at_birth = at_birth.ok_or_else(|| invalid("no limits"))?;
             check_headless(config, recipe.harness)?;
             recipe.limits.remaining_depth =
                 caller.waking_depth(at_birth, &recipe.places, note, config.spawn.max_depth)?;
@@ -580,8 +579,8 @@ impl Daemon {
             let parent = caller.parent_name();
             facts.push(Fact::ThreadAdopted { parent });
             if changes.work.is_some() {
-                let work = self.work_of(asked, changes.work)?;
-                facts.push(Fact::WorkChanged { work });
+                let work_dir_name = self.work_of(asked, changes.work)?;
+                facts.push(Fact::WorkChanged { work_dir_name });
             }
         }
         let mut warnings = ready

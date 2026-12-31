@@ -244,7 +244,7 @@ impl Daemon {
         to: &Addressee,
     ) -> io::Result<()> {
         let Addressee { machine, spawn } = to;
-        let operation = lookup(hello.request.wire_op()).expect("every request has a row");
+        let operation = lookup(hello.request.op()).expect("every request has a row");
         let mut answers = match &hello.request {
             ClientRequest::Answer { request_id, .. } => Some(request_id.clone()),
             _ => None,
@@ -302,7 +302,7 @@ impl Daemon {
             let response = match answer {
                 Ok(Some(mut response)) => {
                     if let ClientResponse::Error { message, code, .. } = &response
-                        && code.as_deref() == Some("refused")
+                        && code == "refused"
                     {
                         self.note_refusal(&asked, &refused(answered(&machine.name, message)));
                     }
@@ -346,7 +346,7 @@ impl Daemon {
                     );
                     refusal(&crate::wire::refusal(
                         message,
-                        Some("unreadable_answer".to_owned()),
+                        "unreadable_answer".to_owned(),
                     ))
                 }
                 Ok(None) | Err(_) if !operation.idempotent => {
@@ -378,7 +378,7 @@ impl Daemon {
         Addressee { machine, spawn }: &Addressee,
     ) -> io::Result<Sent> {
         let name = &machine.name;
-        let operation = lookup(hello.request.wire_op()).expect("every request has a row");
+        let operation = lookup(hello.request.op()).expect("every request has a row");
         if operation.remote_scope == RemoteScope::None {
             if let ClientRequest::Spawn(SpawnRequest {
                 from: SpawnFrom::Continued(Continued { handle: there, .. }),

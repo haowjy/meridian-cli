@@ -117,9 +117,8 @@ pub enum HarnessEvent {
     #[serde(rename = "instructions.held")]
     InstructionsHeld {
         native_id: String,
-        /// What the host called them.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        name: Option<String>,
+        /// What the host called them. Empty where there are none.
+        name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         told_by: Option<String>,
     },
@@ -140,6 +139,9 @@ pub enum HarnessEvent {
     /// Something the adapter doesn't know, or that needs a person's look.
     #[serde(rename = "unknown.message")]
     UnknownMessage { kind: String, raw_preview: String },
+    /// From a later build. Only ever read, and nothing follows from it.
+    #[serde(other, skip_serializing)]
+    Unknown,
 }
 
 impl HarnessEvent {

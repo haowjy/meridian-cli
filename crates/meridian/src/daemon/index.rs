@@ -7,8 +7,8 @@
 
 use super::deliver::Owed;
 use super::state::{Debt, RequestRecord};
-use crate::platform;
 use crate::wire::{Relation, SpawnView};
+use crate::{platform, stores};
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, params, params_from_iter};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -17,7 +17,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// In the file's name, so a new version starts a new file.
-const VERSION: u32 = 12;
+const VERSION: u32 = 14;
 
 const SCHEMA: &str = "
 CREATE TABLE threads (
@@ -31,7 +31,8 @@ CREATE TABLE threads (
     harness TEXT,
     agent TEXT,
     model TEXT,
-    work TEXT,
+    -- As `State::work_dir_name`.
+    work_dir_name TEXT,
     description TEXT,
     project_root TEXT,
     task_dir TEXT,
@@ -48,6 +49,8 @@ CREATE TABLE threads (
     idle_since_ms INTEGER,
     cache_deadline_ms INTEGER,
     native_id TEXT,
+    -- As `State::native_store`.
+    native_store TEXT,
     waiting_permission INTEGER NOT NULL DEFAULT 0,
     terminal_label TEXT,
     -- The ID of the one that runs it, when that is another.
@@ -97,7 +100,7 @@ CREATE VIEW listed AS SELECT
         WHEN alive THEN 'ok'
         ELSE status
     END AS status,
-    harness, agent, model, work, description, project_root, task_dir, cwd, alive, created_at,
+    harness, agent, model, work_dir_name, description, project_root, task_dir, cwd, alive, created_at,
     updated_at, started_at, ended_at, idle_since_ms, cache_deadline_ms, waiting_permission, terminal_label,
     machine, started_for, start
 -- Without a line in its journal there was never such a thread.
@@ -178,7 +181,7 @@ pub struct Summary<'a> {
     pub harness: Option<&'a str>,
     pub agent: Option<&'a str>,
     pub model: Option<&'a str>,
-    pub work: Option<&'a str>,
+    pub work_dir_name: Option<&'a str>,
     pub description: Option<&'a str>,
     pub project_root: Option<&'a Path>,
     pub task_dir: Option<&'a Path>,
@@ -193,6 +196,7 @@ pub struct Summary<'a> {
     pub idle_since_ms: Option<u64>,
     pub cache_deadline_ms: Option<u64>,
     pub native_id: Option<&'a str>,
+    pub native_store: Option<&'a str>,
     pub waiting_permission: bool,
     pub terminal_label: Option<&'a str>,
     /// The ID of the machine that runs it, when that is another.
@@ -222,7 +226,7 @@ pub struct ThreadRow {
     pub harness: Option<String>,
     pub agent: Option<String>,
     pub model: Option<String>,
-    pub work: Option<String>,
+    pub work_dir_name: Option<String>,
     pub description: Option<String>,
     pub project_root: Option<String>,
     pub task_dir: Option<String>,
@@ -247,12 +251,13 @@ pub struct SpawnListFilter<'a> {
     pub project: Option<&'a str>,
     pub view: SpawnView,
     pub status: Option<&'a str>,
-    pub work: Option<&'a str>,
+    pub work_dir_name: Option<&'a str>,
     pub limit: usize,
 }
 
-/// Those of earlier versions, which nothing reads any more. Only once this version's is ready.
-pub fn delete_older(state: &Path) -> io::Result<()> {
+/// Those of other versions. A later one's too: it doesn't have what this build now adds to the journals, and its build would trust it.
+/// Only once this version's is ready.
+pub fn delete_others(state: &Path) -> io::Result<()> {
     for file in fs::read_dir(state)? {
         let file = file?;
         let name = file.file_name();
@@ -261,7 +266,7 @@ pub fn delete_older(state: &Path) -> io::Result<()> {
             let is_ours = ["sqlite3", "sqlite3-wal", "sqlite3-shm", "damaged"].contains(&rest);
             version.parse::<u32>().ok().filter(|_| is_ours)
         });
-        if version.is_some_and(|version| version < VERSION) {
+        if version.is_some_and(|version| version != VERSION) {
             fs::remove_file(file.path())?;
         }
     }
@@ -401,13 +406,25 @@ impl Index {
         found.optional().map_err(failed)
     }
 
-    /// The thread of a harness's own conversation.
-    pub fn find_by_native(&self, harness: &str, native_id: &str) -> io::Result<Option<Found>> {
-        let query = "SELECT handle, project, journal_offset, open FROM threads
-            WHERE harness = ? AND native_id = ? ORDER BY created_at LIMIT 1";
-        let values = [harness, native_id];
-        let found = self.database.query_row(query, values, Self::found);
-        found.optional().map_err(failed)
+    /// The thread of a harness's own conversation. Another store of that harness may have one with the same ID, and whether it is another
+    /// isn't in what was recorded alone ([`stores::is_same`]).
+    pub fn find_by_native(
+        &self,
+        harness: &str,
+        store: Option<&str>,
+        native_id: &str,
+    ) -> io::Result<Option<Found>> {
+        let query = "SELECT handle, project, journal_offset, open, native_store FROM threads
+            WHERE harness = ? AND native_id = ? ORDER BY created_at";
+        let mut query = self.database.prepare_cached(query).map_err(failed)?;
+        let mut rows = query.query([harness, native_id]).map_err(failed)?;
+        while let Some(row) = rows.next().map_err(failed)? {
+            let recorded: Option<String> = row.get(4).map_err(failed)?;
+            if stores::is_same(recorded.as_deref(), store) {
+                return Self::found(row).map(Some).map_err(failed);
+            }
+        }
+        Ok(None)
     }
 
     /// The reports that are ready for a thread, without those that are over, which stay so.
@@ -546,11 +563,11 @@ impl Index {
         }
         let text = |path: Option<&Path>| path.map(|it| it.to_string_lossy().into_owned());
         let statement = "INSERT OR REPLACE INTO threads
-            (handle, project, project_shared, parent, forked_from, status, harness, agent, model, work,
+            (handle, project, project_shared, parent, forked_from, status, harness, agent, model, work_dir_name,
              description, project_root, task_dir, cwd, alive, open, journal_offset, created_at, updated_at,
-             started_at, ended_at, idle_since_ms, cache_deadline_ms, native_id,
+             started_at, ended_at, idle_since_ms, cache_deadline_ms, native_id, native_store,
              waiting_permission, terminal_label, machine, started_for, start)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         let mut statement = self.database.prepare_cached(statement).map_err(failed)?;
         let done = statement.execute(params![
             thread.handle,
@@ -562,7 +579,7 @@ impl Index {
             thread.harness,
             thread.agent,
             thread.model,
-            thread.work,
+            thread.work_dir_name,
             thread.description,
             text(thread.project_root),
             text(thread.task_dir),
@@ -577,6 +594,7 @@ impl Index {
             thread.idle_since_ms,
             thread.cache_deadline_ms,
             thread.native_id,
+            thread.native_store,
             thread.waiting_permission,
             thread.terminal_label,
             thread.runs_on,
@@ -654,7 +672,7 @@ impl Index {
             harness: row.get("harness")?,
             agent: row.get("agent")?,
             model: row.get("model")?,
-            work: row.get("work")?,
+            work_dir_name: row.get("work_dir_name")?,
             description: row.get("description")?,
             project_root: row.get("project_root")?,
             task_dir: row.get("task_dir")?,
@@ -731,7 +749,7 @@ impl Index {
         let wanted = [
             ("project = ?", &filter.project),
             ("status = ?", &filter.status),
-            ("work = ?", &filter.work),
+            ("work_dir_name = ?", &filter.work_dir_name),
         ];
         for (condition, value) in wanted {
             if let Some(value) = value {
@@ -825,7 +843,7 @@ mod tests {
             harness: Some("claude"),
             agent: None,
             model: None,
-            work: None,
+            work_dir_name: None,
             description: None,
             project_root: None,
             task_dir: None,
@@ -840,6 +858,7 @@ mod tests {
             idle_since_ms: None,
             cache_deadline_ms: None,
             native_id: None,
+            native_store: None,
             waiting_permission: false,
             terminal_label: None,
             runs_on: None,

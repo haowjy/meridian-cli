@@ -1,7 +1,8 @@
 //! Pi's TUI. Meridian's extension tells which conversation is on its screen, by the same hook as Claude's.
 
 use super::{CHAT, Instructions, Plugin, Sessions, Surroundings, Tui, TuiRequest, utf8};
-use crate::pi::Pi;
+use crate::contract::Harness;
+use crate::pi::{Pi, SESSIONS_VARIABLE};
 
 /// Pi shows this name at each start.
 const EXTENSION: &str = "meridian-next.ts";
@@ -47,16 +48,9 @@ impl Tui for Pi {
 
     /// One that Pi's settings put elsewhere isn't found, and Pi then opens it all the same: it knows it by its ID.
     fn sessions(&self, cli: Surroundings) -> Option<Sessions> {
-        let sessions = cli.set("PI_CODING_AGENT_SESSION_DIR");
-        let by_project = sessions.is_none();
-        let directory = sessions.unwrap_or_else(|| {
-            let config = cli.set("PI_CODING_AGENT_DIR");
-            let config = config.unwrap_or_else(|| cli.home().join(".pi").join("agent"));
-            config.join("sessions")
-        });
         Some(Sessions {
-            directory,
-            by_project,
+            directory: self.store(cli)?,
+            by_project: cli.set(SESSIONS_VARIABLE).is_none(),
             is_of: is_transcript,
         })
     }

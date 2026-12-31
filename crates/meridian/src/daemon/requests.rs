@@ -2,7 +2,7 @@
 //! have come meanwhile. Each request then checks what it needs of its caller, and nothing may `await`
 //! between those checks and the journal.
 
-use super::clearance::{Cleared, Launching, Seen};
+use super::clearance::{Before, Cleared, Launching, Seen};
 use super::converse::{Delivery, Takeover, conversation, first_message};
 use super::environment::Environment;
 use super::fork::Copied;
@@ -194,7 +194,7 @@ impl Daemon {
         runs_on: Option<String>,
     ) -> io::Result<Asked> {
         self.learn_conversation(&hello.origin).await?;
-        let operation = lookup(hello.request.wire_op()).expect("every request has a row");
+        let operation = lookup(hello.request.op()).expect("every request has a row");
         let caller = self.identify(&via, &hello.origin, operation)?;
         let input_hash = input_hash(&hello.request, runs_on.as_deref())?;
         if let ClientRequest::Spawn(SpawnRequest {
@@ -1039,11 +1039,8 @@ impl Daemon {
         };
         let (task_dir, depth) = self.may_begin(caller, project, place, task, Some(harness))?;
         let mut texts = Texts::default();
-        let (recipe, held) = match source {
-            Source::Copy(copied) => {
-                let held = copied.instructions_held.as_deref();
-                (copied.recipe_within(depth), held)
-            }
+        let (recipe, before) = match source {
+            Source::Copy(copied) => (copied.recipe_within(depth), Some(&copied.before)),
             Source::New(new, profile) => {
                 let places = Places::new(project.root.as_deref(), task_dir)?;
                 let mut recipe = Recipe {
@@ -1061,7 +1058,7 @@ impl Daemon {
                 (recipe, None)
             }
         };
-        Ok(Launching::new((recipe, texts), held, project, env))
+        Launching::new((recipe, texts), before, project, env)
     }
 
     /// Have the spawn on disk before anything of it runs. `report_to` when it is another machine's, which gets its report.
@@ -1080,7 +1077,7 @@ impl Daemon {
         report_to: Option<ReportTo>,
     ) -> io::Result<ClientResponse> {
         let work = self.work_of(asked, task.work.clone())?;
-        let work = work.or_else(|| handoff.work());
+        let work_dir_name = work.or_else(|| handoff.work());
         warnings.append(&mut cleared.warnings);
         let recipe = cleared.recipe();
         let thread = self.next_thread(&project.id, 'p')?;
@@ -1103,17 +1100,19 @@ impl Daemon {
         let response = ClientResponse::Accepted(accepted);
         let created = Created {
             parent: asked.caller.parent_name(),
-            task_dir: Some(recipe.places.task_dir.clone()),
-            cwd: Some(recipe.places.cwd.clone()),
-            agent: recipe.agent.clone(),
-            work,
+            work_dir_name,
             description: task.description.clone().filter(|it| !it.is_empty()),
             forked_from: copied.as_ref().map(|it| it.parent.clone()),
             from_threads: handoff.ids(),
-            instructions_held: copied.as_ref().and_then(|it| it.instructions_held.clone()),
             asked_by: Some(self.caller_record(asked)),
             ..project.created(handle.clone(), recipe.limits.remaining_depth)
         };
+        let mut facts = vec![Fact::ThreadCreated(Box::new(created))];
+        // Those that its parent's conversation went by.
+        let held = copied
+            .as_ref()
+            .and_then(|it| it.before.instructions_held.clone());
+        facts.extend(held.map(|name| Fact::InstructionsHeld { name }));
         let introduction = match copied {
             Some(copied) => Some(copied.introduction(&handle, &asked.caller)),
             None => handoff.introduction(),
@@ -1126,7 +1125,7 @@ impl Daemon {
         );
         message.report_to = report_to;
         let start = Start {
-            facts: vec![Fact::ThreadCreated(Box::new(created))],
+            facts,
             cleared,
             message,
             request: asked.record(&response)?,
@@ -1227,7 +1226,7 @@ impl Daemon {
                 (Some(thread), _) => {
                     let (native_id, recipe) =
                         self.continued_chat(asked, thread, &request, project, profile, is_saved)?;
-                    (native_id, recipe, Some(thread.borrow()))
+                    (native_id, recipe, Some(Before::of(&thread.borrow().state)))
                 }
                 (None, place) => {
                     let place = place.as_ref().expect("a new chat has one");
@@ -1236,10 +1235,7 @@ impl Daemon {
                     (native_id, recipe, None)
                 }
             };
-            let held = before
-                .as_ref()
-                .and_then(|it| it.state.instructions_held.as_deref());
-            let launching = Launching::new(recipe, held, project, &request.env);
+            let launching = Launching::new(recipe, before.as_ref(), project, &request.env)?;
             Ok(Seen::Launch(launching, native_id))
         };
         let launch = match self.clear(asked, look).await? {
@@ -1426,10 +1422,7 @@ impl Daemon {
         if is_new {
             let mut created = Created {
                 from_threads: handoff.ids(),
-                work: handoff.work(),
-                task_dir: Some(recipe.places.task_dir.clone()),
-                cwd: Some(recipe.places.cwd.clone()),
-                agent: recipe.agent.clone(),
+                work_dir_name: handoff.work(),
                 asked_by: Some(self.caller_record(asked)),
                 ..project.created(handle.clone(), recipe.limits.remaining_depth)
             };
@@ -1438,7 +1431,7 @@ impl Daemon {
             match (&spawn, native_id) {
                 (Some(spawn), Some(native_id)) => {
                     let spawn = spawn.borrow();
-                    created.work.clone_from(&spawn.state.work);
+                    created.work_dir_name.clone_from(&spawn.state.work_dir_name);
                     created.description.clone_from(&spawn.state.description);
                     let thread = spawn.handle.clone();
                     shown = Some(Fact::ProcessShown(Conversation { thread, native_id }));
@@ -1541,7 +1534,7 @@ impl Daemon {
             {
                 let thread = thread.borrow();
                 let ended = || {
-                    let (_, why) = thread.state.chat_status();
+                    let (_, why) = thread.state.status_of_process();
                     invalid(why.unwrap_or_else(|| "this chat has ended".to_owned()))
                 };
                 let process = thread.state.running_process(launch.proc_num);
@@ -1632,9 +1625,8 @@ impl Daemon {
     ) -> io::Result<(Option<String>, (Recipe, Texts))> {
         let thread = thread.borrow();
         let (handle, state) = (&thread.handle, &thread.state);
-        let (Some(recipe), Some(at_birth)) = (state.process.recipe(), state.depth_at_birth) else {
-            return Err(invalid(format!("nothing says how {handle} was started")));
-        };
+        let recipe = state.recipe_to_go_on()?;
+        let at_birth = state.depth_at_birth;
         self.must_be_free(handle)?;
         let is_chat = state.is_chat();
         let native_id = match is_chat {
@@ -1952,7 +1944,7 @@ pub fn must_be_takeable(harness: HarnessKind, message: &str) -> io::Result<()> {
 /// A running process can be told what to do only by whoever could have started it as it runs.
 pub fn may_control(caller: &Caller, thread: &Thread) -> io::Result<()> {
     let process = &thread.state.process;
-    let Some(limits) = process.limits().filter(|_| process.ended.is_none()) else {
+    let Some(limits) = thread.state.limits().filter(|_| process.ended.is_none()) else {
         return Ok(());
     };
     // The machine that it was started for knows the limits of its agents, and has looked at them. This one's stay.
