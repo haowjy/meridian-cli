@@ -966,7 +966,7 @@ fn schema(name: Option<&str>, json: bool) -> io::Result<String> {
     let schemas = describe_operations(name).ok_or_else(|| {
         let name = name.unwrap_or_default();
         let problem = format!("there is no operation {name}; `schema` lists them");
-        refusal(problem, Some("not_found".to_owned()))
+        refusal(problem, "not_found".to_owned())
     })?;
     Ok(match (name, json) {
         (None, false) => listing::operations(&schemas),

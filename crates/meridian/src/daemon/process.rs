@@ -609,14 +609,16 @@ impl Daemon {
         spawn_blocking(start).await?
     }
 
-    /// What its last process left running, as of now.
+    /// What its last process left running, as of now. Nothing where none of it ran here.
     pub async fn leftovers(&self, thread: &Shared) -> io::Result<ProcessEnd> {
         let (attempt_id, record) = {
             let thread = thread.borrow();
-            (
-                thread.state.process.attempt_id.clone(),
-                thread.process_file(thread.state.process.proc_num, "pid"),
-            )
+            let process = &thread.state.process;
+            if process.proc_num == 0 {
+                return Ok(ProcessEnd::default());
+            }
+            let record = thread.process_file(process.proc_num, "pid");
+            (process.attempt_id.clone(), record)
         };
         spawn_blocking(move || clean_up(&attempt_id, &record)).await?
     }

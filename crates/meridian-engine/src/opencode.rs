@@ -631,7 +631,7 @@ impl OpenCodeAdapter {
                     if self.request.instructions_changed {
                         out.events.push(HarnessEvent::InstructionsHeld {
                             native_id: self.session_id.clone(),
-                            name: Some(self.request.instructions_name.clone()),
+                            name: self.request.instructions_name.clone(),
                             told_by: None,
                         });
                     }

@@ -436,7 +436,7 @@ impl CodexAdapter {
             return self.give_up(request.mode.failure(), &why, out);
         }
         let native_id = id.clone();
-        let name = Some(request.instructions_name.clone());
+        let name = request.instructions_name.clone();
         self.link = Link::Ready(native_id.clone());
         out.events.push(HarnessEvent::InstructionsHeld {
             native_id,

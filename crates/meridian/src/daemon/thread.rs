@@ -6,7 +6,7 @@ use super::index::{Found, Index, Summary};
 use super::room::{Rest, Room};
 use super::state::{
     Answer, Assignment, Debt, Entry, Fact, MessageState, Outcome, Position, ProcessEnd,
-    ProcessState, RequestRecord, Runs, State,
+    ProcessState, RequestRecord, State,
 };
 use crate::platform::create_private;
 use crate::transport::{error, hash, replace_private};
@@ -55,19 +55,6 @@ pub enum GoesBy {
     OfTheOneBefore,
 }
 
-/// What comes to be known of a thread's conversation, beside the facts of its journal ([`super::state::Entry`]).
-#[derive(Default)]
-pub struct Learned {
-    pub instructions_held: Option<String>,
-    pub moved_from: Option<String>,
-}
-
-impl Learned {
-    pub fn is_nothing(&self) -> bool {
-        self.instructions_held.is_none() && self.moved_from.is_none()
-    }
-}
-
 /// What follows from that.
 #[derive(Default)]
 pub struct Visited {
@@ -75,8 +62,6 @@ pub struct Visited {
     pub handle: String,
     /// For the journal of the thread that the process belongs to.
     pub facts: Vec<Fact>,
-    /// The instructions that this one's conversation goes by, when that is news.
-    pub learned: Learned,
 }
 
 /// What another machine said last of a spawn that it runs for this one. It is what was said, and settles nothing: it is
@@ -262,47 +247,27 @@ impl Thread {
 
     /// On disk first, then in effect.
     pub fn record(&mut self, facts: Vec<Fact>) -> io::Result<()> {
-        self.append(None, None, None, facts, Learned::default())
+        self.append(None, None, None, facts)
     }
 
     /// The conversation is known to go by these instructions.
     pub fn hold_instructions(&mut self, name: String) -> io::Result<()> {
         match self.state.instructions_held.as_ref() == Some(&name) {
             true => Ok(()),
-            false => {
-                let learned = Learned {
-                    instructions_held: Some(name),
-                    ..Learned::default()
-                };
-                self.append(None, None, None, Vec::new(), learned)
-            }
+            false => self.record(vec![Fact::InstructionsHeld { name }]),
         }
     }
 
     /// About a process that may not be the last one.
     pub fn record_of(&mut self, proc_num: u32, facts: Vec<Fact>) -> io::Result<()> {
-        self.append(
-            None,
-            None,
-            self.earlier(proc_num),
-            facts,
-            Learned::default(),
-        )
+        self.append(None, None, self.earlier(proc_num), facts)
     }
 
     /// What follows from a conversation that a process is in. It may be nothing new.
-    pub fn record_visit(
-        &mut self,
-        process: Option<u32>,
-        facts: Vec<Fact>,
-        learned: Learned,
-    ) -> io::Result<()> {
-        match facts.is_empty() && learned.is_nothing() {
+    pub fn record_visit(&mut self, proc_num: u32, facts: Vec<Fact>) -> io::Result<()> {
+        match facts.is_empty() {
             true => Ok(()),
-            false => {
-                let process = process.and_then(|it| self.earlier(it));
-                self.append(None, None, process, facts, learned)
-            }
+            false => self.record_of(proc_num, facts),
         }
     }
 
@@ -323,24 +288,29 @@ impl Thread {
         facts: Vec<Fact>,
         request: Option<RequestRecord>,
     ) -> io::Result<()> {
-        self.append(None, request, None, facts, Learned::default())
+        self.append(None, request, None, facts)
     }
 
+    /// **Every fact is written here**, whatever it came from, and is in effect when this returns. It goes below whatever a later build has
+    /// written that this one doesn't know: see [`Entry`].
     fn append(
         &mut self,
         log: Option<Position>,
         request: Option<RequestRecord>,
         process: Option<u32>,
         facts: Vec<Fact>,
-        learned: Learned,
     ) -> io::Result<()> {
         if !self.marked_open {
             self.index.mark_open(&self.handle, &self.project)?;
             self.marked_open = true;
         }
         if self.journal_length == 0 {
-            fs::create_dir_all(self.directory.join("procs"))?;
+            fs::create_dir_all(&self.directory)?;
             create_private(&self.journal_path())?;
+        }
+        let starts = |it: &Fact| matches!(it, Fact::ProcessStarted { .. });
+        if facts.iter().any(starts) {
+            fs::create_dir_all(self.directory.join("procs"))?;
         }
         let entry = Entry {
             ts_ms: now_ms(),
@@ -348,8 +318,6 @@ impl Thread {
             request,
             process,
             facts,
-            instructions_held: learned.instructions_held,
-            moved_from: learned.moved_from,
         };
         self.journal_length = append_line(&self.journal_path(), self.journal_length, &entry)?;
         let requests: Vec<_> = entry.request.clone().into_iter().collect();
@@ -392,10 +360,11 @@ impl Thread {
 
     /// Of its last process, on whichever machine that is.
     pub fn harness(&self) -> Option<HarnessKind> {
-        let process = &self.state.process;
-        let own = process.recipe().map(|it| it.harness);
         let said = self.said.as_ref().and_then(|it| it.state.harness);
-        own.or(said).or_else(|| process.remote()?.harness)
+        match self.state.process.remote() {
+            Some(remote) => said.or(remote.harness),
+            None => self.state.harness,
+        }
     }
 
     /// What lists show of it that its journal may not have.
@@ -517,7 +486,7 @@ impl Thread {
                 harness: unjournaled.harness.map(HarnessKind::name),
                 agent: state.agent.as_deref(),
                 model: unjournaled.model.as_deref(),
-                work: state.work.as_deref(),
+                work_dir_name: state.work_dir_name.as_deref(),
                 description: state.description.as_deref(),
                 project_root: state.project_root.as_deref(),
                 task_dir: state.task_dir.as_deref(),
@@ -617,8 +586,7 @@ impl Thread {
             read.offset = log.offset;
             let mut seen = None;
             let mut kept = Vec::new();
-            let mut learned = Learned::default();
-            // What can't be read is from another build, and is only passed over.
+            // What can't be read is only passed over: these lines are another program's, perhaps of a later build.
             if let Ok(line) = line {
                 read.line = line.line;
                 match line.event {
@@ -631,11 +599,7 @@ impl Thread {
                         kept = held.map(Fact::ProcessHeld).into_iter().collect();
                     }
                     LogEvent::Harness(event) => match visit_of(event) {
-                        Ok(it) => {
-                            let visited = visit(self, proc_num, it)?;
-                            kept = visited.facts;
-                            learned = visited.learned;
-                        }
+                        Ok(it) => kept = visit(self, proc_num, it)?.facts,
                         Err(event) if is_kept(&event) => {
                             kept = self.kept_facts(event, line.ts_ms)?;
                         }
@@ -646,12 +610,12 @@ impl Thread {
                         kept = vec![Fact::ServerEnded { error }];
                     }
                     LogEvent::CommandTaken { seq, .. } => read.taken = read.taken.max(seq),
-                    LogEvent::ShimStarted { .. } | LogEvent::Unknown(_) => {}
+                    LogEvent::ShimStarted { .. } => {}
                 }
             }
-            if !kept.is_empty() || !learned.is_nothing() {
+            if !kept.is_empty() {
                 let process = self.earlier(proc_num);
-                self.append(Some(read), None, process, kept, learned)?;
+                self.append(Some(read), None, process, kept)?;
                 continue;
             }
             self.state.with_process(proc_num, |state| {
@@ -936,12 +900,12 @@ impl Thread {
         })
     }
 
-    /// With the latest assignment, which only a chat lacks. Of a spawn on another machine that is what that one said,
+    /// With the latest assignment, which a chat lacks and a spawn that was over when it got here. Of a spawn on another machine that is what that one said,
     /// but whether it is over or being cancelled is known here first.
     pub fn status(&self, latest: Option<&Assignment>) -> Status {
         let own = match latest {
             Some(assignment) => self.state.status(assignment),
-            None => self.state.chat_status().0,
+            None => self.state.status_of_process().0,
         };
         let is_known = |it: Status| it.is_over() || it == Status::Cancelling;
         let said = self.said.as_ref().map(|it| it.state.status);
@@ -978,7 +942,7 @@ impl Thread {
             Some(id) => Some(self.assignment(id)?),
             None => state.assignments.last(),
         };
-        if state.process.runs.is_none() {
+        if state.process.runs.is_none() && state.process.ended.is_none() {
             return Err(error(io::ErrorKind::NotFound, "it never started"));
         }
         let (ended, exit) = (state.process.ended.as_ref(), state.process.exit.as_ref());
@@ -986,7 +950,7 @@ impl Thread {
         let mut room = Room::new(Room::REPLY, rest);
         let reason = match found {
             Some(found) => found.outcome.as_ref().and_then(|(_, it)| it.clone()),
-            None => state.chat_status().1,
+            None => state.status_of_process().1,
         };
         let reason = reason.map(|reason| room.fit(&reason, &self.journal_path()));
         let report = match found {
@@ -1025,11 +989,7 @@ impl Thread {
             handle: self.handle.clone(),
             machine: None,
             parent: state.parent.clone(),
-            harness: match &state.process.runs {
-                Some(Runs::Here(recipe)) => Some(recipe.harness),
-                Some(Runs::There(remote)) => remote.harness,
-                None => None,
-            },
+            harness: self.harness(),
             model: state.model.clone(),
             native_id: state.conversation().cloned(),
             assignment: found.map_or(String::new(), |it| it.id.clone()),
@@ -1067,7 +1027,8 @@ impl Thread {
             from_threads: state.from_threads.clone(),
             moved_from: state.moved_from.clone(),
             agent: state.agent.clone(),
-            work: state.work.clone(),
+            // It has no other name so far.
+            work: state.work_dir_name.clone(),
             description: state.description.clone(),
             project: self.project.clone(),
             project_shared: state.project_shared,
@@ -1087,7 +1048,7 @@ fn left_behind_in(assignment: &Assignment) -> String {
 /// What a person knows the terminal by. A plain one has no name.
 fn terminal_label(terminal: &TerminalInfo) -> Option<&str> {
     match terminal {
-        TerminalInfo::Plain {} => None,
+        TerminalInfo::Plain => None,
         TerminalInfo::Herdr { id, name } => Some(name.as_ref().unwrap_or(id)),
     }
 }
@@ -1109,10 +1070,7 @@ fn visit_of(event: HarnessEvent) -> Result<Visit, HarnessEvent> {
             native_id,
             name,
             told_by,
-        } => {
-            let goes_by = name.map_or(GoesBy::Unsaid, GoesBy::Told);
-            (native_id, told_by, false, goes_by, false)
-        }
+        } => (native_id, told_by, false, GoesBy::Told(name), false),
         other => return Err(other),
     };
     Ok(Visit {
@@ -1135,6 +1093,7 @@ fn is_kept(event: &HarnessEvent) -> bool {
             | HarnessEvent::ToolEnd { .. }
             | HarnessEvent::ResponseCompleted { .. }
             | HarnessEvent::UnknownMessage { .. }
+            | HarnessEvent::Unknown
     )
 }
 

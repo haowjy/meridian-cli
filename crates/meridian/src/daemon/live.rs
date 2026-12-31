@@ -290,5 +290,5 @@ fn problem_of(response: ClientResponse, before: &str) -> HubProblem {
         return problem("unreadable_answer", what, "");
     };
     let line = message.lines().next().unwrap_or_default();
-    problem(&code.unwrap_or_default(), format!("{before}{line}"), "")
+    problem(&code, format!("{before}{line}"), "")
 }

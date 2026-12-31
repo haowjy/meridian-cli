@@ -59,7 +59,7 @@ pub struct KnownMachine {
     pub name: String,
     pub kind: Kind,
     pub fingerprint: Fingerprint,
-    /// The one that it has now. An older hub doesn't tell them apart, and then it is 0.
+    /// The one that it has now. 0 for one that was lost a moment ago and still counts as online.
     pub connection: Option<u64>,
     /// It was reached since the hub last said something of it. The hub tells of each machine once a second at most, so
     /// one that has just come may answer while the hub still has it as offline.

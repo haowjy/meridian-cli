@@ -12,26 +12,9 @@ use std::path::{Path, PathBuf};
 
 /// Of one process. Its thread's next ones have the same.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "Recorded")]
 pub struct Places {
     pub task_dir: PathBuf,
     pub cwd: PathBuf,
-}
-
-/// Before there were two, a CLI started where its agent worked.
-#[derive(Deserialize)]
-struct Recorded {
-    task_dir: Option<PathBuf>,
-    cwd: PathBuf,
-}
-
-impl From<Recorded> for Places {
-    fn from(Recorded { task_dir, cwd }: Recorded) -> Self {
-        Self {
-            task_dir: task_dir.unwrap_or_else(|| cwd.clone()),
-            cwd,
-        }
-    }
 }
 
 /// The one place that picks where a CLI starts. In a project that is its root, whatever the agent works on: skills, agents

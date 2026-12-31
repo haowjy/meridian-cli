@@ -211,7 +211,7 @@ pub fn terminal() -> TerminalInfo {
             let name = herdr_name(id.clone());
             TerminalInfo::Herdr { id, name }
         }
-        _ => TerminalInfo::Plain {},
+        _ => TerminalInfo::Plain,
     }
 }
 

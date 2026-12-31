@@ -168,13 +168,12 @@ impl Daemon {
                 "{handle} hasn't got as far as a conversation, so there is nothing to fork"
             ))
         })?;
-        let recipe = state.process.recipe().cloned();
         let mut recipe = Recipe {
             mode: LaunchMode::Contained,
             terminal: None,
             resume: None,
             fork: Some(native_id),
-            ..recipe.ok_or_else(|| invalid("no recipe"))?
+            ..state.recipe_to_go_on()?.clone()
         };
         recipe.places.must_be_there()?;
         if state.is_chat() {

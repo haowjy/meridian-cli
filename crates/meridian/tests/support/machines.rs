@@ -175,7 +175,7 @@ impl Home {
     pub fn ping(&self, machine: &str) -> Result<(), String> {
         match self.ask_of(Some(machine), Origin::owner(), None, ClientRequest::Ping) {
             ClientResponse::Pong { .. } => Ok(()),
-            ClientResponse::Error { code, .. } => Err(code.unwrap()),
+            ClientResponse::Error { code, .. } => Err(code),
             other => panic!("{other:?}"),
         }
     }

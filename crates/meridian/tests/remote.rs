@@ -414,7 +414,7 @@ fn an_agent_looks_and_sends_notes_and_nobody_takes_it_for_another_of_its_name() 
     assert_eq!(sent(theirs("b")), second);
     // Nor does a client here speak for one of another machine.
     let claimed = desk.ask(Claim::Elsewhere(Who::Owner), None, note("c"));
-    assert!(matches!(&claimed, ClientResponse::Error { code: Some(it), .. } if it == "refused"));
+    assert!(matches!(&claimed, ClientResponse::Error { code, .. } if code == "refused"));
 }
 
 /// As a note from an agent here does.

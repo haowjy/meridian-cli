@@ -48,5 +48,5 @@ fn without_a_person(review: Option<EnvReview>, here: &str) -> io::Result<String>
         "a person has to look at this, at a terminal and without --json: {}. Run `meridian-next config confirm` in {here} there",
         names.join(", ")
     );
-    Err(refusal(message, Some("not_confirmed".to_owned())))
+    Err(refusal(message, "not_confirmed".to_owned()))
 }

@@ -177,11 +177,11 @@ impl Talk {
         }
         let native_id = native_id.to_owned();
         let Telling { name, told_by, .. } = telling;
-        let held = name.map(|name| HarnessEvent::InstructionsHeld {
+        let held = HarnessEvent::InstructionsHeld {
             native_id: native_id.clone(),
-            name: Some(name),
+            name,
             told_by: told_by.clone(),
-        });
+        };
         let mut events = Vec::new();
         if is_shown && !was_shown {
             let native_id = native_id.clone();
@@ -198,7 +198,7 @@ impl Talk {
                 begins,
             });
         }
-        events.extend(held);
+        events.push(held);
         // While the TUI wasn't connected nobody was told how its executions went.
         if let Some(status) = text(opened, "/status/type") {
             events.extend(self.set_active(&native_id, status == "active"));

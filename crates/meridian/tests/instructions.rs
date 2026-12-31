@@ -11,7 +11,6 @@ use chats::{CLAUDE, Chat};
 use home::Home;
 #[cfg(unix)]
 use meridian::wire::Accepted;
-use meridian::wire::ClientResponse;
 use serde_json::Value;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -241,18 +240,4 @@ fn a_changed_codex_session_is_told_once_and_again_when_nobody_knows_that_it_was(
         goes_by("", 4);
         assert!(!home.show(&handle).report.contains("AMBER"));
     }
-}
-
-/// A daemon of before that says nothing of whether a conversation has them, or what they are called.
-#[test]
-fn what_an_older_daemon_does_not_say_counts_as_lacking() {
-    let said = r#"{"chat_instructions":{"file":"/x","told_by":null}}"#;
-    let answer: ClientResponse = serde_json::from_str(said).unwrap();
-    let ClientResponse::ChatInstructions {
-        name, is_changed, ..
-    } = answer
-    else {
-        panic!("{answer:?}")
-    };
-    assert_eq!((name, is_changed), (None, true));
 }

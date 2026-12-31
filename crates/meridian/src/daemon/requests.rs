@@ -194,7 +194,7 @@ impl Daemon {
         runs_on: Option<String>,
     ) -> io::Result<Asked> {
         self.learn_conversation(&hello.origin).await?;
-        let operation = lookup(hello.request.wire_op()).expect("every request has a row");
+        let operation = lookup(hello.request.op()).expect("every request has a row");
         let caller = self.identify(&via, &hello.origin, operation)?;
         let input_hash = input_hash(&hello.request, runs_on.as_deref())?;
         if let ClientRequest::Spawn(SpawnRequest {
@@ -1080,7 +1080,7 @@ impl Daemon {
         report_to: Option<ReportTo>,
     ) -> io::Result<ClientResponse> {
         let work = self.work_of(asked, task.work.clone())?;
-        let work = work.or_else(|| handoff.work());
+        let work_dir_name = work.or_else(|| handoff.work());
         warnings.append(&mut cleared.warnings);
         let recipe = cleared.recipe();
         let thread = self.next_thread(&project.id, 'p')?;
@@ -1103,17 +1103,17 @@ impl Daemon {
         let response = ClientResponse::Accepted(accepted);
         let created = Created {
             parent: asked.caller.parent_name(),
-            task_dir: Some(recipe.places.task_dir.clone()),
-            cwd: Some(recipe.places.cwd.clone()),
-            agent: recipe.agent.clone(),
-            work,
+            work_dir_name,
             description: task.description.clone().filter(|it| !it.is_empty()),
             forked_from: copied.as_ref().map(|it| it.parent.clone()),
             from_threads: handoff.ids(),
-            instructions_held: copied.as_ref().and_then(|it| it.instructions_held.clone()),
             asked_by: Some(self.caller_record(asked)),
             ..project.created(handle.clone(), recipe.limits.remaining_depth)
         };
+        let mut facts = vec![Fact::ThreadCreated(Box::new(created))];
+        // Those that its parent's conversation went by.
+        let held = copied.as_ref().and_then(|it| it.instructions_held.clone());
+        facts.extend(held.map(|name| Fact::InstructionsHeld { name }));
         let introduction = match copied {
             Some(copied) => Some(copied.introduction(&handle, &asked.caller)),
             None => handoff.introduction(),
@@ -1126,7 +1126,7 @@ impl Daemon {
         );
         message.report_to = report_to;
         let start = Start {
-            facts: vec![Fact::ThreadCreated(Box::new(created))],
+            facts,
             cleared,
             message,
             request: asked.record(&response)?,
@@ -1426,10 +1426,7 @@ impl Daemon {
         if is_new {
             let mut created = Created {
                 from_threads: handoff.ids(),
-                work: handoff.work(),
-                task_dir: Some(recipe.places.task_dir.clone()),
-                cwd: Some(recipe.places.cwd.clone()),
-                agent: recipe.agent.clone(),
+                work_dir_name: handoff.work(),
                 asked_by: Some(self.caller_record(asked)),
                 ..project.created(handle.clone(), recipe.limits.remaining_depth)
             };
@@ -1438,7 +1435,7 @@ impl Daemon {
             match (&spawn, native_id) {
                 (Some(spawn), Some(native_id)) => {
                     let spawn = spawn.borrow();
-                    created.work.clone_from(&spawn.state.work);
+                    created.work_dir_name.clone_from(&spawn.state.work_dir_name);
                     created.description.clone_from(&spawn.state.description);
                     let thread = spawn.handle.clone();
                     shown = Some(Fact::ProcessShown(Conversation { thread, native_id }));
@@ -1541,7 +1538,7 @@ impl Daemon {
             {
                 let thread = thread.borrow();
                 let ended = || {
-                    let (_, why) = thread.state.chat_status();
+                    let (_, why) = thread.state.status_of_process();
                     invalid(why.unwrap_or_else(|| "this chat has ended".to_owned()))
                 };
                 let process = thread.state.running_process(launch.proc_num);
@@ -1632,9 +1629,8 @@ impl Daemon {
     ) -> io::Result<(Option<String>, (Recipe, Texts))> {
         let thread = thread.borrow();
         let (handle, state) = (&thread.handle, &thread.state);
-        let (Some(recipe), Some(at_birth)) = (state.process.recipe(), state.depth_at_birth) else {
-            return Err(invalid(format!("nothing says how {handle} was started")));
-        };
+        let recipe = state.recipe_to_go_on()?;
+        let at_birth = state.depth_at_birth;
         self.must_be_free(handle)?;
         let is_chat = state.is_chat();
         let native_id = match is_chat {

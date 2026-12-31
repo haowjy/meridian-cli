@@ -43,7 +43,6 @@ struct TrustedFile {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Drain {
     pub since: u64,
-    #[serde(default)]
     pub retire_at: Option<u64>,
 }
 

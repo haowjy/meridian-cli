@@ -208,7 +208,7 @@ fn the_system_starts_it_again_unless_it_was_told_to_stop() {
     let log = served.inner.run("daemon.log");
     let failures = || {
         let log = std::fs::read_to_string(&log).unwrap_or_default();
-        log.matches("written by a newer").count()
+        log.matches("from a newer build").count()
     };
     kill(served.daemon().unwrap().0);
     std::thread::sleep(STARTED_AGAIN * 2);

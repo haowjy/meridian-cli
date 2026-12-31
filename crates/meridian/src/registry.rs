@@ -76,8 +76,6 @@ impl CallerPolicy {
 pub struct OperationSpec {
     /// What it is called everywhere, and on the wire too.
     pub name: &'static str,
-    /// What `op` is when this build asks. Older ones know those from before the registry by no other name.
-    pub wire_op: &'static str,
     /// The words that ask for it on the command line. One that only Meridian's own programs ask for has none.
     pub cli_command: Option<&'static str>,
     pub remote_scope: RemoteScope,
@@ -95,12 +93,10 @@ pub struct OperationSpec {
 const fn asked_for_by(
     cli_command: &'static str,
     name: &'static str,
-    wire_op: &'static str,
     answers: &'static [&'static str],
 ) -> OperationSpec {
     OperationSpec {
         name,
-        wire_op,
         cli_command: Some(cli_command),
         remote_scope: RemoteScope::None,
         caller_policy: CallerPolicy::Anyone,
@@ -111,14 +107,10 @@ const fn asked_for_by(
     }
 }
 
-const fn internal(
-    name: &'static str,
-    wire_op: &'static str,
-    answers: &'static [&'static str],
-) -> OperationSpec {
+const fn internal(name: &'static str, answers: &'static [&'static str]) -> OperationSpec {
     OperationSpec {
         cli_command: None,
-        ..asked_for_by("", name, wire_op, answers)
+        ..asked_for_by("", name, answers)
     }
 }
 
@@ -135,37 +127,36 @@ const OWNER_DECIDES_ON_HUBS: CallerPolicy = CallerPolicy::Owner(
 );
 
 pub static OPERATIONS: &[OperationSpec] = &[
-    internal("daemon.ping", "ping", &["pong"])
+    internal("daemon.ping", &["pong"])
         .remotely(RemoteScope::Read)
         .looks(),
-    asked_for_by("daemon stop", "daemon.stop", "daemon_stop", &["stopping"])
+    asked_for_by("daemon stop", "daemon.stop", &["stopping"])
         .by(CallerPolicy::Owner("only a person may stop the daemon"))
         .repeatable(),
     asked_for_by(
         "spawn",
         "spawn.create",
-        "spawn.begin",
         &["accepted", "unconfirmed"],
     )
     .by(CallerPolicy::MaySpawn)
     .by_the_log(),
-    asked_for_by("spawn show", "spawn.show", "show", &["thread"])
+    asked_for_by("spawn show", "spawn.show", &["thread"])
         .remotely(RemoteScope::Read)
         .looks()
         .by_the_log(),
-    asked_for_by("spawn wait", "spawn.wait", "wait", &["waited"])
+    asked_for_by("spawn wait", "spawn.wait", &["waited"])
         .remotely(RemoteScope::Read)
         .looks()
         .by_the_log(),
-    asked_for_by("spawn wait", "spawn.owed", "spawn.owed", &["owed"]).looks(),
-    asked_for_by("spawn list", "spawn.list", "spawn.list", &["threads"])
+    asked_for_by("spawn wait", "spawn.owed", &["owed"]).looks(),
+    asked_for_by("spawn list", "spawn.list", &["threads"])
         .remotely(RemoteScope::Read)
         .looks(),
-    asked_for_by("spawn cancel", "spawn.cancel", "cancel", &["done"])
+    asked_for_by("spawn cancel", "spawn.cancel", &["done"])
         .by(CallerPolicy::OwnSpawns)
         .remotely(RemoteScope::Control)
         .repeatable(),
-    asked_for_by("spawn done", "spawn.done", "done", &["done"])
+    asked_for_by("spawn done", "spawn.done", &["done"])
         .by(CallerPolicy::OwnSpawnsOrSelf)
         .remotely(RemoteScope::Control)
         .by_the_log(),
@@ -173,68 +164,63 @@ pub static OPERATIONS: &[OperationSpec] = &[
     asked_for_by(
         "message",
         "thread.message",
-        "message",
         &["accepted", "held", "unconfirmed"],
     )
     .remotely(RemoteScope::Note)
     .by_the_log(),
     // It only looks, like `spawn show`. What is typed there are requests of their own.
-    asked_for_by("attach", "thread.attach", "attach", &["thread", "line"])
+    asked_for_by("attach", "thread.attach", &["thread", "line"])
         .by(CallerPolicy::OwnSpawns)
         .remotely(RemoteScope::Read)
         .looks()
         .by_the_log(),
-    asked_for_by("spawn answer", "thread.answer", "answer", &["done"])
+    asked_for_by("spawn answer", "thread.answer", &["done"])
         .by(CallerPolicy::Owner(
             "only a person may answer a permission request. They answer with `meridian-next spawn answer` or `attach`, \
              and unanswered it is declined after 4 minutes",
         ))
         .remotely(RemoteScope::Control)
         .by_the_log(),
-    asked_for_by("attach", "thread.interrupt", "interrupt", &["done"])
+    asked_for_by("attach", "thread.interrupt", &["done"])
         .by(CallerPolicy::OwnSpawns)
         .remotely(RemoteScope::Control)
         .by_the_log(),
-    asked_for_by("live", "thread.live", "thread.live", &["threads"]).looks(),
-    internal("thread.list_summary", "thread.list_summary", &["threads"])
+    asked_for_by("live", "thread.live", &["threads"]).looks(),
+    internal("thread.list_summary", &["threads"])
         .remotely(RemoteScope::Read)
         .looks(),
     asked_for_by(
         "chat",
         "chat.start",
-        "chat.begin",
         &["chat_launch", "unconfirmed"],
     )
     .by(PERSON_STARTS_CHATS),
-    internal("chat.started", "chat_started", &["done"])
+    internal("chat.started", &["done"])
         .by(PERSON_STARTS_CHATS)
         .repeatable(),
-    internal("chat.exited", "chat_exited", &["chat_exited"])
+    internal("chat.exited", &["chat_exited"])
         .by(PERSON_STARTS_CHATS)
         .repeatable(),
     internal(
         "chat.report_conversation",
-        "report_conversation",
         &["conversation_reported"],
     )
     .by(CallerPolicy::ChatTui)
     .repeatable(),
-    internal("chat.follow", "chat.follow", &["done"])
+    internal("chat.follow", &["done"])
         .by(CallerPolicy::ChatTui)
         .repeatable(),
     internal(
-        "chat.instructions",
         "chat.instructions",
         &["chat_instructions"],
     )
     .by(CallerPolicy::ChatTui)
     .repeatable(),
     // These two are found by a project's directory, which another machine doesn't know.
-    asked_for_by("work list", "work.list", "work.list", &["work"]).looks(),
-    asked_for_by("standing", "standing.show", "standing.show", &["standing"]).looks(),
+    asked_for_by("work list", "work.list", &["work"]).looks(),
+    asked_for_by("standing", "standing.show", &["standing"]).looks(),
     asked_for_by(
         "config reload",
-        "config.reload",
         "config.reload",
         &["config_reloaded"],
     )
@@ -245,14 +231,12 @@ pub static OPERATIONS: &[OperationSpec] = &[
     asked_for_by(
         "config confirm",
         "config.review",
-        "config.review",
         &["config_review"],
     )
     .by(OWNER_CONFIRMS)
     .repeatable(),
     asked_for_by(
         "config confirm",
-        "config.confirm",
         "config.confirm",
         &["done"],
     )
@@ -261,33 +245,30 @@ pub static OPERATIONS: &[OperationSpec] = &[
     asked_for_by(
         "config show",
         "config.show",
-        "config.show",
         &["config_shown"],
     )
     .looks(),
     asked_for_by(
         "config get",
         "config.get",
-        "config.get",
         &["config_setting"],
     )
     .looks(),
-    asked_for_by("schema", "schema.show", "schema.show", &["schemas"]).looks(),
+    asked_for_by("schema", "schema.show", &["schemas"]).looks(),
     // Never from another machine, not even to look: whom this one trusts is its owner's to know, here.
-    asked_for_by("hub join", "hub.enroll", "hub.enroll", &["hub_enrolled"])
+    asked_for_by("hub join", "hub.enroll", &["hub_enrolled"])
         .by(OWNER_DECIDES_ON_HUBS)
         .repeatable(),
-    asked_for_by("hub join", "hub.join", "hub.join", &["hub_status"])
+    asked_for_by("hub join", "hub.join", &["hub_status"])
         .by(OWNER_DECIDES_ON_HUBS)
         .repeatable(),
-    asked_for_by("hub leave", "hub.leave", "hub.leave", &["hub_left"])
+    asked_for_by("hub leave", "hub.leave", &["hub_left"])
         .by(OWNER_DECIDES_ON_HUBS)
         .repeatable(),
-    asked_for_by("hub status", "hub.status", "hub.status", &["hub_status"]).looks(),
-    asked_for_by("hub list", "hub.list", "hub.list", &["hub_machines"]).looks(),
+    asked_for_by("hub status", "hub.status", &["hub_status"]).looks(),
+    asked_for_by("hub list", "hub.list", &["hub_machines"]).looks(),
     asked_for_by(
         "hub reconnect",
-        "hub.reconnect",
         "hub.reconnect",
         &["hub_status"],
     )
@@ -296,52 +277,47 @@ pub static OPERATIONS: &[OperationSpec] = &[
     asked_for_by(
         "hub trust",
         "hub.candidate",
-        "hub.candidate",
         &["hub_candidate"],
     )
     .by(OWNER_DECIDES_ON_HUBS)
     .repeatable(),
-    asked_for_by("hub trust", "hub.trust", "hub.trust", &["hub_trust"])
+    asked_for_by("hub trust", "hub.trust", &["hub_trust"])
         .by(OWNER_DECIDES_ON_HUBS)
         .repeatable(),
-    asked_for_by("hub trust", "hub.distrust", "hub.distrust", &["hub_trust"])
+    asked_for_by("hub trust", "hub.distrust", &["hub_trust"])
         .by(OWNER_DECIDES_ON_HUBS)
         .repeatable(),
-    asked_for_by("hub drain", "hub.drain", "hub.drain", &["hub_status"])
+    asked_for_by("hub drain", "hub.drain", &["hub_status"])
         .by(OWNER_DECIDES_ON_HUBS)
         .repeatable(),
     asked_for_by(
         "hub drain",
-        "hub.cancel_drain",
         "hub.cancel_drain",
         &["hub_status"],
     )
     .by(OWNER_DECIDES_ON_HUBS)
     .repeatable(),
     // What two machines settle about a spawn that one of them runs for the other.
-    internal("remote.start", "remote.begin", &["accepted"])
+    internal("remote.start", &["accepted"])
         .by(CallerPolicy::Machine)
         .remotely(RemoteScope::Spawn)
         .repeatable(),
-    internal("remote.cancel", "remote.cancel", &["thread"])
+    internal("remote.cancel", &["thread"])
         .by(CallerPolicy::Machine)
         .remotely(RemoteScope::Agreed)
         .repeatable(),
-    internal("remote.known", "remote.known", &["thread"])
+    internal("remote.known", &["thread"])
         .by(CallerPolicy::Machine)
         .remotely(RemoteScope::Agreed)
         .repeatable(),
-    internal("remote.report", "remote.report", &["done"])
+    internal("remote.report", &["done"])
         .by(CallerPolicy::Machine)
         .remotely(RemoteScope::Agreed)
         .repeatable(),
 ];
 
-/// By any of its names.
 pub fn lookup(name: &str) -> Option<&'static OperationSpec> {
-    OPERATIONS
-        .iter()
-        .find(|it| it.name == name || it.wire_op == name)
+    OPERATIONS.iter().find(|it| it.name == name)
 }
 
 /// All of them, or the one with this name.
@@ -367,7 +343,7 @@ impl OperationSpec {
         if let Some(handle) = handle {
             message += &format!(" To see how it stands: {program} spawn show {handle}");
         }
-        refusal(message, Some("outcome_unknown".to_owned()))
+        refusal(message, "outcome_unknown".to_owned())
     }
 
     const fn by(self, caller_policy: CallerPolicy) -> Self {
@@ -407,7 +383,7 @@ impl OperationSpec {
     }
 
     pub fn input_schema(&self) -> Value {
-        variants_of::<ClientRequest>(|it| it["properties"]["op"]["const"] == self.wire_op)
+        variants_of::<ClientRequest>(|it| it["properties"]["op"]["const"] == self.name)
     }
 
     pub fn output_schema(&self) -> Value {
@@ -423,7 +399,6 @@ impl OperationSpec {
     fn describe(&self) -> OperationSchema {
         OperationSchema {
             name: self.name.to_owned(),
-            wire_op: self.wire_op.to_owned(),
             cli_command: self.cli_command.map(str::to_owned),
             internal: self.cli_command.is_none(),
             remote_scope: self.remote_scope,
@@ -509,21 +484,14 @@ mod tests {
         let herdr = json!({"kind": "herdr", "id": "x"});
         let continued = json!({"handle": "p1", "args": []});
         let starts = [
-            json!({"op": "spawn.begin", "task": task, "env": [], "from": {"new": new}}),
-            json!({"op": "spawn.begin", "task": task, "env": [], "from": {"continued": continued}}),
-            json!({"op": "chat.begin", "args": [], "terminal": {"kind": "plain"}}),
-            json!({"op": "chat.begin", "args": [], "terminal": herdr}),
-            json!({"op": "remote.begin", "handle": "p1", "task": task, "spawn": new, "remaining_depth": 1}),
+            json!({"op": "spawn.create", "task": task, "env": [], "from": {"new": new}}),
+            json!({"op": "spawn.create", "task": task, "env": [], "from": {"continued": continued}}),
+            json!({"op": "chat.start", "args": [], "terminal": {"kind": "plain"}}),
+            json!({"op": "chat.start", "args": [], "terminal": herdr}),
+            json!({"op": "remote.start", "handle": "p1", "task": task, "spawn": new, "remaining_depth": 1}),
         ];
         let read = |start: &Value| serde_json::from_value::<ClientRequest>(start.clone());
-        let parts = [
-            "",
-            "/task",
-            "/from/new",
-            "/from/continued",
-            "/spawn",
-            "/terminal",
-        ];
+        let parts = ["", "/task", "/from/new", "/from/continued", "/spawn"];
         let mut tried = 0;
         for start in starts {
             read(&start).unwrap();
@@ -540,42 +508,41 @@ mod tests {
                 }
             }
         }
-        assert_eq!(tried, 13);
+        assert_eq!(tried, 11);
     }
 
-    /// Every variant of the request has its row and every row its variant, and each is read by both names
-    /// and says the same again.
+    /// Every variant of the request has its row and every row its variant.
     #[test]
     fn every_request_has_its_operation() {
         let schema = schemars::schema_for!(ClientRequest).to_value();
         let variants = schema["oneOf"].as_array().unwrap();
         let ops = variants.iter().map(|it| &it["properties"]["op"]["const"]);
         let mut ops: Vec<_> = ops.map(|it| it.as_str().unwrap()).collect();
-        let mut rows: Vec<_> = OPERATIONS.iter().map(|it| it.wire_op).collect();
+        let mut rows: Vec<_> = OPERATIONS.iter().map(|it| it.name).collect();
         ops.sort();
         rows.sort();
         assert_eq!(ops, rows);
 
         let samples = json!([
-            {"op": "ping"},
-            {"op": "spawn.begin", "task": {"prompt": "x"}, "env": [], "from":
-                {"new": {"args": [], "cwd": "/", "harness": "claude"}}},
-            {"op": "chat.begin", "args": [], "task_dir": "/", "terminal": {"kind": "plain"}},
-            {"op": "chat_started", "handle": "c1", "proc_num": 1},
-            {"op": "chat_exited", "handle": "c1", "proc_num": 1, "code": 0},
-            {"op": "report_conversation", "native_id": "x", "shown": true},
+            {"op": "daemon.ping"},
+            {"op": "spawn.create", "task": {"prompt": "x"}, "env": [], "from":
+                {"new": {"args": [], "task_dir": "/", "harness": "claude"}}},
+            {"op": "chat.start", "args": [], "task_dir": "/", "terminal": {"kind": "plain"}},
+            {"op": "chat.started", "handle": "c1", "proc_num": 1},
+            {"op": "chat.exited", "handle": "c1", "proc_num": 1, "code": 0},
+            {"op": "chat.report_conversation", "native_id": "x", "shown": true},
             {"op": "chat.follow"},
             {"op": "chat.instructions", "native_id": "x"},
-            {"op": "show", "handle": "p1"},
-            {"op": "wait", "handle": "p1", "assignment": "x"},
+            {"op": "spawn.show", "handle": "p1"},
+            {"op": "spawn.wait", "handle": "p1", "assignment": "x"},
             {"op": "spawn.owed"},
-            {"op": "attach", "handle": "p1"},
-            {"op": "message", "handle": "p1", "text": "x", "may_join": true, "env": []},
-            {"op": "answer", "handle": "p1", "request_id": "x", "allow": true},
-            {"op": "interrupt", "handle": "p1"},
-            {"op": "cancel", "handle": "p1"},
-            {"op": "done", "handle": "p1"},
-            {"op": "daemon_stop"},
+            {"op": "thread.attach", "handle": "p1"},
+            {"op": "thread.message", "handle": "p1", "text": "x", "may_join": true, "env": []},
+            {"op": "thread.answer", "handle": "p1", "request_id": "x", "allow": true},
+            {"op": "thread.interrupt", "handle": "p1"},
+            {"op": "spawn.cancel", "handle": "p1"},
+            {"op": "spawn.done", "handle": "p1"},
+            {"op": "daemon.stop"},
             {"op": "thread.live", "machine": "x", "refresh": true},
             {"op": "spawn.list", "view": "active", "limit": 5},
             {"op": "thread.list_summary"},
@@ -600,32 +567,28 @@ mod tests {
             {"op": "hub.cancel_drain"},
         ]);
         let between_machines = json!([
-            {"op": "remote.begin", "handle": "p1", "project": "x", "remaining_depth": null, "task": {"prompt": "x"},
-                "spawn": {"args": [], "cwd": "."}},
+            {"op": "remote.start", "handle": "p1", "project": "x", "remaining_depth": null, "task": {"prompt": "x"},
+                "spawn": {"args": [], "task_dir": "."}},
             {"op": "remote.cancel", "start": "x"},
             {"op": "remote.known", "start": "x"},
             {"op": "remote.report", "handle": "p1", "start": "x", "state": {
                 "handle": "p2", "assignment": "x", "status": "ok", "report": "x", "unfinished_text": "", "ended": true,
-                "permissions": [], "waiting_for": [], "undelivered": [], "leftovers": [],
-                "leftovers_may_be_incomplete": false, "cursor": {"proc_num": 1, "line": 1}}},
+                "permissions": [], "waiting_for": [], "undelivered": [], "conflicted_with": [], "leftovers": [],
+                "leftovers_may_be_incomplete": false, "project": "x", "project_shared": true, "cursor": {"proc_num": 1, "line": 1}}},
         ]);
         let samples = [samples, between_machines].map(|it| it.as_array().unwrap().clone());
         let samples = samples.concat();
         assert_eq!(samples.len(), OPERATIONS.len());
         for sample in samples {
-            let mut sample = sample.clone();
             let request: ClientRequest = serde_json::from_value(sample.clone()).unwrap();
-            let spec = lookup(request.wire_op()).unwrap();
-            assert_eq!(sample["op"], spec.wire_op);
+            let spec = lookup(request.op()).unwrap();
+            assert_eq!(sample["op"], spec.name);
             let written = serde_json::to_value(&request).unwrap();
             for (field, value) in sample.as_object().unwrap() {
                 // What a part leaves out is written with its default.
                 let is_part = value.is_object();
                 assert!(is_part || written[field] == *value, "{} {field}", spec.name);
             }
-            sample["op"] = json!(spec.name);
-            let renamed: ClientRequest = serde_json::from_value(sample).unwrap();
-            assert_eq!(serde_json::to_value(renamed).unwrap(), written);
             assert!(spec.input_schema().is_object(), "{}", spec.name);
             let outputs = spec.output_schema()["oneOf"].as_array().map_or(1, Vec::len);
             assert_eq!(outputs, spec.answers.len() + 1, "{}", spec.name);

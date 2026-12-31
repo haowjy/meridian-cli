@@ -146,6 +146,7 @@ fn read_work(directory: &Path) -> io::Result<Option<WorkItem>> {
     };
     let status: StatusFile = serde_json::from_str(&text)?;
     let filled = |text: Option<String>| text.filter(|it| !it.trim().is_empty());
+    // It has no other so far.
     let name = directory.file_name().unwrap_or_default();
     Ok(Some(WorkItem {
         name: name.to_string_lossy().into_owned(),
@@ -201,7 +202,8 @@ fn list_work(contexts: &Contexts, done: bool) -> WorkList {
     list
 }
 
-fn find_work(contexts: &Contexts, name: &str) -> Result<WorkItem, String> {
+/// By its directory's name, which is all that a thread has of it. An active one counts over an archived one.
+fn find_work(contexts: &Contexts, dir_name: &str) -> Result<WorkItem, String> {
     let context = contexts.config.context.get("work");
     let context = context.ok_or("this project has no [context.work]")?;
     let places = [
@@ -215,7 +217,7 @@ fn find_work(contexts: &Contexts, name: &str) -> Result<WorkItem, String> {
         let Ok(directory) = contexts.find(context, field, path) else {
             continue;
         };
-        let directory = directory.join(name);
+        let directory = directory.join(dir_name);
         let is_link = fs::symlink_metadata(&directory).is_ok_and(|it| it.is_symlink());
         let found = match is_link {
             true => Ok(None),
@@ -283,15 +285,15 @@ impl Daemon {
         }
     }
 
-    /// A work item of this project's, if it has one by this name.
+    /// A work item of this project's, if it has one in a directory of this name.
     pub async fn work_item(
         &self,
         asked: &Asked,
         project: Project,
-        name: &str,
+        dir_name: &str,
     ) -> io::Result<Option<WorkItem>> {
-        let (contexts, name) = (self.contexts(asked, project), name.to_owned());
-        Ok(spawn_blocking(move || find_work(&contexts, &name).ok()).await?)
+        let (contexts, dir_name) = (self.contexts(asked, project), dir_name.to_owned());
+        Ok(spawn_blocking(move || find_work(&contexts, &dir_name).ok()).await?)
     }
 
     pub async fn list_work(
@@ -323,7 +325,11 @@ impl Daemon {
         let own = |thread: Shared| {
             let thread = thread.borrow();
             let state = &thread.state;
-            (state.agent.clone(), state.work.clone(), state.is_chat())
+            (
+                state.agent.clone(),
+                state.work_dir_name.clone(),
+                state.is_chat(),
+            )
         };
         let (agent, own_work, is_chat) = caller.map(own).unwrap_or_default();
         let name = asked.caller.handle().map(str::to_owned);

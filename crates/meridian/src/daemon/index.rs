@@ -17,7 +17,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// In the file's name, so a new version starts a new file.
-const VERSION: u32 = 12;
+const VERSION: u32 = 13;
 
 const SCHEMA: &str = "
 CREATE TABLE threads (
@@ -31,7 +31,8 @@ CREATE TABLE threads (
     harness TEXT,
     agent TEXT,
     model TEXT,
-    work TEXT,
+    -- As `State::work_dir_name`.
+    work_dir_name TEXT,
     description TEXT,
     project_root TEXT,
     task_dir TEXT,
@@ -97,7 +98,7 @@ CREATE VIEW listed AS SELECT
         WHEN alive THEN 'ok'
         ELSE status
     END AS status,
-    harness, agent, model, work, description, project_root, task_dir, cwd, alive, created_at,
+    harness, agent, model, work_dir_name, description, project_root, task_dir, cwd, alive, created_at,
     updated_at, started_at, ended_at, idle_since_ms, cache_deadline_ms, waiting_permission, terminal_label,
     machine, started_for, start
 -- Without a line in its journal there was never such a thread.
@@ -178,7 +179,7 @@ pub struct Summary<'a> {
     pub harness: Option<&'a str>,
     pub agent: Option<&'a str>,
     pub model: Option<&'a str>,
-    pub work: Option<&'a str>,
+    pub work_dir_name: Option<&'a str>,
     pub description: Option<&'a str>,
     pub project_root: Option<&'a Path>,
     pub task_dir: Option<&'a Path>,
@@ -222,7 +223,7 @@ pub struct ThreadRow {
     pub harness: Option<String>,
     pub agent: Option<String>,
     pub model: Option<String>,
-    pub work: Option<String>,
+    pub work_dir_name: Option<String>,
     pub description: Option<String>,
     pub project_root: Option<String>,
     pub task_dir: Option<String>,
@@ -247,12 +248,13 @@ pub struct SpawnListFilter<'a> {
     pub project: Option<&'a str>,
     pub view: SpawnView,
     pub status: Option<&'a str>,
-    pub work: Option<&'a str>,
+    pub work_dir_name: Option<&'a str>,
     pub limit: usize,
 }
 
-/// Those of earlier versions, which nothing reads any more. Only once this version's is ready.
-pub fn delete_older(state: &Path) -> io::Result<()> {
+/// Those of other versions. A later one's too: it doesn't have what this build now adds to the journals, and its build would trust it.
+/// Only once this version's is ready.
+pub fn delete_others(state: &Path) -> io::Result<()> {
     for file in fs::read_dir(state)? {
         let file = file?;
         let name = file.file_name();
@@ -261,7 +263,7 @@ pub fn delete_older(state: &Path) -> io::Result<()> {
             let is_ours = ["sqlite3", "sqlite3-wal", "sqlite3-shm", "damaged"].contains(&rest);
             version.parse::<u32>().ok().filter(|_| is_ours)
         });
-        if version.is_some_and(|version| version < VERSION) {
+        if version.is_some_and(|version| version != VERSION) {
             fs::remove_file(file.path())?;
         }
     }
@@ -546,7 +548,7 @@ impl Index {
         }
         let text = |path: Option<&Path>| path.map(|it| it.to_string_lossy().into_owned());
         let statement = "INSERT OR REPLACE INTO threads
-            (handle, project, project_shared, parent, forked_from, status, harness, agent, model, work,
+            (handle, project, project_shared, parent, forked_from, status, harness, agent, model, work_dir_name,
              description, project_root, task_dir, cwd, alive, open, journal_offset, created_at, updated_at,
              started_at, ended_at, idle_since_ms, cache_deadline_ms, native_id,
              waiting_permission, terminal_label, machine, started_for, start)
@@ -562,7 +564,7 @@ impl Index {
             thread.harness,
             thread.agent,
             thread.model,
-            thread.work,
+            thread.work_dir_name,
             thread.description,
             text(thread.project_root),
             text(thread.task_dir),
@@ -654,7 +656,7 @@ impl Index {
             harness: row.get("harness")?,
             agent: row.get("agent")?,
             model: row.get("model")?,
-            work: row.get("work")?,
+            work_dir_name: row.get("work_dir_name")?,
             description: row.get("description")?,
             project_root: row.get("project_root")?,
             task_dir: row.get("task_dir")?,
@@ -731,7 +733,7 @@ impl Index {
         let wanted = [
             ("project = ?", &filter.project),
             ("status = ?", &filter.status),
-            ("work = ?", &filter.work),
+            ("work_dir_name = ?", &filter.work_dir_name),
         ];
         for (condition, value) in wanted {
             if let Some(value) = value {
@@ -825,7 +827,7 @@ mod tests {
             harness: Some("claude"),
             agent: None,
             model: None,
-            work: None,
+            work_dir_name: None,
             description: None,
             project_root: None,
             task_dir: None,

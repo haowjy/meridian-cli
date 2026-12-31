@@ -264,7 +264,7 @@ fn an_answer_is_to_what_was_shown() {
     let ClientResponse::Error { code, .. } = answer else {
         panic!("{answer:?}");
     };
-    assert_eq!(code.as_deref(), Some("changed_meanwhile"));
+    assert_eq!(code, "changed_meanwhile");
     assert!(!home.state().join("confirmed.json").exists());
     let start = start();
     assert!(text(&home.output(&start).stdout).contains(NONE));

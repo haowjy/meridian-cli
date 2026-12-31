@@ -199,7 +199,7 @@ impl Daemon {
         let created = Created {
             parent: caller.parent_name(),
             agent: start.spawn.agent.clone(),
-            work: start.task.work.clone(),
+            work_dir_name: start.task.work.clone(),
             description: start.task.description.clone().filter(|it| !it.is_empty()),
             asked_by: Some(self.caller_record(asked)),
             ..project.created(handle.clone(), depth)
@@ -215,13 +215,8 @@ impl Daemon {
             note: false,
             warnings: Vec::new(),
         };
-        let there = There {
-            machine: machine.to_owned(),
-            key: random_id()?,
-            who: caller.who.clone(),
-            remaining_depth: depth,
-            start,
-        };
+        let (machine, who) = (machine.to_owned(), caller.who.clone());
+        let there = There::new(machine, random_id()?, who, depth, &start)?;
         let facts = vec![
             Fact::ThreadCreated(Box::new(created)),
             Fact::ProcessAsked {
@@ -256,7 +251,8 @@ impl Daemon {
                     && let Some(why) = &end.error
                 {
                     let why = format!("{handle} never started: {why}");
-                    return Err(refusal(why, end.code.clone()));
+                    let code = end.code.clone().unwrap_or_else(|| "failed".to_owned());
+                    return Err(refusal(why, code));
                 }
                 if remote.handle.is_some() || process.ended.is_some() {
                     accepted.warnings.extend(remote.warnings.clone());
@@ -401,7 +397,17 @@ impl Daemon {
                 Due::Cancel => (None, ClientRequest::RemoteCancel { start }),
                 Due::Known => (None, ClientRequest::RemoteKnown { start }),
                 Due::Start => {
-                    let mut asked = there.start.clone();
+                    let mut asked = match there.start() {
+                        Ok(it) => it,
+                        // A later build finds it as it was, or its person gives it up.
+                        Err(why) => {
+                            super::daemon_log!(
+                                "{} waits for the build that began it: {why}",
+                                thread.handle
+                            );
+                            return Ok(Told::Unheard);
+                        }
+                    };
                     let first = state.assignments.last().and_then(|it| it.messages.first());
                     asked.task.prompt = first.map_or(String::new(), |it| it.text.clone());
                     (Some(start), ClientRequest::RemoteStart(Box::new(asked)))
@@ -448,17 +454,15 @@ impl Daemon {
                     false => message,
                 };
                 // It couldn't read what it was sent.
-                if sent.get() && code.as_deref() == Some("invalid_data") {
+                if sent.get() && code == "invalid_data" {
                     why += &format!(
                         ". {name} may have another version of Meridian: update the older one"
                     );
                 }
-                end_unstarted(&mut thread, why, code)?;
+                end_unstarted(&mut thread, why, Some(code))?;
             }
             (Due::Known, ClientResponse::Thread(state)) => thread.hear(state),
-            (Due::Known, ClientResponse::Error { code, .. })
-                if code.as_deref() == Some(NEVER_STARTED) =>
-            {
+            (Due::Known, ClientResponse::Error { code, .. }) if code == NEVER_STARTED => {
                 let why = format!(
                     "{name} has no memory of it, so that machine may have been set back to an older copy"
                 );
@@ -470,12 +474,9 @@ impl Daemon {
                 }
                 thread.hear(state);
             }
-            (Due::Cancel, ClientResponse::Error { code, .. })
-                if code.as_deref() == Some(NEVER_STARTED) =>
-            {
+            (Due::Cancel, ClientResponse::Error { code, .. }) if code == NEVER_STARTED => {
                 end_cancelled(&mut thread)?;
             }
-            // An older Meridian can't have it, or can't say.
             _ => return Ok(Told::Unheard),
         }
         Ok(Told::Heard)

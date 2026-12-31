@@ -195,7 +195,7 @@ impl Daemon {
             },
             idle: None,
             agent: row.agent,
-            work: row.work,
+            work: row.work_dir_name,
             active_at: utc(row.ended_at.unwrap_or(row.updated_at)),
         };
         let shown_in = self.shown_in(handle);
@@ -267,9 +267,7 @@ impl Daemon {
                 (&mut held.successors, Wanted::InsteadOfChat)
             }
             ClientResponse::Error {
-                code: Some(code),
-                successors,
-                ..
+                code, successors, ..
             } if code == NOT_RUNNING => (successors, Wanted::LastToo),
             _ => return,
         };

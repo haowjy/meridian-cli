@@ -375,8 +375,8 @@ pub fn headless_args(kind: HarnessKind, passed: &[String]) -> Vec<String> {
 pub struct Telling {
     /// Ours for its agent, if there are any.
     pub instructions: Option<String>,
-    /// What the host calls them, or that there are none. Absent where nobody said.
-    pub name: Option<String>,
+    /// What the host calls them. Empty where there are none.
+    pub name: String,
     /// The thread whose instructions they are, unless it is the TUI's own.
     pub told_by: Option<String>,
     /// The conversation goes on, and may go by others.

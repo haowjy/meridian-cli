@@ -365,6 +365,7 @@ impl Daemon {
                 )));
             }
         }
+        state.recipe_to_go_on()?;
         conversation(state).map(drop)
     }
 
@@ -537,10 +538,8 @@ impl Daemon {
                 return Err(refused(format!("{handle} is above this session")));
             }
             let native_id = conversation(state)?.clone();
-            let recipe = state.process.recipe().cloned();
-            let mut recipe = recipe.ok_or_else(|| invalid("no recipe"))?;
+            let mut recipe = state.recipe_to_go_on()?.clone();
             let at_birth = state.depth_at_birth;
-            let at_birth = at_birth.ok_or_else(|| invalid("no limits"))?;
             check_headless(config, recipe.harness)?;
             recipe.limits.remaining_depth =
                 caller.waking_depth(at_birth, &recipe.places, note, config.spawn.max_depth)?;
@@ -580,8 +579,8 @@ impl Daemon {
             let parent = caller.parent_name();
             facts.push(Fact::ThreadAdopted { parent });
             if changes.work.is_some() {
-                let work = self.work_of(asked, changes.work)?;
-                facts.push(Fact::WorkChanged { work });
+                let work_dir_name = self.work_of(asked, changes.work)?;
+                facts.push(Fact::WorkChanged { work_dir_name });
             }
         }
         let mut warnings = ready

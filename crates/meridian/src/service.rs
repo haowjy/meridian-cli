@@ -119,7 +119,7 @@ pub async fn stop(home: &Home, origin: Origin) -> io::Result<bool> {
         // The daemon has judged whoever asked. Without one nobody has.
         if !was_running && !is_owner {
             let problem = "only a person may stop the daemon";
-            return Err(refusal(problem.to_owned(), Some("refused".to_owned())));
+            return Err(refusal(problem.to_owned(), "refused".to_owned()));
         }
         // One that keeps failing answers nobody, and would be started again.
         let home = home.clone();
