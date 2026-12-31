@@ -1,6 +1,7 @@
 //! Codex as `codex app-server --stdio`: JSON-RPC both ways.
 
 mod approvals;
+mod transcript;
 
 use crate::contract::{
     AdapterStep, ChatClient, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan,
@@ -8,6 +9,7 @@ use crate::contract::{
     cancelled, failed, text, text_if_any, withdrawn,
 };
 use crate::events::HarnessEvent;
+use crate::transcript::Conversations;
 pub(crate) use approvals::Approval;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -75,6 +77,10 @@ impl Harness for Codex {
 
     fn store_variables(&self) -> &'static [&'static str] {
         &[HOME_VARIABLE]
+    }
+
+    fn conversations(&self) -> Option<&'static Conversations> {
+        Some(&transcript::CONVERSATIONS)
     }
 
     fn session_variable(&self) -> Option<&'static str> {

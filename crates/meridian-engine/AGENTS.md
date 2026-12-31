@@ -38,13 +38,20 @@ narrows or widens anything else: a CLI goes by the user's own settings.
 **Before you change a CLI's module, read its section in [.context/clis.md](.context/clis.md).** What was found of a CLI
 goes there.
 
+**What a CLI saved of a conversation is read in its `transcript.rs`** (`claude/transcript.rs`), which turns each record into a
+`Message`. `transcript.rs` above them knows no CLI, and its `Builder` alone groups the messages into turns and numbers them. People cite
+those numbers and Python Meridian counts the same, so a change to what is passed on, or to the turn that it falls in, moves every number after
+it: compare turns, items and texts with `meridian session log --json` on real conversations of that CLI before and after. A reader passes over
+what it doesn't know, never writes, and expects half a last line, as the CLI may be writing. It keeps nothing of what it has passed on: a
+file can have hundreds of megabytes. For one that is in a database the host opens it (`Database`), so that this crate stays without SQLite.
+
 **To add a CLI**, write its module and implement both traits in it, building the launch with `LaunchPlan::new`.
 Then name it in `HarnessKind`, in `register!` in `adapter.rs`, as a `mod` in `lib.rs`, and in
 `xtask/src/layers.rs`, whose lists `cargo xtask check-layers` holds the crate to: the CLIs' layer, `harnesses` (who may name
 it) and `pure_files` (no I/O). To open it for a person in their terminal, implement
 `Tui` for it in a module of `tui/`, name it in `tui_of`, say in `HarnessCapabilities::chat_client` which program follows such a chat, and put what Meridian runs inside it into `clients/`, where `chat.ts` has all
 that isn't the CLI's own. Say in `Harness::store` where it keeps its conversations: without that, two accounts' conversations with one ID are taken
-for the same. Whether Meridian's `STATE_VERSION` rises for it is in [`crates/meridian`](../meridian/.context/formats.md). A CLI that takes no plugin for one launch, but another directory for its settings, gets that (`tui/agy.rs`). A CLI with a server needs nothing inside it: what Codex's two halves say to each other is read in `tui/codex.rs`
+for the same. Say in `Harness::conversations` how those are found and read, or nobody can look at them later. Whether Meridian's `STATE_VERSION` rises for it is in [`crates/meridian`](../meridian/.context/formats.md). A CLI that takes no plugin for one launch, but another directory for its settings, gets that (`tui/agy.rs`). A CLI with a server needs nothing inside it: what Codex's two halves say to each other is read in `tui/codex.rs`
 and `tui/codex/talk.rs`, and what a chat's client does with that is the same for any such CLI (`shim/chat.rs` in `meridian`). Its tests are a module of `tests/adapters/`, its sign-in and sessions go into
 `tests/support/live_cli.rs`, and what you found of it into `.context/clis.md`.
 
