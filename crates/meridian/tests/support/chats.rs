@@ -118,7 +118,9 @@ impl Chat {
 
     #[track_caller]
     pub fn json(&mut self) -> Value {
-        serde_json::from_str(&self.line()).unwrap()
+        let line = self.line();
+        let json = serde_json::from_str(&line);
+        json.unwrap_or_else(|error| panic!("{error} after {}: {line}", self.entered))
     }
 
     /// To one that was there before, as with `/resume`. Returns what the hook answered.
