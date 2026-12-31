@@ -48,6 +48,8 @@ impl Daemon {
         connection: &mut Connection<S>,
     ) -> io::Result<()> {
         let changed = thread.borrow().changed.clone();
+        // What others may do here is in `[hub]`.
+        let mut hub_changes = self.subscribe_hub();
         let mut offset = match after {
             Some(_) => 0,
             None => thread.borrow().state.process.read.offset,
@@ -131,6 +133,7 @@ impl Daemon {
             }
             tokio::select! {
                 () = change => {}
+                Ok(()) = hub_changes.changed() => {}
                 _ = connection.receive::<IgnoredAny>() => return Ok(()),
             }
         }

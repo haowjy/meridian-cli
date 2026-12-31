@@ -257,7 +257,7 @@ fn is_address(word: &str) -> bool {
 /// Free text without the words that are an e-mail address or begin like a key or a token. An account's name or number, or
 /// a key of another kind, stays: free text doesn't say what they are, and a guess would damage the message that tells
 /// the person what to do. It is their own account, and the log is in their own home.
-pub fn scrubbed(text: &str) -> String {
+fn scrubbed(text: &str) -> String {
     let in_word = |it: char| it.is_ascii_alphanumeric() || "-_@.*+".contains(it);
     let mut shown = String::new();
     let mut rest = text;

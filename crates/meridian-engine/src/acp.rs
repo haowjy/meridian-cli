@@ -444,11 +444,9 @@ impl AcpAdapter {
         if text(params, "/sessionId") == Some(&self.session_id) {
             self.enter(out);
         }
-        let started = self.prompt.as_ref().and_then(|it| it.tools.get(call_id));
-        let tool = match started {
-            Some(name) => name.clone(),
-            None => tool_name(call),
-        };
+        // Agents are told the tool, and a title may have what it was called with.
+        let name = text(call, "/name").or(text(call, "/kind"));
+        let tool = name.unwrap_or("tool").to_owned();
         // An agent counts from 0 in every process, so its ID alone would fit a later request too.
         let id = format!("{call_id}:{rpc_id}");
         out.events.push(HarnessEvent::PermissionOpened {

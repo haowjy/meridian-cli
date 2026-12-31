@@ -4,8 +4,8 @@ use crate::client::program;
 use crate::listing;
 use meridian::limits::Audience;
 use meridian::wire::{
-    Awaited, ChatReports, HELD_DAYS, HeldUp, LastMessage, RunsOn, Status, ThreadState, WaitEnd,
-    duration,
+    Awaited, ChatReports, HELD_DAYS, HeldUp, LastMessage, RefusedBy, RefusedTool, RunsOn, Status,
+    ThreadState, WaitEnd, duration,
 };
 use serde_json::{Value, json};
 use std::io;
@@ -200,15 +200,15 @@ pub fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> 
             "  Whoever is attached answers with /allow {id} or /deny {id}: {program} attach {handle}"
         ));
     }
-    // An agent can't answer, attached or not.
-    if state.was_unattended && program == Audience::Person.program() {
+    lines.extend(state.refusals.iter().map(RefusedTool::to_string));
+    let was_unattended = |it: &RefusedTool| it.by == RefusedBy::Nobody;
+    if state.refusals.iter().any(was_unattended) {
         let (place, handle) = match state.ended {
             true => at_home(state),
             false => (String::new(), handle.as_str()),
         };
         lines.push(format!(
-            "Nobody was attached when it asked for a permission, so that was declined. {place}To go on with it, and be asked: \
-             {program} attach {handle}"
+            "While nobody is attached, what it asks permission for is declined. {place}To go on with it, and be asked: {program} attach {handle}"
         ));
     }
     for message in &state.undelivered {

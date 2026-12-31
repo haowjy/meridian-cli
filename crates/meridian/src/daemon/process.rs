@@ -256,7 +256,7 @@ impl Daemon {
                 self.take_in(thread).await?;
                 more = thread.borrow().behind;
             }
-            let (next, declines_at) = {
+            let next = {
                 let thread = thread.borrow();
                 let state = &thread.state;
                 let process = state.running_process(proc_num);
@@ -266,9 +266,7 @@ impl Daemon {
                 };
                 let next = state.next_command(process, sent);
                 // The rest of the log may show the others as taken. A close waits for nothing.
-                let next = next.filter(|_| !more || state.is_closing(process));
-                let asks = !process.permissions.is_empty();
-                (next, asks.then(|| self.declines_at(&thread)).flatten())
+                next.filter(|_| !more || state.is_closing(process))
             };
             if let Some(command) = next {
                 connection.send(&command).await?;
@@ -286,7 +284,6 @@ impl Daemon {
                     more = true;
                 }
                 () = this.notified() => {}
-                () = until(declines_at) => self.decline_oldest(thread)?,
             }
         }
     }
@@ -420,6 +417,18 @@ impl Daemon {
                 }
                 next = Some(now + pause);
                 pause = (pause * 2).min(Duration::from_secs(1));
+            }
+            // Here, and not where its commands are sent, so that a shim that is away gets it when it is back. The rest of
+            // the log may say that nothing is asked any more.
+            if taken_in.is_ok() && !thread.borrow().behind {
+                match self.decline_unattended(thread) {
+                    Ok(at) => next = [next, at].into_iter().flatten().min(),
+                    Err(error) => {
+                        let handle = &thread.borrow().handle;
+                        complaint.say(format!("can't decline what {handle} asks for: {error}"));
+                        next = Some(now + Duration::from_secs(1));
+                    }
+                }
             }
             {
                 let thread = thread.borrow();

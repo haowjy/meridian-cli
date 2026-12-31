@@ -56,7 +56,7 @@ pub const COMMANDS: Commands = Commands {
                                    Its files stay there. Only a person can use --program, --arg or --task-dir (an
                                    absolute path there). An ended one goes on only there
       What it asks permission for goes to the person who is attached to it (`attach`). While none is, it is declined: the
-      agent hears why and goes on, and its report lists what was refused.
+      agent hears why and goes on, and its report names the tool.
 ",
     parse: &[("spawn", parse)],
 };

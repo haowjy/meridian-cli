@@ -206,6 +206,9 @@ impl View {
             self.note(&describe(&state))?;
             self.say(&state.report)?;
             self.say(&state.unfinished_text)?;
+            for refusal in &state.refusals {
+                self.note(&refusal.to_string())?;
+            }
             for Permission {
                 id, tool, detail, ..
             } in &state.permissions

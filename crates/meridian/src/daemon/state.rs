@@ -7,7 +7,7 @@
 use super::from::Chosen;
 use super::held::{HeldMessage, HeldMessages};
 use super::offers::{ChatOffer, Offers};
-use super::permissions::gist;
+use super::permissions::shortened;
 use super::receipts::Receipts;
 use crate::hub::keys::Kind;
 use crate::limits::{Audience, Limits, Who, is_handle};
@@ -15,8 +15,8 @@ use crate::places::Places;
 use crate::transport::error;
 use crate::wire::Fate;
 use crate::wire::{
-    Awaited, CommandKind, LeftoverProcess, Permission, RemoteStart, ShimCommand, Status,
-    TerminalInfo, Undelivered,
+    Awaited, CommandKind, LeftoverProcess, Permission, RefusedBy, RefusedTool, RemoteStart,
+    ShimCommand, Status, TerminalInfo, Undelivered,
 };
 use meridian_engine::LaunchMode;
 use meridian_engine::adapter::{ChatClient, HarnessKind, LaunchRequest, SessionMode, capabilities};
@@ -816,10 +816,7 @@ pub struct Assignment {
     interrupted: bool,
     /// An execution failed that no message is known to be in: the CLI started it, or was cut off too early.
     failure: Option<String>,
-    /// Permission requests that were declined, with why.
-    pub declined: Vec<String>,
-    /// One of them because nobody was attached.
-    pub was_unattended: bool,
+    pub refusals: Vec<RefusedTool>,
     pub outcome: Option<(Outcome, Option<String>)>,
     /// When it ended, and so since when its report is ready.
     pub ended_ms: Option<u64>,
@@ -1245,8 +1242,7 @@ impl State {
                         waived: false,
                         interrupted: false,
                         failure: None,
-                        declined: Vec::new(),
-                        was_unattended: false,
+                        refusals: Vec::new(),
                         outcome: None,
                         ended_ms: None,
                         running: Vec::new(),
@@ -1276,11 +1272,11 @@ impl State {
                         message,
                         unattended,
                     } => {
-                        let why = match unattended {
-                            true => Some("nobody was attached to decide"),
-                            false => message.as_deref(),
+                        let (by, why) = match unattended {
+                            true => (RefusedBy::Nobody, None),
+                            false => (RefusedBy::Person, message.clone()),
                         };
-                        self.answer_permission(request_id, *allow, why, *unattended);
+                        self.answer_permission(request_id, *allow, by, why);
                     }
                     _ => {}
                 }
@@ -1580,7 +1576,7 @@ impl State {
                 self.process.permissions.retain(|it| it.harness_id != id)
             }
             HarnessEvent::PermissionRefused { tool, detail, why } => {
-                self.declined(&tool, &detail, Some(&why));
+                self.refused(tool, detail, RefusedBy::Cli, Some(why));
             }
             HarnessEvent::ExecutionCompleted { .. } => {
                 self.end_execution(&MessageState::Answered);
@@ -1686,7 +1682,7 @@ impl State {
         });
     }
 
-    fn answer_permission(&mut self, id: &str, allow: bool, why: Option<&str>, unattended: bool) {
+    fn answer_permission(&mut self, id: &str, allow: bool, by: RefusedBy, why: Option<String>) {
         let Some(at) = self
             .process
             .permissions
@@ -1697,15 +1693,19 @@ impl State {
         };
         let permission = self.process.permissions.remove(at);
         if !allow {
-            self.declined(&permission.tool, &permission.detail, why);
-            self.on_open_assignment(|assignment| assignment.was_unattended |= unattended);
+            self.refused(permission.tool, permission.detail, by, why);
         }
     }
 
-    fn declined(&mut self, tool: &str, detail: &Value, why: Option<&str>) {
-        let why = why.map_or(String::new(), |why| format!(" ({why})"));
-        let declined = gist(tool, detail) + &why;
-        self.on_open_assignment(|assignment| assignment.declined.push(declined));
+    fn refused(&mut self, tool: String, detail: Value, by: RefusedBy, why: Option<String>) {
+        let detail = shortened(detail);
+        let refusal = RefusedTool {
+            tool,
+            by,
+            detail,
+            why,
+        };
+        self.on_open_assignment(|assignment| assignment.refusals.push(refusal));
     }
 
     pub fn open_assignment(&self) -> Option<&Assignment> {

@@ -1277,6 +1277,54 @@ pub enum WaitEnd {
     Unreachable,
 }
 
+/// A tool that wasn't let run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RefusedTool {
+    pub tool: String,
+    pub by: RefusedBy,
+    /// What it was to do, in the CLI's own form. Long texts are cut.
+    pub detail: Value,
+    /// The person's or the CLI's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RefusedBy {
+    Person,
+    /// No person was attached to decide.
+    Nobody,
+    /// By its settings or its own judgment. It asked nobody.
+    Cli,
+}
+
+impl RefusedBy {
+    pub fn cause(self) -> &'static str {
+        match self {
+            Self::Person => "the person declined",
+            Self::Nobody => "no person was attached to decide",
+            Self::Cli => "its CLI refused by itself",
+        }
+    }
+}
+
+/// For a person.
+impl fmt::Display for RefusedTool {
+    fn fmt(&self, to: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (tool, detail, cause) = (&self.tool, &self.detail, self.by.cause());
+        write!(to, "Not allowed: {tool}")?;
+        if !detail.is_null() {
+            write!(to, " {detail}")?;
+        }
+        write!(to, " ({cause}")?;
+        if let Some(why) = &self.why {
+            write!(to, ": {why}")?;
+        }
+        write!(to, ")")
+    }
+}
+
 /// How a thread and one of its assignments stand. Texts too long for one line on the wire are cut, and end
 /// by saying where the whole is.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -1311,9 +1359,10 @@ pub struct ThreadState {
     pub exit_code: Option<i32>,
     pub exit_signal: Option<i32>,
     pub permissions: Vec<Permission>,
-    /// The report lists a request that was declined because nobody was attached.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub was_unattended: bool,
+    /// What it wasn't let do, with the arguments and the reasons. Only a person is told: the report has no more than the tools
+    /// and [`RefusedBy`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refusals: Vec<RefusedTool>,
     /// Spawns whose reports the assignment waits for.
     pub waiting_for: Vec<String>,
     /// The latest that was taken for it, whether or not the CLI has it yet.

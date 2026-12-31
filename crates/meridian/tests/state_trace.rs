@@ -811,7 +811,7 @@ fn view(state: &State, sent: u64) -> String {
             state.status(assignment),
             messages.collect::<Vec<_>>(),
             State::undelivered(assignment),
-            (&assignment.declined, &assignment.outcome, assignment.waived),
+            (&assignment.refusals, &assignment.outcome, assignment.waived),
         )
     });
     let held = state.held.listed();

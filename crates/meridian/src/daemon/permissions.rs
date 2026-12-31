@@ -15,8 +15,7 @@ use super::state::Fact;
 use super::thread::Thread;
 use super::{Daemon, Shared};
 use crate::registry::lookup;
-use crate::wire::{ClientResponse, CommandKind, Permission, op};
-use meridian_engine::events::scrubbed;
+use crate::wire::{ClientResponse, CommandKind, Permission, ThreadState, op};
 use serde_json::Value;
 use std::io;
 use std::time::Duration;
@@ -29,8 +28,8 @@ const COMING_BACK: Duration = Duration::from_secs(5);
 const NOBODY_THERE: &str = "No person is attached to this session to decide, so this was declined. Asking again won't \
                             change that. Do what you can without it, and say in your answer what was refused.";
 
-/// Of a tool's arguments, in a report.
-const GIST_CHARS: usize = 200;
+/// Of each text in a refused tool's arguments.
+const SHORT_CHARS: usize = 200;
 
 /// Who is attached to a thread and can answer what it asks for. Nothing of it is on disk.
 #[derive(Default)]
@@ -81,11 +80,15 @@ pub fn keep_from_agents(asked: &Asked, response: &mut ClientResponse) {
     if asked.caller.is_owner() || !matches!(asked.via, Via::Local) {
         return;
     }
+    let clear = |thread: &mut ThreadState| {
+        thread.permissions.clear();
+        thread.refusals.clear();
+    };
     match response {
-        ClientResponse::Thread(thread) => thread.permissions.clear(),
+        ClientResponse::Thread(thread) => clear(thread),
         ClientResponse::Waited { thread, also, .. } => {
             let all = std::iter::once(&mut **thread).chain(also);
-            all.for_each(|it| it.permissions.clear());
+            all.for_each(clear);
         }
         ClientResponse::Threads(list) => {
             let all = list.threads.iter_mut();
@@ -103,58 +106,22 @@ pub fn is_kept_from(asked: &Asked, line: &Value) -> bool {
     !asked.caller.is_owner() && (is_waiting || kind.starts_with("permission."))
 }
 
-/// What a tool was to do, in one line for a report: each CLI names its arguments in its own way.
-pub fn gist(tool: &str, detail: &Value) -> String {
-    const NAMES: [&str; 10] = [
-        "command",
-        "file_path",
-        "filePath",
-        "path",
-        "url",
-        "question",
-        "query",
-        "patterns",
-        "title",
-        "message",
-    ];
-    fn find(value: &Value) -> Option<String> {
-        match value {
-            Value::String(text) => Some(text.clone()),
-            Value::Array(items) => {
-                let texts: Option<Vec<_>> = items.iter().map(Value::as_str).collect();
-                match texts {
-                    Some(texts) => (!texts.is_empty()).then(|| texts.join(" ")),
-                    None => items.first().and_then(find),
-                }
+/// Enough of a tool's arguments to know them by, for a refusal that is kept as long as its assignment.
+pub fn shortened(mut detail: Value) -> Value {
+    match &mut detail {
+        Value::String(text) => {
+            if let Some((end, _)) = text.char_indices().nth(SHORT_CHARS) {
+                text.truncate(end);
+                text.push('…');
             }
-            Value::Object(fields) => {
-                let inner = [
-                    "input",
-                    "rawInput",
-                    "toolCall",
-                    "action",
-                    "questions",
-                    "changes",
-                ];
-                let mut named = NAMES.iter().chain(&inner).filter_map(|it| fields.get(*it));
-                named.find_map(find)
-            }
-            _ => None,
         }
+        Value::Array(items) => items.iter_mut().for_each(|it| *it = shortened(it.take())),
+        Value::Object(fields) => fields
+            .values_mut()
+            .for_each(|it| *it = shortened(it.take())),
+        _ => {}
     }
-    let Some(what) = find(detail) else {
-        return tool.to_owned();
-    };
-    let what = scrubbed(&what);
-    let mut what = what.split_whitespace().collect::<Vec<_>>().join(" ");
-    if let Some((end, _)) = what.char_indices().nth(GIST_CHARS) {
-        what.truncate(end);
-        what.push('…');
-    }
-    match what.is_empty() || what == tool {
-        true => tool.to_owned(),
-        false => format!("{tool}: {what}"),
-    }
+    detail
 }
 
 /// The person's answer.
@@ -167,25 +134,36 @@ pub struct Decision {
 
 impl Daemon {
     /// When what the thread asks for is declined. Never, while somebody is there to decide.
-    pub fn declines_at(&self, thread: &Thread) -> Option<Instant> {
+    fn declines_at(&self, thread: &Thread) -> Option<Instant> {
+        if thread.state.process.permissions.is_empty() {
+            return None;
+        }
         let Attendance { count, left } = thread.attendance;
         let begun = self.takes_clients_since.get();
         let nobody_since = left.map_or(begun, |it| it.max(begun));
         (count == 0).then(|| nobody_since + COMING_BACK)
     }
 
-    pub fn decline_oldest(&self, thread: &Shared) -> io::Result<()> {
+    /// Declines all that is open if it is time to, or says when that will be. Nothing may `await` in here: whoever attaches
+    /// meanwhile would come too late.
+    pub fn decline_unattended(&self, thread: &Shared) -> io::Result<Option<Instant>> {
         let mut thread = thread.borrow_mut();
-        let Some(oldest) = thread.state.process.permissions.first() else {
-            return Ok(());
-        };
-        let command = CommandKind::Answer {
-            request_id: oldest.harness_id.clone(),
-            allow: false,
-            message: Some(NOBODY_THERE.to_owned()),
-            unattended: true,
-        };
-        thread.record(vec![Fact::Command { command }])
+        let at = self.declines_at(&thread);
+        if at.is_none_or(|at| Instant::now() < at) {
+            return Ok(at);
+        }
+        let open = thread.state.process.permissions.iter();
+        let declined = open.map(|request| Fact::Command {
+            command: CommandKind::Answer {
+                request_id: request.harness_id.clone(),
+                allow: false,
+                message: Some(NOBODY_THERE.to_owned()),
+                unattended: true,
+            },
+        });
+        let declined = declined.collect();
+        thread.record(declined)?;
+        Ok(None)
     }
 
     /// They count for as long as `thread.answer` would be taken from them.

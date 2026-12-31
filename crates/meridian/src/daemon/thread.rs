@@ -818,12 +818,9 @@ impl Thread {
                 others.push(format!("(Another reply: {place})"));
             }
         }
-        let declined = assignment.declined.iter();
-        let journal = self.journal_path();
-        others.extend(declined.map(|what| {
-            let what = room.fit(what, &journal);
-            format!("(Permission declined: {what})")
-        }));
+        // An agent reads this, so it has nothing of what was refused, nor anybody's words.
+        let refusals = assignment.refusals.iter();
+        others.extend(refusals.map(|it| format!("(Not allowed: {}, {})", it.tool, it.by.cause())));
         let running = assignment.running.iter();
         others.extend(running.map(|spawn| format!("(Still running: {spawn})")));
         if !others.is_empty() {
@@ -972,6 +969,11 @@ impl Thread {
         for permission in &mut permissions {
             room.fit_value(&mut permission.detail, &self.log_path());
         }
+        let mut refusals = found.map_or(Vec::new(), |it| it.refusals.clone());
+        for refusal in &mut refusals {
+            room.fit_value(&mut refusal.detail, &self.log_path());
+            refusal.why = (refusal.why.take()).map(|why| room.fit(&why, &self.journal_path()));
+        }
         // Of what another machine was given, only that one can say this.
         let mut undelivered = match state.process.remote() {
             Some(_) => Vec::new(),
@@ -1010,7 +1012,7 @@ impl Thread {
             exit_code: exit.and_then(|it| it.code),
             exit_signal: exit.and_then(|it| it.signal),
             permissions,
-            was_unattended: found.is_some_and(|it| it.was_unattended),
+            refusals,
             waiting_for: if settled {
                 Vec::new()
             } else {
