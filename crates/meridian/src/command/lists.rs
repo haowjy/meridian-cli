@@ -30,6 +30,7 @@ pub const COMMANDS: Commands = Commands {
 };
 
 fn parse_list(mut args: Args, _: &mut Common) -> Result<Action, String> {
+    let project_root = here()?;
     let view = match args.value("--view")?.as_deref() {
         None => None,
         Some("recent") => Some(SpawnView::Recent),
@@ -40,7 +41,7 @@ fn parse_list(mut args: Args, _: &mut Common) -> Result<Action, String> {
     let limit = args.value("--limit")?.map(|it| it.parse()).transpose();
     let request = ClientRequest::SpawnList {
         project: None,
-        project_root: here()?,
+        project_root,
         view,
         limit: limit
             .map_err(|_| "--limit needs a number")?
@@ -57,13 +58,14 @@ fn parse_list(mut args: Args, _: &mut Common) -> Result<Action, String> {
 
 /// It takes the machine for itself: this one's daemon lists what it has heard of all.
 fn parse_live(mut args: Args, common: &mut Common) -> Result<Action, String> {
+    let project_root = here()?;
     let details = args.flag("--details");
     let local = args.flag("--local");
     if local && common.machine.is_some() {
         return Err("give --local or --machine, not both".to_owned());
     }
     let request = ClientRequest::Live {
-        project_root: here()?,
+        project_root,
         global: args.flag("--global"),
         machine: common.machine.take(),
         local,
