@@ -56,11 +56,13 @@ Messages, reports, waits and permission requests, for a spawn and for a chat ali
 - **The agent that asked hears why.** The report, which other agents read, names only each tool that was refused and who
   refused it (`RefusedBy`). The arguments and the person's or the CLI's words are beside it in `ThreadState::refusals`, for a
   person. What the CLI refused by itself (`permission.refused`) is among them. So a tool's name from an adapter must not have
-  its arguments in it: an ACP title often does. Whoever waits in `spawn` or `spawn wait` isn't asked: they read there how to
+  its arguments in it: an ACP title often does (`tool_name` in `acp.rs`). Whoever waits in `spawn` or `spawn wait` isn't asked: they read there how to
   attach.
 - **No agent is told what another asks for**: `keep_from_agents` takes it, and what was refused, out of every answer to one,
   after this machine has noted what another said, and `is_kept_from` drops the lines of a log, also in `forward.rs`, as an
   older build on the other machine sends them. No chat shows a notice for them.
+- **An agent that attaches to its own spawn sees that one's tool calls with their arguments, on purpose.** What is kept from
+  agents is the request, the person's words, and what a refused tool was to do in a report.
 - **Whether a thread is cold comes from `State::cold_at`**, never from `is_warm_or_live`: a process that runs and does
   nothing keeps no cache warm. Every execution's end writes `idle.marked`, at the time of the log's line. A chat's client says when
   its turn ended, and that writes it.

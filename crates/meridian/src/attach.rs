@@ -10,6 +10,7 @@ use meridian::wire::{
 };
 use meridian_engine::events::HarnessEvent;
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -218,6 +219,8 @@ async fn act(
 struct View {
     last: Option<Cursor>,
     state: Option<ThreadState>,
+    /// Calls that weren't allowed. Each still ends as an error, which would say it again.
+    not_allowed: BTreeSet<String>,
     /// Text was written since the last line break.
     in_line: bool,
 }
@@ -301,6 +304,7 @@ impl View {
                 subagent,
                 ..
             } => self.note(&tool_line(&name, subagent.is_some(), false, input.as_ref())),
+            HarnessEvent::ToolEnd { id, .. } if self.not_allowed.remove(&id) => Ok(()),
             HarnessEvent::ToolEnd {
                 name,
                 is_error: true,
@@ -312,8 +316,17 @@ impl View {
                 let id = format!("{proc_num}.{}", line.line);
                 self.ask(&id, &tool, &detail)
             }
-            HarnessEvent::PermissionClosed { decision, .. } => self.note(&decision),
-            HarnessEvent::PermissionRefused { tool, why, .. } => {
+            HarnessEvent::PermissionClosed {
+                decision, tool_id, ..
+            } => {
+                self.not_allowed
+                    .extend(tool_id.filter(|_| decision == "deny"));
+                self.note(&decision)
+            }
+            HarnessEvent::PermissionRefused {
+                tool, why, tool_id, ..
+            } => {
+                self.not_allowed.extend(tool_id);
                 self.note(&format!("{tool} was refused: {why}"))
             }
             HarnessEvent::ResponseCompleted { .. } | HarnessEvent::ExecutionCompleted { .. } => {

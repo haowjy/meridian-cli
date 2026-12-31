@@ -1588,7 +1588,9 @@ impl State {
             HarnessEvent::PermissionClosed { id, .. } => {
                 self.process.permissions.retain(|it| it.harness_id != id)
             }
-            HarnessEvent::PermissionRefused { tool, detail, why } => {
+            HarnessEvent::PermissionRefused {
+                tool, detail, why, ..
+            } => {
                 self.refused(tool, detail, RefusedBy::Cli, Some(why));
             }
             HarnessEvent::ExecutionCompleted { .. } => {

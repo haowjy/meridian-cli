@@ -331,7 +331,7 @@ impl AgyAdapter {
                     (name, false)
                 });
                 if !running && !std::mem::replace(ended, true) {
-                    if let Some(refused) = refusal(name, &step["tool_info"]) {
+                    if let Some(refused) = refusal(index, name, &step["tool_info"]) {
                         execution.is_refused = true;
                         out.events.push(refused);
                     }
@@ -394,6 +394,7 @@ impl AgyAdapter {
                         tool: detail.clone().unwrap_or_else(|| "a tool".into()),
                         detail: Value::Null,
                         why: NOT_ALLOWED.into(),
+                        tool_id: None,
                     });
                 }
                 out.events.push(ending);
@@ -524,7 +525,7 @@ const NOT_ALLOWED: &str = "Antigravity's settings don't allow it, and it asks no
 
 /// Of a tool that didn't run. Only its error's text tells a refusal from another error: after one by a rule the execution
 /// goes on, and the result has no `denied_actions`.
-fn refusal(tool: &str, info: &Value) -> Option<HarnessEvent> {
+fn refusal(index: u64, tool: &str, info: &Value) -> Option<HarnessEvent> {
     let error = text(info, "/error/message")?;
     if !error.starts_with("permission check failed") {
         return None;
@@ -539,6 +540,7 @@ fn refusal(tool: &str, info: &Value) -> Option<HarnessEvent> {
         tool: tool.into(),
         detail: json!(what),
         why: why.into(),
+        tool_id: Some(index.to_string()),
     })
 }
 

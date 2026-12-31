@@ -137,6 +137,7 @@ struct Prompt {
 
 struct Permission {
     rpc_id: Value,
+    call_id: String,
     options: Vec<Value>,
 }
 
@@ -444,9 +445,8 @@ impl AcpAdapter {
         if text(params, "/sessionId") == Some(&self.session_id) {
             self.enter(out);
         }
-        // Agents are told the tool, and a title may have what it was called with.
-        let name = text(call, "/name").or(text(call, "/kind"));
-        let tool = name.unwrap_or("tool").to_owned();
+        let started = self.prompt.as_ref().and_then(|it| it.tools.get(call_id));
+        let tool = started.cloned().unwrap_or_else(|| tool_name(call));
         // An agent counts from 0 in every process, so its ID alone would fit a later request too.
         let id = format!("{call_id}:{rpc_id}");
         out.events.push(HarnessEvent::PermissionOpened {
@@ -456,6 +456,7 @@ impl AcpAdapter {
         });
         let permission = Permission {
             rpc_id: rpc_id.clone(),
+            call_id: call_id.into(),
             options: options.clone(),
         };
         self.permissions.insert(id, permission);
@@ -664,6 +665,7 @@ impl CliAdapter for AcpAdapter {
         out.events.push(HarnessEvent::PermissionClosed {
             id: id.into(),
             decision: decision.into(),
+            tool_id: Some(asked.call_id),
         });
         self.finish(out)
     }
@@ -709,9 +711,13 @@ fn option<'a>(state: &'a Value, category: &str) -> Option<&'a Value> {
     options.iter().find(|option| option["category"] == category)
 }
 
+/// Other agents are told the name of a tool that was refused, and a title can have what it was called with. Some agents give
+/// only a title, which then is the name.
 fn tool_name(call: &Value) -> String {
-    let name = text(call, "/name").or(text(call, "/title"));
-    name.or(text(call, "/kind")).unwrap_or("tool").into()
+    let is_name = |it: &&str| it.chars().all(|it| it.is_ascii_alphanumeric() || it == '_');
+    let name = text(call, "/name").or(text(call, "/kind"));
+    let name = name.or_else(|| text(call, "/title").filter(is_name));
+    name.unwrap_or("tool").into()
 }
 
 /// The message of some is only the name of its code, and the reason is in the data.

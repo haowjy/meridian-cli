@@ -25,8 +25,8 @@ use tokio::time::Instant;
 const COMING_BACK: Duration = Duration::from_secs(5);
 
 /// To the agent.
-const NOBODY_THERE: &str = "No person is attached to this session to decide, so this was declined. Asking again won't \
-                            change that. Do what you can without it, and say in your answer what was refused.";
+const NOBODY_THERE: &str = "No person is attached to this session to decide. Asking again won't change that. Do what \
+                            you can without it, and say in your answer what was refused.";
 
 /// Of each text in a refused tool's arguments.
 const SHORT_CHARS: usize = 200;

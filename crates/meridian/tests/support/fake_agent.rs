@@ -208,7 +208,11 @@ impl Agent {
                 Some(FakeLine::Answer { allow, .. }) => {
                     let id = asking.take().unwrap_or_default();
                     let decision = if allow { "allow" } else { "deny" }.to_owned();
-                    emit(&HarnessEvent::PermissionClosed { id, decision });
+                    emit(&HarnessEvent::PermissionClosed {
+                        id,
+                        decision,
+                        tool_id: None,
+                    });
                     if allow { " [allowed]" } else { " [denied]" }.to_owned()
                 }
                 Some(FakeLine::Interrupt) => {

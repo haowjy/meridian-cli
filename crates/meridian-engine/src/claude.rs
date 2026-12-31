@@ -179,7 +179,7 @@ struct ClaudeAdapter {
     /// Written, and no execution carries it yet.
     sending: Option<String>,
     execution: Option<Execution>,
-    /// Open requests, with the tool's input: allowing one sends it back.
+    /// Open requests, whole: allowing one sends the tool's input back.
     permissions: BTreeMap<String, Value>,
     tools: BTreeMap<String, ToolCall>,
     phase: Phase,
@@ -320,6 +320,7 @@ impl ClaudeAdapter {
                     tool: text(line, "/tool_name").unwrap_or("a tool").into(),
                     detail: call.map_or(Value::Null, |it| it.input.clone()),
                     why: why.unwrap_or("Claude refused it").into(),
+                    tool_id: text(line, "/tool_use_id").map(str::to_owned),
                 });
             }
             subtype => out.report_unless(IGNORED, &format!("system/{subtype}"), line),
@@ -499,7 +500,7 @@ impl ClaudeAdapter {
         let request = &line["request"];
         let subtype = text(request, "/subtype").unwrap_or("untyped");
         if let ("can_use_tool", Some(tool)) = (subtype, text(request, "/tool_name")) {
-            self.permissions.insert(id.into(), request["input"].clone());
+            self.permissions.insert(id.into(), request.clone());
             out.events.push(HarnessEvent::PermissionOpened {
                 id: id.into(),
                 tool: tool.into(),
@@ -519,10 +520,11 @@ impl ClaudeAdapter {
     }
 
     fn close_permission(&mut self, id: &str, decision: &str, out: &mut AdapterStep) {
-        if self.permissions.remove(id).is_some() {
+        if let Some(request) = self.permissions.remove(id) {
             out.events.push(HarnessEvent::PermissionClosed {
                 id: id.into(),
                 decision: decision.into(),
+                tool_id: text(&request, "/tool_use_id").map(str::to_owned),
             });
         }
     }
@@ -659,7 +661,8 @@ impl CliAdapter for ClaudeAdapter {
         message: Option<&str>,
     ) -> AdapterStep {
         let mut out = AdapterStep::default();
-        if let Some(input) = self.permissions.get(id) {
+        if let Some(request) = self.permissions.get(id) {
+            let input = &request["input"];
             let (decision, answer) = if allow {
                 let mut input = input.clone();
                 // `AskUserQuestion` takes any words for its answer. One text answers all that it asks at once.
@@ -677,7 +680,11 @@ impl CliAdapter for ClaudeAdapter {
                     json!({ "behavior": "allow", "updatedInput": input }),
                 )
             } else {
-                let message = message.unwrap_or("Denied.");
+                // It is all that the agent reads.
+                let message = match message {
+                    Some(why) => format!("This was declined: {why}"),
+                    None => "Denied.".to_owned(),
+                };
                 ("deny", json!({ "behavior": "deny", "message": message }))
             };
             let response = json!({ "subtype": "success", "request_id": id, "response": answer });

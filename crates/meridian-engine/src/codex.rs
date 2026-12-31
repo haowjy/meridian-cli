@@ -720,6 +720,7 @@ impl CodexAdapter {
                         tool: text(action, "/type").unwrap_or("a tool").into(),
                         detail: action.clone(),
                         why: why.unwrap_or("Codex's own review refused it").into(),
+                        tool_id: text(params, "/targetItemId").map(str::to_owned),
                     });
                 }
             }
@@ -1095,6 +1096,7 @@ impl CliAdapter for CodexAdapter {
         out.events.push(HarnessEvent::PermissionClosed {
             id: id.into(),
             decision: if allow { "allow" } else { "deny" }.into(),
+            tool_id: text(&asked.params, "/itemId").map(str::to_owned),
         });
         self.finish(out)
     }

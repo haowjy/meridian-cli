@@ -77,7 +77,13 @@ pub enum HarnessEvent {
     /// `allow`, `deny` or `withdrawn`. `answered` where a person was asked too, and nothing says whose answer
     /// counted.
     #[serde(rename = "permission.closed")]
-    PermissionClosed { id: String, decision: String },
+    PermissionClosed {
+        id: String,
+        decision: String,
+        /// The call that it was for, by its ID in `tool.start`. One that was denied ends as an error without having run.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_id: Option<String>,
+    },
     /// The CLI refused it by itself, by its settings or its own judgment, and asked nobody. `detail` is what it was to do, as
     /// far as the CLI says.
     #[serde(rename = "permission.refused")]
@@ -85,6 +91,9 @@ pub enum HarnessEvent {
         tool: String,
         detail: Value,
         why: String,
+        /// As in `permission.closed`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_id: Option<String>,
     },
     #[serde(rename = "background.changed")]
     BackgroundChanged { running: bool },
