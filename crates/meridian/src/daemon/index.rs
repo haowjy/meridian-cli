@@ -7,8 +7,8 @@
 
 use super::deliver::Owed;
 use super::state::{Debt, RequestRecord};
-use crate::platform;
 use crate::wire::{Relation, SpawnView};
+use crate::{platform, stores};
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, params, params_from_iter};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -406,18 +406,25 @@ impl Index {
         found.optional().map_err(failed)
     }
 
-    /// The thread of a harness's own conversation. Another store of that harness may have one with the same ID.
+    /// The thread of a harness's own conversation. Another store of that harness may have one with the same ID, and whether it is another
+    /// isn't in what was recorded alone ([`stores::is_same`]).
     pub fn find_by_native(
         &self,
         harness: &str,
         store: Option<&str>,
         native_id: &str,
     ) -> io::Result<Option<Found>> {
-        let query = "SELECT handle, project, journal_offset, open FROM threads
-            WHERE harness = ? AND native_id = ? AND native_store IS ? ORDER BY created_at LIMIT 1";
-        let values = params![harness, native_id, store];
-        let found = self.database.query_row(query, values, Self::found);
-        found.optional().map_err(failed)
+        let query = "SELECT handle, project, journal_offset, open, native_store FROM threads
+            WHERE harness = ? AND native_id = ? ORDER BY created_at";
+        let mut query = self.database.prepare_cached(query).map_err(failed)?;
+        let mut rows = query.query([harness, native_id]).map_err(failed)?;
+        while let Some(row) = rows.next().map_err(failed)? {
+            let recorded: Option<String> = row.get(4).map_err(failed)?;
+            if stores::is_same(recorded.as_deref(), store) {
+                return Self::found(row).map(Some).map_err(failed);
+            }
+        }
+        Ok(None)
     }
 
     /// The reports that are ready for a thread, without those that are over, which stay so.

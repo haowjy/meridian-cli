@@ -968,7 +968,7 @@ fn threads_of_a_cli_that_this_build_does_not_know_are_shown_and_not_continued() 
     let project = home.project();
     let project = project.file_name().unwrap().to_str();
     let created = json!({"type": "thread.created", "handle": "p2", "project": project, "parent": null, "remaining_depth": 2,
-        "description": "from before", "old_ids": ["p1234"], "harness": "cursor", "native_store": "~/elsewhere"});
+        "description": "from before", "old_ids": ["p1234"], "harness": "cursor", "native_store": "/theirs/elsewhere"});
     let bound = json!({"type": "log", "event": {"type": "native.bound", "native_id": "chat-7"}});
     let ended = json!({"type": "process.ended", "error": null, "cancelled": false, "leftovers": [], "leftovers_may_be_incomplete": false});
     let line = json!({"ts_ms": 1_000, "facts": [created, bound, ended]});
@@ -992,7 +992,10 @@ fn threads_of_a_cli_that_this_build_does_not_know_are_shown_and_not_continued() 
     listed.sort_unstable();
     assert_eq!(listed, [["p1", "later"], ["p2", "cursor"]]);
     let shown = home.run(&["spawn", "show", "p1234"]);
-    for words in ["cursor session chat-7 in ~/elsewhere", "can't run cursor"] {
+    for words in [
+        "cursor session chat-7 in /theirs/elsewhere",
+        "can't run cursor",
+    ] {
         assert!(shown.contains(words), "{shown}");
     }
     for (thread, cli) in [("p2", "cursor"), ("p1", "later")] {

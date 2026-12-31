@@ -106,7 +106,8 @@ impl Harness for OpenCode {
             directory: &data,
             ..cli
         };
-        Some(own.set(DATABASE_VARIABLE).unwrap_or_else(|| data.clone()))
+        let set = own.set(DATABASE_VARIABLE);
+        Some(set.unwrap_or_else(|| data.join("opencode.db")))
     }
 
     fn store_variables(&self) -> &'static [&'static str] {

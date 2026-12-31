@@ -5,15 +5,15 @@ crate's `AGENTS.md`.
 
 ## Where each keeps its conversations
 
-`Harness::store` gives this. It is the directory that a person sets, not the one inside it with the transcripts, which a CLI may
-rename. OpenCode's is as Python Meridian finds it, and wasn't tried with the program.
+`Harness::store` gives this. It is what a person sets, not a directory inside it with the transcripts, which a CLI may rename.
+OpenCode's is from its source and wasn't tried with the program.
 
 | CLI | Store | Without the variable |
 |---|---|---|
 | Claude | `$CLAUDE_CONFIG_DIR` | `~/.claude` |
 | Codex | `$CODEX_HOME` | `~/.codex` |
 | Pi | `$PI_CODING_AGENT_SESSION_DIR`, else `sessions` in `$PI_CODING_AGENT_DIR` | `~/.pi/agent/sessions` |
-| OpenCode | `$OPENCODE_DB`, a file, else `opencode` in `$XDG_DATA_HOME` | `~/.local/share/opencode` |
+| OpenCode | its database, a file: `$OPENCODE_DB`, where a relative path is to `opencode` in `$XDG_DATA_HOME`, else `opencode.db` there | `~/.local/share/opencode/opencode.db` |
 | `agy` | it has no variable | `~/.gemini` |
 | an ACP agent | nothing tells | |
 

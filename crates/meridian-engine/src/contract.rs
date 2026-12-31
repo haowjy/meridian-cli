@@ -47,7 +47,7 @@ pub trait Harness: Sync {
     fn store(&self, _cli: Surroundings) -> Option<PathBuf> {
         None
     }
-    /// What in its environment says so, beside the home directory. The first is what a person sets.
+    /// What in its environment says so, beside the home directory. The first takes the store's own path.
     fn store_variables(&self) -> &'static [&'static str] {
         &[]
     }

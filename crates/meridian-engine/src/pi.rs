@@ -78,7 +78,7 @@ impl Harness for Pi {
     }
 
     fn store_variables(&self) -> &'static [&'static str] {
-        &[ACCOUNT_VARIABLE, SESSIONS_VARIABLE]
+        &[SESSIONS_VARIABLE, ACCOUNT_VARIABLE]
     }
 
     fn session_variable(&self) -> Option<&'static str> {

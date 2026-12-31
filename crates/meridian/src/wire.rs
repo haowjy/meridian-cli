@@ -1299,7 +1299,7 @@ pub struct ThreadState {
     pub harness: Option<HarnessKind>,
     pub model: Option<String>,
     pub native_id: Option<String>,
-    /// Where its harness keeps that conversation, below `~` where it is in the person's home there. Absent for the harness's usual place.
+    /// Where its harness keeps that conversation: a whole path without links, on its own machine. Absent where nothing tells.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_store: Option<String>,
     /// Why Meridian can't go on with it, however it is asked to, and what can. Of one that is over.

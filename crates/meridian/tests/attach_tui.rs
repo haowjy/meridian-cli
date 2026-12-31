@@ -8,7 +8,7 @@ mod home;
 mod spawning;
 
 use chats::{CODEX, Chat, Codex, FAKE};
-use home::{Home, output_of, text};
+use home::{Home, output_of, said_by, text};
 use meridian::wire::Status;
 use serde_json::{Value, json};
 use spawning::{nested, wait_for};
@@ -179,12 +179,15 @@ fn a_spawn_that_has_no_screen_to_open_says_so() {
         "{answer}"
     );
     chat.exit();
-    // As a journal says it of one that had it.
+    // As a journal says it of one that had it. Nothing tells where that keeps its conversations.
+    let store = json!(home.show("p1").native_store.unwrap());
     home.kill_daemon();
     let journal = String::from_utf8(record(&home)).unwrap();
     let (from, to) = (r#""harness":"fake""#, r#""harness":"acp""#);
     assert!(journal.contains(from), "{journal}");
-    std::fs::write(home.journal("p1"), journal.replace(from, to)).unwrap();
+    let journal = journal.replace(from, to);
+    let journal = journal.replace(&format!(r#""native_store":{store},"#), "");
+    std::fs::write(home.journal("p1"), journal).unwrap();
     home.delete_index();
     let refused = home.refusal(&["attach", "--tui", "p1"]);
     assert!(
@@ -276,7 +279,9 @@ fn a_spawn_opens_with_its_agents_instructions_of_today() {
     // The stand-in runs no spawn as OpenCode, so the journal of another says that it was one.
     define("Say RUBY.");
     let begin = ["spawn", "--bg", "--harness", "fake", "--program", CODEX[3]];
-    home.run(&[&begin[..], &with_agent].concat());
+    let store = home.work.path().join("store");
+    let mut begin = home.command(&[&begin[..], &with_agent].concat());
+    assert!(said_by(begin.env("FAKE_HOME", &store)).status.success());
     let id = home.end("p2").native_id.unwrap();
     home.kill_daemon();
     let journal = std::fs::read_to_string(home.journal("p2")).unwrap();
@@ -289,7 +294,9 @@ fn a_spawn_opens_with_its_agents_instructions_of_today() {
     for text in ["Say COBALT.", ""] {
         define(text);
         reload();
-        let chat = Chat::start(&home, &["attach", "--tui", "p2"]);
+        let mut open = home.command(&["attach", "--tui", "p2"]);
+        open.env("OPENCODE_DB", &store);
+        let chat = Chat::start_with(open);
         let told = told(format!("{id}.session"));
         let told = told.as_str().unwrap_or_default();
         assert_eq!(

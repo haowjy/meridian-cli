@@ -870,7 +870,7 @@ pub struct State {
     pub updated_ms: u64,
     /// With `harness` and `native_store` it names the conversation for good.
     pub native_id: Option<String>,
-    /// Where its harness keeps it, as [`crate::stores`] writes that. Absent for the harness's usual place.
+    /// Where its harness keeps it, as [`crate::stores`] writes that. Absent where nothing tells.
     pub native_store: Option<String>,
     /// Its harness has something of it on disk. A CLI names a conversation before it has written any of it.
     is_saved: bool,

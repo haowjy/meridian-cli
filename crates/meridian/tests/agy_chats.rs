@@ -162,7 +162,6 @@ fn an_agy_chat_is_followed_from_one_conversation_to_the_next() {
 
     // A daemon that comes later is told where the chat has gone meanwhile.
     home.kill_daemon();
-    said_by(&mut person.command(&["spawn", "list"])); // The new one has the same home directory.
     chat.enter("show a");
     home.wait_until("c1", |it| it.moved_to.is_none());
     assert_eq!(home.show("c1").moved_from, None);

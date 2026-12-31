@@ -18,7 +18,7 @@ use super::thread::Thread;
 use crate::limits::with_configured;
 use crate::wire::ClientResponse;
 use crate::{stores, version};
-use meridian_engine::adapter::{NewInstructions, capabilities};
+use meridian_engine::adapter::{NewInstructions, Surroundings, capabilities};
 use std::io;
 use std::path::PathBuf;
 use tokio::task::spawn_blocking;
@@ -97,21 +97,26 @@ impl Launching {
             return Err(invalid(format!("this build of Meridian can't run {cli}")));
         }
         let env = with_configured(env.to_vec(), &project.config.effective_config.env);
-        recipe.native_store = stores::of_launch(cli, &env, &recipe.places.cwd);
+        let surroundings = Surroundings {
+            env: &env,
+            directory: &recipe.places.cwd,
+        };
+        let here = stores::of_launch(cli, surroundings);
         if let Some(Before {
             handle,
             store: Some(store),
             ..
         }) = before
-            && *store != recipe.native_store
+            && !stores::is_same(store.as_deref(), here.as_deref())
         {
             return Err(invalid(stores::not_there(
                 handle,
                 cli,
                 store.as_deref(),
-                recipe.native_store.as_deref(),
+                surroundings,
             )));
         }
+        recipe.native_store = here;
         let held = before.and_then(|it| it.instructions_held.as_deref());
         Ok(Self {
             may_lack: recipe.may_miss_in(held),

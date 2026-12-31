@@ -496,12 +496,65 @@ fn one_id_in_two_stores_is_two_conversations() {
 
     home.kill_daemon();
     let refused = text(&said_by(&mut within("one", &["--continue", &threads[1]])).stderr);
-    let words = [&*threads[1], "two", "CLAUDE_CONFIG_DIR"];
+    let words = [&*threads[1], "two", "one"];
     assert!(words.iter().all(|it| refused.contains(it)), "{refused}");
     let mut again = Chat::start_with(within("two", &["--continue", &threads[1]]));
     let (spawn, _) = again.cli("session-x", &SPAWN);
     assert_eq!(home.show(&spawn).parent.as_ref(), Some(&threads[1]));
     again.exit();
+}
+
+/// The CLI's usual place, which another home directory or another link makes another one.
+#[test]
+fn a_store_is_what_its_path_leads_to_now() {
+    let home = Home::new();
+    let work = plain_path(&home.work.path().canonicalize().unwrap());
+    let [person, other, one, two] = ["person", "other", "one", "two"].map(|name| work.join(name));
+    for directory in [&person, &other, &one, &two] {
+        std::fs::create_dir(directory).unwrap();
+    }
+    let within = |own: &Path, args: &[&str]| {
+        let mut command = home.command(args);
+        command.env("HOME", own).env("USERPROFILE", own);
+        command.env_remove("CLAUDE_CONFIG_DIR");
+        command
+    };
+    let refusal = |own: &Path| {
+        let said = said_by(&mut within(own, &["--continue", "c1"]));
+        assert!(!said.status.success());
+        text(&said.stderr)
+    };
+    let store = || PathBuf::from(home.show("c1").native_store.unwrap());
+    let (usual, aside) = (person.join(".claude"), person.join("aside"));
+    meridian::link(&one, &usual).unwrap();
+    Chat::start_with(within(&person, &CLAUDE)).exit();
+    assert_eq!(store(), one);
+
+    let refused = refusal(&other);
+    let how = format!("Start it with CLAUDE_CONFIG_DIR={}", one.display());
+    assert!(refused.contains(&how), "{refused}");
+    std::fs::rename(&usual, &aside).unwrap();
+    meridian::link(&two, &usual).unwrap();
+    let refused = refusal(&person);
+    let why = format!("which leads to {} now", two.display());
+    let names_it = refused.contains(&*one.to_string_lossy());
+    assert!(names_it && refused.contains(&why), "{refused}");
+    assert!(!refused.contains("Start it with"), "{refused}");
+
+    // The first is moved, and a link to it left behind.
+    let moved = work.join("moved");
+    std::fs::rename(&usual, person.join("wrong")).unwrap();
+    std::fs::rename(&aside, &usual).unwrap();
+    std::fs::rename(&one, &moved).unwrap();
+    meridian::link(&moved, &one).unwrap();
+    let mut chat = Chat::start_with(within(&person, &["--continue", "c1"]));
+    let id = native_id(&home, "c1");
+    assert_eq!(chat.go_to(&id), Value::Null);
+    assert_eq!(store(), moved);
+    let (spawn, done) = chat.cli(&id, &SPAWN);
+    assert!(done, "{spawn}");
+    assert_eq!(home.show(&spawn).parent.as_deref(), Some("c1"));
+    chat.exit();
 }
 
 /// A TUI can show a conversation that began in another chat's, which worked elsewhere.

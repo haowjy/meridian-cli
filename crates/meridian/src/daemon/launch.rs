@@ -301,9 +301,10 @@ impl Daemon {
         let name = name_of(agent.as_ref());
         let routed = HarnessKind::named(&bundle.routing.harness);
         let routed = routed.ok_or_else(|| {
+            let names = harnesses_that(is_here).join(", ");
+            let wrong = &bundle.routing.harness;
             invalid(format!(
-                "{name} runs in {}, which this build can't start",
-                bundle.routing.harness
+                "the harness of {name} is one of {names}, not {wrong}"
             ))
         })?;
         if let Some(wanted) = harness.filter(|it| *it != routed) {

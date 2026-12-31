@@ -59,8 +59,10 @@ is said at its head: read that before you change it.
 - **A thread records its Work's directory, not its name** (`State::work_dir_name`): the directory's own name never changes, and a Work may be
   renamed. Today both are the same word, so nothing fails where you take one for the other. Compare and store the directory; show the name.
 - **A CLI's session ID names a conversation only together with the CLI and the store that it is in** (`stores.rs`): a person may have a CLI's
-  directory twice, for two accounts. `State::native_store` is set at each launch, from the environment that the CLI is given. It is absent for
-  the CLI's usual place. Never look a thread up by the ID alone, and never start a CLI on a conversation of another store: it would find none, or another one.
+  directory twice, for two accounts. `State::native_store` is set at each launch, from the environment that the CLI is given: always, as a
+  whole path without links. It is absent only where nothing tells. Whether two are the same is asked of `stores::is_same` and never of the strings, since
+  a directory may have been moved with a link left behind. Never look a thread up by the ID alone, and never start a CLI on a conversation of
+  another store: it would find none, or another one. A store of another machine's thread is a path there: show it, and resolve or compare it nowhere here.
 - **A thread can get here when it is already over** (`Created`): then a `process.ended` is in its journal's first line. Without a recipe it is
   listed and shown, and whatever would continue or copy it asks `State::recipe_to_go_on`, whose error says why that can't be.
 - **A hook will attach to two places, and nothing is built for it yet**: `Thread::append`, where every fact is written, for what happened, and
