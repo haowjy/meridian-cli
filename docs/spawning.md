@@ -179,6 +179,21 @@ timeout. Re-run the wait with the same ID to collect the result. This cap also
 applies if you ask for a longer `--yield-after-secs` or `--timeout`; a shorter
 explicit `--timeout` still fails as it does in a shell. Shell waits are unchanged.
 
+### Watch a Rust spawn run
+
+While a spawn is working, `attach` in the Rust build shows new tool calls as short, plain-text
+lines. Use it to see which command or file the agent just reached without flooding the terminal
+with tool output. A failed call gets an error line if the CLI reports one.
+
+```bash
+meridian-next spawn --bg --harness claude --prompt "Run the tests and report what failed"
+meridian-next attach p1  # use the handle printed by spawn
+```
+
+For the full conversation, including tool results, open it in the native CLI with
+`meridian-next attach --tui p1`. Use the native transcript to read past a tool result preview;
+the CLI itself may keep very long output in a separate file named in the result.
+
 ### Read a transcript
 
 `meridian session log` reads a chat or spawn by **turns**: each user prompt, each idle

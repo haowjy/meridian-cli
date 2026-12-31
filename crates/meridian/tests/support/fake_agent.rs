@@ -242,11 +242,22 @@ impl Agent {
         let set = set.map(|it| it.split_once('=').expect("NAME=VALUE"));
         let call = || ("run-meridian".to_owned(), "Bash".to_owned());
         let (id, name) = call();
-        emit(&HarnessEvent::ToolStart { id, name });
+        emit(&HarnessEvent::ToolStart {
+            id,
+            name,
+            subagent: None,
+            input: None,
+        });
         let output = Command::new("meridian").args(args).envs(set).output();
         let output = output.expect("meridian is on its PATH");
         let ((id, name), is_error) = (call(), !output.status.success());
-        emit(&HarnessEvent::ToolEnd { id, name, is_error });
+        emit(&HarnessEvent::ToolEnd {
+            id,
+            name,
+            is_error,
+            subagent: None,
+            result: None,
+        });
         let text = [output.stdout, output.stderr].concat();
         String::from_utf8_lossy(&text).trim().to_owned()
     }

@@ -172,6 +172,8 @@ impl Cli {
             Move::UseTool if self.in_execution => out.push(Event::ToolStart {
                 id: format!("tool-{}", self.number()),
                 name: "Bash".into(),
+                subagent: None,
+                input: None,
             }),
             Move::Ask if self.in_execution => {
                 let id = format!("ask-{:03}", self.number());

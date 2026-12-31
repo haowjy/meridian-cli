@@ -570,7 +570,7 @@ impl Thread {
                 self.rereading = None;
                 return Ok(false);
             };
-            let line = serde_json::from_slice::<LogLine>(line);
+            let line = log_for_state(line);
             if self.rereading.is_some() {
                 self.rereading = Some(log.offset);
                 if log.offset <= read.offset {
@@ -578,7 +578,7 @@ impl Thread {
                         && let LogEvent::Harness(event) = line.event
                         && !is_kept(&event)
                     {
-                        self.state.see(event, line.ts_ms, line.ts_ms);
+                        see_for_state(&mut self.state, event, line.ts_ms);
                     }
                     continue;
                 }
@@ -622,7 +622,7 @@ impl Thread {
             self.state.with_process(proc_num, |state| {
                 state.advance(read);
                 if let Some((event, ts_ms)) = seen {
-                    state.see(event, ts_ms, ts_ms);
+                    see_for_state(state, event, ts_ms);
                 }
             });
         }
@@ -1101,6 +1101,81 @@ fn is_kept(event: &HarnessEvent) -> bool {
             | HarnessEvent::UnknownMessage { .. }
             | HarnessEvent::Unknown
     )
+}
+
+/// Child tools are seen in the feed, not in the parent's execution state.
+fn see_for_state(state: &mut State, event: HarnessEvent, ts_ms: u64) {
+    if !matches!(
+        event,
+        HarnessEvent::ToolStart {
+            subagent: Some(_),
+            ..
+        } | HarnessEvent::ToolEnd {
+            subagent: Some(_),
+            ..
+        }
+    ) {
+        state.see(event, ts_ms, ts_ms);
+    }
+}
+
+/// The state only needs the identity of a tool call. The feed reads the original log line.
+fn log_for_state(line: &[u8]) -> serde_json::Result<LogLine> {
+    if line.len() >= 4096 {
+        #[derive(serde::Deserialize)]
+        struct Header {
+            line: u64,
+            ts_ms: u64,
+            event: ToolHeader,
+        }
+        #[derive(serde::Deserialize)]
+        struct ToolHeader {
+            #[serde(rename = "type")]
+            kind: String,
+            id: Option<String>,
+            name: Option<String>,
+            subagent: Option<String>,
+            is_error: Option<bool>,
+        }
+        if let Ok(Header {
+            line,
+            ts_ms,
+            event:
+                ToolHeader {
+                    kind,
+                    id: Some(id),
+                    name: Some(name),
+                    subagent,
+                    is_error,
+                },
+        }) = serde_json::from_slice::<Header>(line)
+        {
+            let event = match (kind.as_str(), is_error) {
+                ("tool.start", _) => Some(HarnessEvent::ToolStart {
+                    id,
+                    name,
+                    subagent,
+                    input: None,
+                }),
+                ("tool.end", Some(is_error)) => Some(HarnessEvent::ToolEnd {
+                    id,
+                    name,
+                    subagent,
+                    is_error,
+                    result: None,
+                }),
+                _ => None,
+            };
+            if let Some(event) = event {
+                return Ok(LogLine {
+                    line,
+                    ts_ms,
+                    event: LogEvent::Harness(event),
+                });
+            }
+        }
+    }
+    serde_json::from_slice(line)
 }
 
 /// The whole lines of a log, from a byte on. The last may be half written, and is then left alone.

@@ -176,7 +176,7 @@ struct ClaudeAdapter {
     /// Open requests, with the tool's input: allowing one sends it back.
     permissions: BTreeMap<String, Value>,
     /// Running tool calls' names.
-    tools: BTreeMap<String, String>,
+    tools: BTreeMap<String, (String, Option<String>)>,
     phase: Phase,
     background: Background,
     owed: Owed,
@@ -231,14 +231,19 @@ impl ClaudeAdapter {
 
     fn on_line(&mut self, line: &Value, out: &mut AdapterStep) {
         let kind = text(line, "/type").unwrap_or("untyped");
-        // A subagent's own messages. Its result reaches the execution as a tool's.
+        // A subagent's own text doesn't become the parent's answer.
         let nested = text(line, "/parent_tool_use_id").is_some();
         match kind {
             "system" => self.on_system(line, out),
             "command_lifecycle" => self.on_lifecycle(line, out),
-            "stream_event" | "assistant" | "user" if nested => {}
+            "stream_event" if nested => {}
             "stream_event" => self.on_stream(&line["event"], out),
-            "assistant" => self.on_assistant(line, out),
+            "assistant" => {
+                if !nested {
+                    self.on_assistant(line, out);
+                }
+                self.on_tool_uses(line, out);
+            }
             "user" => self.on_user(line, out),
             "control_request" => self.on_request(line, out),
             "control_cancel_request" => {
@@ -405,13 +410,28 @@ impl ClaudeAdapter {
             match text(block, "/type") {
                 Some("text") if !silent => out.stream(text(block, "/text"), false),
                 Some("thinking") if !silent => out.stream(text(block, "/thinking"), true),
-                Some("tool_use") => {
-                    let id = text(block, "/id").unwrap_or_default().to_owned();
-                    let name = text(block, "/name").unwrap_or_default().to_owned();
-                    self.tools.insert(id.clone(), name.clone());
-                    out.events.push(HarnessEvent::ToolStart { id, name });
-                }
                 _ => {}
+            }
+        }
+    }
+
+    fn on_tool_uses(&mut self, line: &Value, out: &mut AdapterStep) {
+        for block in line["message"]["content"].as_array().into_iter().flatten() {
+            if text(block, "/type") != Some("tool_use") {
+                continue;
+            }
+            if let (Some(id), Some(name)) = (text(block, "/id"), text(block, "/name"))
+                && !self.tools.contains_key(id)
+            {
+                let subagent = text(line, "/parent_tool_use_id").map(str::to_owned);
+                self.tools
+                    .insert(id.into(), (name.into(), subagent.clone()));
+                out.events.push(HarnessEvent::ToolStart {
+                    id: id.into(),
+                    name: name.into(),
+                    subagent,
+                    input: block.get("input").cloned(),
+                });
             }
         }
     }
@@ -441,11 +461,13 @@ impl ClaudeAdapter {
         // A plain string is a prompt.
         for block in line["message"]["content"].as_array().into_iter().flatten() {
             let id = text(block, "/tool_use_id").unwrap_or_default();
-            if let Some(name) = self.tools.remove(id) {
+            if let Some((name, subagent)) = self.tools.remove(id) {
                 out.events.push(HarnessEvent::ToolEnd {
                     id: id.into(),
                     name,
                     is_error: block["is_error"] == true,
+                    subagent,
+                    result: block.get("content").cloned(),
                 });
             }
         }
@@ -520,7 +542,7 @@ impl ClaudeAdapter {
 
     fn end_execution(&mut self, execution: Execution, ending: HarnessEvent, out: &mut AdapterStep) {
         out.events.push(ending);
-        self.tools.clear();
+        self.tools.retain(|_, (_, subagent)| subagent.is_some());
         if let Background::Settling(timer) = &mut self.background {
             if execution.follows_background {
                 self.background = Background::None;

@@ -65,7 +65,8 @@ impl ExecutionText {
                 }
                 self.text.push_str(text);
             }
-            HarnessEvent::ToolStart { .. } | HarnessEvent::ResponseCompleted { .. } => {
+            HarnessEvent::ToolStart { subagent: None, .. }
+            | HarnessEvent::ResponseCompleted { .. } => {
                 self.paragraph_ended = true;
             }
             _ => {}
