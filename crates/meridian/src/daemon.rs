@@ -6,6 +6,7 @@ mod chats;
 mod clearance;
 mod confirmed;
 mod context;
+mod control;
 mod converse;
 mod courier;
 mod deliver;

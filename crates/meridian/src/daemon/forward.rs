@@ -1,13 +1,14 @@
 //! Asking another machine for a client here. The request goes on as it is, but for who asks and what only this machine
 //! knows, and every answer comes back with the names that work here. The other side of it is `remote.rs`.
 
+use super::control::may_control;
 use super::describe::Reader;
 use super::hub_problems::{failed, invalid, problem};
 use super::link::Phase;
 use super::peers::{Known, TrustedPeer};
 use super::permissions::keep_from_agents;
 use super::remote::{Via, finish};
-use super::requests::{Asked, may_control};
+use super::requests::Asked;
 use super::state::Fact;
 use super::{Daemon, Shared, refusal};
 use crate::hub::frame::CircuitEnd;

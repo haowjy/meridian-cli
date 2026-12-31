@@ -3,6 +3,7 @@
 //! between those checks and the journal.
 
 use super::clearance::{Before, Cleared, Launching, Seen};
+use super::control::may_control;
 use super::converse::{Delivery, Takeover, conversation, first_message, only_showed};
 use super::describe::Reader;
 use super::environment::Environment;
@@ -29,7 +30,7 @@ use super::thread::{LogReader, PIECE, Thread};
 use super::views::Listing;
 use super::waits::Wanted;
 use super::{Daemon, Shared, refusal};
-use crate::limits::{Audience, Authority, Caller, Origin, PROXY_SECRET_VARIABLE, with_configured};
+use crate::limits::{Audience, Caller, Origin, PROXY_SECRET_VARIABLE, with_configured};
 use crate::places::{Place, Places};
 use crate::registry::{OperationSpec, lookup};
 use crate::transport::{Connection, error, hash, is_random_id, random_uuid};
@@ -699,20 +700,6 @@ impl Daemon {
                 unreachable!("answered before")
             }
         }
-    }
-
-    pub fn is_own(&self, caller: &Caller, handle: &str) -> io::Result<bool> {
-        Ok(caller.is_owner() || self.is_below(handle, &caller.key())?)
-    }
-
-    /// A running thread, within the caller's limits.
-    fn controlled(&self, asked: &Asked, handle: &str) -> io::Result<Shared> {
-        let thread = self.thread(handle)?;
-        may_control(&asked.caller, &thread.borrow())?;
-        if thread.borrow().state.process.ended.is_some() {
-            return Err(invalid(format!("{handle} isn't running")));
-        }
-        Ok(thread)
     }
 
     async fn new_spawn(
@@ -1506,74 +1493,6 @@ impl Daemon {
         }
     }
 
-    fn interrupt(&self, asked: &Asked, handle: &str) -> io::Result<ClientResponse> {
-        let thread = self.controlled(asked, handle)?;
-        let done = ClientResponse::Done;
-        {
-            let mut thread = thread.borrow_mut();
-            // A chat has none, and is its person's to interrupt.
-            if thread.state.open_assignment().is_none()
-                || thread.state.is_closing(&thread.state.process)
-            {
-                return Err(invalid(format!("{handle} has nothing left to interrupt")));
-            }
-            let fact = match thread.state.interrupt_target() {
-                Some(command) => Fact::Command { command },
-                None => Fact::AssignmentInterrupted,
-            };
-            thread.record_request(vec![fact], asked.record(&done)?)?;
-        }
-        self.follow_up();
-        Ok(done)
-    }
-
-    /// One line, in this thread's journal, covers every process of it and of all below it.
-    pub fn cancel(&self, handle: &str, asked: Option<&Asked>) -> io::Result<()> {
-        let target = self.thread(handle)?;
-        let mut covers = Vec::new();
-        for thread in self.in_memory() {
-            let thread = thread.borrow();
-            let runs = thread.state.process.ended.is_none();
-            if runs && (thread.handle == handle || self.is_below(&thread.handle, handle)?) {
-                covers.push((thread.handle.clone(), thread.state.process.proc_num));
-            }
-        }
-        if covers.is_empty() {
-            return Ok(());
-        }
-        let record = asked
-            .map(|it| it.record(&ClientResponse::Done))
-            .transpose()?;
-        let covered = covers.clone();
-        target
-            .borrow_mut()
-            .record_request(vec![Fact::CancelRequested { covers }], record.flatten())?;
-        self.mark_cancelled(&covered);
-        Ok(())
-    }
-
-    /// `spawn done`: a thread may say it of itself.
-    fn waive(&self, asked: &Asked, handle: &str) -> io::Result<ClientResponse> {
-        let thread = self.thread(handle)?;
-        may_control(&asked.caller, &thread.borrow())?;
-        if thread.borrow().state.open_assignment().is_none() {
-            return Err(invalid(format!("{handle} has no open assignment")));
-        }
-        // First, so that a crash in between leaves the assignment open, and doing it again finishes it. What the
-        // thread is owed by a spawn that is another's by now is only let go of: that one works for the other.
-        for spawn in self.running_below(handle) {
-            self.cancel(&spawn, None)?;
-        }
-        let done = ClientResponse::Done;
-        let record = asked.record(&done)?;
-        let debts = self.holds(&thread.borrow().state)?;
-        thread
-            .borrow_mut()
-            .record_request(vec![Fact::AssignmentWaived { debts }], record)?;
-        self.follow_up();
-        Ok(done)
-    }
-
     async fn attach<S: AsyncRead + AsyncWrite + Unpin>(
         &self,
         asked: &mut Asked,
@@ -1718,20 +1637,4 @@ fn summary(thread: &Thread) -> (Option<String>, Status, bool) {
     let latest = thread.state.assignments.last();
     let ended = thread.state.process.ended.is_some();
     (latest.map(|it| it.id.clone()), thread.status(latest), ended)
-}
-
-/// A running process can be told what to do only by whoever could have started it as it runs.
-pub fn may_control(caller: &Caller, thread: &Thread) -> io::Result<()> {
-    let process = &thread.state.process;
-    let Some(limits) = thread.state.limits().filter(|_| process.ended.is_none()) else {
-        return Ok(());
-    };
-    // The machine that it was started for knows the limits of its agents, and has looked at them. This one's stay.
-    if let (Authority::Stranger, Some(machine)) = (&caller.authority, &caller.machine)
-        && let Some(started_for) = thread.state.runs_for(process.proc_num)
-        && started_for.machine == machine.machine_id
-    {
-        return Ok(());
-    }
-    caller.may_control(limits)
 }
