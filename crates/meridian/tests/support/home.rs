@@ -43,15 +43,6 @@ pub fn put_program(program: &Path, at: &Path) {
     }
 }
 
-/// Where `put_program` would put one.
-#[allow(dead_code, reason = "not every test needs one")]
-#[cfg(unix)]
-pub fn put_script(at: &Path, script: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::write(at, script).unwrap();
-    std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755)).unwrap();
-}
-
 impl Home {
     pub fn new() -> Self {
         let root = tempfile::tempdir().unwrap();

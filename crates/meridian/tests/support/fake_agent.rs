@@ -558,7 +558,13 @@ fn main() {
     {
         return fake_mars::command();
     }
-    let options = Options(std::env::args().collect());
+    // What a test wants of one that whoever starts it can give no arguments.
+    let beside = std::fs::read_to_string(Path::new(&program).with_extension("args"));
+    let beside: Vec<String> = beside.map_or_else(
+        |_| Vec::new(),
+        |it| serde_json::from_str(&it).expect("an array of arguments"),
+    );
+    let options = Options(std::env::args().chain(beside).collect());
     if options.has("--version") {
         return show("99.0.0 (a stand-in)");
     }
