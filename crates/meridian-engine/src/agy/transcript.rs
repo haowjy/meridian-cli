@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 pub static CONVERSATIONS: Conversations = Conversations {
     kept: Kept::InFiles {
         find,
+        all,
         begins_with: |line| {
             line.get("step_index").is_some_and(Value::is_i64)
                 && line.get("type").is_some_and(Value::is_string)
@@ -26,13 +27,30 @@ pub static CONVERSATIONS: Conversations = Conversations {
 
 const BELOW: [&str; 3] = [".system_generated", "logs", "transcript_full.jsonl"];
 
-fn find(store: &Path, id: &str) -> io::Result<Vec<PathBuf>> {
+fn brains(store: &Path) -> io::Result<Vec<PathBuf>> {
     let programs = entries_of(vec![store.to_owned()])?;
-    let files = programs.iter().map(|it| {
-        let conversation = it.join("brain").join(id);
-        BELOW.iter().fold(conversation, |path, it| path.join(it))
-    });
+    Ok(programs.iter().map(|it| it.join("brain")).collect())
+}
+
+fn transcript_in(conversation: &Path) -> PathBuf {
+    let mut path = conversation.to_owned();
+    path.extend(BELOW);
+    path
+}
+
+fn find(store: &Path, id: &str) -> io::Result<Vec<PathBuf>> {
+    let brains = brains(store)?;
+    let files = brains.iter().map(|it| transcript_in(&it.join(id)));
     Ok(files.filter(|it| it.is_file()).collect())
+}
+
+fn all(store: &Path) -> io::Result<Vec<String>> {
+    let conversations = entries_of(brains(store)?)?;
+    let files = conversations.iter().map(|it| transcript_in(it));
+    Ok(files
+        .filter(|it| it.is_file())
+        .filter_map(|it| id_of(&it))
+        .collect())
 }
 
 fn id_of(path: &Path) -> Option<String> {

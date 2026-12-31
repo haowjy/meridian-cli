@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 pub static CONVERSATIONS: Conversations = Conversations {
     kept: Kept::InFiles {
         find,
+        all,
         begins_with: |line| line.get("sessionId").is_some_and(Value::is_string),
         id_of: stem_of,
         read,
@@ -25,6 +26,14 @@ fn find(store: &Path, id: &str) -> io::Result<Vec<PathBuf>> {
     let projects = entries_of(vec![store.join("projects")])?;
     let files = projects.iter().map(|it| it.join(format!("{id}.jsonl")));
     Ok(files.filter(|it| it.is_file()).collect())
+}
+
+fn all(store: &Path) -> io::Result<Vec<String>> {
+    let files = entries_of(entries_of(vec![store.join("projects")])?)?;
+    let files = files
+        .iter()
+        .filter(|it| it.extension().is_some_and(|it| it == "jsonl"));
+    Ok(files.filter_map(|it| stem_of(it)).collect())
 }
 
 fn wants(name: &str, line: &Fields) -> bool {

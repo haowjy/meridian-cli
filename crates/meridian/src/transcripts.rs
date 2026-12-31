@@ -10,6 +10,7 @@ use meridian_engine::transcript::{
 };
 use meridian_engine::{HOME_VARIABLE, plain_path};
 use rusqlite::{Connection, OpenFlags, params_from_iter};
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -77,6 +78,20 @@ pub fn find(cli: HarnessKind, store: &Path, id: &str) -> io::Result<Option<Trans
         kept_in,
         how,
     }))
+}
+
+/// The IDs of every conversation in this store. For whoever looks for thousands: [`find`] goes through the store each time.
+pub fn all(cli: HarnessKind, store: &Path) -> io::Result<HashSet<String>> {
+    let Some(how) = conversations(cli) else {
+        return Ok(HashSet::new());
+    };
+    let ids = match &how.kept {
+        Kept::InFiles { all, .. } => all(store),
+        Kept::InDatabase { .. } if !store.is_file() => Ok(Vec::new()),
+        Kept::InDatabase { all, .. } => Snapshot::open(store).and_then(|it| all(&it)),
+    };
+    let ids = ids.map_err(|why| cannot_read(store, &why))?;
+    Ok(ids.into_iter().collect())
 }
 
 /// In the store of every CLI, as this program's environment says where that is.

@@ -29,6 +29,8 @@ pub enum Kept {
     InFiles {
         /// Those with this ID in a store: more than one where a person copied it.
         find: fn(&Path, &str) -> io::Result<Vec<PathBuf>>,
+        /// Every one's ID in a store, by the names of its files alone.
+        all: fn(&Path) -> io::Result<Vec<String>>,
         /// Whether one of its files can have this line at its beginning, and no other CLI's.
         begins_with: fn(&Map<String, Value>) -> bool,
         /// The conversation's ID by the file's path. Absent where the name isn't one that the CLI gives.
@@ -38,6 +40,7 @@ pub enum Kept {
     /// All in one database, which is the store itself.
     InDatabase {
         has: fn(&dyn Database, &str) -> io::Result<bool>,
+        all: fn(&dyn Database) -> io::Result<Vec<String>>,
         read: fn(&dyn Database, &str, &mut Builder) -> io::Result<()>,
     },
 }

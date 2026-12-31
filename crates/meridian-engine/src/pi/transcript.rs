@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 pub static CONVERSATIONS: Conversations = Conversations {
     kept: Kept::InFiles {
         find,
+        all,
         begins_with: |line| {
             let id = line.get("id").and_then(Value::as_str);
             line.get("type") == Some(&json!("session")) && id.is_some_and(|it| !it.is_empty())
@@ -25,18 +26,34 @@ pub static CONVERSATIONS: Conversations = Conversations {
     readable: str::to_owned,
 };
 
-fn find(store: &Path, id: &str) -> io::Result<Vec<PathBuf>> {
-    let mut files = entries_of(vec![store.to_owned()])?;
-    let is_directory = |it: &PathBuf| it.extension().is_none_or(|it| it != "jsonl");
-    let projects = files.iter().filter(|it| is_directory(it)).cloned();
-    let below = entries_of(projects.collect())?;
-    files.extend(below);
-    let end = format!("_{id}.jsonl");
-    files.retain(|it| {
-        let name = it.file_name().and_then(|it| it.to_str());
-        name.is_some_and(|it| it.ends_with(&end))
+/// Their names without `.jsonl`.
+fn names(store: &Path) -> io::Result<Vec<(PathBuf, String)>> {
+    let is_file = |it: &PathBuf| it.extension().is_some_and(|it| it == "jsonl");
+    let (mut files, projects): (Vec<_>, Vec<_>) = entries_of(vec![store.to_owned()])?
+        .into_iter()
+        .partition(is_file);
+    files.extend(entries_of(projects)?.into_iter().filter(is_file));
+    let named = files.into_iter().filter_map(|it| {
+        let name = stem_of(&it)?;
+        Some((it, name))
     });
-    Ok(files)
+    Ok(named.collect())
+}
+
+fn find(store: &Path, id: &str) -> io::Result<Vec<PathBuf>> {
+    let end = format!("_{id}");
+    let names = names(store)?.into_iter();
+    Ok(names
+        .filter(|(_, name)| name.ends_with(&end))
+        .map(|(file, _)| file)
+        .collect())
+}
+
+/// The time before it has no `_`.
+fn all(store: &Path) -> io::Result<Vec<String>> {
+    let names = names(store)?;
+    let ids = names.iter().filter_map(|(_, name)| name.split_once('_'));
+    Ok(ids.map(|(_, id)| id.to_owned()).collect())
 }
 
 /// The entries that it may have, beside a `message`.

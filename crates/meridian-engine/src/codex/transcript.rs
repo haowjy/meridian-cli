@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 pub static CONVERSATIONS: Conversations = Conversations {
     kept: Kept::InFiles {
         find,
+        all,
         begins_with: |line| {
             let kind = line.get("type").and_then(Value::as_str);
             matches!(kind, Some("session_meta" | "event_msg" | "response_item"))
@@ -23,15 +24,23 @@ pub static CONVERSATIONS: Conversations = Conversations {
     readable: str::to_owned,
 };
 
-fn find(store: &Path, id: &str) -> io::Result<Vec<PathBuf>> {
+fn files(store: &Path) -> io::Result<Vec<PathBuf>> {
     let mut days = vec![store.join("sessions")];
     for _ in ["year", "month", "day"] {
         days = entries_of(days)?;
     }
     days.push(store.join("archived_sessions"));
-    let mut files = entries_of(days)?;
+    entries_of(days)
+}
+
+fn find(store: &Path, id: &str) -> io::Result<Vec<PathBuf>> {
+    let mut files = files(store)?;
     files.retain(|it| id_of(it).as_deref() == Some(id));
     Ok(files)
+}
+
+fn all(store: &Path) -> io::Result<Vec<String>> {
+    Ok(files(store)?.iter().filter_map(|it| id_of(it)).collect())
 }
 
 fn id_of(path: &Path) -> Option<String> {
