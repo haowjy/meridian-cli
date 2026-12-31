@@ -597,6 +597,7 @@ pub struct RemoteStart {
     /// The ID of the project, which is the same on both machines. Absent when the directory alone says where.
     pub project: Option<String>,
     /// How many more levels of spawns fit below it, if an agent asks. For a person this machine decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remaining_depth: Option<u32>,
     /// The ID of the project that it was asked for in, when its directory was named instead of that. Only to say so if
     /// that directory is in another.

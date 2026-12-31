@@ -241,8 +241,6 @@ pub struct There {
     pub key: String,
     /// Whom it is for. That machine is told so each time.
     pub who: Who,
-    /// How many more levels of spawns fit below it, as this machine has it.
-    pub remaining_depth: u32,
     /// The [`RemoteStart`], except for the prompt, which is the first message. As it was written: of one that says more than this build
     /// knows the rest counts too, so it isn't sent by this one.
     start: Value,
@@ -253,21 +251,28 @@ impl There {
         machine: String,
         key: String,
         who: Who,
-        remaining_depth: u32,
         start: &RemoteStart,
     ) -> serde_json::Result<Self> {
+        let mut start = serde_json::to_value(start)?;
+        start["task"]
+            .as_object_mut()
+            .expect("a serialized Task is an object")
+            .remove("prompt");
         Ok(Self {
             machine,
             key,
             who,
-            remaining_depth,
-            start: serde_json::to_value(start)?,
+            start,
         })
     }
 
     /// An error when this build doesn't know all of it.
-    pub fn start(&self) -> serde_json::Result<RemoteStart> {
-        RemoteStart::deserialize(&self.start)
+    pub fn start(&self, prompt: &str) -> serde_json::Result<RemoteStart> {
+        let mut start = self.start.clone();
+        if let Some(task) = start.get_mut("task").and_then(Value::as_object_mut) {
+            task.insert("prompt".into(), Value::from(prompt));
+        }
+        serde_json::from_value(start)
     }
 
     pub fn chosen(&self) -> Chosen {
@@ -999,17 +1004,6 @@ impl ProcessState {
         }
     }
 
-    pub fn limits(&self) -> Option<Limits> {
-        self.runs.as_ref().map(|runs| match runs {
-            Runs::Here(recipe) => recipe.limits,
-            // What its profile says only that machine knows.
-            Runs::There(remote) => Limits {
-                may_spawn: true,
-                remaining_depth: remote.asked.remaining_depth,
-            },
-        })
-    }
-
     pub fn is_tui(&self) -> bool {
         self.recipe()
             .is_some_and(|recipe| recipe.mode == LaunchMode::NativeTui)
@@ -1058,6 +1052,17 @@ impl ProcessState {
 }
 
 impl State {
+    pub fn limits(&self) -> Option<Limits> {
+        self.process.runs.as_ref().map(|runs| match runs {
+            Runs::Here(recipe) => recipe.limits,
+            // What its profile says only that machine knows.
+            Runs::There(_) => Limits {
+                may_spawn: true,
+                remaining_depth: self.depth_at_birth,
+            },
+        })
+    }
+
     pub fn apply(&mut self, entry: Entry) {
         // One may be the effect of a request and have no fact.
         if entry.facts.is_empty() || entry.facts.iter().any(Fact::is_known) {

@@ -102,9 +102,9 @@
       "crates/meridian/src/daemon/run_there.rs#due": "d31423e31c84a9d892e0dd075221463a5d38f74f0f1341e27835cf5954a3d299",
       "crates/meridian/src/daemon/run_there.rs#end_unstarted": "2e1b6d6886351f34ddd234db6dc65b9fcf00745c29aaffbf2f8a5a4211d737ea",
       "crates/meridian/src/daemon/run_there.rs#end_cancelled": "66df74d78af840ab28eb01536cd2b9849a0193b67634f397ad38c78d03c94c6a",
-      "crates/meridian/src/daemon/run_there.rs#Daemon::begin_there": "9725336c50413a2f697cdbe9b6e86a823013e94d04fa23bfbff20b4a4e1df529",
+      "crates/meridian/src/daemon/run_there.rs#Daemon::begin_there": "759d19fca6e4c04b75c295f612b44dfb48fbd834e3e4f3dd98ed6d804c2d2919",
       "crates/meridian/src/daemon/run_there.rs#Daemon::supervise_there": "e5941e7b6cde471d517e06917413b3b0d0f8b17f1321bcdaf9a5f0a3cc5e1f5c",
-      "crates/meridian/src/daemon/run_there.rs#Daemon::tell_there": "699e647bb980e9a7ee4445be29f1ddd26fcf2bf96c59644dff19c63686ecf0a7",
+      "crates/meridian/src/daemon/run_there.rs#Daemon::tell_there": "39aede3432f0e49665e096a7d94e5312f25a42f115834a2d8e3561b85790b768",
       "crates/meridian/src/daemon/run_there.rs#Daemon::out_of_reach_at": "c068decddbf2c52f26e2624cd13148387fe3668e39d585cb082b69ef6a90e356",
       "crates/meridian/src/daemon/run_there.rs#Daemon::take_report": "c2babcae61566a54fdcf99e8ea364f21df733165a165e26164bb0cb3e82cb153",
       "crates/meridian/src/daemon/run_there.rs#Daemon::give_up": "06fe82efe244431a50b1f83bc1247583fe3d379f507866ea52cd0ff47a4011d3",
@@ -137,7 +137,7 @@
       "crates/meridian/src/daemon/link.rs#Daemon::running": "2b789855f49ce0bf7f386c0c2c8bbdbd842de390393aa1f65c629d0eb5746b15",
       "crates/meridian/src/daemon/link.rs#Daemon::owes_reports": "1ca5a4fedd5c811c9f10e410fd5e2142e9ad5b745e56116fa959ffeb5e704c94"
     },
-    "fingerprint": "39428bf5b68d809329bc966e63e6b3b14ac7441e04922ca3054735b69605eb13",
+    "fingerprint": "36b561c3cd0d5f9cce4343c2cf21266f0f63dcab908afc47e1714e85bc823b47",
     "specFingerprint": "70855352fca601f9a74e0976ee0f3b57f2a220d8f9402a54e6abc2b60131db37"
   }
 }

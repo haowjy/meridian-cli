@@ -1948,7 +1948,7 @@ pub fn must_be_takeable(harness: HarnessKind, message: &str) -> io::Result<()> {
 /// A running process can be told what to do only by whoever could have started it as it runs.
 pub fn may_control(caller: &Caller, thread: &Thread) -> io::Result<()> {
     let process = &thread.state.process;
-    let Some(limits) = process.limits().filter(|_| process.ended.is_none()) else {
+    let Some(limits) = thread.state.limits().filter(|_| process.ended.is_none()) else {
         return Ok(());
     };
     // The machine that it was started for knows the limits of its agents, and has looked at them. This one's stay.

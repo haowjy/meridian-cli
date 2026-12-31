@@ -176,7 +176,6 @@ impl Daemon {
         };
         let thread = self.next_thread(&project.id, 'p')?;
         let handle = thread.handle.clone();
-        let prompt = std::mem::take(&mut task.prompt);
         let there = match (new.task_dir_there.take(), root) {
             (Some(directory), _) => directory,
             (None, Some(root)) => place_of(&task_dir, root)?,
@@ -191,7 +190,7 @@ impl Daemon {
             remaining_depth: (!is_owner).then_some(depth),
             asked_in,
         };
-        if serde_json::to_vec(&start)?.len() + serde_json::to_vec(&prompt)?.len() > LONGEST_START {
+        if serde_json::to_vec(&start)?.len() > LONGEST_START {
             return Err(invalid(
                 "the prompt and the instructions are too long together for another machine",
             ));
@@ -216,7 +215,7 @@ impl Daemon {
             warnings: Vec::new(),
         };
         let (machine, who) = (machine.to_owned(), caller.who.clone());
-        let there = There::new(machine, random_id()?, who, depth, &start)?;
+        let there = There::new(machine, random_id()?, who, &start)?;
         let facts = vec![
             Fact::ThreadCreated(Box::new(created)),
             Fact::ProcessAsked {
@@ -224,7 +223,7 @@ impl Daemon {
                 attempt_id,
                 there: Box::new(there),
             },
-            Fact::Message(first_message(message_id, caller, prompt, None)),
+            Fact::Message(first_message(message_id, caller, start.task.prompt, None)),
         ];
         let record = asked.record(&ClientResponse::Accepted(accepted.clone()))?;
         thread.borrow_mut().record_request(facts, record)?;
@@ -397,7 +396,9 @@ impl Daemon {
                 Due::Cancel => (None, ClientRequest::RemoteCancel { start }),
                 Due::Known => (None, ClientRequest::RemoteKnown { start }),
                 Due::Start => {
-                    let mut asked = match there.start() {
+                    let first = state.assignments.last().and_then(|it| it.messages.first());
+                    let prompt = first.map_or("", |it| it.text.as_str());
+                    let asked = match there.start(prompt) {
                         Ok(it) => it,
                         // A later build finds it as it was, or its person gives it up.
                         Err(why) => {
@@ -408,8 +409,6 @@ impl Daemon {
                             return Ok(Told::Unheard);
                         }
                     };
-                    let first = state.assignments.last().and_then(|it| it.messages.first());
-                    asked.task.prompt = first.map_or(String::new(), |it| it.text.clone());
                     (Some(start), ClientRequest::RemoteStart(Box::new(asked)))
                 }
             };
