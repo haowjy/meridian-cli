@@ -100,10 +100,12 @@ fn two(hub: &Hub) -> [Home; 2] {
     both
 }
 
-/// From its first spawn on a machine knows where the project is.
+/// From its first spawn on a machine knows where the project is. Returns once nothing of that runs: a spawn's report is there before
+/// its processes are gone.
 fn zero(home: &Home) {
-    let args = ["spawn", "--harness", "fake", "--program", AGENT];
-    home.run(&[&args[..], &["--prompt", "zero"]].concat());
+    let args = ["spawn", "--bg", "--harness", "fake", "--program", AGENT];
+    let handle = home.run(&[&args[..], &["--prompt", "zero"]].concat());
+    assert_eq!(home.end(&handle).status, Status::Ok);
 }
 
 /// An agent may name no program, so this one has to be where the machine looks for a harness's own.
