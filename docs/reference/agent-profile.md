@@ -656,7 +656,8 @@ everything else.
 - **If the hook can't run, every shell command is refused** with `the shell policy hook failed to run`,
   usually because Meridian was moved or removed while the session was open. Restart the session with
   `meridian --continue <chat id>`. If that command is missing or fails, repair or reinstall Meridian
-  first.
+  first. The exception is a hook still running after 10 seconds: the harness then goes on without it,
+  and only its own rules hold.
 
 Meridian adds nothing to Claude Code's settings for this. Antigravity takes no hook for a single
 launch, so the first launch with a denied command adds the entry `\u0001meridian-tool-rules` to
@@ -667,7 +668,8 @@ In two cases only Antigravity's own rules hold, so a hook of yours can get a den
 The launch warns, and the rule's line under `Permissions:` in `meridian agy -a NAME --dry-run` says so:
 
 - **Meridian can't add the entry.** Most often `hooks.json` has comments or trailing commas.
-  Antigravity then ignores the whole file, your own hooks included, so remove them.
+  Antigravity then ignores the whole file, your own hooks included, so remove them. You get the same
+  warning after turning `meridian-tool-rules` off in Antigravity's `/hooks`; turn it on again there.
 - **You pass `--server`** to join Antigravity's shared server, whose hooks don't know which session's
   rules to apply. Leave it out. If you turned the shared server on in Antigravity's settings, there is
   nothing to do: Meridian starts a session with denied commands outside it. Such a session can't be

@@ -221,7 +221,8 @@ refuses that together with `--server`, so when the person passes `--server` the 
 and reports the rules as held by agy's own check only. agy never uses the server for a spawn.
 agy reads `hooks.json` and `settings.json` as plain JSON and ignores a whole file with comments or trailing
 commas (`mcp_config.json` may have them); `UserSettings.strict_json` makes the launch warn instead of adding
-an entry nothing would read.
+an entry nothing would read. agy also loads no hook from a `hooks.json` that is plain JSON but has a hook of the
+wrong shape (`"mine": []`). That isn't checked: the person's rewriting hooks in it don't load either.
 
 agy registers launch and process ports. Its stream connection uses managed stdio;
 `agy/events.py` owns outcome, report and cumulative usage extraction. `init.permission_mode`

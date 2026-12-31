@@ -48,12 +48,13 @@ _QUOTES = frozenset("'\"")
 # A quoted string is one token. A quote that never closes is a token of its own, so what follows it
 # is still split. A backslash before a newline escapes nothing here: the newline splits.
 _TOKENS = re.compile(
-    r"""\\[^\n] | \$\$ | \$'(?:\\.|[^'\\])*' | "(?:\\.|[^"\\])*" | '[^']*' | && | .""",
+    r"""\\[^\n] | "(?:\\.|[^"\\])*" | '[^']*' | && | .""",
     re.DOTALL | re.VERBOSE,
 )
-# Comments, here-documents and substitutions have quoting of their own, which this doesn't follow.
-# There an escaped quote ends the string, as an escape read wrongly could hide the rest.
-_OWN_QUOTING = ("#", "<<", "$(", "`")
+# Comments, here-documents and substitutions have quoting of their own, which this doesn't follow,
+# and in ``$'...'`` a backslash escapes in bash but not in dash, which Pi may run. In a command with
+# one of these an escaped quote ends the string, as an escape read wrongly could hide the rest.
+_OWN_QUOTING = ("#", "<<", "$(", "`", "$'")
 _LITERAL_BACKSLASH = re.compile(r""""[^"]*" | '[^']*' | && | .""", re.DOTALL | re.VERBOSE)
 # Shell syntax outside quotes that an allowlist will not vouch for.
 _STRICT_UNQUOTED = frozenset("\\$`()<>#{}\r")

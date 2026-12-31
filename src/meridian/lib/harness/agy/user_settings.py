@@ -58,9 +58,16 @@ def tool_hook_command() -> str:
 
 
 def _tool_hook_conflict(value: object) -> str | None:
-    if value == _TOOL_HOOK_ENTRY:
+    # When agy saves the file it adds a null for every other event, and ``enabled: false`` to a hook
+    # the person turned off in ``/hooks``.
+    entry = json_object(value)
+    if (
+        entry is not None
+        and entry.get("PreToolUse") == _TOOL_HOOK_ENTRY["PreToolUse"]
+        and entry.get("enabled") is not False
+    ):
         return None
-    return f"keeping the existing {_TOOL_HOOK_LABEL} hook, which differs from Meridian's"
+    return f"keeping the existing {_TOOL_HOOK_LABEL} hook, which is turned off or was changed"
 
 
 def agy_tool_hook_settings() -> UserSettings:

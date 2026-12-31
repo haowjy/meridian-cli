@@ -281,8 +281,8 @@
   },
   {
    "policy": "deny_list",
-   "command": "echo $'it\\'s; git reset --hard HEAD'",
-   "expected": "allow"
+   "command": "echo $'it\\'; git reset --hard; echo 'x'",
+   "expected": "deny"
   },
   {
    "policy": "deny_list",

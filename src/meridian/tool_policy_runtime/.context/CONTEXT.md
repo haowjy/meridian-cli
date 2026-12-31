@@ -15,10 +15,11 @@ answer shapes are in the module docstring. The policy is `ExtensionPolicy`
 - **Stdlib only, no Meridian imports.** A hook starts it per shell call; a CLI import costs
   too much (#721). The interpreter is the one Meridian ran on, passed explicitly with `-I`
   (`evaluator_argv()`; Pi gets it as JSON in `_MERIDIAN_TOOL_EVALUATOR`).
-- **Fail closed.** A missing policy, bad request, crash, timeout or unreadable answer refuses
+- **Fail closed.** A missing policy, bad request, crash or unreadable answer refuses
   on every caller. The hook commands wrap a failure into a refusal, since Codex, Claude and agy all
-  let a call run when its hook fails; the Pi
-  extension blocks on any failure to get a valid answer.
+  let a call run when its hook fails. They can't catch the harness's own hook timeout, which lets the
+  call run; the evaluator is linear in the command so that only a stuck process reaches it. The Pi
+  extension blocks on any failure to get a valid answer, a timeout included.
 - **Command grants before rules.** Meridian's own commands (`meridian_commands`) are allowed
   as a whole command before any rule is read.
 - **Ask.** The evaluator answers `ask`; Pi prompts in a primary TUI and rejects otherwise with
