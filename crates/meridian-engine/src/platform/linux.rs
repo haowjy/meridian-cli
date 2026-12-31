@@ -6,11 +6,24 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::time::Duration;
 
 /// Birth times count from boot, so a birth also names the boot.
 pub fn birth_prefix() -> io::Result<String> {
     let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
     Ok(format!("{}/", boot.trim()))
+}
+
+/// Since 1970, of a time that a process was started at.
+pub fn since(started: u64) -> io::Result<Duration> {
+    let stat = std::fs::read_to_string("/proc/stat")?;
+    let boot = stat.lines().find_map(|it| it.strip_prefix("btime "));
+    let boot = boot.and_then(|it| it.trim().parse().ok());
+    let boot = boot.ok_or(io::ErrorKind::InvalidData)?;
+    // SAFETY: a plain system call.
+    let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    let ticks = u64::try_from(ticks).unwrap_or_default().max(1);
+    Ok(Duration::from_secs(boot) + Duration::from_millis(started * 1000 / ticks))
 }
 
 struct Stat {

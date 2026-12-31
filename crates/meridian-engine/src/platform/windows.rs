@@ -168,6 +168,11 @@ pub fn own_birth() -> io::Result<String> {
     birth(&unsafe { BorrowedHandle::borrow_raw(GetCurrentProcess()) })
 }
 
+/// Only Python Meridian's records need it, and that doesn't run here.
+pub fn running_since(_pid: u32) -> io::Result<Option<Duration>> {
+    Ok(None)
+}
+
 fn birth(process: &impl AsRawHandle) -> io::Result<String> {
     Ok(born(process)?.to_string())
 }

@@ -13,6 +13,7 @@ pub mod machine;
 mod mars;
 pub mod places;
 pub mod plain;
+pub mod python;
 pub mod registry;
 pub mod service;
 pub mod shim;

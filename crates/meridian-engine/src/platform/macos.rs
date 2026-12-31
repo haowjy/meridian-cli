@@ -5,6 +5,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::ptr::{null, null_mut};
+use std::time::Duration;
 
 /// From `<sys/proc_info.h>`; the libc crate doesn't have it.
 const PROC_ALL_PIDS: u32 = 1;
@@ -14,6 +15,11 @@ const NO_DEVICE: u32 = u32::MAX;
 /// Birth times are wall-clock microseconds, which no reboot repeats.
 pub fn birth_prefix() -> io::Result<String> {
     Ok(String::new())
+}
+
+/// Since 1970, of a time that a process was started at.
+pub fn since(started: u64) -> io::Result<Duration> {
+    Ok(Duration::from_micros(started))
 }
 
 /// An error means that no such process runs, or that it is another user's.

@@ -365,6 +365,12 @@ pub fn own_birth() -> io::Result<String> {
     platform::own_birth()
 }
 
+/// When the process that has this number now was started, since 1970. `None` where none runs. For records of another program: it counts by
+/// the clock, which can be set, and so is no name for a process as a birth is.
+pub fn running_since(pid: u32) -> io::Result<Option<Duration>> {
+    platform::running_since(pid)
+}
+
 /// Where a CLI finds its user's home.
 /// Names the home directory in an environment.
 pub const HOME_VARIABLE: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
