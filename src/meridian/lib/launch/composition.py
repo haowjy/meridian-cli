@@ -270,6 +270,7 @@ _SKILL_TYPE_DESCRIPTIONS: dict[str, str] = {
     "guardrail": "Load before acting in sensitive areas.",
     "mode-shift": "Change how you operate when loaded.",
     "checkpoint": "Load at decision points to verify before continuing.",
+    "method": "Working method to follow while loaded; principles override it.",
 }
 
 
@@ -290,7 +291,7 @@ def _render_available_skills_block(available_skills: tuple[AvailableSkillEntry, 
         "",
         "Not yet loaded. Load proactively when the task fits.",
     ]
-    known_type_order = ("principle", "guardrail", "mode-shift", "checkpoint")
+    known_type_order = ("principle", "guardrail", "mode-shift", "checkpoint", "method")
 
     seen_types: list[str] = []
     for t in known_type_order:
@@ -317,14 +318,20 @@ def _render_available_skills_block(available_skills: tuple[AvailableSkillEntry, 
 
 
 def render_system_instruction_blocks(content: ComposedLaunchContent) -> str:
-    skill_type_priority = {"principle": 0, "guardrail": 1, "reference": 2}
+    skill_type_priority = {
+        "principle": 0,
+        "guardrail": 1,
+        "mode-shift": 2,
+        "checkpoint": 3,
+        "method": 4,
+    }
     skill_documents = tuple(
         document for document in content.supplemental_documents if document.kind == "skill"
     )
     ordered_skill_documents = tuple(
         sorted(
             skill_documents,
-            key=lambda document: skill_type_priority.get(document.skill_type, 2),
+            key=lambda document: skill_type_priority.get(document.skill_type, 5),
         )
     )
     bootstrap_documents = tuple(
