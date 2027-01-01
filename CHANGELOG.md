@@ -6,6 +6,12 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.46.10] - 2027-01-01
+
+### Added
+- The Rust live feed includes tool inputs and results from Claude, Codex, Antigravity, OpenCode, and Pi where available. `attach` shows short tool-call summaries and failure details.
+- Recognize `metadata.type: method` as a first-class skill type in launch composition and `# Available Skills` with subtitle `"Working method to follow while loaded; principles override it."`, sorted after `principle`, `guardrail`, `mode-shift`, and `checkpoint` and before `reference`.
+
 ## [0.46.9] - 2026-12-31
 
 ### Fixed
