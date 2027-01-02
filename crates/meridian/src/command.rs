@@ -3,6 +3,7 @@
 
 mod args;
 mod cancel;
+mod check;
 mod config;
 mod import;
 mod lists;
@@ -68,6 +69,7 @@ const ALL: &[&[Entry]] = &[
     config::COMMANDS,
     session::COMMANDS,
     import::COMMANDS,
+    check::COMMANDS,
     schema::COMMANDS,
     skills::COMMANDS,
 ];

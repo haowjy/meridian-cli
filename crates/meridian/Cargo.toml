@@ -34,8 +34,11 @@ hmac = "0.13"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+# `.kgignore` is read as `.gitignore` is. Mars brings it in any case.
+ignore = "0.4"
 mars-schema = "0.56.0"
 meridian-engine = { path = "../meridian-engine" }
+pulldown-cmark = { version = "0.13", default-features = false }
 # Reads the enrollment token at a terminal without showing it.
 rpassword = "7"
 rusqlite = { version = "0.32", features = ["bundled"] }
@@ -53,8 +56,6 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt"
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 tokio-tungstenite = { version = "0.26", default-features = false, features = ["handshake"] }
 toml = "0.8"
-# The version that `toml` uses.
-toml_edit = "0.22"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

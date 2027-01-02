@@ -1,5 +1,6 @@
 //! How lists and settings look to a person. `--json` prints the answers themselves instead.
 
+use crate::check::{Check, Report, Severity};
 use meridian::plain::plain_line;
 use meridian::wire::{
     ConfigReloaded, ConfigSetting, ConfigShown, HeldUp, HubPresence, ImportReport,
@@ -27,6 +28,11 @@ fn table<const N: usize>(heads: [&str; N], rows: Vec<[String; N]>) -> String {
         cells.join("  ").trim_end().to_owned()
     };
     rows.iter().map(line).collect::<Vec<_>>().join("\n")
+}
+
+pub fn count(count: usize, one: &str) -> String {
+    let more = if count == 1 { "" } else { "s" };
+    format!("{count} {one}{more}")
 }
 
 fn or_dash(text: Option<&str>) -> String {
@@ -497,4 +503,50 @@ pub fn operations(schemas: &OperationSchemas) -> String {
     });
     let rows = table(["OPERATION", "COMMAND", "CALLER", "REMOTE"], rows.collect());
     format!("{rows}\n\n`schema <operation>` prints what goes in and what comes out.")
+}
+
+/// The sum is the last line, which is what agents read of a long answer. `checks` are those that were asked for.
+/// `in_dir` names the folder when the caller gave no path.
+pub fn findings(report: &Report, checks: &[Check], in_dir: Option<&Path>) -> String {
+    let all = &report.findings;
+    let lines = all.iter().map(|it| {
+        let severity = match it.severity {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+        };
+        let line = it.line.map_or(String::new(), |it| format!(":{it}"));
+        let text = format!(
+            "{}{line} [{}] {}",
+            it.file.display(),
+            it.check.name(),
+            it.message
+        );
+        format!("  {severity}: {}\n", plain_line(&text))
+    });
+    let looked_at = checks.iter().map(|it| match it {
+        Check::Links => count(report.links, "link"),
+        Check::Mermaid => count(report.diagrams, "diagram"),
+        Check::Guides => count(report.guides, "guide"),
+    });
+    let looked_at: Vec<_> = std::iter::once(count(report.files, "file"))
+        .chain(looked_at)
+        .collect();
+    let errors = all.iter().filter(|it| it.severity == Severity::Error);
+    let errors = errors.count();
+    let sum = match all.is_empty() {
+        true => "No issues found".to_owned(),
+        false => format!(
+            "{}, {}",
+            count(errors, "error"),
+            count(all.len() - errors, "warning")
+        ),
+    };
+    let place = in_dir.map_or(String::new(), |it| {
+        format!(" in {}", plain_line(&it.display().to_string()))
+    });
+    format!(
+        "{}{sum}{place} ({})",
+        lines.collect::<String>(),
+        looked_at.join(", ")
+    )
 }
