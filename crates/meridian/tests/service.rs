@@ -125,6 +125,15 @@ impl Drop for Served {
     }
 }
 
+#[test]
+fn stop_waits_until_the_index_is_closed() {
+    let home = Home::new();
+    home.refusal(&["spawn", "show", "p99"]);
+    let place = transport::Home::find(home.root.path()).unwrap();
+    assert!(in_runtime(service::ask_to_stop(&place, Origin::owner())).unwrap());
+    assert!(ShimLock::is_free(&place.run("daemon.lock")).unwrap());
+}
+
 fn shims_in(log: &Path) -> usize {
     let log = std::fs::read_to_string(log).unwrap();
     let events = log.lines().map(serde_json::from_str::<LogLine>);
