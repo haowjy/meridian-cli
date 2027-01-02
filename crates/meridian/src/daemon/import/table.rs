@@ -315,26 +315,35 @@ impl<'a> Table<'a> {
                 }
             }
         }
-        // One that runs now isn't imported yet, but it is the one used last, and an earlier conversation of its spawn mustn't get that
-        // spawn's ID for good. Its own ID too is only taken here, where nobody that is imported has it.
+        // First every record takes its own ID and the ID of its own spawn record (where pair() matched it), if nobody has it yet.
+        // Then, by last_ms alone, the IDs that a record was only called besides. Fate::Runs doesn't enter the ordering, so an import
+        // during a run and one after it give the same names by construction.
         let mut latest: Vec<_> = (0..self.records.len()).collect();
-        latest.sort_by_key(|at| {
-            let record = &self.records[*at];
-            Reverse((record.fate == Fate::Runs, record.last_ms()))
-        });
+        latest.sort_by_key(|at| Reverse(self.records[*at].last_ms()));
+        for &at in &latest {
+            let record = &mut self.records[at];
+            let own = record.own().map(str::to_owned);
+            let spawn = record.spawn.map(|it| it.id.clone());
+            for id in own.into_iter().chain(spawn) {
+                let key = (record.project, id.clone());
+                if let Entry::Vacant(free) = self.by_id.entry(key) {
+                    free.insert(Owner::Record(at));
+                    record.ids.push(id);
+                }
+            }
+        }
         for &at in &latest {
             let record = &mut self.records[at];
             let own = record.own().map(str::to_owned);
             let chat = record.chat_id().map(str::to_owned);
-            let spawn = record.spawn.map(|it| it.id.clone());
             let earlier = record.chat.map_or(&[][..], |it| &it.spawn_ids);
             let extra = record.extra_spawns.iter().map(|it| (*it).to_owned());
-            let all = own.clone().into_iter().chain(chat).chain(spawn);
-            let all: Vec<String> = all
+            let others: Vec<String> = chat
+                .into_iter()
                 .chain(earlier.iter().rev().cloned())
                 .chain(extra)
                 .collect();
-            for id in all {
+            for id in others {
                 let key = (record.project, id.clone());
                 if let Entry::Vacant(free) = self.by_id.entry(key) {
                     free.insert(Owner::Record(at));
