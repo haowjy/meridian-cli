@@ -124,12 +124,16 @@ impl Daemon {
             (Some(word), Some(works)) => works.find(word)?,
             _ => None,
         };
-        let work = item.map(|it| it.folder).or(work);
+        let work = match &item {
+            Some(item) => Some(json!(item.names().collect::<Vec<_>>())),
+            None => work.map(|it| json!([it])),
+        };
+        let work = work.map(|it| it.to_string());
         let (rows, count) = self.index.list_spawns(SpawnListFilter {
             project: scope.id.as_deref(),
             view,
             status: status.as_deref(),
-            work_dir_name: work.as_deref(),
+            work_dir_names: work.as_deref(),
             limit,
             chats,
         })?;

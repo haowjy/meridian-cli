@@ -73,6 +73,13 @@ pub struct Item {
     fields: Map<String, Value>,
 }
 
+/// The one of these that an item is part of, as [`Works::in_folder`] finds it.
+pub fn whole_of<'a>(items: &'a [Item], item: &Item) -> Option<&'a Item> {
+    let parent = item.parent()?;
+    let by_folder = items.iter().find(|it| it.folder == parent);
+    by_folder.or_else(|| items.iter().find(|it| it.names().any(|it| it == parent)))
+}
+
 /// What a new item is made with, and one that is there gets where it has none.
 #[derive(Debug, Clone, Default)]
 pub struct New {
@@ -140,7 +147,7 @@ impl Item {
 
     /// Every name it has had, the one it has now first. Its folder's always counts. **A renamed item's file has the name of its folder
     /// too**, so where it hasn't, Python Meridian renamed it since, by moving the folder.
-    fn names(&self) -> impl Iterator<Item = &str> {
+    pub fn names(&self) -> impl Iterator<Item = &str> {
         let names = self.fields.get("names").and_then(Value::as_array);
         let names = names.into_iter().flatten().filter_map(Value::as_str);
         let is_moved = !names.clone().any(|it| it == self.folder);

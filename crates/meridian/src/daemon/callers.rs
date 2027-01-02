@@ -610,9 +610,9 @@ impl Daemon {
                 }
             }
             None => match teller {
-                None => self.conversation(thread, native_id, recipe, moved_from)?,
+                None => self.conversation(thread, thread, native_id, recipe, moved_from)?,
                 Some(teller) => {
-                    self.conversation(&teller.borrow(), native_id, recipe, moved_from)?
+                    self.conversation(thread, &teller.borrow(), native_id, recipe, moved_from)?
                 }
             },
         };
@@ -637,9 +637,11 @@ impl Daemon {
     }
 
     /// The thread of a conversation: a new one with this recipe, unless it has one. The new one is in the project of the
-    /// thread that it begins beside, where the recipe's files are.
+    /// thread that it begins beside, where the recipe's files are. `told_of` is the thread whose log tells of it, which the caller has
+    /// borrowed for itself alone.
     fn conversation(
         &self,
+        told_of: &Thread,
         beside: &Thread,
         native_id: String,
         mut recipe: Recipe,
@@ -656,12 +658,15 @@ impl Daemon {
         }
         let beside = &beside.state;
         // It goes on with what its person had on the screen.
-        let before = moved_from.as_ref().map(|it| self.thread(it)).transpose()?;
-        let (work_dir_name, task_dir_named) = match &before {
-            Some(before) => {
-                let state = &before.borrow().state;
-                (state.work_dir_name.clone(), state.task_dir_named.clone())
-            }
+        let places = |it: &Thread| {
+            (
+                it.state.work_dir_name.clone(),
+                it.state.task_dir_named.clone(),
+            )
+        };
+        let (work_dir_name, task_dir_named) = match &moved_from {
+            Some(before) if *before == told_of.handle => places(told_of),
+            Some(before) => places(&self.thread(before)?.borrow()),
             None => (None, None),
         };
         let mut thread = self.next_thread(&beside.project, 'c')?;

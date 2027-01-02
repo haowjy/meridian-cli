@@ -10,7 +10,7 @@ use meridian::transport::error;
 use meridian::wire::{
     ClientRequest, ClientResponse, PlaceChange, SpawnView, ThreadList, ThreadSummary,
 };
-use meridian::works::{Changes, Item, New, TaskDir};
+use meridian::works::{Changes, Item, New, TaskDir, whole_of};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::io::{self, ErrorKind};
@@ -257,21 +257,20 @@ fn list(shown: Shown, limit: Option<usize>) -> Result<Action, String> {
 
 /// Each behind the one that it is part of, where that is there too, and how many it is below.
 fn behind_parents(items: &[Item]) -> Vec<(&Item, usize)> {
-    let is_there = |folder: &str| items.iter().any(|it| it.folder == folder);
-    let mut left: Vec<&Item> = items.iter().collect();
+    let folder = |it: &Item| whole_of(items, it).map(|it| &*it.folder);
+    let mut left: Vec<_> = items.iter().map(|it| (it, folder(it))).collect();
     let mut ordered = Vec::new();
     let mut above: Vec<&Item> = Vec::new();
     // By hand two can be made part of each other. Then none of them is at the top, and they come last.
     for only_top in [true, false] {
         loop {
-            let is_next = |it: &&Item| match (above.last(), only_top) {
-                (Some(parent), _) => it.parent() == Some(&parent.folder),
-                (None, true) => !it.parent().is_some_and(is_there),
-                (None, false) => true,
+            let is_next = |(_, parent): &(&Item, Option<&str>)| match above.last() {
+                Some(it) => *parent == Some(&it.folder),
+                None => parent.is_none() || !only_top,
             };
             match left.iter().position(is_next) {
                 Some(at) => {
-                    let item = left.remove(at);
+                    let item = left.remove(at).0;
                     ordered.push((item, above.len()));
                     above.push(item);
                 }
@@ -332,7 +331,7 @@ fn parse_show(args: Args, _: &mut Common) -> Result<Action, String> {
         let (all, _) = works.all();
         let mut parts: Vec<_> = all
             .iter()
-            .filter(|it| it.parent() == Some(&item.folder))
+            .filter(|it| whole_of(&all, it).is_some_and(|it| it.path == item.path))
             .collect();
         parts.sort_by_cached_key(|it| std::cmp::Reverse(it.created_at()));
         let (task_dir, warning) = match works.task_dir(&item) {

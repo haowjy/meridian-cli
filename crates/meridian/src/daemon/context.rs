@@ -308,7 +308,7 @@ impl Daemon {
         let ignored = ignored.filter(|it| it.key.starts_with("context."));
         problems.extend(ignored.map(|it| format!("{}: {}", it.key, it.message)));
         let caller = self.calling_thread(asked)?;
-        let work = caller
+        let mut work = caller
             .as_ref()
             .and_then(|it| it.borrow().state.work_dir_name.clone());
         let mut link = None;
@@ -318,6 +318,8 @@ impl Daemon {
                 problems.push(problem.to_string());
                 None
             });
+            // Python Meridian may have renamed it since.
+            work = item.as_ref().map(|it| it.folder.clone()).or(work);
             link = item.and_then(|it| {
                 own.canonicalize()
                     .is_ok_and(|to| to == it.path)

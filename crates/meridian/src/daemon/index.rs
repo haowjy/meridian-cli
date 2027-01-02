@@ -288,7 +288,8 @@ pub struct SpawnListFilter<'a> {
     pub project: Option<&'a str>,
     pub view: SpawnView,
     pub status: Option<&'a str>,
-    pub work_dir_name: Option<&'a str>,
+    /// Any of these, as an item's folder can have been renamed since. A JSON array.
+    pub work_dir_names: Option<&'a str>,
     pub limit: usize,
 }
 
@@ -857,7 +858,10 @@ impl Index {
         let wanted = [
             ("project = ?", &filter.project),
             ("status = ?", &filter.status),
-            ("work_dir_name = ?", &filter.work_dir_name),
+            (
+                "work_dir_name IN (SELECT value FROM json_each(?))",
+                &filter.work_dir_names,
+            ),
         ];
         for (condition, value) in wanted {
             if let Some(value) = value {
