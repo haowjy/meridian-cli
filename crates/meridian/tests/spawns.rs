@@ -483,8 +483,8 @@ fn a_repeated_request_does_nothing_more() {
     assert!(matches!(other, ClientResponse::Error { .. }), "{other:?}");
     let inputs = home.project().join("inputs");
     let inputs: Vec<_> = std::fs::read_dir(inputs).unwrap().collect();
-    // The instructions of both spawns, and what they are held to.
-    assert_eq!(inputs.len(), 3);
+    // The instructions of both spawns, those given by hand, and what they are held to.
+    assert_eq!(inputs.len(), 4);
 }
 
 #[test]

@@ -8,13 +8,20 @@ nothing of a conversation.
 - **A session that was imported from Python Meridian can't be continued, forked or used with `--from` yet.** `State::must_be_ours` is
   the one place that refuses it ([importing.md](importing.md)).
 - **New and forked spawns begin on one path** (`Daemon::begin`). A fork differs in what it is given (`daemon/fork.rs`):
-  its parent's recipe, `Recipe::fork`, and a note ahead of its task. A request holds a new spawn, a continued one or a
-  fork as a variant of `SpawnFrom`, each with only the fields that it allows, so it can't give a fork another recipe.
-- **A fork works where its parent does and may start what its parent may, no deeper and no more open** (`Copied::recipe_within`).
+  its parent's recipe with what was named for it over that (`Overrides`, as for an ended thread that goes on), `Recipe::fork`,
+  and a note ahead of its task. A request holds a new spawn, a continued one or a fork as a variant of `SpawnFrom`.
+- **Without words to the contrary a fork works where its parent does and may start what its parent may, no deeper and no more open**
+  (`Copied::recipe_within`). `--task-dir` changes where it works, and never where its CLI starts, as most CLIs find a session only from there.
+  `--approval` counts as it is given.
 - **A fork is on its parent's work item unless `--work` names another** (`Copied::work`), also when somebody on another item starts it.
-- **A fork takes its parent's `Recipe` whole**, so a field that you add to `Recipe` is frozen with it. Whatever changes
-  the beginning of the prompt loses the provider's cache, and with it what a fork is for. So all that is the fork's own
-  goes into its first message, and an option that would change that beginning is refused (`FIXED_IN_A_FORK`).
+- **A fork keeps all of its parent's `Recipe` that nobody names another for.** What changes the beginning of the prompt loses the
+  provider's cache: another model, or other instructions, which come with another agent, a skill or a system prompt. That is for whoever
+  asks to choose, and `launch::price` tells them once. An effort, a directory or an approval mode costs nothing (measured with Claude
+  2.1.358, Sonnet). So what is the fork's own in any case, such as its handle, goes into its first message, or every fork would pay.
+- **Another agent for a fork runs in the parent's CLI**, as no CLI reads another's conversations. Mars is asked for it there
+  (`Daemon::profile_again`), and what its profile names goes before the parent's model and effort. `--skills` are added to the parent's.
+- **Codex is asked what the parent ran on last**, as a person may have changed that on the screen, and only `Recipe::own_in_fork` says
+  which of model and effort were chosen for the fork instead.
 - **Until `Recipe::resume` is set, a fork has no conversation**, and its thread's native ID is empty: never put the
   parent's there. From the first `native.bound` on, `resume` wins over `fork`.
 - **`Daemon::fork` awaits nothing after its last look at the parent** (`to_copy`), so nothing changes between that and the

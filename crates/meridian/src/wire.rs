@@ -12,7 +12,7 @@ pub use import::*;
 pub use listed::*;
 
 use crate::limits::Origin;
-use meridian_engine::adapter::{Approval, HarnessKind, HookedInstructions};
+use meridian_engine::adapter::{Approval, HarnessKind, HookedInstructions, OwnInFork};
 use meridian_engine::events::HarnessEvent;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -106,6 +106,8 @@ pub struct ShimLaunch {
     /// one, and never writes to this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork: Option<String>,
+    #[serde(default, skip_serializing_if = "OwnInFork::is_none")]
+    pub own_in_fork: OwnInFork,
     pub system_prompt_file: Option<PathBuf>,
     /// The file with what the agent is held to (`meridian_engine::policy::Policy`). It is open without one, as an older build has all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -696,6 +698,10 @@ impl ClientRequest {
                 from: SpawnFrom::Continued(it),
                 ..
             }) => (&it.program, &it.args),
+            Self::Spawn(SpawnRequest {
+                from: SpawnFrom::Fork(it),
+                ..
+            }) => (&it.program, &it.args),
             Self::ChatStart(it) => (&it.program, &it.args),
             _ => return (None, &[]),
         };
@@ -708,8 +714,11 @@ impl ClientRequest {
         match self {
             Self::Spawn(SpawnRequest { from, .. }) => match from {
                 SpawnFrom::Continued(Continued { handle, .. })
-                | SpawnFrom::Fork(ThreadRef::Thread(handle)) => Some(handle),
-                SpawnFrom::New(_) | SpawnFrom::Fork(ThreadRef::Caller) => None,
+                | SpawnFrom::Fork(Forked {
+                    parent: ThreadRef::Thread(handle),
+                    ..
+                }) => Some(handle),
+                SpawnFrom::New(_) | SpawnFrom::Fork(_) => None,
             },
             Self::ChatStart(ChatStartRequest { resume, .. }) => resume.as_mut(),
             Self::ChatStarted { handle, .. }
@@ -756,8 +765,7 @@ pub struct Task {
 pub enum SpawnFrom {
     New(NewSpawn),
     Continued(Continued),
-    /// By the recipe of the thread that it is a copy of.
-    Fork(ThreadRef),
+    Fork(Forked),
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -813,6 +821,39 @@ pub struct Continued {
     #[schemars(with = "Option<String>")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval: Option<Approval>,
+}
+
+/// A copy of a conversation, in a spawn of its own. What is absent is as its parent has it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Forked {
+    pub parent: ThreadRef,
+    /// Its parent's, or it is refused: no harness reads another's conversations.
+    #[schemars(with = "Option<String>")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<HarnessKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[schemars(with = "Option<String>")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<Approval>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_prompt: Option<String>,
+    /// Where it is to work. Its harness starts where its parent's does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_dir: Option<PathBuf>,
+    /// Empty for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// Beside those of its parent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
 }
 
 /// A thread that a new one begins from.

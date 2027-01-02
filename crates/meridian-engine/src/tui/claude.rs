@@ -2,7 +2,7 @@
 
 use super::{CHAT, Instructions, Plugin, Tui, TuiRequest, names_any, utf8};
 use crate::claude::{Claude, NOT_THE_FIRST, be_an_agent, policy as claude_policy};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 const FILES: [(&str, &str); 4] = [
     (
@@ -29,11 +29,9 @@ impl Tui for Claude {
         Some(Instructions::ByOption("--append-system-prompt-file"))
     }
 
-    fn sets_approval(&self, passed: &[String]) -> bool {
-        names_any(
-            passed,
-            &["--permission-mode", "--dangerously-skip-permissions"],
-        )
+    fn own_permissions(&self, passed: &[String]) -> Option<Map<String, Value>> {
+        let modes = ["--permission-mode", "--dangerously-skip-permissions"];
+        names_any(passed, &modes).then(Map::new)
     }
 
     fn plugin(&self) -> Option<Plugin> {

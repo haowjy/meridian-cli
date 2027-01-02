@@ -6,7 +6,7 @@
 //! the client asks the next one again, environment included, and nothing is lost. One whose client leaves first is
 //! dropped, with nothing journaled.
 
-use super::briefing;
+use super::briefing::{self, Given};
 use super::clearance::{Before, Cleared};
 use super::control::may_control;
 use super::deliver::{LONGEST, MOST_IN_CHAT};
@@ -24,8 +24,8 @@ use super::thread::Thread;
 use super::{Daemon, Shared};
 use crate::limits::{Audience, Caller, refused};
 use crate::wire::{
-    Accepted, ClientResponse, Continued, HeldBack, HeldBecause, HeldUp, Refusal, Successor, now_ms,
-    utc, why_and_how,
+    Accepted, ClientResponse, Continued, HeldBack, HeldBecause, HeldUp, Refusal, Successor,
+    WouldStart, now_ms, utc, why_and_how,
 };
 use meridian_engine::LaunchMode;
 use std::io;
@@ -40,8 +40,50 @@ pub struct Delivery {
     /// The held message that `text` is taken from.
     pub held: Option<String>,
     pub env: Environment,
-    /// `spawn --continue` (with any `--work`): it makes the caller the thread's parent. Absent for a message.
-    pub takeover: Option<(Continued, Option<String>)>,
+    /// Absent for a message, and from when it is known that the thread gets this as one.
+    pub takeover: Option<Takeover>,
+}
+
+/// `spawn --continue`: it makes the caller the parent of an ended thread. A running one gets its prompt as a message.
+pub struct Takeover {
+    pub how: Continued,
+    pub work: Option<String>,
+    pub dry_run: bool,
+}
+
+impl Takeover {
+    /// For one that runs, if nothing was asked for that only a start could bring.
+    fn must_be_a_message(&self, handle: &str) -> io::Result<()> {
+        let Continued {
+            handle: _,
+            program,
+            args,
+            model,
+            effort,
+            approval,
+        } = &self.how;
+        let given = [
+            ("--model", model.is_some()),
+            ("--effort", effort.is_some()),
+            ("--approval", approval.is_some()),
+            ("--program", program.is_some()),
+            ("--arg", !args.is_empty()),
+            ("--work", self.work.is_some()),
+        ];
+        let given: Vec<_> = given.iter().filter(|it| it.1).map(|it| it.0).collect();
+        if !given.is_empty() {
+            return Err(invalid(format!(
+                "{handle} is running, and a running program can't be given {}. Without that it gets the prompt as a message",
+                given.join(", ")
+            )));
+        }
+        match self.dry_run {
+            true => Err(invalid(format!(
+                "{handle} is running, so nothing would start: it would get the prompt as a message"
+            ))),
+            false => Ok(()),
+        }
+    }
 }
 
 /// What takes a while to learn before an ended thread's CLI is started again.
@@ -53,6 +95,17 @@ struct Readied {
     project: Project,
     profile: Option<Profile>,
     env: Vec<(String, String)>,
+}
+
+/// See [`Daemon::wakes_with`].
+struct Woken {
+    cleared: Cleared,
+    given: Given,
+    facts: Vec<Fact>,
+    work: Option<String>,
+    /// What the agent is told before the message.
+    notice: Option<String>,
+    warnings: Vec<String>,
 }
 
 /// What becomes of a message, by how its thread stands ([`Daemon::receives`]).
@@ -134,7 +187,13 @@ impl Daemon {
         let mut readied: Option<Readied> = None;
         loop {
             let change = changed.notified();
-            match self.receives(asked, &thread, &mut delivery)? {
+            let receives = self.receives(asked, &thread, &mut delivery)?;
+            if !matches!(receives, Receives::Wakes | Receives::Closes)
+                && let Some(takeover) = delivery.takeover.take()
+            {
+                takeover.must_be_a_message(handle)?;
+            }
+            match receives {
                 Receives::InChat { because, is_cold } => {
                     let kept = Kept::ForChat { is_cold };
                     return self.keep(asked, &thread, &delivery, because, kept);
@@ -147,7 +206,7 @@ impl Daemon {
                 Receives::Closes => change.await,
                 Receives::Wakes => {
                     let last = thread.borrow().state.process.proc_num;
-                    let takeover = delivery.takeover.as_ref().map(|(it, _)| it);
+                    let takeover = delivery.takeover.as_ref().map(|it| &it.how);
                     if let Some(ready) = readied.as_ref().filter(|it| it.after == last) {
                         let (project, profile) = (&ready.project, ready.profile.as_ref());
                         let (recipe, note) =
@@ -155,7 +214,13 @@ impl Daemon {
                         let before = Before::of(&thread.borrow());
                         let cleared =
                             self.clear(asked, recipe, Some(&before), project, &ready.env)?;
-                        return self.wake(asked, thread, delivery, ready, cleared, note);
+                        let woken = self.wakes_with(asked, &thread, &delivery, ready, cleared)?;
+                        return match &delivery.takeover {
+                            Some(it) if it.dry_run => {
+                                self.would_wake(&thread, delivery.text, ready, woken).await
+                            }
+                            _ => self.wake(asked, thread, delivery, woken, note),
+                        };
                     }
                     // A login shell and Mars run only for what isn't refused already. A variable only ever narrows what it goes by.
                     let project = self.project_of(&thread)?;
@@ -258,9 +323,6 @@ impl Daemon {
         delivery: &Delivery,
     ) -> io::Result<Receives> {
         let handle = &thread.borrow().handle.clone();
-        if delivery.takeover.is_some() {
-            self.must_be_free(handle)?;
-        }
         let held_up = self.held_up(&thread.borrow());
         if held_up == Some(HeldUp::OpenTwice) {
             return Err(self.is_open_twice(handle));
@@ -453,9 +515,6 @@ impl Daemon {
         delivery: &Delivery,
     ) -> io::Result<ClientResponse> {
         let handle = &thread.borrow().handle.clone();
-        if delivery.takeover.is_some() {
-            return Err(invalid(format!("{handle} is running; send it a message")));
-        }
         let note = self.is_note(asked, thread)?;
         let mut thread = thread.borrow_mut();
         let id = thread.state.next_id();
@@ -486,11 +545,12 @@ impl Daemon {
         let overrides = delivery
             .takeover
             .as_ref()
-            .map(|(it, _)| Overrides::from(it))
+            .map(|it| Overrides::from(&it.how))
             .unwrap_or_default();
         let env = delivery.env.read().await?;
         let project = project.with_variables(&asked.caller, &env)?;
-        let profile = self.profile_again(thread, &project, LaunchMode::Contained, overrides, &env);
+        let last = thread.borrow().state.recipe_to_renew()?;
+        let profile = self.profile_again(&last, &project, LaunchMode::Contained, overrides, &env);
         let profile = profile.await?;
         Ok(Readied {
             after,
@@ -499,6 +559,33 @@ impl Daemon {
             project,
             env,
         })
+    }
+
+    /// `spawn --continue` with `--dry-run`.
+    async fn would_wake(
+        &self,
+        thread: &Shared,
+        prompt: String,
+        ready: &Readied,
+        woken: Woken,
+    ) -> io::Result<ClientResponse> {
+        let Woken {
+            cleared,
+            given,
+            work,
+            notice,
+            warnings,
+            ..
+        } = woken;
+        let shown = self.would_start(&thread.borrow(), cleared, given, ready.project.root.clone());
+        let handle = thread.borrow().handle.clone();
+        Ok(ClientResponse::WouldStart(Box::new(WouldStart {
+            work,
+            conversation_of: Some(handle),
+            prompt: Some(Vec::from_iter(notice.into_iter().chain([prompt])).join("\n\n")),
+            warnings,
+            ..shown?.await?
+        })))
     }
 
     /// What an ended thread goes on by when this caller wakes it, if it may, and whether that is only for a note.
@@ -533,33 +620,27 @@ impl Daemon {
         Ok(((recipe, texts), note))
     }
 
-    /// Start an ended thread's CLI again.
-    fn wake(
-        self: &Rc<Self>,
+    /// What an ended thread's CLI is started again with, beside the message itself.
+    fn wakes_with(
+        &self,
         asked: &Asked,
-        thread: Shared,
-        mut delivery: Delivery,
+        thread: &Shared,
+        delivery: &Delivery,
         ready: &Readied,
         mut cleared: Cleared,
-        note: bool,
-    ) -> io::Result<ClientResponse> {
-        let takeover = delivery.takeover.take();
-        let is_takeover = takeover.is_some();
+    ) -> io::Result<Woken> {
+        let takeover = delivery.takeover.as_ref();
         let caller = &asked.caller;
-        let successors = match takeover {
-            None => self.successors(caller, &thread.borrow(), Wanted::Live),
-            Some(_) => Vec::new(),
-        };
         let handle = &thread.borrow().handle.clone();
         let mut facts = Vec::new();
         let mut work = thread.borrow().state.work_dir_name.clone();
         let mut changed = false;
-        if let Some((_, named)) = takeover {
+        if let Some(takeover) = takeover {
             let parent = caller.parent_name();
             changed = parent != thread.borrow().state.parent;
             facts.push(Fact::ThreadAdopted { parent });
-            if let Some(named) = named {
-                work = Some(named);
+            if let Some(named) = &takeover.work {
+                work = Some(named.clone());
                 changed = true;
                 facts.push(Fact::WorkChanged {
                     work_dir_name: work.clone(),
@@ -577,25 +658,15 @@ impl Daemon {
             &ready.project,
         ));
         warnings.append(&mut cleared.warnings);
-        if is_takeover || ready.profile.is_some() {
+        if takeover.is_some() || ready.profile.is_some() {
             warnings.append(&mut cleared.policy_notes);
         }
-        let attempt = self.next_attempt(&thread);
-        let response = ClientResponse::Accepted(Accepted {
-            handle: handle.to_owned(),
-            message: attempt.2.clone(),
-            assignment: attempt.2.clone(),
-            joined: false,
-            note,
-            warnings,
-            successors,
-        });
         let recipe = cleared.recipe();
         let given = briefing::give(&ready.project, handle, work.as_deref(), recipe)?;
         let mut notice = thread.borrow().notice(&ready.leftovers)?;
         if changed {
             let mut opening = briefing::opening(handle, caller, &given, &recipe.places);
-            if let Some(work) = work {
+            if let Some(work) = &work {
                 opening += &format!("\n- Your work item is now {work}.");
             }
             if let Some(other) = notice {
@@ -603,6 +674,47 @@ impl Daemon {
             }
             notice = Some(opening);
         }
+        Ok(Woken {
+            cleared,
+            given,
+            facts,
+            work,
+            notice,
+            warnings,
+        })
+    }
+
+    /// Start an ended thread's CLI again.
+    fn wake(
+        self: &Rc<Self>,
+        asked: &Asked,
+        thread: Shared,
+        delivery: Delivery,
+        woken: Woken,
+        note: bool,
+    ) -> io::Result<ClientResponse> {
+        let Woken {
+            cleared,
+            given,
+            facts,
+            notice,
+            warnings,
+            ..
+        } = woken;
+        let successors = match delivery.takeover {
+            None => self.successors(&asked.caller, &thread.borrow(), Wanted::Live),
+            Some(_) => Vec::new(),
+        };
+        let attempt = self.next_attempt(&thread);
+        let response = ClientResponse::Accepted(Accepted {
+            handle: thread.borrow().handle.clone(),
+            message: attempt.2.clone(),
+            assignment: attempt.2.clone(),
+            joined: false,
+            note,
+            warnings,
+            successors,
+        });
         let start = Start {
             facts,
             cleared,

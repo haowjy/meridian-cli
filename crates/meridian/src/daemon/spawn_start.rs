@@ -9,8 +9,7 @@ use super::environment::Environment;
 use super::fork::Copied;
 use super::from::{Chosen, Handoff, NOTHING_TO_RUN};
 use super::launch::{
-    Overrides, Profile, Texts, check_description, check_headless, give_instructions,
-    must_be_takeable,
+    Overrides, Profile, Texts, check_description, check_headless, must_be_takeable, price,
 };
 use super::process::Start;
 use super::requests::{Asked, invalid};
@@ -18,9 +17,9 @@ use super::settings::Project;
 use super::state::{Created, Fact, Recipe, ReportTo};
 use crate::limits::{Caller, Limits};
 use crate::places::{Place, Places};
-use crate::wire::{Accepted, ClientResponse, NewSpawn, Task};
+use crate::wire::{Accepted, ClientResponse, Forked, NewSpawn, Task};
 use meridian_engine::LaunchMode;
-use meridian_engine::adapter::HarnessKind;
+use meridian_engine::adapter::{Approval, HarnessKind};
 use std::cell::RefCell;
 use std::io;
 use std::path::PathBuf;
@@ -39,7 +38,8 @@ pub struct Prepared {
 /// Where its recipe comes from.
 pub enum Source {
     New(Box<NewSpawn>, Option<Box<Profile>>),
-    Copy(Box<Copied>),
+    /// With what its caller names for it, and the profile if that isn't its parent's.
+    Copy(Box<Copied>, Box<Forked>, Option<Box<Profile>>),
 }
 
 impl Daemon {
@@ -88,22 +88,6 @@ impl Daemon {
         let (task_dir, _) = self.may_begin(caller, &project, &place, task, new.harness)?;
         let env = env.read().await?;
         let project = project.with_variables(caller, &env)?;
-        if let Some(agent) = choice
-            .chosen
-            .agent
-            .as_ref()
-            .filter(|_| new.system_prompt.is_some())
-        {
-            return Err(invalid(format!(
-                "an agent brings its own instructions, and this is to be {agent}. `--agent \"\"` starts it without one"
-            )));
-        }
-        if !choice.skills.is_empty() && new.system_prompt.is_some() {
-            return Err(invalid(
-                "skills are part of what an agent is instructed with, so they can't be combined with a system prompt. Put that \
-                 into the prompt",
-            ));
-        }
         let (chosen, profile, warnings) = self
             .settle(
                 &handoff,
@@ -167,26 +151,40 @@ impl Daemon {
                 let harness = profile.as_ref().map(|it| it.harness).or(new.harness);
                 harness.ok_or_else(|| invalid(NOTHING_TO_RUN))?
             }
-            Source::Copy(copied) => copied.recipe.harness,
+            Source::Copy(copied, ..) => copied.recipe.harness,
         };
         let (task_dir, limits) =
             self.may_begin(&asked.caller, project, place, task, Some(harness))?;
-        let mut texts = Texts::default();
-        let (recipe, before) = match source {
-            Source::Copy(copied) => (copied.recipe_within(limits), Some(&copied.before)),
+        let (recipe, texts, before) = match source {
+            Source::Copy(copied, forked, profile) => {
+                let mut texts = Texts::of(&self.thread(&copied.parent)?.borrow());
+                let mut recipe = copied.recipe_within(limits);
+                let overrides = Overrides::from(&**forked);
+                recipe.own_in_fork = overrides.own_in_copy(&recipe);
+                if forked.approval.is_some() {
+                    // As it is asked for, whatever its parent's was.
+                    recipe.limits.approval = Approval::Open;
+                }
+                overrides.apply(&mut recipe, profile.as_deref(), &mut texts, project)?;
+                (recipe, texts, Some(&copied.before))
+            }
             Source::New(new, profile) => {
+                let mut texts = Texts::default();
                 let places = Places::new(project.root.as_deref(), task_dir)?;
                 let mut recipe = Recipe::new(harness, LaunchMode::Contained, places, limits);
                 recipe.harness_chosen = new.harness.is_some();
-                Overrides::from(&**new).apply(&mut recipe, profile.as_deref(), &mut texts, project);
-                if profile.is_none() {
-                    let own = new.system_prompt.clone();
-                    give_instructions(&mut recipe, &mut texts, own, project, None);
-                }
-                (recipe, None)
+                let overrides = Overrides::from(&**new);
+                overrides.apply(&mut recipe, profile.as_deref(), &mut texts, project)?;
+                (recipe, texts, None)
             }
         };
-        self.clear(asked, (recipe, texts), before, project, env)
+        let mut cleared = self.clear(asked, (recipe, texts), before, project, env)?;
+        if let Source::Copy(copied, ..) = source {
+            let parent = self.thread(&copied.parent)?;
+            let price = price(&parent.borrow().state, cleared.recipe(), project);
+            cleared.warnings.extend(price);
+        }
+        Ok(cleared)
     }
 
     /// What was asked for of this machine: with `--dry-run` only what it comes to.
@@ -231,7 +229,7 @@ impl Daemon {
         report_to: Option<ReportTo>,
     ) -> io::Result<ClientResponse> {
         let copied = match source {
-            Source::Copy(copied) => Some(copied),
+            Source::Copy(copied, ..) => Some(copied),
             Source::New(..) => None,
         };
         let work_dir_name = self.work_for(asked, task, copied.as_deref(), &handoff)?;

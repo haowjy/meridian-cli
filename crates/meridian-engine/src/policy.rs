@@ -10,6 +10,7 @@
 //! add a shell parser for one of those.
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::fmt;
 use std::path::PathBuf;
 
@@ -63,10 +64,13 @@ impl fmt::Display for Approval {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Policy {
-    /// None where the CLI's own arguments say it ([`crate::adapter::sets_approval`]): then ours say nothing of it, and nobody here
+    /// None where the CLI's own arguments say it ([`crate::adapter::own_permissions`]): then ours say nothing of it, and nobody here
     /// knows it. An older build takes that for open, and only the CLI's launch goes by it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval: Option<Approval>,
+    /// What of that the CLI has to be told in its requests too, by its own names.
+    #[serde(skip_serializing_if = "Map::is_empty")]
+    pub own_permissions: Map<String, Value>,
     pub allow_native_subagents: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
@@ -95,6 +99,7 @@ impl Default for Policy {
     fn default() -> Self {
         Self {
             approval: Some(Approval::Open),
+            own_permissions: Map::new(),
             allow_native_subagents: false,
             effort: None,
             compact_tokens: None,

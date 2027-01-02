@@ -136,9 +136,10 @@ What `clients/claude/register.ts` rests on, 2.1.358:
   conversation (`ephemeral`) and a subagent's (`parentThreadId`) aren't the person's and are left out; one
   whose request ID begins with `tui-dynamic-` is held but not shown. `thread/unsubscribe` ends nothing: an
   execution goes on in a conversation the TUI has left.
-- **What the person's own arguments say of the sandbox and of approvals, a Codex TUI sends with each request that opens a conversation**
-  (0.180.0: `--sandbox`, `--ask-for-approval`, `--approve-for-me`, `--yolo`, and `-c` under `config`). `--profile` it drops without a word with
-  `--remote`, and `codex app-server` takes none, so a chat refuses that one.
+- **What the person's own arguments say of the sandbox and of approvals, Meridian takes out of the TUI's** and names in each request that
+  opens a conversation (`read_passed` in `tui/codex.rs`). A TUI with `--remote` refuses them when it resumes (0.180.0: "Permission overrides
+  are not supported when resuming a remote task"), also as `-c`, and the server's arguments don't change a conversation that was saved. `--profile` the
+  TUI drops without a word with `--remote`, and `codex app-server` takes none, so a chat refuses that one.
 - **`turn/start` without a prompt begins a turn only if none runs** (0.180.0): Codex compares and starts in one step and otherwise
   answers `EmptyInput`, or `ActiveTurnNotSteerable` beside a compaction. So nothing of Meridian's gets into another turn. The text goes in
   as `additionalContext`, which the model gets as another tool's output, and the TUI shows only the entry `automation_run`, in the form
@@ -349,8 +350,9 @@ is gone or crashes. A hook that takes too long is worse: each CLI then lets the 
 - **Claude**: exit code 2 refuses, any other failure lets the call run. Our hook is in the one `--settings` that counts, beside the
   person's hooks, which stay. `--disallowedTools` holds with `--dangerously-skip-permissions` too.
   Unless `[harness.claude] allow_native_subagents` is true, it also denies Claude's own Explore, Plan and general-purpose agents.
-- **Where the CLI's own arguments say what it may do unasked, `Policy::approval` is none**, and ours name no mode, no sandbox and no permissions,
-  in no request either (`adapter::sets_approval`). Each of those would take the place of what the person gave. What a profile denies holds all the same.
+- **Where the CLI's own arguments say what it may do unasked, `Policy::approval` is none**, and ours name no mode, no sandbox and no permissions
+  (`adapter::own_permissions`). Each of those would take the place of what the person gave. For Codex, each request that opens a conversation names
+  the person's (`Policy::own_permissions`). What a profile denies holds all the same.
 - **Codex leaves out a hook that it doesn't trust, without a word.** It trusts one whose hash it was given, which we compute as it does. A
   new version may do that in another way, so the launch asks `hooks/list` and doesn't start unless ours is there and runs.
   - The hook sees no tool that runs at the provider, and not `update_plan`. A setting takes those away (`SWITCHES`).

@@ -1,5 +1,5 @@
-//! A [`Policy`] as settings of Codex's app-server, and in the requests that open a conversation there ([`add_to`]). The TUI of a chat names
-//! in those what its person's own arguments say, and nothing else.
+//! A [`Policy`] as settings of Codex's app-server, and in the requests that open a conversation there ([`add_to`]). What a
+//! person's own arguments say of that goes there too, in the place of ours.
 
 use crate::policy::{Approval, HOOK_LIMIT_SECS, Policy, PolicyHook};
 use serde_json::{Map, Value, json};
@@ -99,6 +99,13 @@ pub(crate) fn add_to(params: &mut Value, policy: &Policy) {
         };
         params["sandbox"] = sandbox;
         params["permissions"] = permissions;
+    }
+    for (name, value) in &policy.own_permissions {
+        match (&mut params[name], value) {
+            // The TUI sends settings of its person's that way too.
+            (Value::Object(there), Value::Object(own)) => there.extend(own.clone()),
+            (there, own) => *there = own.clone(),
+        }
     }
     if let Some(effort) = &policy.effort {
         params["config"]["model_reasoning_effort"] = json!(effort);

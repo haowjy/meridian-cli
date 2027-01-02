@@ -4,13 +4,13 @@ use super::args::{Args, absolute};
 use super::start::{How, Reading, Start, read_named};
 use super::thread::would_start;
 use super::wait::Waiting;
-use super::{Action, Common, DONE, Entry, Reply, action, environment, say_warnings};
+use super::{Action, Common, DONE, Entry, Reply, action, environment_with, say_warnings};
 use crate::client::{Client, unexpected};
-use meridian::limits::is_variable;
+use crate::sent;
 use meridian::plain::aside;
 use meridian::wire::{
-    Accepted, ClientRequest, ClientResponse, Continued, NewSpawn, SpawnFrom, SpawnRequest, Task,
-    ThreadRef,
+    Accepted, ClientRequest, ClientResponse, Continued, Forked, NewSpawn, SpawnFrom, SpawnRequest,
+    Task, ThreadRef,
 };
 use serde_json::json;
 use std::io;
@@ -30,10 +30,11 @@ usage:
   -s, --skills <name>[,...]    add skills with dependencies; repeatable, works without -a
   --harness <name>             claude, codex, agy, pi or opencode
   --fork [<handle>]            copy a conversation, a spawn's or a chat's (default: yours); the original runs on
-                               undisturbed. Keeps the parent's recipe and work item (override with --work), so takes
-                               no -a, -s, --harness, -m, --effort, --approval, --yolo, --program, --arg, --task-dir
-                               or --system-prompt-file. An agent forks only itself and its own spawns. Warns where
-                               the harness can't read the copy from the prompt cache
+                               undisturbed. Keeps what you don't name: agent, skills (-s adds), model, effort,
+                               approval, directory, work item. Another harness can't read the conversation. Another
+                               agent, model or skill costs the prompt cache, and a warning says so where the first
+                               turn reads the whole conversation at full price. An agent forks only itself and its
+                               own spawns
   --from [<handle>]            start fresh, briefed on a session's status, report, work item and directory (no
                                conversation copy; default: yours; repeatable). First source's explicit agent,
                                harness, model and effort carry over unless overridden; naming another -a puts its
@@ -43,7 +44,7 @@ usage:
   --prompt-file <path>         read prompt from file (- for stdin)
   -f, --file <path>            attach file (text up to 100 KiB inline, else by path; repeatable; relative to cwd, not
                                --task-dir)
-  --system-prompt-file <path>  custom instructions (not with -a or -s)
+  --system-prompt-file <path>  custom instructions, below those of the agent
   -m, --model <name>           model override
   --effort <level>             none, minimal, low, medium, high, xhigh, max, or auto for the harness's own (default:
                                agent's own)
@@ -59,11 +60,12 @@ usage:
   --work <name>                work item (default: caller's, or parent's on --fork)
   --desc <text>                one-line description for lists
   --dry-run                    print what would start, and which rules of the profile the CLI can't be held to, without
-                               starting it (--json includes the full first prompt). New spawns and forks here only
+                               starting it (--json includes the full first prompt). Not with --machine
   --bg / --no-bg               --bg returns at once; --no-bg (default) waits for the report. An agent gets its spawns'
                                reports by itself after its turn; a person gets them with `spawn wait`
   --continue <handle>          continue an ended spawn, which becomes yours. Keeps its agent, skills, harness, directory,
-                               instructions and description; takes -m, --effort, --approval, --program, --arg, --work
+                               instructions and description; takes -m, --effort, --approval, --program, --arg, --work.
+                               A running one gets the prompt as a message, and takes none of those
   --machine <machine>          run on a trusted hub machine (`hub list`), in the same place in the project with the same
                                `project.id`, with that user's login shell environment. It is your spawn by its handle
                                here; its files stay there, and once ended it continues only there. Only a person can
@@ -77,21 +79,6 @@ usage:
 /// How long a prompt may get by the files that go with it. Of those that don't fit only the names go.
 const MOST_WITH_FILES: usize = 1 << 20;
 
-/// What a fork has from its parent, for good: it would miss the parent's prompt cache with anything else.
-const FIXED_IN_A_FORK: &[&str] = &[
-    "--agent",
-    "--skills",
-    "--harness",
-    "--model",
-    "--effort",
-    "--approval",
-    "--yolo",
-    "--program",
-    "--arg",
-    "--task-dir",
-    "--system-prompt-file",
-];
-
 /// On whichever system the other machine has.
 fn is_absolute_anywhere(path: &str) -> bool {
     let mut letters = path.chars();
@@ -99,18 +86,6 @@ fn is_absolute_anywhere(path: &str) -> bool {
         && letters.next() == Some(':')
         && matches!(letters.next(), Some('\\' | '/'));
     path.starts_with(['/', '\\']) || has_drive
-}
-
-/// What was given for the agent's environment, above what this command itself has.
-fn parse_env(args: &mut Args) -> Result<Vec<(String, String)>, String> {
-    let given = args.values("--env")?;
-    let pairs = given.iter().map(|it| {
-        let pair = it.split_once('=').filter(|(name, _)| !name.is_empty());
-        let pair = pair.map(|(name, value)| (name.to_owned(), value.to_owned()));
-        // Not what was given, which may be a secret alone.
-        pair.ok_or_else(|| "--env takes NAME=VALUE".to_owned())
-    });
-    pairs.collect()
 }
 
 fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
@@ -137,12 +112,6 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
                     .to_owned(),
             );
         }
-        if let Some(fixed) = args.any_of(FIXED_IN_A_FORK) {
-            return Err(format!(
-                "--fork can't take {fixed}: a fork runs just as its parent does. `spawn {fixed}` without --fork starts \
-                 a new agent"
-            ));
-        }
     }
     let start = Start::read(&mut args, "spawn", is_elsewhere)?;
     let background = args.flag("--bg");
@@ -150,7 +119,7 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
     args.flag("--no-bg");
     let system_prompt_file = args.value("--system-prompt-file")?;
     let description = args.value("--desc")?;
-    let own_env = parse_env(&mut args)?;
+    let own_env = args.env()?;
     let [] = args.positional("only options")?;
     if !own_env.is_empty() && is_elsewhere {
         return Err(
@@ -160,9 +129,6 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
     }
     if start.resume.is_some() && (system_prompt_file.is_some() || description.is_some()) {
         return Err("a continued spawn keeps its instructions and description".to_owned());
-    }
-    if system_prompt_file.is_some() && (start.agent.is_some() || !start.skills.is_empty()) {
-        return Err("--agent and --skills bring their own instructions, so they can't be combined with --system-prompt-file".to_owned());
     }
     if !start.prompt.is_given() {
         return Err("--prompt or --prompt-file is required".to_owned());
@@ -193,7 +159,19 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
         it => (it.map(absolute).transpose()?, None),
     };
     let from = match (fork, resume) {
-        (Some(parent), _) => SpawnFrom::Fork(parent.map_or(ThreadRef::Caller, ThreadRef::Thread)),
+        (Some(parent), _) => SpawnFrom::Fork(Forked {
+            parent: parent.map_or(ThreadRef::Caller, ThreadRef::Thread),
+            harness,
+            program,
+            args: passed,
+            model,
+            effort,
+            approval,
+            system_prompt: None,
+            task_dir,
+            agent,
+            skills,
+        }),
         (None, Some(handle)) => SpawnFrom::Continued(Continued {
             handle,
             program,
@@ -221,10 +199,8 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
             from: sources,
         }),
     };
-    let mut env = environment();
-    env.retain(|(name, _)| !own_env.iter().any(|it| is_variable(name, &it.0)));
     let only_now: Vec<_> = own_env.iter().map(|it| it.0.clone()).collect();
-    env.extend(own_env);
+    let env = environment_with(own_env);
     let mut request = SpawnRequest {
         task: Task {
             prompt: String::new(),
@@ -240,15 +216,18 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
         let program = match &request.from {
             SpawnFrom::New(new) => new.program.as_ref(),
             SpawnFrom::Continued(continued) => continued.program.as_ref(),
-            SpawnFrom::Fork(_) => None,
+            SpawnFrom::Fork(forked) => forked.program.as_ref(),
         };
         if client.origin.from_mcp && program.is_some() {
             return Err(io::Error::other("--program is not allowed over MCP"));
         }
         let for_tool = client.origin.from_mcp;
-        if let SpawnFrom::New(new) = &mut request.from {
-            let read = |path| read_named(path, for_tool);
-            new.system_prompt = system_prompt_file.map(read).transpose()?;
+        let system_prompt = system_prompt_file.map(|path| read_named(path, for_tool));
+        let system_prompt = system_prompt.transpose()?;
+        match &mut request.from {
+            SpawnFrom::New(new) => new.system_prompt = system_prompt,
+            SpawnFrom::Fork(forked) => forked.system_prompt = system_prompt,
+            SpawnFrom::Continued(_) => {}
         }
         request.task.prompt = prompt.text(&Reading {
             for_tool,
@@ -260,9 +239,23 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
             ClientResponse::WouldStart(it) => {
                 return Ok(Reply::new(would_start(&it, json)?, json, DONE));
             }
+            // It is on a person's screen.
+            ClientResponse::Held(held) => {
+                let text = sent::held(&held, json);
+                return Ok(Reply::new(text, json, u8::from(held.refused)));
+            }
             other => return Err(unexpected(&other)),
         };
-        if !only_now.is_empty() {
+        if accepted.joined && !accepted.note {
+            let handle = &accepted.handle;
+            let env = match only_now.is_empty() {
+                true => "",
+                false => ", and without the --env",
+            };
+            accepted.warnings.push(format!(
+                "{handle} is running, so it got this as a message{env}. One report covers this and what it was doing"
+            ));
+        } else if !accepted.joined && !only_now.is_empty() {
             accepted.warnings.push(format!(
                 "--env isn't kept: {} has {} for now, and not if it is started again later, as by a message once it has ended",
                 accepted.handle,
@@ -291,7 +284,15 @@ async fn follow(
         };
         return Ok(Reply::new(text, json, DONE));
     }
-    let started = format!("{handle} started");
+    if accepted.note {
+        // No report of it is owed to whoever asks.
+        let text = warnings + &sent::accepted(&accepted, true, json);
+        return Ok(Reply::new(text, json, DONE));
+    }
+    let started = match accepted.joined {
+        true => format!("{handle} goes on"),
+        false => format!("{handle} started"),
+    };
     aside(&started);
     let waiting = Waiting {
         takes: true,

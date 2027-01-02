@@ -212,6 +212,7 @@ impl Daemon {
             cwd: recipe.places.cwd.clone(),
             resume: recipe.resume.clone(),
             fork: recipe.fork.clone(),
+            own_in_fork: recipe.own_in_fork,
             system_prompt_file: prompt.map(|hash| thread.input_path(hash)),
             policy_file: policy.map(|hash| thread.input_path(hash)),
             agent: recipe.agent.clone(),

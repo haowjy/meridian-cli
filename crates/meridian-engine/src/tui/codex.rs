@@ -20,7 +20,7 @@ use crate::contract::{Harness, NESTED_VARIABLE, text};
 use crate::events::HarnessEvent;
 use crate::policy::{Policy, PolicyHook};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -51,11 +51,12 @@ impl Tui for Codex {
     }
 
     fn headless_args(&self, passed: &[String]) -> Vec<String> {
-        headless_args(passed)
+        let read = read_passed(passed).into_iter();
+        read.flat_map(|it| it.as_settings).collect()
     }
 
-    fn sets_approval(&self, passed: &[String]) -> bool {
-        sets_approval(passed)
+    fn own_permissions(&self, passed: &[String]) -> Option<Map<String, Value>> {
+        own_permissions(passed)
     }
 
     /// Its own command leads to the server, which ends with the TUI. It saves a session at the first prompt.
@@ -141,14 +142,73 @@ fn server_port(line: &str) -> Option<u16> {
     port[..end.unwrap_or(port.len())].parse().ok()
 }
 
-/// What of a TUI's arguments the app-server of a headless run takes too, or can be told as a setting: each as `-c` and the setting. The
-/// rest are for the screen, or for the TUI's first thread.
-fn headless_args(passed: &[String]) -> Vec<String> {
-    let setting = |it: String| ["-c".to_owned(), it];
-    let mut kept = Vec::new();
-    let mut args = passed.iter().take_while(|arg| *arg != "--");
+/// One of the arguments that a person gave the TUI, with its value.
+struct Passed {
+    as_given: Vec<String>,
+    /// What tells an app-server the same: each setting as `-c` and that. Empty for what is for the screen, or for the TUI's first
+    /// thread.
+    as_settings: Vec<String>,
+}
+
+impl Passed {
+    /// The settings in it that say what Codex may do, each with its value.
+    fn permissions(&self) -> impl Iterator<Item = (&str, Value)> {
+        const SETTINGS: [&str; 7] = [
+            "approvals_reviewer",
+            "sandbox_mode",
+            "sandbox_workspace_write",
+            "approval_policy",
+            "default_permissions",
+            "permissions",
+            "profile",
+        ];
+        let settings = self.as_settings.iter().filter_map(|it| it.split_once('='));
+        settings.filter_map(|(key, value)| {
+            let (key, value) = (key.trim(), value.trim());
+            let first = key.split('.').next().unwrap_or_default();
+            let is_one = SETTINGS.contains(&first.trim_matches(['"', '\'']));
+            // In TOML, which is JSON for all but tables. A word without quotes is a string to Codex too.
+            let value = serde_json::from_str(value)
+                .unwrap_or_else(|_| json!(value.trim_matches(['"', '\''])));
+            is_one.then_some((key, value))
+        })
+    }
+}
+
+/// What a person's arguments say of what Codex may do, as a request that opens a conversation names it. **The TUI's own options and the
+/// server's arguments aren't enough**: the TUI refuses these options where it resumes a conversation of a server's, and a
+/// conversation that is resumed or copied keeps what it was saved with unless the request names another.
+fn own_permissions(passed: &[String]) -> Option<Map<String, Value>> {
+    let read = read_passed(passed);
+    let mut named = Map::new();
+    let mut settings = Map::new();
+    for (key, value) in read.iter().flat_map(Passed::permissions) {
+        let parameter = match key {
+            "approval_policy" => "approvalPolicy",
+            "approvals_reviewer" => "approvalsReviewer",
+            "sandbox_mode" => "sandbox",
+            "default_permissions" => "permissions",
+            _ => {
+                settings.insert(key.to_owned(), value);
+                continue;
+            }
+        };
+        named.insert(parameter.to_owned(), value);
+    }
+    if !settings.is_empty() {
+        named.insert("config".to_owned(), Value::Object(settings));
+    }
+    (!named.is_empty()).then_some(named)
+}
+
+fn read_passed(passed: &[String]) -> Vec<Passed> {
+    let end = passed.iter().position(|it| it == "--");
+    let (options, rest) = passed.split_at(end.unwrap_or(passed.len()));
+    let mut read = Vec::new();
+    let mut args = options.iter();
     while let Some(arg) = args.next() {
-        let (name, mut value) = match arg.split_once('=') {
+        let mut as_given = vec![arg.clone()];
+        let (name, value) = match arg.split_once('=') {
             Some((name, value)) if arg.starts_with("--") => (name, Some(value)),
             // A short option's value may follow it at once.
             _ if arg.starts_with('-') && !arg.starts_with("--") && arg.is_char_boundary(2) => {
@@ -158,59 +218,49 @@ fn headless_args(passed: &[String]) -> Vec<String> {
             }
             _ => (arg.as_str(), None),
         };
-        let mut value = || value.take().or_else(|| args.next().map(String::as_str));
-        let mut named = |key: &str| value().map(|it| setting(format!("{key}={}", json!(it))));
-        match name {
-            "--sandbox" | "-s" => kept.extend(named("sandbox_mode").into_iter().flatten()),
-            "--ask-for-approval" | "-a" => {
-                kept.extend(named("approval_policy").into_iter().flatten());
-            }
-            "-c" | "--config" => {
-                kept.extend(
-                    value()
-                        .map(|it| setting(it.to_owned()))
-                        .into_iter()
-                        .flatten(),
-                );
-            }
+        let mut value = || {
+            value.map(str::to_owned).or_else(|| {
+                let next = args.next()?;
+                as_given.push(next.clone());
+                Some(next.clone())
+            })
+        };
+        let set = |settings: &[&str]| -> Vec<String> {
+            let each = settings.iter().flat_map(|it| ["-c", it]);
+            each.map(str::to_owned).collect()
+        };
+        let named = |key: &str, value: Option<String>| {
+            value.map_or_else(Vec::new, |it| set(&[&format!("{key}={}", json!(it))]))
+        };
+        let as_settings = match name {
+            "--sandbox" | "-s" => named("sandbox_mode", value()),
+            "--ask-for-approval" | "-a" => named("approval_policy", value()),
+            "-c" | "--config" => value().map_or_else(Vec::new, |it| set(&[&it])),
             "--enable" | "--disable" => {
-                kept.extend(
-                    value()
-                        .into_iter()
-                        .flat_map(|it| [name.to_owned(), it.to_owned()]),
-                );
+                value().map_or_else(Vec::new, |it| vec![name.to_owned(), it])
             }
-            "--search" => kept.extend(setting(r#"web_search="live""#.to_owned())),
-            "--dangerously-bypass-approvals-and-sandbox" | "--yolo" => {
-                kept.extend(setting(r#"approval_policy="never""#.to_owned()));
-                kept.extend(setting(r#"sandbox_mode="danger-full-access""#.to_owned()));
-            }
-            "--approve-for-me" => {
-                kept.extend(setting(r#"approval_policy="on-request""#.to_owned()));
-                kept.extend(setting(r#"approvals_reviewer="auto_review""#.to_owned()));
-                kept.extend(setting(r#"sandbox_mode="workspace-write""#.to_owned()));
-            }
-            _ => {}
-        }
+            "--search" => set(&[r#"web_search="live""#]),
+            "--dangerously-bypass-approvals-and-sandbox" | "--yolo" => set(&[
+                r#"approval_policy="never""#,
+                r#"sandbox_mode="danger-full-access""#,
+            ]),
+            "--approve-for-me" => set(&[
+                r#"approval_policy="on-request""#,
+                r#"approvals_reviewer="auto_review""#,
+                r#"sandbox_mode="workspace-write""#,
+            ]),
+            _ => Vec::new(),
+        };
+        read.push(Passed {
+            as_given,
+            as_settings,
+        });
     }
-    kept
-}
-
-/// By any of the settings that say what Codex may do, as an option or with `-c`.
-fn sets_approval(passed: &[String]) -> bool {
-    const SETTINGS: [&str; 7] = [
-        "approvals_reviewer",
-        "sandbox_mode",
-        "sandbox_workspace_write",
-        "approval_policy",
-        "default_permissions",
-        "permissions",
-        "profile",
-    ];
-    headless_args(passed).iter().any(|it| {
-        let key = it.split(['=', '.']).next().unwrap_or_default();
-        SETTINGS.contains(&key.trim_matches([' ', '"', '\'']))
-    })
+    read.extend((!rest.is_empty()).then(|| Passed {
+        as_given: rest.to_vec(),
+        as_settings: Vec::new(),
+    }));
+    read
 }
 
 fn args(request: &TuiRequest) -> Result<Vec<String>, &'static str> {
@@ -233,7 +283,9 @@ fn args(request: &TuiRequest) -> Result<Vec<String>, &'static str> {
     let model = request.model.into_iter();
     let model = model.flat_map(|model| ["--model", model]);
     let args = session.chain(model).map(str::to_owned);
-    Ok(args.chain(request.passed.iter().cloned()).collect())
+    let passed = read_passed(request.passed).into_iter();
+    let passed = passed.filter(|it| it.permissions().next().is_none());
+    Ok(args.chain(passed.flat_map(|it| it.as_given)).collect())
 }
 
 /// What holds the agents of a chat's server to their policy.

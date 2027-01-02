@@ -18,7 +18,9 @@ use crate::limits::refused;
 use mars_schema::launch_bundle::{ExecutionPolicy, NativeStatus, ToolRuleSpec, ToolsSpec};
 use mars_schema::tool_policy::ToolAction;
 use meridian_engine::LaunchMode;
-use meridian_engine::adapter::{Approval, HarnessKind, Policy, holds, leaves_open, sets_approval};
+use meridian_engine::adapter::{
+    Approval, HarnessKind, Policy, holds, leaves_open, own_permissions,
+};
 use meridian_engine::plain_path;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -200,16 +202,17 @@ pub fn hold(
         ));
     }
     recipe.limits.approval = approval;
-    let by_arguments = sets_approval(cli, &recipe.args);
+    let by_arguments = own_permissions(cli, &recipe.args);
     let mut policy = Policy {
-        approval: Some(approval).filter(|_| !by_arguments),
+        approval: by_arguments.is_none().then_some(approval),
         allow_native_subagents: config
             .harness
             .get(name)
             .is_some_and(|it| it.allow_native_subagents),
         ..Policy::default()
     };
-    if by_arguments {
+    if let Some(permissions) = by_arguments {
+        policy.own_permissions = permissions;
         notes.push(format!(
             "{name}'s own arguments say what the agent may do without asking, so Meridian sets nothing of that and doesn't know the \
              approval mode"

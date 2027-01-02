@@ -2,7 +2,7 @@
 //! have come meanwhile. Each request then checks what it needs of its caller, and nothing may `await`
 //! between those checks and the journal.
 
-use super::converse::Delivery;
+use super::converse::{Delivery, Takeover};
 use super::describe::Reader;
 use super::environment::Environment;
 use super::forward::goes_to_runner;
@@ -17,8 +17,8 @@ use crate::limits::{Caller, Origin};
 use crate::registry::OperationSpec;
 use crate::transport::{Connection, error, hash, is_random_id};
 use crate::wire::{
-    Awaited, BUILD, ChatStartRequest, ClientHello, ClientRequest, ClientResponse, OperationSchemas,
-    RemoteScope, SpawnFrom, SpawnRequest, Task, ThreadRef, op,
+    Awaited, BUILD, ChatStartRequest, ClientHello, ClientRequest, ClientResponse, Forked,
+    OperationSchemas, RemoteScope, SpawnFrom, SpawnRequest, Task, ThreadRef, op,
 };
 use serde::de::IgnoredAny;
 use serde_json::Value;
@@ -137,12 +137,16 @@ impl Daemon {
         let caller = self.identify(&via, &hello.origin, operation)?;
         let input_hash = input_hash(&hello.request, runs_on.as_deref())?;
         if let ClientRequest::Spawn(SpawnRequest {
-            from: SpawnFrom::Fork(fork @ ThreadRef::Caller),
+            from:
+                SpawnFrom::Fork(Forked {
+                    parent: parent @ ThreadRef::Caller,
+                    ..
+                }),
             ..
         }) = &mut hello.request
         {
             let own = own_handle(&caller, "conversation to fork", "spawn --fork")?;
-            *fork = ThreadRef::Thread(own);
+            *parent = ThreadRef::Thread(own);
         }
         let begun = self.find_start(&caller, &mut hello.request)?;
         let mut asked = Asked {
@@ -445,19 +449,13 @@ impl Daemon {
                 code,
                 signal,
             } => self.chat_exited(&handle, proc_num, code, signal).await,
-            ClientRequest::Spawn(SpawnRequest { task, from, .. })
-                if task.dry_run
-                    && (asked.runs_on.is_some() || matches!(from, SpawnFrom::Continued(_))) =>
+            ClientRequest::Spawn(SpawnRequest { task, .. })
+                if task.dry_run && asked.runs_on.is_some() =>
             {
-                let why = match from {
-                    SpawnFrom::Continued(_) => {
-                        "an ended spawn goes on by what it has, which `spawn show` names"
-                    }
-                    _ => "another machine settles a start by its own files. Give the command there",
-                };
-                Err(invalid(format!(
-                    "--dry-run shows a new spawn or a fork on this machine: {why}. Nothing was started"
-                )))
+                Err(invalid(
+                    "--dry-run shows a start on this machine: another one settles it by its own files. Give the command \
+                     there. Nothing was started",
+                ))
             }
             ClientRequest::Spawn(SpawnRequest { task, from, env }) => {
                 if let Some(work) = &task.work {
@@ -471,12 +469,7 @@ impl Daemon {
                         let accepted = self.begin_there(asked, machine, task, new, env.given())?;
                         self.first_answer(accepted).await
                     }
-                    (SpawnFrom::Fork(ThreadRef::Thread(parent)), _) => {
-                        self.fork(asked, task, &parent, env).await
-                    }
-                    (SpawnFrom::Fork(ThreadRef::Caller), _) => {
-                        unreachable!("`asked` names the caller's thread")
-                    }
+                    (SpawnFrom::Fork(forked), _) => self.fork(asked, task, forked, env).await,
                     (SpawnFrom::Continued(continued), _) => {
                         let handle = continued.handle.clone();
                         let delivery = Delivery {
@@ -485,7 +478,11 @@ impl Daemon {
                             wake: true,
                             held: None,
                             env,
-                            takeover: Some((continued, task.work)),
+                            takeover: Some(Takeover {
+                                how: continued,
+                                work: task.work,
+                                dry_run: task.dry_run,
+                            }),
                         };
                         self.converse(asked, &handle, delivery).await
                     }

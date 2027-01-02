@@ -20,7 +20,7 @@ use crate::wire::{
     ShimCommand, Status, TerminalInfo, Undelivered,
 };
 use meridian_engine::LaunchMode;
-use meridian_engine::adapter::{Approval, ChatClient, HarnessKind, capabilities};
+use meridian_engine::adapter::{Approval, ChatClient, HarnessKind, OwnInFork, capabilities};
 use meridian_engine::core::ExecutionText;
 use meridian_engine::events::HarnessEvent;
 use serde::{Deserialize, Serialize};
@@ -94,10 +94,15 @@ pub struct Recipe {
     pub native_store: Option<String>,
     /// The name of a file in `inputs/`, which is the hash of what it holds.
     pub system_prompt_hash: Option<String>,
+    /// What of that was given by hand (`--system-prompt-file`), for when the rest is made anew.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_hand_hash: Option<String>,
     pub resume: Option<String>,
     /// Without one to resume: the native session that the thread begins as a copy of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork: Option<String>,
+    #[serde(default, skip_serializing_if = "OwnInFork::is_none")]
+    pub own_in_fork: OwnInFork,
     pub mode: LaunchMode,
     /// Of a chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -134,7 +139,7 @@ impl Recipe {
     }
 
     /// Whether its conversation was there before it.
-    fn goes_on(&self) -> bool {
+    pub fn goes_on(&self) -> bool {
         self.resume.is_some() || self.fork.is_some()
     }
 
@@ -176,6 +181,8 @@ impl Recipe {
             limits,
             native_store: None,
             system_prompt_hash: None,
+            by_hand_hash: None,
+            own_in_fork: OwnInFork::default(),
             resume: None,
             fork: None,
             mode,
@@ -1496,6 +1503,12 @@ impl State {
 
     pub fn context_tokens(&self) -> Option<u64> {
         self.context_tokens
+    }
+
+    /// That, and whether its profile is to be made anew.
+    pub fn recipe_to_renew(&self) -> io::Result<(Recipe, bool)> {
+        let recipe = self.recipe_to_go_on()?.clone();
+        Ok((recipe, self.rebuild_recipe_on_next_start))
     }
 
     /// How its next process, or a copy's, is started. Why there can't be one says what is known of the conversation: whoever wants to can go on

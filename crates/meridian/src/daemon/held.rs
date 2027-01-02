@@ -256,9 +256,9 @@ impl HeldMessages {
         texts.filter(|(_, it)| it.len() <= MOST_IN_CHAT).unzip()
     }
 
-    /// Whether its person's first prompt is among those that wait.
-    pub fn begins(&self) -> bool {
-        self.waiting().any(|it| it.first)
+    /// Its person's first prompt, where that is among those that wait.
+    pub fn begins_with(&self) -> Option<&HeldMessage> {
+        self.waiting().find(|it| it.first)
     }
 
     fn any_at_once(&self) -> bool {

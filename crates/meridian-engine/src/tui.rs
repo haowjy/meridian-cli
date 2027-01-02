@@ -17,7 +17,7 @@ use crate::opencode::OpenCode;
 use crate::pi::Pi;
 use crate::policy::{Policy, PolicyHook};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -67,9 +67,10 @@ trait Tui: Harness {
         passed.to_vec()
     }
 
-    /// Whether these arguments say what the agent may do unasked. They count then, and ours leave it out.
-    fn sets_approval(&self, _passed: &[String]) -> bool {
-        false
+    /// Where these arguments say what the agent may do unasked, what the CLI's requests have to name of that. They count then, and ours
+    /// leave it out.
+    fn own_permissions(&self, _passed: &[String]) -> Option<Map<String, Value>> {
+        None
     }
 
     /// Of the CLI's environment, what a host that itself runs in one has, and a new one mustn't.
@@ -349,9 +350,9 @@ pub fn headless_args(kind: HarnessKind, passed: &[String]) -> Vec<String> {
     tui.map_or_else(|| passed.to_vec(), |it| it.headless_args(passed))
 }
 
-/// Whether the CLI's own arguments, as somebody passed them, say what its agent may do unasked ([`Policy::approval`]).
-pub fn sets_approval(kind: HarnessKind, passed: &[String]) -> bool {
-    tui_of(kind).is_some_and(|it| it.sets_approval(passed))
+/// Where the CLI's own arguments, as somebody passed them, say what its agent may do unasked: what [`Policy::own_permissions`] is then.
+pub fn own_permissions(kind: HarnessKind, passed: &[String]) -> Option<Map<String, Value>> {
+    tui_of(kind)?.own_permissions(passed)
 }
 
 /// What a conversation is opened with, and what goes on record of that. It is settled before the conversation opens.

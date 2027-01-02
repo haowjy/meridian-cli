@@ -2,7 +2,7 @@
 
 pub use crate::contract::{
     AcpProgram, ChatClient, Connection, HarnessCapabilities, HarnessKind, HttpRequest, HttpServer,
-    LaunchError, LaunchPlan, LaunchRequest, NewInstructions, Readiness, SessionMode,
+    LaunchError, LaunchPlan, LaunchRequest, NewInstructions, OwnInFork, Readiness, SessionMode,
 };
 pub use crate::fake::FakeLine;
 pub use crate::own_files::OwnFiles;
@@ -16,7 +16,7 @@ pub use crate::tui::opencode as opencode_tui;
 pub use crate::tui::{
     Fate, HookedInstructions, Surroundings, Telling, ToolCaller, TuiConnection, TuiHook, TuiPlan,
     TuiRequest, TuiServer, TuiServerPlan, TuiServerRequest, caller_of_tool, headless_args,
-    is_session_saved, plan_tui, plan_tui_server, read_tui_hook, sets_approval,
+    is_session_saved, own_permissions, plan_tui, plan_tui_server, read_tui_hook,
     takes_new_session_id, tui_add_server, tui_plugin, tui_resumes_by, tui_secret_variable,
     tui_server_port, tui_takes_instructions,
 };

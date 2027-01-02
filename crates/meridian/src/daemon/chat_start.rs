@@ -8,9 +8,7 @@ use super::converse::{conversation, only_showed};
 use super::dry_run::{length_of_instructions, would_start};
 use super::from::{Chosen, Handoff};
 use super::held::HeldMessage;
-use super::launch::{
-    Overrides, Profile, ResumeAs, Texts, check_work, give_instructions, price, where_a_chat_works,
-};
+use super::launch::{Overrides, Profile, ResumeAs, Texts, check_work, price, where_a_chat_works};
 use super::plugins;
 use super::process::{SERVER_ENDED, tui_attempt};
 use super::requests::{Asked, invalid};
@@ -118,8 +116,9 @@ impl Daemon {
                 }
                 // As for a spawn, refuse before asking Mars and check again after it answers.
                 self.continued_chat(asked, thread, &request, &project, None, false)?;
+                let last = thread.borrow().state.recipe_to_renew()?;
                 let profile = self.profile_again(
-                    thread,
+                    &last,
                     &project,
                     LaunchMode::NativeTui,
                     Overrides::from(&request),
@@ -272,11 +271,8 @@ impl Daemon {
         let mut recipe = Recipe::new(harness, LaunchMode::NativeTui, places, limits);
         recipe.harness_chosen = request.harness.is_some();
         let mut texts = Texts::default();
-        Overrides::from(request).apply(&mut recipe, profile, &mut texts, project);
+        Overrides::from(request).apply(&mut recipe, profile, &mut texts, project)?;
         recipe.terminal = Some(request.terminal.clone());
-        if profile.is_none() {
-            give_instructions(&mut recipe, &mut texts, None, project, None);
-        }
         let native_id = takes_new_session_id(harness)
             .then(random_uuid)
             .transpose()?;
@@ -373,7 +369,7 @@ impl Daemon {
             }
             let policy = cleared.policy.clone();
             let (texts, (recipe, _)) = cleared.into_unkept();
-            let length = length_of_instructions(&recipe, &texts, thread.borrow().inputs())?;
+            let length = length_of_instructions(&recipe, &texts)?;
             let plan = (recipe.program.clone().unwrap_or(plan.program), plan.args);
             return Ok(ClientResponse::WouldStart(Box::new(WouldStart {
                 work: work_dir_name,
@@ -461,6 +457,13 @@ impl Daemon {
             let build = BUILD.to_owned();
             facts.push(Fact::CliAuthorized { build });
         }
+        let prompt = match (&spawn, prompt) {
+            (Some(spawn), Some(text)) => {
+                spawn.borrow_mut().hold_first(asked.caller.key(), text)?;
+                None
+            }
+            (_, prompt) => prompt,
+        };
         let held = {
             let held = &thread.borrow().state.held;
             let mut ids = held.next_ids();
@@ -660,12 +663,6 @@ impl Daemon {
             profile,
         )?;
         let is_chat = state.is_chat();
-        if !is_chat && request.prompt.is_some() {
-            let program = Audience::Person.program();
-            return Err(invalid(format!(
-                "{handle} is a spawn. To give it a prompt, use `{program} spawn --continue {handle} -p <text>`. To open it here, use `{program} attach --tui {handle}` and type there"
-            )));
-        }
         let native_id = match is_chat {
             // Absent when its TUI never got as far as one, where the harness names it.
             true => state.native_id.clone(),

@@ -102,14 +102,14 @@ impl Tui for Agy {
         Ok(args)
     }
 
-    fn sets_approval(&self, passed: &[String]) -> bool {
+    fn own_permissions(&self, passed: &[String]) -> Option<Map<String, Value>> {
         let modes = [
             "--mode",
             "-mode",
             "--dangerously-skip-permissions",
             "-dangerously-skip-permissions",
         ];
-        names_any(passed, &modes)
+        names_any(passed, &modes).then(Map::new)
     }
 
     fn instructions(&self) -> Option<Instructions> {

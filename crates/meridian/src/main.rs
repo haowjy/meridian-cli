@@ -19,7 +19,7 @@ mod session_log;
 use client::{Client, Preferences, code_of, program, usage_here};
 use command::{
     Args, Command, How, JSON_USAGE, Reading, Start, absolute, asks_for_help, asks_for_json,
-    environment, error_json, take_directory,
+    environment, environment_with, error_json, take_directory,
 };
 use meridian::plain::{aside, plain};
 use meridian::transport::{FAILED, Home};
@@ -50,11 +50,13 @@ usage:
       --yolo                       same as --approval open
       --program <path>             override the harness binary
       --arg <argument>             extra argument for the CLI (repeatable)
+      --env <name>=<value>         extra env var (repeatable; for this time only)
       --task-dir <path>            directory to work in (default: cwd). The agent is told it; the CLI itself starts in the project root
                                    (main checkout for a linked worktree)
       --work <name>                work item (default: first --from's)
       --dry-run [--json]           print what would start, and which rules of the profile the CLI can't be held to, without starting it
-      --continue <handle>          continue an ended chat, with its agent, skills, harness, directory and work item (-p sends at once)
+      --continue <handle>          continue an ended chat, with its agent, skills, harness, directory and work item (-p sends at once).
+                                   A spawn's conversation opens as with `attach --tui`
       --from <handle>              start a new chat briefed on a session's status and report (repeatable; expires after 7 days;
                                    does not copy the conversation). In the same project here, the first source's directory and
                                    explicit agent, harness, model and effort carry over unless overridden; naming another -a puts
@@ -69,6 +71,7 @@ usage:
       /allow <id> [<answer>], also to answer a question of its, or /deny <id> [<why>]. With nobody attached for 5s they are
       declined. Remote: <machine>/<handle>.
   meridian-next attach --tui <handle> [--model <name>] [--effort <level>] [--approval <mode>] [--program <path>] [--arg <argument>]
+                       [--env <name>=<value>]
       Take over an idle spawn's conversation in its CLI's TUI. Messages arrive there until you exit; your turns make no report.
       Not for remote or ACP spawns.";
 
@@ -229,8 +232,13 @@ fn in_runtime(command: impl Future<Output = io::Result<ExitCode>>) -> io::Result
 }
 
 enum Program {
-    /// And whether what it would start is to be told in JSON.
-    Chat(Box<ChatStartRequest>, bool),
+    Chat {
+        request: Box<ChatStartRequest>,
+        /// From `--env`.
+        env: Vec<(String, String)>,
+        /// What it would start is to be told in JSON.
+        json: bool,
+    },
     Attach {
         handle: String,
         machine: Option<String>,
@@ -252,12 +260,17 @@ fn parse(mut args: Vec<String>, preferences: &Preferences) -> Result<Program, St
             let machine = args.value("--machine")?;
             if args.flag("--tui") {
                 let mut request = chat_request(How::read(&mut args, false)?)?;
+                let env = args.env()?;
                 let [handle] = args.positional("one handle")?;
                 request.resume = Some(match machine {
                     Some(machine) => format!("{machine}/{handle}"),
                     None => handle,
                 });
-                return Ok(Program::Chat(request, false));
+                return Ok(Program::Chat {
+                    request,
+                    env,
+                    json: false,
+                });
             }
             let [handle] = args.positional("one handle")?;
             Ok(Program::Attach { handle, machine })
@@ -276,9 +289,9 @@ impl Program {
     async fn run(self) -> io::Result<ExitCode> {
         let mut client = Client::from_environment()?;
         match self {
-            Self::Chat(request, json) => {
+            Self::Chat { request, env, json } => {
                 client.asks_person = !json && person::is_here();
-                chat::chat(&client, *request, environment(), json).await
+                chat::chat(&client, *request, environment_with(env), json).await
             }
             Self::Attach { handle, machine } => {
                 client.machine = machine;
@@ -314,13 +327,9 @@ fn parse_chat(mut args: Args) -> Result<Program, String> {
                 .to_owned(),
         );
     }
-    if args.any_of(&["--env"]).is_some() {
-        return Err(
-            "a chat has the environment of this command: NAME=VALUE meridian-next ...".to_owned(),
-        );
-    }
     let start = Start::read(&mut args, "chat", false)?;
     let json = args.flag("--json");
+    let env = args.env()?;
     let [] = args.positional("only options")?;
     if json && !start.dry_run {
         return Err("a chat takes this terminal, so --json goes only with --dry-run".to_owned());
@@ -345,7 +354,7 @@ fn parse_chat(mut args: Args) -> Result<Program, String> {
     (request.resume, request.agent, request.skills) = (start.resume, start.agent, start.skills);
     (request.harness, request.from, request.work) = (start.harness, start.from, start.work);
     request.dry_run = start.dry_run;
-    Ok(Program::Chat(request, json))
+    Ok(Program::Chat { request, env, json })
 }
 
 /// What a chat may be given anew each time that it is opened.

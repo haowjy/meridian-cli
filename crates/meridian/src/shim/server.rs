@@ -438,6 +438,7 @@ mod tests {
             cwd: directory.path().to_owned(),
             resume: None,
             fork: None,
+            own_in_fork: Default::default(),
             system_prompt_file: None,
             policy_file: None,
             agent: None,

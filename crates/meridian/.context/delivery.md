@@ -8,6 +8,8 @@ Messages, reports, waits and permission requests, for a spawn and for a chat ali
   has messages held for it that go by themselves, for `HELD_DAYS`: that they have expired follows from when they were
   journaled, and isn't journaled itself. A cold spawn isn't ended for that: it would lose the reports that it
   waits for.
+- **`spawn --continue` on a spawn that runs, or that a chat shows, is a message** (`Daemon::converse`): `receives` decides for both, and only a
+  start makes the caller its parent. What only a start can bring, such as `--model`, is refused then.
 - **Who carries a session's work on is told to whoever sends it a message that it doesn't take** (`daemon/successors.rs`), and written
   nowhere. While one of them is open, a cold chat refuses too: its person may have left it for good. A fork doesn't count for
   that, as it was told that the work stays with its parent. `--wake` means this very session, so nobody else's work keeps it from that.
@@ -23,7 +25,7 @@ Messages, reports, waits and permission requests, for a spawn and for a chat ali
 - **`spawn rearm` is a third thing that keeps an assignment open** (`Assignment::rearm`), beside what it is owed and a background
   command of its CLI's. Only the latest counts, `spawn done` takes it back, and a message that comes meanwhile changes nothing about it. Its time
   runs from when the spawn has nothing to do and nothing else keeps it open (`State::rearm_due`). Then the agent is asked once, and the
-  entry in the journal that asks it ends the rearm too: so its answer ends the spawn, unless it gives another reason. The seconds are
+  entry in the journal that asks it ends the rearm too: so its answer ends the spawn, unless it runs that again. The seconds are
   in the journal, so that a changed setting moves no open one. An older build that takes the home over ends such an assignment.
 - **What became of a report is in the journal of the thread that is owed it** (`receipts.rs`), never in the spawn's. An
   intent names its reports before anything is sent. Its text is fixed then: don't rebuild it from how things stand
