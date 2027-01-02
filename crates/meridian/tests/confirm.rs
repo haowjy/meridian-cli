@@ -43,6 +43,12 @@ impl Home {
         std::thread::sleep(Duration::from_secs(1));
     }
 
+    /// As if its owner had never answered.
+    #[cfg(unix)]
+    fn forget_answers(&self) {
+        std::fs::remove_file(self.state().join("confirmed.json")).unwrap();
+    }
+
     fn review(&self) -> EnvReview {
         let project_root = Some(self.work.path().to_owned());
         let review = ClientRequest::ConfigReview { project_root };
@@ -115,14 +121,13 @@ fn with_a_person(home: &Home, claim: Claim) -> ClientResponse {
 fn yes_to(shown: EnvReview) -> ClientRequest {
     ClientRequest::ConfigConfirm {
         place: shown.place,
-        seen: shown.seen,
         counts: true,
     }
 }
 
 #[cfg(unix)]
 #[test]
-fn its_owner_is_shown_the_variables_and_asked_once_and_again_when_they_change() {
+fn its_owner_is_shown_the_variables_and_asked_once_for_the_project() {
     let home = Home::new();
     let start = start();
     home.set("[env]\nAPI = 'first'\nPLAIN = \"a\\u001b[2J\\u202eb\"\n");
@@ -143,31 +148,20 @@ fn its_owner_is_shown_the_variables_and_asked_once_and_again_when_they_change() 
     assert!(done && shown.contains("api=first."), "{shown}");
     assert!(home.unasked(&start).contains("api=first."));
 
-    home.set("[env]\nAPI = 'second'\nMORE = 'x'\n");
-    let mut at = home.at_terminal(&start);
-    let shown = at.sees("", ASKS);
-    for line in [
-        "  API = \"second\"   (changed)\n",
-        "  MORE = \"x\"   (new)\n",
-        "  PLAIN is gone\n",
-    ] {
-        assert!(shown.contains(line), "{shown}");
-    }
+    // What it sets later is covered by that.
+    home.set("[env]\nAPI = 'second'\n");
+    assert!(home.unasked(&start).contains("api=second."));
+
+    // It can be taken back, and a no holds too, and asks for nothing.
+    let mut at = home.at_terminal(&["config", "confirm"]);
+    at.sees("", "which you have said yes to");
     at.enter("no");
-    let (done, shown) = at.end();
-    assert!(done && shown.contains(NONE), "{shown}");
-    // A no holds too, and asks for nothing.
+    assert!(at.end().0);
+    home.set("[env]\nAPI = 'third'\n");
     let shown = home.unasked(&start);
     assert!(shown.contains(NONE) && !shown.contains(HOW), "{shown}");
     let shown = home.run(&["config", "show"]);
     assert!(shown.contains("as the user has said"), "{shown}");
-
-    // It can be taken back.
-    let mut at = home.at_terminal(&["config", "confirm"]);
-    at.sees("", "which you have said no to");
-    at.enter("y");
-    assert!(at.end().0);
-    assert!(home.unasked(&start).contains("api=second."));
 }
 
 /// Whatever way its owner starts something there.
@@ -196,6 +190,7 @@ fn a_chat_a_continued_one_a_message_and_a_fork_ask_too() {
         at.sees(&shown, &format!("\"v{version}\""));
         at.enter("exit 0");
         assert!(at.end().0);
+        home.forget_answers();
         version += 1;
     }
     home.confirm(home.work.path(), true);
@@ -207,6 +202,7 @@ fn a_chat_a_continued_one_a_message_and_a_fork_ask_too() {
         &["spawn", "--from", "p1", "--prompt", "five"],
     ];
     for command in again {
+        home.forget_answers();
         home.set(&format!("[env]\nAPI = 'v{version}'\n"));
         let mut at = home.at_terminal(command);
         at.sees("", ASKS);
@@ -250,44 +246,6 @@ fn without_a_terminal_it_starts_without_them_and_says_how_they_count() {
     assert!(!text(&output.stderr).contains(HOW), "{output:?}");
     let nothing = home.run(&["config", "confirm"]);
     assert!(nothing.contains("nothing left to confirm"), "{nothing}");
-}
-
-#[test]
-fn an_answer_is_to_what_was_shown() {
-    let home = Home::new();
-    home.set("[env]\nAPI = 'shown'\n");
-    home.run(&["config", "show"]);
-    let shown = home.review();
-    let file = home.work.path().join("meridian.toml");
-    std::fs::write(&file, "[env]\nAPI = 'swapped'\n").unwrap();
-    // At once, before the daemon would look at the file by itself.
-    let answer = home.ask(Claim::Owner, None, yes_to(shown));
-    let ClientResponse::Error { code, .. } = answer else {
-        panic!("{answer:?}");
-    };
-    assert_eq!(code, "changed_meanwhile");
-    assert!(!home.state().join("confirmed.json").exists());
-    let start = start();
-    assert!(text(&home.output(&start).stdout).contains(NONE));
-
-    #[cfg(unix)]
-    {
-        let mut at = home.at_terminal(&start);
-        let first = at.sees("", ASKS);
-        assert!(first.contains("\"swapped\""), "{first}");
-        home.set("[env]\nAPI = 'again'\n");
-        at.enter("yes");
-        let second = at.sees(&first, "\"again\"");
-        assert!(second.contains("The files have changed since"), "{second}");
-        assert!(home.every_thread().len() == 1, "{second}");
-        // Without an answer there is none to keep.
-        at.sees(&first, ASKS);
-        at.end_input();
-        let (done, shown) = at.end();
-        assert!(!done && shown.contains("nothing was done"), "{shown}");
-        assert_eq!(home.every_thread().len(), 1);
-        assert!(!home.state().join("confirmed.json").exists());
-    }
 }
 
 /// By the command and by the request behind it.
@@ -350,7 +308,7 @@ fn no_agent_confirms_and_none_sees_a_value() {
     let ClientResponse::Unconfirmed(env) = answer else {
         panic!("{answer:?}");
     };
-    assert_eq!(env.variables[0].value, "hidden");
+    assert_eq!(env.variables["API"], "hidden");
     let shown = home.as_limited(&["config", "show"], &[]);
     assert!(shown.contains(HOW) && !shown.contains("hidden"), "{shown}");
     assert!(!home.state().join("confirmed.json").exists());

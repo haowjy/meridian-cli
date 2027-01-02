@@ -7,9 +7,8 @@
 //! wouldn't show as it is comes escaped ([`visible`]).
 
 use crate::person;
-use meridian::config::load::EnvStanding;
 use meridian::git::PROJECT_FILE;
-use meridian::wire::{EnvChange, EnvReview, EnvVariable};
+use meridian::wire::EnvReview;
 use meridian_engine::plain_path;
 use std::io;
 use std::path::Path;
@@ -30,36 +29,17 @@ pub fn ask(env: &EnvReview) -> io::Result<bool> {
 
 fn about(env: &EnvReview) -> String {
     let file = shown(&env.place.join(PROJECT_FILE));
-    let mut all = env.variables.iter().chain(&env.folders);
-    let has_changed = !env.gone.is_empty() || all.any(|it| it.change.is_some());
-    let mut text = match (env.standing, has_changed) {
-        (EnvStanding::Counts, _) => {
-            format!("{file} sets this, which you have said yes to:\n\n")
-        }
-        (EnvStanding::Declined, _) => {
-            format!("{file} sets this, which you have said no to:\n\n")
-        }
-        (EnvStanding::Unanswered, true) => {
-            format!("What {file} sets has changed since you were asked:\n\n")
-        }
-        (EnvStanding::Unanswered, false) => {
-            format!("{file} sets this for every agent in this project:\n\n")
-        }
+    let mut text = match env.answer {
+        Some(true) => format!("{file} sets this, which you have said yes to:\n\n"),
+        Some(false) => format!("{file} sets this, which you have said no to:\n\n"),
+        None => format!("{file} sets this for every agent in this project:\n\n"),
     };
     let variables = env.variables.iter();
-    let variables = variables.map(|it| (visible(&it.name), it));
+    let variables = variables.map(|(name, value)| (visible(name), value));
     let folders = env.folders.iter();
-    let folders = folders.map(|it| (format!("[{}]", visible(&it.name)), it));
-    for (name, EnvVariable { value, change, .. }) in variables.chain(folders) {
-        let change = match change {
-            None => "",
-            Some(EnvChange::New) => "   (new)",
-            Some(EnvChange::Changed) => "   (changed)",
-        };
-        text += &format!("  {name} = {value:?}{change}\n");
-    }
-    for name in &env.gone {
-        text += &format!("  {} is gone\n", visible(name));
+    let folders = folders.map(|(name, path)| (format!("[{}]", visible(name)), path));
+    for (name, value) in variables.chain(folders) {
+        text += &format!("  {name} = {value:?}\n");
     }
     text += "\nWhoever writes that file sets them.";
     if !env.variables.is_empty() {
@@ -68,7 +48,8 @@ fn about(env: &EnvReview) -> String {
     if !env.folders.is_empty() {
         text += " An agent that asks before it acts works in these folders without asking.";
     }
-    text + "\nYour answer holds until one of them changes. With no, agents start without them.\nUse them? Type yes or no: "
+    text + "\nYour answer also holds for what this project sets there later. With no, agents start without them. \
+            `meridian-next config confirm` asks again.\nUse them? Type yes or no: "
 }
 
 pub fn shown(path: &Path) -> String {

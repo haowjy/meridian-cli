@@ -7,7 +7,7 @@ use super::requests::{Asked, invalid};
 use super::state::{Created, Fact};
 use super::{Daemon, Shared};
 use crate::config::load::{
-    CompiledConfig, EnvStanding, ReloadError, load, resolve_project_identity, resolve_project_root,
+    CompiledConfig, ReloadError, load, resolve_project_identity, resolve_project_root,
 };
 use crate::config::schema::{ConfigWarning, MeridianConfig, ReadBy, Secrecy, key_meta};
 use crate::config::snapshot::{ConfigRow, config_row, config_rows};
@@ -106,14 +106,13 @@ fn notice(warning: &ConfigWarning, caller: &Caller) -> ConfigNotice {
 
 /// Why the project's own variables and folders don't count, where they don't.
 fn env_notice(root: Option<&Path>, config: &CompiledConfig) -> Option<ConfigNotice> {
-    let is_declined = [&config.project_env, &config.project_folders]
-        .iter()
-        .any(|it| !it.values.is_empty() && it.standing == EnvStanding::Declined);
-    let declined = || {
-        "none of the project's own variables and folders counts, as the user has said. `meridian-next config confirm` asks again".to_owned()
-    };
-    let (code, message) = match is_declined {
-        true => ("declined_env", declined()),
+    let sets_some = !config.project_env.is_empty() || !config.project_folders.is_empty();
+    let (code, message) = match sets_some && config.project_agreed == Some(false) {
+        true => (
+            "declined_env",
+            "none of the project's own variables and folders counts, as the user has said. `meridian-next config confirm` asks again"
+                .to_owned(),
+        ),
         false => ("unconfirmed_env", unconfirmed(root, config)?),
     };
     Some(ConfigNotice {

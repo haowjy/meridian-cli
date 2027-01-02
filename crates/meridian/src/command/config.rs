@@ -36,8 +36,8 @@ usage:
 usage:
   meridian-next config confirm
 
-  Review and confirm `[env]`, `[workspace]` and `[context]` entries from this project's meridian.toml, which count only
-  once its user has agreed. Interactive (requires a terminal; person only).",
+  Say whether `[env]`, `[workspace]` and `[context]` entries of this project's meridian.toml count, those added later too.
+  Interactive (requires a terminal; person only).",
         parse: parse_confirm,
     },
     Entry {

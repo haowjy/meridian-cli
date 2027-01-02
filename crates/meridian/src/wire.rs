@@ -532,13 +532,12 @@ pub enum ClientRequest {
         #[serde(default)]
         project_root: Option<PathBuf>,
     },
-    /// The owner's answer to what they were shown. Refused when the files say something else by now.
+    /// The owner's answer for this project, also for what it sets later.
     #[serde(rename = "config.confirm")]
     ConfigConfirm {
         /// See [`EnvReview`].
         place: PathBuf,
-        seen: String,
-        /// The variables are to count.
+        /// Its variables and folders are to count.
         counts: bool,
     },
     #[serde(rename = "config.show")]

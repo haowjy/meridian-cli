@@ -637,12 +637,8 @@ impl Daemon {
                 let review = self.review_project(project_root)?;
                 Ok(ClientResponse::ConfigReview(review))
             }
-            ClientRequest::ConfigConfirm {
-                place,
-                seen,
-                counts,
-            } => {
-                self.confirm(&place, &seen, counts)?;
+            ClientRequest::ConfigConfirm { place, counts } => {
+                self.confirm(&place, counts)?;
                 Ok(ClientResponse::Done)
             }
             ClientRequest::ConfigShow { project_root, all } => {

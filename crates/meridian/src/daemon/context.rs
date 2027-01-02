@@ -7,7 +7,7 @@ use super::requests::{Asked, invalid};
 use super::room::{Rest, Room};
 use super::settings::Project;
 use super::{Daemon, Shared};
-use crate::config::load::{CompiledConfig, EnvStanding};
+use crate::config::load::CompiledConfig;
 use crate::config::schema::{
     Access, ContextConfig, ContextPlace, ContextSource, Layer, MeridianConfig, PathWords,
     place_context,
@@ -140,8 +140,8 @@ impl Contexts {
             .map(|it| format!(" in {}", plain_path(it).display()));
         let place = place.unwrap_or_default();
         let confirm = format!("`{} config confirm`{place}", Audience::Person.program());
-        Err(Some(match self.settings.project_folders.standing {
-            EnvStanding::Declined => {
+        Err(Some(match self.settings.project_agreed {
+            Some(false) => {
                 format!("[context.{name}] was declined ({confirm} asks again)")
             }
             _ => format!(

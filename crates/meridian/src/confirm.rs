@@ -9,25 +9,18 @@ use std::path::{Path, PathBuf};
 
 pub async fn confirm(client: &Client, directory: PathBuf) -> io::Result<String> {
     let here = shown(&directory);
-    let mut review = look(client, &directory).await?;
+    let review = look(client, &directory).await?;
     if !client.asks_person {
         return without_a_person(review, &here);
     }
-    while let Some(env) = review {
-        match client.settle(&env).await? {
-            Some(true) => {
-                return Ok("They count for every agent that starts in this project, until one of them changes.".to_owned());
-            }
-            Some(false) => {
-                return Ok(
-                    "Agents start without them. You are asked again when one of them changes."
-                        .to_owned(),
-                );
-            }
-            None => review = look(client, &directory).await?,
-        }
+    let Some(env) = review else {
+        return Ok(format!("There is nothing to confirm in {here}."));
+    };
+    Ok(match client.settle(&env).await? {
+        true => "They count for every agent that starts in this project.",
+        false => "Agents start without them.",
     }
-    Ok(format!("There is nothing to confirm in {here}."))
+    .to_owned())
 }
 
 async fn look(client: &Client, directory: &Path) -> io::Result<Option<EnvReview>> {
