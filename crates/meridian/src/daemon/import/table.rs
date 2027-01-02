@@ -17,8 +17,6 @@ pub struct Record<'a> {
     pub project: &'a str,
     pub chat: Option<&'a Chat>,
     pub spawn: Option<&'a Spawn>,
-    /// Last spawn ID named by `chat` when its spawn directory is missing (and not paired with another record).
-    missing_spawn: Option<&'a str>,
     /// Earlier primary spawns of this chat that still have directories of their own.
     extra_spawns: Vec<&'a str>,
     /// All that it was called, the one that it is called now first. In its project no other record has one of them.
@@ -63,14 +61,12 @@ impl<'a> Record<'a> {
         project: &'a str,
         chat: Option<&'a Chat>,
         spawn: Option<&'a Spawn>,
-        missing_spawn: Option<&'a str>,
         extra_spawns: Vec<&'a str>,
     ) -> Self {
         Self {
             project,
             chat,
             spawn,
-            missing_spawn,
             extra_spawns,
             ids: Vec::new(),
             conversation: Conversation::None,
@@ -87,9 +83,12 @@ impl<'a> Record<'a> {
             .or_else(|| self.spawn.and_then(|it| it.chat_id.as_deref()))
     }
 
-    /// Its spawn ID, from its own record or else the last unowned one that its chat names.
+    /// Its spawn ID, from its own record or else the last one that its chat names (whether or not that record exists).
     pub fn spawn_id(&self) -> Option<&'a str> {
-        self.spawn.map(|it| it.id.as_str()).or(self.missing_spawn)
+        self.spawn.map(|it| it.id.as_str()).or_else(|| {
+            self.chat
+                .and_then(|it| it.spawn_ids.last().map(String::as_str))
+        })
     }
 
     pub fn cli(&self) -> Option<HarnessKind> {
@@ -210,24 +209,27 @@ impl<'a> Table<'a> {
     }
 
     /// Those that an earlier import brought. One rule, one pass:
-    /// - A person's chat is its chat ID (or its spawn ID only if neither side has a chat ID).
-    /// - A spawn is its spawn ID; two different spawn IDs are always two sessions.
-    /// - Only where one side names no spawn at all is a spawn recognized by its chat ID.
+    /// - A person's chat: its chat ID (or its spawn ID only if neither side has a chat ID).
+    /// - A spawn: its chat ID and its spawn ID together. Where one side doesn't know one of the two, the other decides;
+    ///   where both know it and it differs, they are two sessions.
     fn recognize(&mut self, known: &'a [Known]) {
-        let mut by_key: HashMap<(bool, &str, &str), &'a Known> = HashMap::new();
+        let mut chat_by_key: HashMap<(&str, &str), &'a Known> = HashMap::new();
+        let mut spawn_by_spawn: HashMap<(&str, &str), Vec<&'a Known>> = HashMap::new();
         let mut spawn_by_chat: HashMap<(&str, &str), Vec<&'a Known>> = HashMap::new();
         for it in known {
             let Some(imported) = &it.imported else {
                 continue;
             };
-            let is_chat = it.handle.starts_with('c');
-            if is_chat {
+            if it.handle.starts_with('c') {
                 if let Some(key) = imported.chat.as_deref().or(imported.spawn.as_deref()) {
-                    by_key.insert((true, it.project.as_str(), key), it);
+                    chat_by_key.insert((it.project.as_str(), key), it);
                 }
             } else {
                 if let Some(spawn) = imported.spawn.as_deref() {
-                    by_key.insert((false, it.project.as_str(), spawn), it);
+                    spawn_by_spawn
+                        .entry((it.project.as_str(), spawn))
+                        .or_default()
+                        .push(it);
                 }
                 if let Some(chat) = imported.chat.as_deref() {
                     spawn_by_chat
@@ -237,34 +239,62 @@ impl<'a> Table<'a> {
                 }
             }
         }
+        let agrees = |a: Option<&str>, b: Option<&str>| match (a, b) {
+            (Some(a), Some(b)) => a == b,
+            _ => true,
+        };
+        let mut seen_keys: HashSet<(&str, bool, Option<&str>, Option<&str>)> = HashSet::new();
         let mut found = HashSet::new();
         for record in &mut self.records {
             let project = record.project;
+            let (r_chat, r_spawn) = (record.chat_id(), record.spawn_id());
+            let key = (project, record.is_chat(), r_chat, r_spawn);
+            if !seen_keys.insert(key) {
+                self.problems.push(format!(
+                    "{project}: two records share the same session key ({:?}, {:?})",
+                    r_chat, r_spawn
+                ));
+            }
             let matched = if record.is_chat() {
-                record
-                    .chat_id()
-                    .or_else(|| record.spawn_id())
-                    .and_then(|key| by_key.get(&(true, project, key)).copied())
-            } else if let Some(spawn) = record.spawn_id() {
-                by_key.get(&(false, project, spawn)).copied().or_else(|| {
-                    let chat = record.chat_id()?;
-                    spawn_by_chat
-                        .get(&(project, chat))?
-                        .iter()
-                        .copied()
-                        .find(|it| {
-                            it.imported.as_ref().is_some_and(|i| i.spawn.is_none())
-                                && !found.contains(&it.handle)
-                        })
-                })
+                r_chat
+                    .or(r_spawn)
+                    .and_then(|k| chat_by_key.get(&(project, k)).copied())
             } else {
-                record.chat_id().and_then(|chat| {
-                    spawn_by_chat
-                        .get(&(project, chat))?
-                        .iter()
-                        .copied()
-                        .find(|it| !found.contains(&it.handle))
-                })
+                let candidates = r_spawn
+                    .and_then(|s| spawn_by_spawn.get(&(project, s)))
+                    .into_iter()
+                    .flatten()
+                    .chain(
+                        r_chat
+                            .and_then(|c| spawn_by_chat.get(&(project, c)))
+                            .into_iter()
+                            .flatten(),
+                    )
+                    .copied();
+                let compatible = |it: &&'a Known| {
+                    let Some(imp) = &it.imported else {
+                        return false;
+                    };
+                    let (k_chat, k_spawn) = (imp.chat.as_deref(), imp.spawn.as_deref());
+                    let shares_any = (r_chat.is_some() && k_chat.is_some())
+                        || (r_spawn.is_some() && k_spawn.is_some());
+                    shares_any
+                        && agrees(r_chat, k_chat)
+                        && agrees(r_spawn, k_spawn)
+                        && !found.contains(&it.handle)
+                };
+                // Prefer an exact (chat, spawn) match before a partial one where one side lacked a field.
+                let mut best: Option<&'a Known> = None;
+                for cand in candidates.filter(compatible) {
+                    let imp = cand.imported.as_ref().expect("filtered above");
+                    let exact = imp.chat.as_deref() == r_chat && imp.spawn.as_deref() == r_spawn;
+                    if exact {
+                        best = Some(cand);
+                        break;
+                    }
+                    best.get_or_insert(cand);
+                }
+                best
             };
             if let Some(it) = matched
                 && found.insert(&it.handle)
@@ -383,21 +413,7 @@ fn pair<'a>(project: &'a Project, records: &mut Vec<Record<'a>>) {
             }
         }
         paired.extend(own.map(|it| &it.id));
-        // Remember the missing last spawn ID only when no live spawn record with that ID exists in this project.
-        let missing_spawn = own
-            .is_none()
-            .then(|| {
-                last.map(String::as_str)
-                    .filter(|id| !project.spawns.contains_key(*id))
-            })
-            .flatten();
-        records.push(Record::new(
-            &project.id,
-            Some(chat),
-            own,
-            missing_spawn,
-            extra,
-        ));
+        records.push(Record::new(&project.id, Some(chat), own, extra));
     }
     let mut orphan_primaries: BTreeMap<&str, Vec<&Spawn>> = BTreeMap::new();
     for spawn in project
@@ -408,13 +424,7 @@ fn pair<'a>(project: &'a Project, records: &mut Vec<Record<'a>>) {
         if let (true, Some(chat_id)) = (spawn.is_primary, spawn.chat_id.as_deref()) {
             orphan_primaries.entry(chat_id).or_default().push(spawn);
         } else {
-            records.push(Record::new(
-                &project.id,
-                None,
-                Some(spawn),
-                None,
-                Vec::new(),
-            ));
+            records.push(Record::new(&project.id, None, Some(spawn), Vec::new()));
         }
     }
     for those in orphan_primaries.values() {
@@ -424,7 +434,7 @@ fn pair<'a>(project: &'a Project, records: &mut Vec<Record<'a>>) {
             .filter(|it| own.is_none_or(|o| o.id != it.id))
             .map(|it| it.id.as_str())
             .collect();
-        records.push(Record::new(&project.id, None, own, None, extra));
+        records.push(Record::new(&project.id, None, own, extra));
     }
 }
 
