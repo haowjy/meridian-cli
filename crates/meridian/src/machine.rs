@@ -149,7 +149,7 @@ fn create(path: &Path) -> io::Result<()> {
     };
     let mut json = serde_json::to_vec(&machine)?;
     json.push(b'\n');
-    write_beside(path, &json, None, |it| match fs::hard_link(it, path) {
+    write_beside(path, &json, |it| match fs::hard_link(it, path) {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
         linked => linked,
     })
