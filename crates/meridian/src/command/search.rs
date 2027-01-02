@@ -3,7 +3,9 @@
 use super::args::Args;
 use super::session::find;
 use super::{Action, Common, DONE, Entry, Reply, action};
-use crate::session_search::{Found, One, Scope, across, conversations, in_one};
+use crate::session_search::{
+    Found, One, Scope, across, conversations, in_one, resolve_open_commands,
+};
 use std::io;
 
 pub const COMMANDS: &[Entry] = &[Entry {
@@ -68,7 +70,11 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
         }
         return Ok(action(async move |client, json| {
             let kept = conversations(client, &scope).await?;
-            reply(json, move || across(&kept, &text, limit)).await
+            let mut found = tokio::task::spawn_blocking(move || across(&kept, &text, limit))
+                .await
+                .map_err(io::Error::other)??;
+            resolve_open_commands(client, &mut found).await?;
+            Ok(Reply::new(found.written(json), json, DONE))
         }));
     };
     if scopes > 0 {

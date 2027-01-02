@@ -168,11 +168,6 @@ pub struct ConversationGroup {
     pub store: PathBuf,
     /// The project's root, or its ID where it has none.
     pub project: String,
-    /// The project's folder on disk, where it has one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub project_root: Option<PathBuf>,
-    /// It is the caller's own project. In another one a handle may mean another thread to them.
-    pub is_own: bool,
     pub conversations: Vec<Conversation>,
 }
 

@@ -385,6 +385,9 @@ pub enum ClientRequest {
     /// stands, as its handle could mean another one to this caller (`Daemon::resolve`).
     #[serde(rename = "thread.of_conversation")]
     ThreadsOf { native_id: String },
+    /// Which of these handles mean that exact thread to this caller (`Daemon::resolve`).
+    #[serde(rename = "thread.resolve")]
+    Resolve { handles: Vec<String> },
     /// Every conversation of these threads that is on this machine, for a search: this project's without an option.
     #[serde(rename = "thread.conversations")]
     Conversations {
@@ -1160,6 +1163,10 @@ pub enum ClientResponse {
     Threads(ThreadList),
     /// None, or several. Of one alone the answer is [`Thread`](Self::Thread).
     ThreadsOf {
+        handles: Vec<String>,
+    },
+    /// The subset of requested handles that resolve to themselves for this caller.
+    Resolved {
         handles: Vec<String>,
     },
     Conversations(ConversationList),

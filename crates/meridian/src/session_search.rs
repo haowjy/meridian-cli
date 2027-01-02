@@ -18,7 +18,7 @@ use meridian::wire::{ClientRequest, ClientResponse, now_ms};
 use meridian_engine::adapter::HarnessKind;
 use meridian_engine::transcript::squeezed;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, ErrorKind};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -54,9 +54,6 @@ pub struct Kept {
     pub key: Key,
     pub handle: String,
     pub project: String,
-    pub project_root: Option<PathBuf>,
-    /// See [`ConversationGroup::is_own`](meridian::wire::ConversationGroup::is_own).
-    pub is_own: bool,
     pub updated_ms: u64,
     pub alive: bool,
 }
@@ -122,8 +119,6 @@ pub async fn conversations(client: &Client, scope: &Scope) -> io::Result<Vec<Kep
                     key: key.clone(),
                     handle: it.handle,
                     project: group.project.clone(),
-                    project_root: group.project_root.clone(),
-                    is_own: group.is_own,
                     updated_ms: it.updated_ms,
                     alive: it.alive,
                 };
@@ -187,7 +182,7 @@ pub fn in_one(
         },
         session_id: session_id.clone(),
         source: cli,
-        command: command("", &of, &unit),
+        command: command(&of, &unit),
         preview,
         unit,
     });
@@ -224,6 +219,31 @@ pub fn across(kept: &[Kept], text: &str, limit: Option<usize>) -> io::Result<Fou
     Ok(found)
 }
 
+/// Keeps the plain handle in each hit's `open_command` when `Daemon::resolve` maps it to that thread for this caller,
+/// and falls back to the CLI's own ID where the caller's project gives that handle another meaning.
+pub async fn resolve_open_commands(client: &Client, found: &mut Found) -> io::Result<()> {
+    if found.matches.is_empty() {
+        return Ok(());
+    }
+    let handles: Vec<String> = found
+        .matches
+        .iter()
+        .map(|it| it.chat.clone())
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let exact: HashSet<String> = match client.ask(ClientRequest::Resolve { handles }).await? {
+        ClientResponse::Resolved { handles } => handles.into_iter().collect(),
+        other => return Err(unexpected(&other)),
+    };
+    for hit in &mut found.matches {
+        if !exact.contains(&hit.chat) {
+            hit.command = command(&quoted(&hit.session_id), &hit.unit);
+        }
+    }
+    Ok(())
+}
+
 fn look(
     home: &Home,
     kept: &[Kept],
@@ -257,22 +277,13 @@ fn look(
         .into_iter()
         .map(|hit| {
             let kept = &kept[hit.of];
-            // Name the thread itself: in another project, `-C` resolves the handle there; if that folder is gone, fall back to the CLI's ID.
-            let (in_dir, of) = match (kept.is_own, kept.project_root.as_deref()) {
-                (true, _) => (String::new(), quoted(&kept.handle)),
-                (false, Some(root)) if root.is_dir() => (
-                    format!("-C {} ", quoted(&root.to_string_lossy())),
-                    quoted(&kept.handle),
-                ),
-                (false, _) => (String::new(), quoted(&kept.key.id)),
-            };
             Match {
                 corpus: kept.project.clone(),
                 chat: kept.handle.clone(),
                 session_id: kept.key.id.clone(),
                 source: kept.key.cli.name(),
                 preview: preview(&hit.unit.text, hit.at),
-                command: command(&in_dir, &of, &hit.unit),
+                command: command(&quoted(&kept.handle), &hit.unit),
                 unit: hit.unit,
             }
         })
@@ -319,12 +330,12 @@ fn coverage(kept: &[Kept], known: &HashMap<Key, Known>) -> (usize, usize) {
 }
 
 /// The place opens with what was said around it, where a turn is one message, and else alone.
-fn command(in_dir: &str, of: &str, unit: &Unit) -> String {
+fn command(of: &str, unit: &Unit) -> String {
     let Unit { turn, item, .. } = unit;
     let program = program();
     match unit.role.as_str() {
-        "user" => format!("{program} {in_dir}session log {of} --around {turn}"),
-        _ => format!("{program} {in_dir}session log {of} --expand {turn}.{item}"),
+        "user" => format!("{program} session log {of} --around {turn}"),
+        _ => format!("{program} session log {of} --expand {turn}.{item}"),
     }
 }
 

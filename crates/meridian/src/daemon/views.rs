@@ -164,20 +164,12 @@ impl Daemon {
         let mut groups: Vec<ConversationGroup> = Vec::new();
         let mut places = HashMap::new();
         for row in rows {
-            let key = (
-                row.harness.name(),
-                row.store.clone(),
-                row.project.clone(),
-                row.project_root.clone(),
-            );
+            let key = (row.harness.name(), row.store.clone(), row.project.clone());
             let at = *places.entry(key).or_insert_with(|| {
-                let project_root = row.project_root.as_deref().map(PathBuf::from);
                 groups.push(ConversationGroup {
                     harness: row.harness,
                     store: row.store.into(),
-                    is_own: own.as_ref().is_some_and(|it| it.id == row.project),
                     project: row.project_root.unwrap_or(row.project),
-                    project_root,
                     conversations: Vec::new(),
                 });
                 groups.len() - 1
