@@ -33,12 +33,7 @@ impl Daemon {
             Source::Copy(copied) => Some(copied),
             Source::New(..) => None,
         };
-        let wanted = task
-            .work
-            .clone()
-            .or_else(|| copied.as_ref().and_then(|it| it.work.clone()));
-        let work = self.work_of(asked, wanted)?;
-        let work_dir_name = work.or_else(|| handoff.work());
+        let work_dir_name = self.work_for(asked, task, copied.as_deref(), &handoff)?;
         warnings.append(&mut cleared.warnings);
         warnings.append(&mut cleared.policy_notes);
         let thread = self.dry_thread(&project.id);

@@ -203,6 +203,18 @@ impl Daemon {
         }
     }
 
+    /// The work item of a spawn to be: as asked, else that of what it copies, of the caller, or of what it goes on from.
+    pub fn work_for(
+        &self,
+        asked: &Asked,
+        task: &Task,
+        copied: Option<&Copied>,
+        handoff: &Handoff,
+    ) -> io::Result<Option<String>> {
+        let wanted = task.work.clone().or_else(|| copied?.work.clone());
+        Ok(self.work_of(asked, wanted)?.or_else(|| handoff.work()))
+    }
+
     /// Have the spawn on disk before anything of it runs. `report_to` when it is another machine's, which gets its report.
     pub fn begin(
         self: &Rc<Self>,
@@ -222,12 +234,7 @@ impl Daemon {
             Source::Copy(copied) => Some(copied),
             Source::New(..) => None,
         };
-        let wanted = task
-            .work
-            .clone()
-            .or_else(|| copied.as_ref().and_then(|it| it.work.clone()));
-        let work = self.work_of(asked, wanted)?;
-        let work_dir_name = work.or_else(|| handoff.work());
+        let work_dir_name = self.work_for(asked, task, copied.as_deref(), &handoff)?;
         warnings.append(&mut cleared.warnings);
         warnings.append(&mut cleared.policy_notes);
         let thread = self.next_thread(&project.id, 'p')?;
