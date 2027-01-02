@@ -36,6 +36,8 @@ pub struct Project {
     pub shared: bool,
     /// Absent outside of any project.
     pub root: Option<PathBuf>,
+    /// Folder for `origin.json` when `root` is absent (an ad-hoc directory outside any project).
+    pub(super) origin: Option<PathBuf>,
     pub config: Arc<CompiledConfig>,
     /// Meridian's.
     pub home: PathBuf,
@@ -166,6 +168,7 @@ impl Daemon {
         Ok(Project {
             id: identity.id,
             shared: identity.shared,
+            origin: root.is_none().then(|| directory.to_owned()),
             root,
             config,
             home: self.home.root.clone(),
@@ -191,6 +194,7 @@ impl Daemon {
             id,
             shared,
             config: self.configuration(root.as_deref())?,
+            origin: None,
             root,
             home: self.home.root.clone(),
             contexts: OnceLock::new(),

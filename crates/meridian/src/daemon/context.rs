@@ -28,6 +28,7 @@ struct Contexts {
     home: PathBuf,
     /// The project's.
     root: Option<PathBuf>,
+    origin: Option<PathBuf>,
     project_id: String,
 }
 
@@ -52,6 +53,7 @@ impl Contexts {
             only_users: false,
             home: project.home.clone(),
             root: project.root.clone(),
+            origin: project.origin.clone(),
             project_id: project.id.clone(),
         }
     }
@@ -207,13 +209,10 @@ impl Contexts {
         let roots = next().and_then(|active| Ok((active, next()?)));
         let roots = roots.map_err(|problem| format!("[context.work]: {problem}"))?;
         let root = self.root.as_deref();
-        Ok(Works::new(
-            &self.home,
-            &self.project_id,
-            root,
-            roots,
-            patience,
-        ))
+        Ok(
+            Works::new(&self.home, &self.project_id, root, roots, patience)
+                .with_origin(self.origin.as_deref()),
+        )
     }
 
     fn clone_of(&self, remote: &str) -> Result<PathBuf, String> {
@@ -313,10 +312,6 @@ impl Daemon {
         let works = contexts.works(Duration::ZERO);
         let why = works.as_ref().err().cloned();
         problems.extend(why.filter(|it| !problems.contains(it)));
-        // One that is ignored leaves the default, where nobody would look for what is put there.
-        let ignored = project.config.warnings.iter();
-        let ignored = ignored.filter(|it| it.key.starts_with("context."));
-        problems.extend(ignored.map(|it| format!("{}: {}", it.key, it.message)));
         let caller = self.calling_thread(asked)?;
         let work = caller
             .as_ref()

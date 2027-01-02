@@ -77,7 +77,7 @@ pub struct Here {
 impl Here {
     pub async fn ask(client: &Client, directory: Option<PathBuf>) -> io::Result<Self> {
         let request = ClientRequest::Context {
-            project_root: directory,
+            project_root: directory.clone(),
         };
         let context = match client.ask(request).await? {
             ClientResponse::Context(context) => context,
@@ -85,10 +85,10 @@ impl Here {
         };
         let home = Home::from_environment()?.root;
         let root = context.project_root.as_deref();
-        let works = context
-            .work_roots
-            .clone()
-            .map(|roots| Works::new(&home, &context.project_id, root, roots, PATIENCE));
+        let origin = directory.as_deref().or(context.task_dir.as_deref());
+        let works = context.work_roots.clone().map(|roots| {
+            Works::new(&home, &context.project_id, root, roots, PATIENCE).with_origin(origin)
+        });
         Ok(Self {
             context,
             home,

@@ -9,7 +9,7 @@
 
 use crate::ShimLock;
 use crate::clones::{instead_of, synced_clone};
-use crate::config::load::is_shared_project;
+use crate::config::load::{is_shared_project, resolve_project_identity};
 use crate::files;
 use crate::limits::refused;
 use crate::machine::Machine;
@@ -46,8 +46,10 @@ pub struct Works {
     archive: PathBuf,
     /// What Meridian keeps of the project.
     of_project: PathBuf,
-    is_adhoc: bool,
+    project_id: String,
     project_root: Option<PathBuf>,
+    /// Folder to record in `origin.json` for ad-hoc projects (may be outside any project root).
+    origin: Option<PathBuf>,
     /// Meridian's.
     home: PathBuf,
     /// How long to wait for another program's write.
@@ -278,11 +280,20 @@ impl Works {
             active: real(active),
             archive: real(archive),
             of_project: home.join("projects").join(project_id),
-            is_adhoc: !is_shared_project(project_id),
+            project_id: project_id.to_owned(),
             project_root: project_root.map(Path::to_owned),
+            origin: project_root.map(Path::to_owned),
             home: real(home.to_owned()),
             patience,
         }
+    }
+
+    /// Directory to record in `origin.json` when there is no project root.
+    pub fn with_origin(mut self, directory: Option<&Path>) -> Self {
+        if self.origin.is_none() {
+            self.origin = directory.map(Path::to_owned);
+        }
+        self
     }
 
     /// Each with whether it is the archive.
@@ -511,14 +522,21 @@ impl Works {
 
     /// Python Meridian's `doctor --prune` treats an ad-hoc project without `origin.json` as gone and deletes its items.
     fn write_origin(&self) -> io::Result<()> {
-        let Some(root) = self.project_root.as_deref().filter(|_| self.is_adhoc) else {
+        if is_shared_project(&self.project_id) {
+            return Ok(());
+        }
+        let Some(origin) = self.origin.as_deref() else {
             return Ok(());
         };
         let path = self.of_project.join("origin.json");
         if path.exists() {
             return Ok(());
         }
-        let root = plain_path(root).to_string_lossy().replace('\\', "/");
+        let real = resolved(origin).unwrap_or_else(|_| origin.to_owned());
+        if resolve_project_identity(&real, None).id != self.project_id {
+            return Ok(());
+        }
+        let root = plain_path(&real).to_string_lossy().replace('\\', "/");
         let text = serde_json::to_vec(&json!({"path": root, "created_at": utc(now_ms())}))?;
         replace(&path, &text)
     }
