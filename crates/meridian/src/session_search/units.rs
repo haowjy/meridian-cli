@@ -1,7 +1,6 @@
 //! What can be found in a conversation: each item that `session log` shows, by the number that it has there.
 
-use crate::session_log::{Readable, call, role_of};
-use meridian::transcripts::Transcript;
+use meridian::transcripts::{Readable, Transcript, call, role_of};
 use meridian_engine::transcript::{Content, Step, Summary, squeezed};
 use std::io;
 

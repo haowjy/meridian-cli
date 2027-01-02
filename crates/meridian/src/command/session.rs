@@ -104,7 +104,8 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
         is_whole,
     };
     Ok(action(async move |client, json| {
-        let (kept, known) = find(client, &asked.name, asked.is_file).await?;
+        let kept = find(client, &asked.name, asked.is_file).await?;
+        let known = known(&kept);
         // Other calls of the tool go on meanwhile.
         let read = tokio::task::spawn_blocking(move || show(kept.open()?, &asked, known, json));
         let text = read.await.map_err(io::Error::other)??;
@@ -251,32 +252,32 @@ async fn thread(client: &Client, name: &str) -> io::Result<Option<ThreadState>> 
     }
 }
 
-pub(super) async fn find(client: &Client, name: &str, is_file: bool) -> io::Result<(Kept, Known)> {
+pub(super) async fn find(client: &Client, name: &str, is_file: bool) -> io::Result<Kept> {
     if is_file {
-        return Ok((Kept::File(name.to_owned()), Known::labelled("file")));
+        return Ok(Kept::File(name.to_owned()));
     }
     let Some(state) = thread(client, name).await? else {
-        return Ok((
-            Kept::Anywhere(name.to_owned()),
-            Known::labelled("untracked"),
-        ));
+        return Ok(Kept::Anywhere(name.to_owned()));
     };
     let handle = &state.handle;
     let refuse = |why: String| Err(error(ErrorKind::NotFound, why));
-    let (on, there) = at_home(&state);
+    let (_, there) = at_home(&state);
     if state.machine.is_some() || state.runs_on.is_some() {
         let machine = state.runs_on.as_ref().map(|it| &it.machine);
         let machine = machine.or(state.machine.as_ref());
         let machine = machine.map_or("another machine", |it| it);
-        let how = format!("{on}{} session log {there}", program());
+        let as_there = if there != handle {
+            format!(" (as {there})")
+        } else {
+            String::new()
+        };
         return refuse(format!(
-            "the conversation of {handle} is on {machine}, and is read there. {how}"
+            "the conversation of {handle} is on {machine}{as_there}, and is read there"
         ));
     }
     if let Some(shown) = state.only_showed() {
         return refuse(format!(
-            "{handle} has no conversation of its own. It had that of {shown} on its screen: {} session log {shown}",
-            program()
+            "{handle} has no conversation of its own; it showed that of {shown}"
         ));
     }
     let Some((cli, id)) = state.harness.zip(state.native_id.clone()) else {
@@ -291,11 +292,15 @@ pub(super) async fn find(client: &Client, name: &str, is_file: bool) -> io::Resu
             cli.name()
         ));
     }
-    let known = known(&state);
-    Ok((Kept::Of(Box::new(state), cli, id), known))
+    Ok(Kept::Of(Box::new(state), cli, id))
 }
 
-fn known(state: &ThreadState) -> Known {
+fn known(kept: &Kept) -> Known {
+    let state = match kept {
+        Kept::File(_) => return Known::labelled("file"),
+        Kept::Anywhere(_) => return Known::labelled("untracked"),
+        Kept::Of(state, ..) => state,
+    };
     let status = json!(state.status);
     let status = status.as_str().unwrap_or_default();
     let is_spawn = !state.is_chat();

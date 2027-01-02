@@ -3,7 +3,7 @@
 use super::args::Args;
 use super::session::find;
 use super::{Action, Commands, Common, DONE, Reply, action};
-use crate::session_search::{One, Scope, across, conversations, in_one};
+use crate::session_search::{Found, One, Scope, across, conversations, in_one};
 use std::io;
 
 pub const COMMANDS: Commands = Commands {
@@ -63,7 +63,7 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
         }
         return Ok(action(async move |client, json| {
             let kept = conversations(client, &scope).await?;
-            reply(json, move || across(&kept, &text, limit, json)).await
+            reply(json, move || across(&kept, &text, limit)).await
         }));
     };
     if scopes > 0 {
@@ -77,20 +77,17 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
     }
     let one = One { name, is_file };
     Ok(action(async move |client, json| {
-        let kept = find(client, &one.name, one.is_file).await?.0;
-        reply(json, move || in_one(kept.open()?, &one, &text, limit, json)).await
+        let kept = find(client, &one.name, one.is_file).await?;
+        reply(json, move || in_one(kept.open()?, &one, &text, limit)).await
     }))
 }
 
 /// Other calls of the tool go on meanwhile.
 async fn reply(
     json: bool,
-    search: impl FnOnce() -> io::Result<String> + Send + 'static,
+    search: impl FnOnce() -> io::Result<Found> + Send + 'static,
 ) -> io::Result<Reply> {
-    let text = tokio::task::spawn_blocking(search);
-    Ok(Reply::new(
-        text.await.map_err(io::Error::other)??,
-        json,
-        DONE,
-    ))
+    let found = tokio::task::spawn_blocking(search);
+    let found = found.await.map_err(io::Error::other)??;
+    Ok(Reply::new(found.written(json), json, DONE))
 }

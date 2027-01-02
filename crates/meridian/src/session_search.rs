@@ -10,10 +10,9 @@ mod units;
 mod words;
 
 use crate::client::{Client, program, unexpected};
-use crate::session_log::quoted;
 use index::{Index, Known, Missing, is_damaged};
 use meridian::stores;
-use meridian::transcripts::{self, Place, Transcript, stamp_of};
+use meridian::transcripts::{self, INCOMPLETE, Place, Transcript, quoted, stamp_of};
 use meridian::transport::{Home, error};
 use meridian::wire::{ClientRequest, ClientResponse, now_ms};
 use meridian_engine::adapter::HarnessKind;
@@ -25,7 +24,7 @@ use std::io::{self, ErrorKind};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use units::Unit;
+pub use units::Unit;
 use words::Query;
 
 /// Across conversations, without `--limit`.
@@ -80,27 +79,27 @@ pub struct One {
 
 /// What a search found, for both forms of the answer.
 #[derive(Default)]
-struct Found {
-    matches: Vec<Match>,
-    is_cut: bool,
-    total: usize,
+pub struct Found {
+    pub matches: Vec<Match>,
+    pub is_cut: bool,
+    pub total: usize,
     /// Not in the index, or not as they are now.
-    pending: usize,
-    gone: usize,
-    unreadable: usize,
+    pub pending: usize,
+    pub gone: usize,
+    pub unreadable: usize,
     /// What else there is to say, such as why the index can't be used.
-    warnings: Vec<String>,
+    pub warnings: Vec<String>,
 }
 
-struct Match {
+pub struct Match {
     /// The project, or the CLI of one that was named.
-    corpus: String,
-    chat: String,
-    session_id: String,
-    source: &'static str,
-    unit: Unit,
-    preview: String,
-    command: String,
+    pub corpus: String,
+    pub chat: String,
+    pub session_id: String,
+    pub source: &'static str,
+    pub unit: Unit,
+    pub preview: String,
+    pub command: String,
 }
 
 /// Everything that a search of this scope covers, each conversation once, the one that was used last first.
@@ -165,8 +164,7 @@ pub fn in_one(
     one: &One,
     text: &str,
     limit: Option<usize>,
-    as_json: bool,
-) -> io::Result<String> {
+) -> io::Result<Found> {
     let text = squeezed(text).to_lowercase();
     let cli = transcript.cli.name();
     let mut hits = Vec::new();
@@ -202,27 +200,17 @@ pub fn in_one(
         preview,
         unit,
     });
-    let found = Found {
+    Ok(Found {
         matches: matches.collect(),
         is_cut,
         total: 1,
-        warnings: Vec::from_iter(
-            summary
-                .incomplete
-                .then(|| "Part of this conversation couldn't be read.".to_owned()),
-        ),
+        warnings: Vec::from_iter(summary.incomplete.then(|| INCOMPLETE.to_owned())),
         ..Found::default()
-    };
-    Ok(found.written(as_json))
+    })
 }
 
 /// Words, in all of these, which come newest first.
-pub fn across(
-    kept: &[Kept],
-    text: &str,
-    limit: Option<usize>,
-    as_json: bool,
-) -> io::Result<String> {
+pub fn across(kept: &[Kept], text: &str, limit: Option<usize>) -> io::Result<Found> {
     let query = Query::read(text).ok_or_else(|| {
         let problem = "a search across conversations finds words, and there is none in this. Name one session to look for signs in it";
         error(ErrorKind::InvalidInput, problem)
@@ -242,7 +230,7 @@ pub fn across(
         }
         done => done?,
     }
-    Ok(found.written(as_json))
+    Ok(found)
 }
 
 fn look(
@@ -408,11 +396,6 @@ fn preview(text: &str, at: Range<usize>) -> String {
     )
 }
 
-pub fn many(count: usize, one: &str) -> String {
-    let more = if count == 1 { "" } else { "s" };
-    format!("{count} {one}{more}")
-}
-
 impl Match {
     fn json(&self) -> Value {
         json!({
@@ -445,7 +428,7 @@ impl Found {
         self.pending + self.gone + self.unreadable
     }
 
-    fn written(&self, as_json: bool) -> String {
+    pub fn written(&self, as_json: bool) -> String {
         if as_json {
             let matches: Vec<_> = self.matches.iter().map(Match::json).collect();
             let written = json!({
@@ -470,7 +453,7 @@ impl Found {
         if self.is_cut {
             lines[0] += ", and there are more: raise --limit, or search for less";
         }
-        let all = many(self.total, "session");
+        let all = transcripts::count(self.total, "session");
         lines.push(match self.not_searched() {
             0 => format!("Searched {all}."),
             _ => {

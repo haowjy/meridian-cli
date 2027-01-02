@@ -92,7 +92,7 @@ pub async fn run(anew: bool) -> io::Result<ExitCode> {
     let _ = delete_others(&state);
     println!(
         "{} read, of {} in all.",
-        super::many(filling.read, "conversation"),
+        transcripts::count(filling.read, "conversation"),
         kept.len()
     );
     match filling.problem {

@@ -9,7 +9,10 @@ use crate::files;
 use crate::stores;
 use crate::transport::error;
 use meridian_engine::adapter::{HarnessKind, Surroundings, conversations, store_variables};
-use meridian_engine::transcript::{Builder, Conversations, Database, Kept, Step, Summary, head};
+use meridian_engine::transcript::{
+    Builder, Content, Conversations, Database, Kept, Speaker, Step, Summary, ToolCall, head,
+    preview, squeezed,
+};
 use meridian_engine::{HOME_VARIABLE, plain_path};
 use rusqlite::{Connection, OpenFlags, params_from_iter};
 use serde_json::Value;
@@ -21,6 +24,72 @@ use std::time::{Duration, UNIX_EPOCH};
 
 /// A CLI that writes to its database makes nobody wait for longer.
 const BUSY: Duration = Duration::from_millis(100);
+
+pub const INCOMPLETE: &str = "Part of this conversation couldn't be read.";
+
+/// Of the text of a message, by its CLI, and then without needless space.
+pub struct Readable(pub fn(&str) -> String);
+
+impl Readable {
+    pub fn of(&self, text: &str) -> String {
+        let text = (self.0)(&text.replace("\r\n", "\n"));
+        let mut short = String::with_capacity(text.len());
+        let mut breaks = 0;
+        for it in text.trim().chars() {
+            breaks = if it == '\n' { breaks + 1 } else { 0 };
+            if breaks <= 2 {
+                short.push(it);
+            }
+        }
+        short
+    }
+}
+
+/// `verb target`.
+pub fn call(tool: &ToolCall, limit: Option<usize>) -> String {
+    let about = match limit {
+        Some(limit) => preview(&tool.body, limit),
+        None => squeezed(&tool.body),
+    };
+    match (tool.name.as_str(), about.is_empty()) {
+        ("stdin", _) => "(stdin)".to_owned(),
+        (name, true) => name.to_owned(),
+        (name, false) => format!("{name} {about}"),
+    }
+}
+
+/// Who an item is by, as the JSON calls it.
+pub fn role_of(content: &Content) -> &'static str {
+    match content {
+        Content::Setup(_) => "system",
+        Content::Said { by, .. } => match by {
+            Speaker::User => "user",
+            Speaker::Injected => "injected",
+            Speaker::Assistant | Speaker::Unseen => "assistant",
+        },
+        Content::Call(_) | Content::Output => "tool",
+        Content::Note(_) => "annotation",
+    }
+}
+
+pub fn count(count: usize, one: &str) -> String {
+    let more = if count == 1 { "" } else { "s" };
+    format!("{count} {one}{more}")
+}
+
+/// For a shell, also of a path with spaces.
+pub fn quoted(word: &str) -> String {
+    let is_plain = |it: char| it.is_ascii_alphanumeric() || "@%+=:,./_-".contains(it);
+    match word.is_empty()
+        || !word
+            .chars()
+            .all(|it| is_plain(it) || cfg!(windows) && it == '\\')
+    {
+        true if cfg!(windows) => format!("\"{word}\""),
+        true => format!("'{}'", word.replace('\'', "'\"'\"'")),
+        false => word.to_owned(),
+    }
+}
 
 /// A conversation that is there, opened.
 pub struct Transcript {
