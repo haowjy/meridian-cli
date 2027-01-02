@@ -106,7 +106,7 @@ impl Daemon {
             Failed::Circuit(CircuitEnd::Refused) => problem(
                 "machine_unreachable",
                 format!(
-                    "{name} is there and refuses this machine. Most likely it doesn't trust it"
+                    "the hub says that {name} is there and refuses this machine. Most likely it doesn't trust it"
                 ),
                 format!(
                     "On {name}: `meridian-next hub list` shows whether it trusts {own}, and `meridian-next hub trust \

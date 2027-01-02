@@ -22,7 +22,6 @@ use crate::wire::{
     SpawnFrom, SpawnRequest, ThreadState, ThreadSummary, refused_as, unix,
 };
 use serde::de::IgnoredAny;
-use std::error::Error;
 use std::io;
 use std::rc::Rc;
 use std::time::Duration;
@@ -759,10 +758,6 @@ impl Daemon {
         let name = &peer.name;
         if !self.link.is_connected() {
             return self.not_connected();
-        }
-        // The person gets no reason that a hub could have made up. It may still help whoever looks for the fault.
-        if let Some(source) = why.source() {
-            super::daemon_log!("no connection with {name}: {source}");
         }
         let code = match why {
             Failed::Circuit(CircuitEnd::Offline | CircuitEnd::MachineGone) => "machine_offline",

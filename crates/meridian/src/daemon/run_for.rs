@@ -260,14 +260,15 @@ impl Daemon {
         let allowed = policy.authority(RemoteScope::Spawn, kind, &asked.caller.who)?;
         let authority = match (allowed, start.remaining_depth) {
             (Authority::Owner, None) => Authority::Owner,
-            (Authority::Stranger, Some(depth)) => {
+            // The owner of a sandbox counts as an agent, and its machine names no depth for a person.
+            (Authority::Stranger, depth) if depth.is_some() || asked.caller.who == Who::Owner => {
                 if start.project.is_none() {
                     return Err(refused("an agent starts spawns only in its own project"));
                 }
                 Authority::Agent(Limits {
                     may_spawn: true,
                     // That is what fits below the spawn, and a caller has one level more.
-                    remaining_depth: depth.saturating_add(1),
+                    remaining_depth: depth.map_or(u32::MAX, |it| it.saturating_add(1)),
                     approval: start.approval,
                 })
             }

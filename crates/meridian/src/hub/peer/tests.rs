@@ -721,13 +721,21 @@ fn no_failure_says_that_a_new_key_should_be_trusted() {
         // An honest machine with a new key, and one of another version.
         let (one, two) = duplex(1 << 16);
         let (one, two) = join!(a.connect(one, &b), c.accept(two, &a));
-        let texts = [text(one), text(two)];
-        assert_eq!(texts[0], texts[1]);
-        assert!(!texts[0].contains("trust --") && !texts[0].contains("another key"));
+        let of_new_key = [text(one), text(two)];
         // A hub that says so itself, in seven bytes that anybody can write.
         let (one, mut two) = duplex(1 << 16);
         two.write_all(&[21, 3, 3, 0, 2, 2, 49]).await.unwrap();
-        assert_eq!(text(a.connect(one, &b).await), texts[0]);
+        let of_hub = text(a.connect(one, &b).await);
+        for text in of_new_key.iter().chain([&of_hub]) {
+            assert!(
+                text.contains("came through the hub, which can make it up"),
+                "{text}"
+            );
+            assert!(
+                !text.contains("trust --") && !text.contains("another key"),
+                "{text}"
+            );
+        }
     });
 }
 

@@ -202,8 +202,6 @@ impl Daemon {
                 None
             }
             refused => {
-                // Somebody else here may be given an answer: from a sandbox only agents are.
-                other.asked.set(None);
                 self.hear_no_list(other);
                 let before = format!("{} answers: ", peer.name);
                 Some(problem_of(refused, &before))

@@ -197,7 +197,7 @@ impl Policy {
                 if kind == Kind::Sandbox && !self.sandbox_may_spawn =>
             {
                 Err(denied(
-                    "this machine lets no agent in a sandbox start one here. Its owner can allow that, with \
+                    "this machine lets nobody in a sandbox start a spawn here. Its owner can allow that, with \
                      `hub.sandbox_may_spawn = true` in its config.toml",
                 ))
             }
@@ -210,16 +210,13 @@ impl Policy {
 
     /// What this caller may do, if they may ask for something of this kind at all.
     pub fn authority(&self, scope: RemoteScope, kind: Kind, who: &Who) -> io::Result<Authority> {
-        // First, as no setting changes it. Whatever runs in one can say that it is the owner.
-        if (who, kind) == (&Who::Owner, Kind::Sandbox) {
-            return Err(denied(
-                "your machine is trusted as a sandbox, and only an agent asks from one",
-            ));
-        }
         self.lets(scope, kind)?;
-        Ok(match who {
-            Who::Owner => Authority::Owner,
-            Who::Thread(_) | Who::Python(_) => Authority::Stranger,
+        Ok(match (who, kind) {
+            (Who::Owner, Kind::Machine) => Authority::Owner,
+            // Whatever runs in a sandbox can say that it is the owner.
+            (Who::Owner, Kind::Sandbox) | (Who::Thread(_) | Who::Python(_), _) => {
+                Authority::Stranger
+            }
         })
     }
 
@@ -310,7 +307,7 @@ mod tests {
     #[test]
     fn what_another_machine_may_do_follows_from_its_kind_the_operation_and_the_settings() {
         use RemoteAccess::{Full, Off, ReadOnly};
-        let both = ["owner", "agent", "-", "agent"];
+        let both = ["owner", "agent", "agent", "agent"];
         let machine = ["owner", "agent", "-", "-"];
         let nobody = ["-"; 4];
         for (op, access, sandbox_may_spawn, expected) in [
