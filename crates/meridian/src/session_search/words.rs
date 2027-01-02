@@ -11,7 +11,6 @@ use std::ops::Range;
 const BEGINNING: usize = 3;
 
 pub struct Query {
-    /// In lower case.
     words: Vec<String>,
     may_go_on: bool,
 }
@@ -90,6 +89,27 @@ fn is_same(word: &str, lower: &str) -> bool {
     }
 }
 
+/// Byte range in `text` whose `to_lowercase()` spans `lower`.
+pub fn lowercase_span(text: &str, lower: Range<usize>) -> Option<Range<usize>> {
+    if text.is_ascii() {
+        return Some(lower);
+    }
+    // Lower case may be longer or shorter.
+    let mut length = 0;
+    let mut first = None;
+    for (at, it) in text.char_indices() {
+        if length >= lower.end {
+            return Some(first?..at);
+        }
+        let next = length + it.to_lowercase().map(char::len_utf8).sum::<usize>();
+        if first.is_none() && next > lower.start {
+            first = Some(at);
+        }
+        length = next;
+    }
+    Some(first?..text.len())
+}
+
 /// How much of the word it is, if the word begins so.
 fn beginning(word: &str, lower: &str) -> Option<usize> {
     if word.is_ascii() {
@@ -101,13 +121,5 @@ fn beginning(word: &str, lower: &str) -> Option<usize> {
     if !word.to_lowercase().starts_with(lower) {
         return None;
     }
-    // Lower case may be longer.
-    let mut length = 0;
-    for (at, it) in word.char_indices() {
-        if length >= lower.len() {
-            return Some(at);
-        }
-        length += it.to_lowercase().map(char::len_utf8).sum::<usize>();
-    }
-    Some(word.len())
+    Some(lowercase_span(word, 0..lower.len())?.end)
 }

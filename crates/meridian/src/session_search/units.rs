@@ -8,7 +8,6 @@ use std::io;
 pub struct Unit {
     pub turn: usize,
     pub item: usize,
-    pub segment: usize,
     /// As `session log` calls it.
     pub role: String,
     /// On one line. Of a call, what it was about and then what came back.
@@ -19,13 +18,9 @@ pub struct Unit {
 /// change when a conversation goes on**, but for calls that wait and the setup of its last segment.
 pub fn read(transcript: Transcript, tell: &mut dyn FnMut(Unit)) -> io::Result<Summary> {
     let readable = Readable(transcript.readable());
-    let mut segment = 0;
     let mut waiting: Vec<Unit> = Vec::new();
     let summary = transcript.read(&mut |step| match step {
-        Step::Turn { segment: of, .. } => {
-            waiting.drain(..).for_each(&mut *tell);
-            segment = of;
-        }
+        Step::Turn { .. } => waiting.drain(..).for_each(&mut *tell),
         Step::Item {
             turn,
             item,
@@ -34,7 +29,6 @@ pub fn read(transcript: Transcript, tell: &mut dyn FnMut(Unit)) -> io::Result<Su
             let unit = |text| Unit {
                 turn,
                 item,
-                segment,
                 role: role_of(&content).to_owned(),
                 text,
             };

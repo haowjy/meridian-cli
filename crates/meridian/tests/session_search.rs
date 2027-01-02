@@ -223,5 +223,5 @@ fn a_conversation_that_changed_is_found_as_it_is_now() {
     home.run(&["session", "index"]);
     let answer = search(&home, &["cellar"]);
     assert_eq!(places(&answer), [""; 0]);
-    assert_eq!(answer["sources_gone"], 1, "{answer}");
+    assert_eq!(answer["sources_unavailable"], 1, "{answer}");
 }

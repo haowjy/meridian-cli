@@ -5,7 +5,7 @@ an index. `session_search.rs` has both and the answer; `words.rs` the rule of wh
 fills it.
 
 - **`state/search-v1.sqlite3` is never the only copy of anything.** One file for the whole machine, as the scope of a search is a choice of
-  conversations and not of files. It may be deleted at any time; a damaged one is, by the next filling.
+  conversations and not of files. It may be deleted at any time; a damaged one, or a file with another `user_version` or tables that don't fit, is deleted and made again.
 - **Raise `index::VERSION` when the same conversation would give another text, another item number or other words**: after a change in a CLI's reader
   (`transcript.rs` in the engine), `units.rs` or `words::for_index`. What is in the index already isn't read again, as its files haven't
   changed, and a hit would open the wrong item. The number is in the file's name, so an older build goes on with its own file, and the newest to fill deletes the others.
@@ -15,10 +15,8 @@ fills it.
   So `words::for_index` has to give the index every word that `Query::find` can find; where the index finds more, that costs time and is no wrong hit.
 - **A block is written again only when its text has changed** (`hash`), and what comes after the last one is deleted. That is why a conversation of
   100 MB that goes on costs its reading and not its indexing, and why an earlier item that changed is found as it is now.
-- **The daemon only says which conversations there are** (`thread.conversations`). The program that searches reads the index itself, and checks the files
-  of those threads alone that did something since they were read, or are alive. It waits 150 ms for what is behind and counts the rest as pending.
-- **One program fills at a time** (`run/search.lock`), for all who search, and goes on when they have ended. It looks at the files of all conversations,
-  so it also finds what was said without Meridian. It is brisk for 300 ms, for who waits for what was said just now, and then of low priority.
+- **The daemon only says which conversations there are** (`thread.conversations`). Without an option, that is the project of the folder it is asked from, even outside any repository; `--global` selects all projects. The program that searches reads the index itself — conversation identities, freshness and hits in one transaction — and never waits for the indexer. It starts one when something is behind (checking files only for threads that did something since they were read, or are alive) or when the last complete round (`meta.checked_ms`) is more than a minute old, answers from what is there, and counts the rest as pending. A change or deletion made without Meridian may be found only by the search after.
+- **One program fills at a time** (`run/search.lock`), for all who search, at low priority from its start, and goes on when they have ended. It keeps one index open, goes through the list once newest first (looking at each store once, keeping what was read every two seconds), then asks once more for what is new or changed since and ends. No third round: the next search starts it again. A conversation that can't be had is marked unavailable and tried again only when its file changes.
 - **No error and no log has a word of a search or a conversation**: `index::failed` passes on SQLite's code and not its text, which can quote the query.
 - **An OpenCode session's `time_updated` doesn't change with its messages.** Its stamp is the number of its last event (`opencode/transcript.rs`).
 

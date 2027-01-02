@@ -10,7 +10,7 @@ mod units;
 mod words;
 
 use crate::client::{Client, program, unexpected};
-use index::{Index, Known, Missing, is_damaged};
+use index::{Index, Known, is_damaged};
 use meridian::stores;
 use meridian::transcripts::{self, INCOMPLETE, Place, Transcript, quoted, stamp_of};
 use meridian::transport::{Home, error};
@@ -18,19 +18,18 @@ use meridian::wire::{ClientRequest, ClientResponse, now_ms};
 use meridian_engine::adapter::HarnessKind;
 use meridian_engine::transcript::squeezed;
 use serde_json::{Value, json};
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{self, ErrorKind};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 pub use units::Unit;
 use words::Query;
 
 /// Across conversations, without `--limit`.
 const USUAL: usize = 100;
-/// What was said just now may still be on its way into the index.
-const WAIT: Duration = Duration::from_millis(150);
+/// After so long without a complete round, a search starts one to pick up changes made without Meridian.
+const STALE: Duration = Duration::from_secs(60);
 const PREVIEW: usize = 200;
 
 /// Which conversations a search is of: without any of these the project's own.
@@ -41,19 +40,10 @@ pub struct Scope {
     pub work: Option<String>,
 }
 
-impl Scope {
-    pub fn everything() -> Self {
-        Self {
-            global: true,
-            ..Self::default()
-        }
-    }
-}
-
 /// What names a conversation for good.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Key {
-    pub cli: Cow<'static, str>,
+    pub cli: HarnessKind,
     /// As `stores::recorded` has it.
     pub store: String,
     pub id: String,
@@ -62,7 +52,6 @@ pub struct Key {
 /// A conversation that Meridian knows of.
 pub struct Kept {
     pub key: Key,
-    pub cli: HarnessKind,
     pub handle: String,
     pub project: String,
     /// See [`ConversationGroup::is_own`](meridian::wire::ConversationGroup::is_own).
@@ -71,7 +60,6 @@ pub struct Kept {
     pub alive: bool,
 }
 
-/// One that was named.
 pub struct One {
     pub name: String,
     pub is_file: bool,
@@ -85,8 +73,8 @@ pub struct Found {
     pub total: usize,
     /// Not in the index, or not as they are now.
     pub pending: usize,
-    pub gone: usize,
-    pub unreadable: usize,
+    /// Gone or couldn't be read.
+    pub unavailable: usize,
     /// What else there is to say, such as why the index can't be used.
     pub warnings: Vec<String>,
 }
@@ -125,13 +113,12 @@ pub async fn conversations(client: &Client, scope: &Scope) -> io::Result<Vec<Kep
             let store = stores.entry(group.store.clone()).or_insert_with(recorded);
             for it in group.conversations {
                 let key = Key {
-                    cli: group.harness.name().into(),
+                    cli: group.harness,
                     store: store.clone(),
                     id: it.id,
                 };
                 let kept = Kept {
                     key: key.clone(),
-                    cli: group.harness,
                     handle: it.handle,
                     project: group.project.clone(),
                     is_own: group.is_own,
@@ -240,96 +227,87 @@ fn look(
     limit: usize,
     found: &mut Found,
 ) -> io::Result<()> {
-    let begun = Instant::now();
-    let now = now_ms();
+    if kept.is_empty() {
+        return Ok(());
+    }
     let state = home.root.join("state");
-    let mut index = Index::open(&state)?;
-    let mut known = index.as_ref().map_or(Ok(HashMap::new()), Index::known)?;
-    let mut behind = behind(kept, &known);
-    if !behind.is_empty() {
+    let Some(index) = Index::open(&state)? else {
+        found.pending = kept.len();
         fill::start(home, false)?;
-        while begun.elapsed() < WAIT && !behind.is_empty() {
-            std::thread::sleep(Duration::from_millis(5));
-            if index.is_none() {
-                index = Index::open(&state)?;
-            }
-            if let Some(index) = &index {
-                let mut left = Vec::new();
-                for it in behind {
-                    if index.seen_ms(&it.key)?.is_none_or(|seen| seen < now) {
-                        left.push(it);
-                    }
-                }
-                behind = left;
-            }
-        }
-        found.pending = behind.len();
-        known = index.as_ref().map_or(Ok(HashMap::new()), Index::known)?;
-    }
-    for it in kept {
-        match known.get(&it.key).and_then(|it| it.missing) {
-            Some(Missing::Gone) => found.gone += 1,
-            Some(Missing::Unreadable) => found.unreadable += 1,
-            None => {}
-        }
-    }
-    let Some(index) = index else {
         return Ok(());
     };
-    let mut hits = index.search(query, kept, &known, limit + 1)?;
-    found.is_cut = hits.len() > limit;
-    hits.truncate(limit);
-    let matches = hits.into_iter().filter_map(|hit| {
-        let kept = &kept[hit.of];
-        let at = query.find(&hit.unit.text)?;
-        // To this caller a handle of another project's may mean another thread, and its CLI's ID means this one.
-        let name = match kept.is_own {
-            true => &kept.handle,
-            false => &kept.key.id,
-        };
-        Some(Match {
-            corpus: kept.project.clone(),
-            chat: kept.handle.clone(),
-            session_id: kept.key.id.clone(),
-            source: kept.cli.name(),
-            preview: preview(&hit.unit.text, at),
-            command: command(&quoted(name), &hit.unit),
-            unit: hit.unit,
+    let mut snapshot = index.search(query, kept, limit.saturating_add(1))?;
+    let (pending, unavailable) = coverage(kept, &snapshot.known);
+    found.pending = pending;
+    found.unavailable = unavailable;
+    let stale = snapshot
+        .checked_ms
+        .is_none_or(|at| now_ms().saturating_sub(at) > STALE.as_millis() as u64);
+    if pending > 0 || stale {
+        fill::start(home, false)?;
+    }
+    found.is_cut = snapshot.hits.len() > limit;
+    snapshot.hits.truncate(limit);
+    found.matches = snapshot
+        .hits
+        .into_iter()
+        .map(|hit| {
+            let kept = &kept[hit.of];
+            // To this caller a handle of another project's may mean another thread, and its CLI's ID means this one.
+            let name = match kept.is_own {
+                true => &kept.handle,
+                false => &kept.key.id,
+            };
+            Match {
+                corpus: kept.project.clone(),
+                chat: kept.handle.clone(),
+                session_id: kept.key.id.clone(),
+                source: kept.key.cli.name(),
+                preview: preview(&hit.unit.text, hit.at),
+                command: command(&quoted(name), &hit.unit),
+                unit: hit.unit,
+            }
         })
-    });
-    found.matches = matches.collect();
+        .collect();
     Ok(())
 }
 
-/// Those that aren't in the index as they are now. Only a few are asked after: a thread that did nothing since has the same conversation,
-/// unless somebody went on with it without Meridian, and that the next filling finds.
-fn behind<'a>(kept: &'a [Kept], known: &HashMap<Key, Known>) -> Vec<&'a Kept> {
-    let mut stores: HashMap<(&str, &str), HashMap<String, Place>> = HashMap::new();
-    let mut is_behind = |it: &&'a Kept| {
+/// Counts those that aren't in the index as they are now (`pending`) and those that couldn't be had (`unavailable`).
+/// Only threads that did something since they were read, or are alive, are checked on disk; outside changes are picked up by a stale refresh.
+fn coverage(kept: &[Kept], known: &HashMap<Key, Known>) -> (usize, usize) {
+    let mut stores: HashMap<(HarnessKind, &str), HashMap<String, Place>> = HashMap::new();
+    let (mut pending, mut unavailable) = (0, 0);
+    for it in kept {
         let Some(known) = known.get(&it.key) else {
-            return true;
+            pending += 1;
+            continue;
         };
         let has_done_something = it.updated_ms > known.seen_ms;
-        if !has_done_something && !it.alive {
-            return false;
-        }
-        if known.stamp.is_empty() {
-            return has_done_something;
-        }
-        let stamp = match known.path.is_empty() {
-            false => stamp_of(Path::new(&known.path)),
-            true => {
-                let (cli, store) = (it.cli, Path::new(&it.key.store));
-                let read = || transcripts::places(cli, store).unwrap_or_default();
-                let places = stores
-                    .entry((&it.key.cli, &it.key.store))
-                    .or_insert_with(read);
-                places.get(&it.key.id).and_then(Place::stamp)
-            }
+        let is_behind = if !has_done_something && !it.alive {
+            false
+        } else if known.stamp.is_empty() {
+            has_done_something
+        } else {
+            let stamp = match known.path.is_empty() {
+                false => stamp_of(Path::new(&known.path)),
+                true => {
+                    let (cli, store) = (it.key.cli, Path::new(&it.key.store));
+                    let read = || transcripts::places(cli, store).unwrap_or_default();
+                    let places = stores
+                        .entry((it.key.cli, &it.key.store))
+                        .or_insert_with(read);
+                    places.get(&it.key.id).and_then(Place::stamp)
+                }
+            };
+            stamp.as_ref() != Some(&known.stamp)
         };
-        stamp.as_ref() != Some(&known.stamp)
-    };
-    kept.iter().filter(|it| is_behind(it)).collect()
+        if is_behind {
+            pending += 1;
+        } else if known.missing {
+            unavailable += 1;
+        }
+    }
+    (pending, unavailable)
 }
 
 /// The place opens with what was said around it, where a turn is one message, and else alone.
@@ -344,26 +322,8 @@ fn command(of: &str, unit: &Unit) -> String {
 
 /// Where a piece, which is in lower case, is in a text.
 fn piece(text: &str, wanted: &str) -> Option<Range<usize>> {
-    let lower = text.to_lowercase();
-    let start = lower.find(wanted)?;
-    let end = start + wanted.len();
-    if text.is_ascii() {
-        return Some(start..end);
-    }
-    // Lower case may be longer or shorter.
-    let mut length = 0;
-    let mut first = None;
-    for (at, it) in text.char_indices() {
-        if length >= end {
-            return Some(first?..at);
-        }
-        let next = length + it.to_lowercase().map(char::len_utf8).sum::<usize>();
-        if first.is_none() && next > start {
-            first = Some(at);
-        }
-        length = next;
-    }
-    Some(first?..text.len())
+    let start = text.to_lowercase().find(wanted)?;
+    words::lowercase_span(text, start..start + wanted.len())
 }
 
 /// What is around the hit, which has brackets.
@@ -403,7 +363,6 @@ impl Match {
             "chat_id": self.chat,
             "session_id": self.session_id,
             "source": self.source,
-            "segment": self.unit.segment,
             "entry_ordinal": self.unit.turn,
             "item": format!("{}.{}", self.unit.turn, self.unit.item),
             "role": self.unit.role,
@@ -424,8 +383,12 @@ impl Match {
 }
 
 impl Found {
-    fn not_searched(&self) -> usize {
-        self.pending + self.gone + self.unreadable
+    pub fn not_searched(&self) -> usize {
+        self.pending + self.unavailable
+    }
+
+    pub fn is_complete(&self) -> bool {
+        !self.is_cut && self.not_searched() == 0 && self.warnings.is_empty()
     }
 
     pub fn written(&self, as_json: bool) -> String {
@@ -438,9 +401,8 @@ impl Found {
                 "sources_total": self.total,
                 "sources_not_searched": self.not_searched(),
                 "sources_pending": self.pending,
-                "sources_gone": self.gone,
-                "sources_unreadable": self.unreadable,
-                "complete": !self.is_cut && self.not_searched() == 0,
+                "sources_unavailable": self.unavailable,
+                "complete": self.is_complete(),
             });
             return written.to_string();
         }
@@ -459,14 +421,7 @@ impl Found {
             _ => {
                 let kinds = [
                     (self.pending, "not in the index yet, or not as it is now"),
-                    (
-                        self.gone,
-                        "without a conversation, as its CLI has none or has deleted it",
-                    ),
-                    (
-                        self.unreadable,
-                        "that can't be read: `session log` says why",
-                    ),
+                    (self.unavailable, "unavailable (gone or can't be read)"),
                 ];
                 let kinds = kinds.iter().filter(|it| it.0 > 0);
                 let kinds: Vec<_> = kinds.map(|it| format!("{} {}", it.0, it.1)).collect();
