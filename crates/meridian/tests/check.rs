@@ -58,8 +58,6 @@ fn every_mistake_is_found_on_its_line() {
     let output = home.command(&["check"]).output().unwrap();
     let said = text(&output.stdout).replace('\\', "/");
     let found: Vec<_> = said.lines().map(str::trim).collect();
-    let dir = home.work.path().display().to_string().replace('\\', "/");
-    let summary = format!("6 errors, 5 warnings in {dir} (");
     let expected = [
         "error: AGENTS.md:1 [guides] Broken link: gone.md",
         "warning: alone/.context/CONTEXT.md [guides] there is no AGENTS.md",
@@ -72,12 +70,16 @@ fn every_mistake_is_found_on_its_line() {
         "error: page.md:22 [links] Git conflict",
         "error: page.md:23 [links] Git conflict",
         "error: page.md:24 [links] Git conflict",
-        summary.as_str(),
+        "6 errors, 5 warnings in ",
     ];
     assert_eq!(found.len(), expected.len(), "{said}");
     for (found, expected) in found.iter().zip(expected) {
         assert!(found.starts_with(expected), "{found}\n{expected}");
     }
+    // macOS has more than one name for the folder that holds it.
+    let folder = home.work.path().file_name().unwrap().to_str().unwrap();
+    let sum = found.last().unwrap();
+    assert!(sum.contains(&format!("/{folder} (")), "{sum}");
     assert_eq!(output.status.code(), Some(1));
     assert!(!home.root.path().join("run").exists(), "it asks no daemon");
 }
