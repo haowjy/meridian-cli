@@ -202,6 +202,7 @@ impl Server {
         let file = self.launch.system_prompt_file.as_ref();
         let telling = Telling {
             instructions: file.map(fs::read_to_string).transpose()?,
+            agent: self.launch.agent.clone(),
             name: self.launch.instructions_name.clone(),
             ..Telling::default()
         };
@@ -440,6 +441,7 @@ mod tests {
             fork: None,
             system_prompt_file: None,
             policy_file: None,
+            agent: None,
             instructions_name: String::new(),
             instructions_changed: false,
             env: Vec::new(),

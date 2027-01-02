@@ -173,6 +173,11 @@ pub(crate) fn add_instructions(params: &mut Value, configured: Option<&str>, our
     params["developerInstructions"] = json!(all);
 }
 
+/// In the place of Codex's own, where ours make an agent of it. Codex goes by what it was last opened with.
+pub(crate) fn be_an_agent(params: &mut Value) {
+    params["baseInstructions"] = json!("Follow the agent profile in your developer instructions.");
+}
+
 /// The request that adds ours to the history of a thread, which has others or none.
 pub(crate) const ADD_TO_HISTORY: &str = "thread/inject_items";
 
@@ -493,6 +498,9 @@ impl CodexAdapter {
         }
         if let Some(ours) = &request.system_prompt {
             add_instructions(&mut params, self.configured.as_deref(), ours);
+        }
+        if request.agent.is_some() {
+            be_an_agent(&mut params);
         }
         let method = match &request.mode {
             SessionMode::Fresh => "thread/start",

@@ -83,8 +83,6 @@ pub struct Cleared {
     pub policy: Policy,
     /// The most that a process of a thread which it begins ever gets.
     pub at_birth: Limits,
-    /// Of its project.
-    pub root: Option<PathBuf>,
     /// Its conversation is given its instructions anew.
     pub instructions_changed: bool,
     /// For whoever starts it.
@@ -159,7 +157,6 @@ impl Launching {
             env: self.env,
             policy: self.held.policy,
             at_birth: self.most,
-            root: self.root,
             instructions_changed: renewal.is_due,
             warnings: renewal.warning.into_iter().chain(self.open).collect(),
             policy_notes: self.held.notes,

@@ -98,6 +98,8 @@ pub struct Start {
     /// Journaled in the same entry, before the start.
     pub facts: Vec<Fact>,
     pub cleared: Cleared,
+    /// Meridian's own variables for its agent.
+    pub given: Vec<(String, String)>,
     pub message: Message,
     pub request: Option<RequestRecord>,
 }
@@ -120,8 +122,13 @@ impl Daemon {
         start: Start,
     ) -> io::Result<()> {
         let instructions_changed = start.cleared.instructions_changed;
-        let (launch, mut recipe) =
-            self.shim_launch(&thread.borrow(), proc_num, &attempt_id, start.cleared)?;
+        let (launch, mut recipe) = self.shim_launch(
+            &thread.borrow(),
+            proc_num,
+            &attempt_id,
+            start.cleared,
+            start.given,
+        )?;
         recipe.cache_ttl_seconds = cache_lifetime(recipe.harness, &launch.env);
         let launch = ShimLaunch {
             instructions_changed,
@@ -148,8 +155,8 @@ impl Daemon {
         proc_num: u32,
         attempt_id: &str,
         cleared: Cleared,
+        given: Vec<(String, String)>,
     ) -> io::Result<(ShimLaunch, Recipe)> {
-        let root = cleared.root.clone();
         let (recipe, env) = cleared.into_parts(thread)?;
         let token = self.key.token(&thread.handle, proc_num);
         let tui_server = recipe.mode == LaunchMode::NativeTui;
@@ -177,15 +184,10 @@ impl Daemon {
             fork: recipe.fork.clone(),
             system_prompt_file: prompt.map(|hash| thread.input_path(hash)),
             policy_file: policy.map(|hash| thread.input_path(hash)),
+            agent: recipe.agent.clone(),
             instructions_name: recipe.instructions().to_owned(),
             instructions_changed: false,
-            env: child_environment(
-                env,
-                &self.home.root,
-                &self.home.launchers(),
-                root.as_deref(),
-                token,
-            )?,
+            env: child_environment(env, &self.home.root, &self.home.launchers(), given, token)?,
             shim_key: self.key.shim_key(&thread.handle, proc_num),
             home: self.home.root.clone(),
             daemon_image: self.image.path.clone(),

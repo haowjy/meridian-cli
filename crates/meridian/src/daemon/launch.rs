@@ -8,6 +8,7 @@
 //!
 //! **A profile narrows what the caller gives**: `policy.rs` works out what of it holds, and says what doesn't.
 
+use super::briefing;
 use super::from::Chosen;
 use super::policy::Rules;
 use super::requests::{Asked, invalid};
@@ -19,8 +20,8 @@ use crate::config::load::place_in_project;
 use crate::config::schema::MeridianConfig;
 use crate::limits::{Claim, as_it_was, is_meridians, refused};
 use crate::mars::{
-    Inherited, LaunchBundle, LaunchBundleArgs, MarsError, gives_spawns, harnesses_that,
-    models_equivalent, run_launch_bundle,
+    ForMeridian, Inherited, LaunchBundle, LaunchBundleArgs, MarsError, for_meridian,
+    harnesses_that, models_equivalent, run_launch_bundle,
 };
 use crate::places::Places;
 use crate::transport::{error, hash};
@@ -43,7 +44,7 @@ pub struct Profile {
     harness_chosen: bool,
     /// What of the thread that this one starts `--from` it goes by.
     inherited: Vec<String>,
-    may_spawn: bool,
+    says: ForMeridian,
     bundle: LaunchBundle,
 }
 
@@ -102,17 +103,37 @@ impl Profile {
         self.inherited.clone()
     }
 
+    pub fn has_standing_context(&self) -> bool {
+        self.says.has_standing_context
+    }
+
+    /// Those that it may start, as far as somebody has named any.
+    pub fn subagents(&self) -> &[String] {
+        &self.bundle.subagents
+    }
+
+    /// Where the directories of the skills are that are in its instructions.
+    pub fn skill_directories(&self) -> Vec<&Path> {
+        let loaded = self.bundle.skills.loaded.iter();
+        let mut directories: Vec<_> = loaded
+            .filter_map(|it| it.source_path.parent()?.parent())
+            .collect();
+        directories.sort();
+        directories.dedup();
+        directories
+    }
+
     /// Into the recipe, and with it whether the agent may start spawns.
-    pub fn apply(&self, recipe: &mut Recipe, texts: &mut Texts) {
-        recipe.limits.may_spawn = self.may_spawn;
+    pub fn apply(&self, recipe: &mut Recipe, texts: &mut Texts, project: &Project) {
+        recipe.limits.may_spawn = self.says.may_spawn;
         let bundle = &self.bundle;
         let name = |text: &String| Some(text.clone()).filter(|it| !it.is_empty());
         let rules = serde_json::to_string(&self.rules()).expect("Mars wrote it as JSON");
         recipe.policy_hash = Some(texts.add(rules));
         // What is appended and the skills' texts are in there, though the bundle has them by themselves too.
-        let told = bundle.prompt_surface.system_instruction.trim();
-        give_instructions(recipe, texts, name(&told.to_owned()));
+        let told = without_report(&bundle.prompt_surface.system_instruction);
         recipe.agent = self.agent.clone();
+        give_instructions(recipe, texts, name(&told.to_owned()), project, Some(self));
         recipe.skills = self.skills.clone();
         recipe.model = name(&bundle.routing.model);
         recipe.harness_model = name(&bundle.routing.harness_model);
@@ -195,13 +216,30 @@ fn denies_headless(config: &MeridianConfig, harness: &str) -> bool {
     denied.any(|it| it.eq_ignore_ascii_case(harness))
 }
 
-/// What the agent is told ahead of everything: its own instructions, and where it works. It stays in `inputs/`, so that a
+/// Mars ends every agent's text with how to report, which is false in a chat. A spawn is told that in its first message.
+fn without_report(told: &str) -> &str {
+    const REPORT: &str =
+        "# Report\n\n**IMPORTANT - Your final assistant message must be the run report.**";
+    let told = told.trim();
+    match told.rsplit_once(REPORT) {
+        Some((before, rest)) if !rest.contains("\n#") => before.trim_end(),
+        _ => told,
+    }
+}
+
+/// What the agent is told ahead of everything: its own instructions, and then Meridian's. It stays in `inputs/`, so that a
 /// process that goes on and a fork get the same bytes.
-pub fn give_instructions(recipe: &mut Recipe, texts: &mut Texts, own: Option<String>) {
+pub fn give_instructions(
+    recipe: &mut Recipe,
+    texts: &mut Texts,
+    own: Option<String>,
+    project: &Project,
+    profile: Option<&Profile>,
+) {
     let is_tui = recipe.mode == LaunchMode::NativeTui;
-    let places = recipe.places.instructions();
-    let places = places.filter(|_| !is_tui || tui_takes_instructions(recipe.harness));
-    let all: Vec<_> = own.into_iter().chain(places).collect();
+    let takes_them = !is_tui || tui_takes_instructions(recipe.harness);
+    let ours = takes_them.then(|| briefing::instructions(recipe, project, profile));
+    let all: Vec<_> = own.into_iter().chain(ours).collect();
     let all = Some(all.join("\n\n")).filter(|it| !it.is_empty());
     recipe.system_prompt_hash = all.map(|it| texts.add(it));
 }
@@ -216,12 +254,13 @@ pub fn change_model(
     (model, effort): Changes,
     profile: Option<&Profile>,
     texts: &mut Texts,
+    project: &Project,
 ) {
     if let Some(effort) = effort {
         recipe.effort_override = Some(effort.to_owned());
     }
     if let Some(profile) = profile {
-        return profile.apply(recipe, texts);
+        return profile.apply(recipe, texts, project);
     }
     let Some(model) = model else {
         return;
@@ -333,10 +372,10 @@ impl Daemon {
         let root = root.unwrap_or_else(|| mars_directory(directory));
         let ask = move || {
             let bundle = run_launch_bundle(Path::new("mars"), &root, &args, &env)?;
-            let may_spawn = gives_spawns(&bundle, mode);
-            Ok((bundle, may_spawn))
+            let says = for_meridian(&bundle, mode);
+            Ok((bundle, says))
         };
-        let (bundle, may_spawn) = spawn_blocking(ask).await?.map_err(mars_failed)?;
+        let (bundle, says) = spawn_blocking(ask).await?.map_err(mars_failed)?;
         let name = name_of(agent.as_ref());
         let routed = HarnessKind::named(&bundle.routing.harness);
         let routed = routed.ok_or_else(|| {
@@ -374,7 +413,7 @@ impl Daemon {
             inherited: used.into_iter().flatten().collect(),
             model_override: model.or(from_model),
             effort_override: effort.or(from_effort),
-            may_spawn,
+            says,
             bundle,
         })
     }

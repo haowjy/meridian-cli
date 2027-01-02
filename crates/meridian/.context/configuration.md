@@ -6,7 +6,7 @@ The settings of a person and of a project, what Mars says of an agent and its sk
 
 - **`config/edit.rs` is the one place that writes to the person's `config.toml`.** Never write the file from parsed
   settings. Python Meridian writes it too, so it is read and written under the lock that both take.
-- **`[env]` and the folders in `[workspace]` of `meridian.toml` count only as their owner has said yes to them** (`Agreed` in
+- **`[env]` of `meridian.toml`, the folders in its `[workspace]` and its contexts in a clone count only as their owner has said yes to them** (`Agreed` in
   `config/schema.rs`), in every project, since a clone brings them too, and no list of harmless variables is ever complete. It is one question
   for both, and the folders raise it only for an agent that asks before it acts. The config layer reads them into `CompiledConfig::project_env`
   and `project_folders` and nowhere else, and `Daemon::configuration` alone merges it, by the record of `daemon/confirmed.rs`. So get a project's configuration from
@@ -20,7 +20,7 @@ The settings of a person and of a project, what Mars says of an agent and its sk
 ## Agents and skills
 
 - **What skills bring along is Mars's to say, and its text is passed on as it is** (`prompt_surface.system_instruction` has the skills in it
-  already). A recipe has them as they were asked for (`Recipe::skills`), so that Mars says it anew when a thread is built again.
+  already), but for its last section on how to report (`without_report` in `launch.rs`): in a chat that is false, and a spawn is told it in its first message. A recipe has them as they were asked for (`Recipe::skills`), so that Mars says it anew when a thread is built again.
 - **Mars is asked by `Daemon::profile` alone** (`daemon/launch.rs`), for an agent and for skills alike.
 
 ## git

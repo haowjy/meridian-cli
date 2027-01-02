@@ -702,11 +702,7 @@ fn a_codex_call_acts_as_the_conversation_it_comes_from() {
             let ours = told
                 .strip_prefix(own)
                 .unwrap_or_else(|| panic!("{method}: {told}"));
-            assert_eq!(
-                ours.starts_with("\n\n# Where you work\n"),
-                is_told,
-                "{told}"
-            );
+            assert_eq!(ours.starts_with("\n\n# Meridian\n"), is_told, "{told}");
             assert!(!ours.contains("Mine."), "{told}");
         }
     }
@@ -746,7 +742,7 @@ fn a_codex_conversation_keeps_its_directory_in_another_ones_tui() {
     let goes_by = |codex: &mut Codex, id: &str, place: &Path| {
         let asked = codex.ask("", "told", json!({ "threadId": id }));
         let (told, _) = codex.said(&asked);
-        let line = format!("Your task directory is {}\n", plain_path(place).display());
+        let line = format!("Your task directory is `{}`.", plain_path(place).display());
         assert_eq!(told.matches("Your task directory is ").count(), 1, "{told}");
         assert!(told.contains(&line), "{place:?}: {told}");
         let (spawn, done) = codex.meridian("tool", id, &SPAWN);
@@ -840,14 +836,14 @@ fn a_codex_copy_made_outside_goes_by_the_tui_that_opens_it_first() {
     for id in ["copy", "in-the-root"] {
         std::fs::write(file(id), copied.to_string()).unwrap();
     }
-    // Nobody needs to be told of that directory, but this one was told of another.
+    // This one was told of another directory.
     let (mut root, _) = Codex::start(&home, &CODEX);
     root.resume("in-the-root");
     let told = history("in-the-root")["told"].take();
-    assert!(
-        !told.as_str().unwrap().contains("Your task directory is"),
-        "{told}"
-    );
+    let line = format!("Your task directory is `{}`.", plain_path(&work).display());
+    let places = told.as_str().unwrap().matches("Your task directory is ");
+    assert_eq!(places.count(), 1, "{told}");
+    assert!(told.as_str().unwrap().contains(&line), "{told}");
     root.chat.exit();
 
     let (mut b, _, place) = start("b");
@@ -855,7 +851,7 @@ fn a_codex_copy_made_outside_goes_by_the_tui_that_opens_it_first() {
     for how in ["before a summary", "after it"] {
         for codex in [&mut b, &mut a] {
             codex.resume("copy");
-            let line = format!("Your task directory is {}\n", plain_path(&place).display());
+            let line = format!("Your task directory is `{}`.", plain_path(&place).display());
             let history = history("copy");
             assert!(
                 history["told"].as_str().unwrap().contains(&line),

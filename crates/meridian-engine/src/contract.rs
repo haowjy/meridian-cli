@@ -235,6 +235,8 @@ pub struct LaunchRequest {
     /// The same text on disk, for a CLI that takes it as an argument: one argument holds at most
     /// 128 KiB on Linux, and a whole command line 32 KiB on Windows.
     pub system_prompt_file: Option<PathBuf>,
+    /// The agent that the system prompt makes of it. Claude and Codex then go by that in the place of their own.
+    pub agent: Option<String>,
     /// What the host calls this system prompt, or its having none.
     pub instructions_name: String,
     /// The conversation that goes on may go by another system prompt than this, so the CLI is to be given it anew, or told that
@@ -270,6 +272,7 @@ impl LaunchRequest {
             task_dir: None,
             task_dir_settings: None,
             system_prompt: None,
+            agent: None,
             system_prompt_file: None,
             instructions_name: String::new(),
             instructions_changed: false,

@@ -314,6 +314,8 @@ pub struct TuiRequest<'a> {
     pub own_dir: Option<&'a Path>,
     /// The file with Meridian's instructions for its agent.
     pub instructions: Option<&'a Path>,
+    /// As in [`LaunchRequest::agent`](crate::contract::LaunchRequest::agent).
+    pub agent: Option<&'a str>,
     /// The conversation that goes on may not have these.
     pub instructions_changed: bool,
     /// Its server, once that listens.
@@ -375,6 +377,8 @@ pub fn headless_args(kind: HarnessKind, passed: &[String]) -> Vec<String> {
 pub struct Telling {
     /// Ours for its agent, if there are any.
     pub instructions: Option<String>,
+    /// As in [`LaunchRequest::agent`](crate::contract::LaunchRequest::agent).
+    pub agent: Option<String>,
     /// What the host calls them. Empty where there are none.
     pub name: String,
     /// The thread whose instructions they are, unless it is the TUI's own.

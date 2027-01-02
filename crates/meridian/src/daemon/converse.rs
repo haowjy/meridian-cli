@@ -6,6 +6,7 @@
 //! the client asks the next one again, environment included, and nothing is lost. One whose client leaves first is
 //! dropped, with nothing journaled.
 
+use super::briefing;
 use super::clearance::{Before, Cleared, Launching, Seen};
 use super::control::may_control;
 use super::deliver::{LONGEST, MOST_IN_CHAT};
@@ -569,7 +570,7 @@ impl Daemon {
             let model = takeover.and_then(|it| it.model.as_deref());
             let effort = takeover.and_then(|it| it.effort.as_deref());
             let approval = takeover.and_then(|it| it.approval);
-            change_model(&mut recipe, (model, effort), profile, &mut texts);
+            change_model(&mut recipe, (model, effort), profile, &mut texts, project);
             recipe.approval_override = approval.or(recipe.approval_override);
             recipe
         };
@@ -629,10 +630,25 @@ impl Daemon {
             warnings,
             successors,
         });
-        let notice = thread.borrow().notice(&ready.leftovers)?;
+        let new_work = facts.iter().find_map(|it| match it {
+            Fact::WorkChanged { work_dir_name } => work_dir_name.clone(),
+            _ => None,
+        });
+        let is_changed = new_work.is_some();
+        let work = new_work.or_else(|| thread.borrow().state.work_dir_name.clone());
+        let given = self.give(&ready.project, handle, work.as_deref(), cleared.recipe())?;
+        let mut notice = thread.borrow().notice(&ready.leftovers)?;
+        if let Some(link) = given.work.as_ref().filter(|_| is_changed) {
+            let changed = format!(
+                "[Meridian] You work on another work item from now on. {}.",
+                briefing::work_directory(link)
+            );
+            notice = Some(notice.map_or(changed.clone(), |it| format!("{changed}\n\n{it}")));
+        }
         let start = Start {
             facts,
             cleared,
+            given: given.variables,
             message: delivery.message(attempt.2.clone(), asked, note, notice),
             request: asked.record(&response)?,
         };

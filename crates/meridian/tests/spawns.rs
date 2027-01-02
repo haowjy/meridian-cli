@@ -483,8 +483,8 @@ fn a_repeated_request_does_nothing_more() {
     assert!(matches!(other, ClientResponse::Error { .. }), "{other:?}");
     let inputs = home.project().join("inputs");
     let inputs: Vec<_> = std::fs::read_dir(inputs).unwrap().collect();
-    // The instructions, and what the agent is held to.
-    assert_eq!(inputs.len(), 2);
+    // The instructions of both spawns, and what they are held to.
+    assert_eq!(inputs.len(), 3);
 }
 
 #[test]
@@ -1114,13 +1114,15 @@ fn an_agents_own_spawns_stay_within_its_limits() {
     command.env("_MERIDIAN_DEPTH", "0");
     command.env("MERIDIAN_SECRET_KEY", "hush");
     let env = text(&said_by(&mut command).stdout);
-    let names = match cfg!(target_os = "linux") {
-        true => {
-            "MERIDIAN_ATTEMPT_ID MERIDIAN_NEXT_HOME MERIDIAN_NEXT_PID_NAMESPACE MERIDIAN_NEXT_TOKEN"
-        }
-        false => "MERIDIAN_ATTEMPT_ID MERIDIAN_NEXT_HOME MERIDIAN_NEXT_TOKEN",
+    let namespace = match cfg!(target_os = "linux") {
+        true => "MERIDIAN_NEXT_PID_NAMESPACE ",
+        false => "",
     };
-    assert_eq!(env, format!("echo: one\n{names} MERIDIAN_PROJECT_DIR"));
+    let names = format!(
+        "MERIDIAN_ATTEMPT_ID MERIDIAN_CHAT_ID MERIDIAN_NEXT_HOME {namespace}MERIDIAN_NEXT_TOKEN \
+         MERIDIAN_PROJECT_DIR MERIDIAN_SPAWN_ID MERIDIAN_TASK_DIR"
+    );
+    assert_eq!(env, format!("echo: one\n{names}"));
 
     // Its own shell gets everywhere, and so may what it starts.
     let elsewhere = tempfile::tempdir().unwrap();
@@ -1184,6 +1186,11 @@ fn a_cli_starts_in_the_project_wherever_its_agent_works() {
         let mut threads = home.every_thread().into_iter();
         let thread = threads.find(|it| it.ends_with(handle)).unwrap();
         let journal = std::fs::read_to_string(thread.join("journal.jsonl")).unwrap();
+        for (what, place) in [("Your task directory", &tree), ("elsewhere, in", &main)] {
+            let place = format!("`{}`", place.display());
+            let mut lines = journal.split("\\n").filter(|it| it.contains(what));
+            assert!(lines.any(|it| it.contains(&place)), "{handle}: {journal}");
+        }
         let told = journal.rsplit_once("\"system_prompt_hash\":\"").unwrap().1;
         let hash = told.split('"').next().unwrap().to_owned();
         let inputs = thread.join("../../inputs");
@@ -1199,14 +1206,10 @@ fn a_cli_starts_in_the_project_wherever_its_agent_works() {
     assert!(report.contains(main.to_str().unwrap()), "{report}");
     assert_eq!(places("p2").0, tree);
     let (told, hash) = recipe("p1");
-    for part in [
-        format!("Your task directory is {}\n", tree.display()),
-        format!("They start in {}\n", main.display()),
-        "`AGENTS.md` or `CLAUDE.md`".to_owned(),
-    ] {
-        assert!(told.contains(&part), "{told}");
+    // Two spawns of one agent share their cache, wherever each works.
+    for place in [&main, &tree] {
+        assert!(!told.contains(place.to_str().unwrap()), "{told}");
     }
-    assert!(!told.contains("Say please."), "{told}");
 
     // Who goes on with it, or forks it, stands somewhere else.
     for how in ["--continue", "--fork"] {

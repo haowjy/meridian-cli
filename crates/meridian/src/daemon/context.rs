@@ -1,5 +1,5 @@
-//! What a project keeps for its agents outside of Meridian: its work items and its standing orders. Only
-//! read here, and git is never run: a repository that was never cloned is said to be missing.
+//! What a project keeps for its agents outside of Meridian: its contexts, and in two of those its work items and its standing orders.
+//! Only read here, and git is never run: a repository that was never cloned is said to be missing.
 
 use super::launch::check_work;
 use super::requests::{Asked, invalid};
@@ -7,12 +7,14 @@ use super::room::{Rest, Room};
 use super::settings::Project;
 use super::{Daemon, Shared};
 use crate::config::schema::{
-    ContextConfig, ContextPlace, ContextSource, FileSource, Layer, MeridianConfig, PathWords,
-    place_context,
+    Access, ContextConfig, ContextPlace, ContextSource, FileSource, Layer, MeridianConfig,
+    PathWords, place_context,
 };
 use crate::files;
+use crate::git::{Linked, is_checkout};
 use crate::transport::{error, usual_home};
 use crate::wire::{StandingFile, StandingOrders, WorkItem, WorkList};
+use meridian_engine::plain_path;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs;
@@ -25,6 +27,25 @@ use tokio::task::spawn_blocking;
 fn clones(home: &Path) -> Vec<PathBuf> {
     let homes = std::iter::once(home.to_owned()).chain(usual_home());
     homes.map(|it| it.join("git")).collect()
+}
+
+/// The clone of ours that this real directory is in. Python Meridian commits, pulls and pushes there by itself, so nobody else works
+/// in one. A worktree of it is no such place.
+pub fn synced_clone(home: &Path, directory: &Path) -> Option<PathBuf> {
+    let checkout = directory.ancestors().find(|it| is_checkout(it))?;
+    let all = clones(home).into_iter();
+    let mut all = all.filter_map(|it| it.canonicalize().ok());
+    let is_ours = all.any(|it| checkout != it && checkout.starts_with(it));
+    (is_ours && Linked::read(checkout).is_none()).then(|| plain_path(checkout))
+}
+
+/// What to do instead, of a start that is to work in one.
+pub fn instead_of(clone: &Path) -> String {
+    let clone = clone.display();
+    format!(
+        "{clone} is a clone that Meridian keeps in sync by itself: it commits, pulls and pushes there while an agent works. Work in a \
+         worktree of it: `git -C {clone} worktree add {clone}.worktrees/<name> -b <branch>`, then --task-dir {clone}.worktrees/<name>"
+    )
 }
 
 /// `git@host:owner/name.git` and `https://host/owner/name` are both kept in `owner-name`.
@@ -65,7 +86,41 @@ struct Contexts {
     project_id: String,
 }
 
+/// A directory that a context leads to.
+pub struct ContextFolder {
+    /// The context's, or `work archive` for its other one.
+    pub name: String,
+    pub path: PathBuf,
+    /// An agent that asks before it acts works there without a question.
+    pub is_open: bool,
+}
+
 impl Contexts {
+    /// Those that count for what starts in the project.
+    fn of(project: &Project) -> Self {
+        Self {
+            config: project.config.effective_config.clone(),
+            provenance: Some(project.config.provenance.clone()),
+            home: project.home.clone(),
+            root: project.root.clone(),
+            project_id: project.id.clone(),
+        }
+    }
+
+    /// A caller that is held could name any repository in its project's own files, so for one only the user's
+    /// count.
+    fn for_caller(asked: &Asked, project: &Project) -> Self {
+        let all = Self::of(project);
+        match asked.caller.is_held() {
+            true => Self {
+                config: project.config.user_config.clone(),
+                provenance: None,
+                ..all
+            },
+            false => all,
+        }
+    }
+
     /// The real directory that a context's path leads to. `field` is the setting that says so. `Err` says why
     /// there is none.
     fn find(&self, context: &ContextConfig, field: &str, written: &str) -> Result<PathBuf, String> {
@@ -267,24 +322,48 @@ fn read_standing(contexts: &Contexts, agent: Option<&str>, orders: &mut Standing
     }
 }
 
-impl Daemon {
-    /// A caller that is held could name any repository in its project's own files, so for one only the user's
-    /// count.
-    fn contexts(&self, asked: &Asked, project: Project) -> Contexts {
-        let config = &project.config;
-        let (config, provenance) = match asked.caller.is_held() {
-            true => (&config.user_config, None),
-            false => (&config.effective_config, Some(config.provenance.clone())),
-        };
-        Contexts {
-            config: config.clone(),
-            provenance,
-            home: self.home.root.clone(),
-            root: project.root,
-            project_id: project.id,
+impl Project {
+    /// Every context of the project's that is on this machine, and why each other one isn't.
+    pub fn contexts(&self) -> (Vec<ContextFolder>, Vec<String>) {
+        let contexts = Contexts::of(self);
+        let (mut found, mut missing) = (Vec::new(), Vec::new());
+        for (name, context) in &contexts.config.context {
+            // A whole clone may be one.
+            let path = context.path.as_deref();
+            let path = path.or_else(|| context.clone_remote().map(|_| "."));
+            let parts = [
+                ("path", path, name.clone()),
+                (
+                    "archive",
+                    context.archive.as_deref(),
+                    format!("{name} archive"),
+                ),
+            ];
+            for (field, path, name_here) in parts {
+                let Some(path) = path else {
+                    continue;
+                };
+                match contexts.find(context, &format!("context.{name}.{field}"), path) {
+                    Ok(path) => found.push(ContextFolder {
+                        name: name_here,
+                        path: plain_path(&path),
+                        is_open: context.access == Access::Rw && self.config.lets_into(name),
+                    }),
+                    Err(problem) => missing.push(format!("[context.{name}]: {problem}")),
+                }
+            }
         }
+        (found, missing)
     }
 
+    /// The directory of its work item that is in one of this name.
+    pub fn work_dir(&self, dir_name: &str) -> Option<PathBuf> {
+        let found = find_work(&Contexts::of(self), dir_name).ok();
+        found.map(|it| plain_path(&it.work_dir))
+    }
+}
+
+impl Daemon {
     /// A work item of this project's, if it has one in a directory of this name.
     pub async fn work_item(
         &self,
@@ -292,7 +371,7 @@ impl Daemon {
         project: Project,
         dir_name: &str,
     ) -> io::Result<Option<WorkItem>> {
-        let (contexts, dir_name) = (self.contexts(asked, project), dir_name.to_owned());
+        let (contexts, dir_name) = (Contexts::for_caller(asked, &project), dir_name.to_owned());
         Ok(spawn_blocking(move || find_work(&contexts, &dir_name).ok()).await?)
     }
 
@@ -304,7 +383,7 @@ impl Daemon {
     ) -> io::Result<WorkList> {
         let directory = directory.ok_or_else(|| invalid("no directory says which project"))?;
         let project = self.project_for(asked, &directory)?;
-        let contexts = self.contexts(asked, project);
+        let contexts = Contexts::for_caller(asked, &project);
         let list = move || list_work(&contexts, done);
         Ok(spawn_blocking(list).await?)
     }
@@ -343,7 +422,7 @@ impl Daemon {
             agent,
             ..StandingOrders::default()
         };
-        let contexts = self.contexts(asked, project);
+        let contexts = Contexts::for_caller(asked, &project);
         let is_asked_for = work.is_some();
         let work = work.or(own_work);
         let read = move || {

@@ -14,7 +14,7 @@ use super::{
 use crate::ATTEMPT_VARIABLE;
 use crate::codex::{
     ADD_TO_HISTORY, Approval, Codex, HOME_VARIABLE, INSTRUCTIONS, NO_LOGIN_SHELL, add_instructions,
-    config_params, new_instructions, policy,
+    be_an_agent, config_params, new_instructions, policy,
 };
 use crate::contract::{Harness, NESTED_VARIABLE, text};
 use crate::events::HarnessEvent;
@@ -508,6 +508,9 @@ impl TuiLink {
             // Without the person's own, ours would take their place in silence.
             let configured = text(config?, INSTRUCTIONS);
             add_instructions(&mut request["params"], configured, instructions);
+        }
+        if asked.telling.agent.is_some() {
+            be_an_agent(&mut request["params"]);
         }
         Some(request.to_string())
     }

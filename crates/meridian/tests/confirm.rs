@@ -372,7 +372,9 @@ fn a_value_is_kept_nowhere() {
     let mut left = vec![home.root.path().to_owned()];
     let mut files = 0;
     while let Some(place) = left.pop() {
-        if place.is_dir() {
+        if place.is_symlink() {
+            // To what a session works on.
+        } else if place.is_dir() {
             left.extend(
                 std::fs::read_dir(place)
                     .unwrap()

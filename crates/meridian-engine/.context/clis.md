@@ -402,6 +402,8 @@ worktree of it (Claude 2.1.358, Codex 0.180.0, `agy` 1.6.5, OpenCode 2.6.7, Pi 1
   `/Library/Application Support/Antigravity`; nobody tried one, so nothing is given where one is.
 - **An allow list in `--settings` takes the place of the person's**, so theirs is in it; their `deny` stays. Never use `--add-dir` for
   that, with Claude neither: it brings in the rules, hooks and skills of that directory.
+- **Claude and Codex can take an agent in the place of their own prompt**, with what is appended behind it: Claude with `--agents <json>
+  --agent <name>` (2.1.358), Codex with `baseInstructions` in the request that opens the thread. Claude has to be told at every start.
 - **`developerInstructions` in a request that opens a Codex thread replace those of the person's configuration.** So
   `add_instructions` in `codex.rs` puts the two together, for a headless run and for a TUI (`TuiLink::open`), after
   `config/read` has said what the person's are. `-c developer_instructions` for `codex app-server` would replace them

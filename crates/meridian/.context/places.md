@@ -38,10 +38,13 @@ The task directory, the start directory and the project, and who tells an agent 
 - **`places.rs` alone looks at such a directory.** A saved one that is gone, or that now leads somewhere else, is refused:
   never follow it, as the agent was told of the old one. So a path stays a `Place`, saved or named just now, until it is
   looked at for the last time. Don't take the bare path out before that, and don't look at one that the request doesn't use.
-- **A session's `MERIDIAN_PROJECT_DIR` is its `project_root`** (`child_environment`), for a command that works without the daemon and
-  runs outside of any project. An agent can change it, so the daemon never asks for it, but of a Python session.
-- **An agent whose two directories differ is told so** (`Places::instructions`). The text is kept in `inputs/`, so that a fork
-  gets the same bytes. It names the instruction files of the task directory and doesn't quote them: in a worktree the CLI
-  has mostly loaded the same file from the main checkout, and a quote would leave out imports and rules.
+- **A session's `MERIDIAN_PROJECT_DIR` is its `project_root`** (`Daemon::give`), for a command that works without the daemon and
+  runs outside of any project. An agent can change it, as it can every variable that it is given, so the daemon never asks for one, but of a Python session.
+- **An agent is told where it works by `briefing.rs`.** A spawn has the path in its first message, and its instructions name only the variable
+  that holds it: with the path in there two spawns in two worktrees would share no prompt cache, and after a summary the variable still says it. A chat's
+  instructions have the path, since nobody writes its first message. The text names the instruction files of the task directory and doesn't
+  quote them: in a worktree the CLI has mostly loaded the same file from the main checkout, and a quote would leave out imports and rules.
+- **No agent of ours works in a clone that Meridian keeps in sync** (`synced_clone` in `context.rs`), as its changes would be committed and pulled
+  over. A spawn is refused there, and a chat is warned.
 - **Each thread has a directory for a CLI that reads its instructions only from files**, `threads/<handle>/instructions`
   (`LaunchRequest::own_dir`, given by the shim). The engine replaces what is in it at every launch, so keep nothing there.

@@ -2,7 +2,9 @@
 //! disk. A fork (`fork.rs`) and another machine's start (`run_for.rs`) begin here too.
 
 use super::Daemon;
+use super::briefing;
 use super::clearance::{Cleared, Launching, Seen};
+use super::context::{instead_of, synced_clone};
 use super::converse::first_message;
 use super::environment::Environment;
 use super::fork::Copied;
@@ -14,7 +16,7 @@ use super::process::Start;
 use super::requests::{Asked, invalid};
 use super::settings::Project;
 use super::state::{Created, Fact, Recipe, ReportTo};
-use crate::limits::{Caller, Limits};
+use crate::limits::{Caller, Limits, refused};
 use crate::places::{Place, Places};
 use crate::wire::{Accepted, ClientResponse, NewSpawn, Task};
 use meridian_engine::LaunchMode;
@@ -147,7 +149,11 @@ impl Daemon {
         if let Some(text) = &task.description {
             check_description(text)?;
         }
-        caller.child(place, config.spawn.max_depth)
+        let begun = caller.child(place, config.spawn.max_depth)?;
+        match synced_clone(&self.home.root, &begun.0) {
+            Some(clone) => Err(refused(instead_of(&clone))),
+            None => Ok(begun),
+        }
     }
 
     /// What a new spawn is started by, as things stand now.
@@ -188,8 +194,11 @@ impl Daemon {
                     ..Recipe::new(harness, LaunchMode::Contained, places, limits)
                 };
                 match profile {
-                    Some(profile) => profile.apply(&mut recipe, &mut texts),
-                    None => give_instructions(&mut recipe, &mut texts, new.system_prompt.clone()),
+                    Some(profile) => profile.apply(&mut recipe, &mut texts, project),
+                    None => {
+                        let own = new.system_prompt.clone();
+                        give_instructions(&mut recipe, &mut texts, own, project, None);
+                    }
                 }
                 (recipe, None)
             }
@@ -234,6 +243,7 @@ impl Daemon {
             warnings,
         };
         let response = ClientResponse::Accepted(accepted);
+        let created_work = work_dir_name.clone();
         let created = Created {
             parent: asked.caller.parent_name(),
             work_dir_name,
@@ -249,9 +259,15 @@ impl Daemon {
             .as_ref()
             .and_then(|it| it.before.instructions_held.clone());
         facts.extend(held.map(|name| Fact::InstructionsHeld { name }));
+        let recipe = cleared.recipe();
+        let given = self.give(&project, &handle, created_work.as_deref(), recipe)?;
+        let opening = briefing::opening(&handle, &asked.caller, &given, &recipe.places);
         let introduction = match copied {
-            Some(copied) => Some(copied.introduction(&handle, &asked.caller)),
-            None => handoff.introduction(),
+            Some(copied) => Some(format!("{}\n\n{opening}", copied.introduction(&handle))),
+            None => [Some(opening), handoff.introduction()]
+                .into_iter()
+                .flatten()
+                .reduce(|a, b| format!("{a}\n\n{b}")),
         };
         let mut message = first_message(
             attempt.2.clone(),
@@ -263,6 +279,7 @@ impl Daemon {
         let start = Start {
             facts,
             cleared,
+            given: given.variables,
             message,
             request: asked.record(&response)?,
         };

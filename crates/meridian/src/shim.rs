@@ -187,6 +187,7 @@ fn request(launch: &ShimLaunch) -> io::Result<LaunchRequest> {
         task_dir: launch.task_dir.clone(),
         system_prompt: system_prompt.map(fs::read_to_string).transpose()?,
         system_prompt_file: launch.system_prompt_file.clone(),
+        agent: launch.agent.clone(),
         instructions_name: launch.instructions_name.clone(),
         instructions_changed: launch.instructions_changed,
         own_dir: thread_directory.map(|it| it.join("instructions")),

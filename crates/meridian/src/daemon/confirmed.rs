@@ -1,5 +1,5 @@
-//! What the owner has said of what a project gives to every agent in it: the variables in `[env]` of its `meridian.toml`, and the folders
-//! in `[workspace]`.
+//! What the owner has said of what a project gives to every agent in it: the variables in `[env]` of its `meridian.toml`, the folders
+//! in `[workspace]`, and those contexts that are in a clone.
 //!
 //! **A clone can bring them. A variable can have any program run any code, and in a folder an agent works without a question**, so they
 //! are asked about in every project, the folders only where the agent asks before it acts. They count only while they are what the owner has said
@@ -38,7 +38,7 @@ struct Record {
     env: BTreeMap<PathBuf, EnvAnswer>,
 }
 
-/// To the `[env]` and the `[workspace]` of a project's `meridian.toml`, for exactly these.
+/// To the `[env]` and the folders of a project's `meridian.toml`, for exactly these.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct EnvAnswer {
     counts: bool,
@@ -102,7 +102,7 @@ fn env_review(
     });
     let (variables, mut gone) = compared(env, answer.map(|it| &it.variables));
     let (folders, no_folders) = compared(folders, answer.map(|it| &it.folders));
-    gone.extend(no_folders.iter().map(|it| format!("[workspace.{it}]")));
+    gone.extend(no_folders.iter().map(|it| format!("[{it}]")));
     Ok(EnvReview {
         place: root.to_owned(),
         seen: seen(root, config)?,
@@ -129,11 +129,17 @@ pub fn unconfirmed(root: Option<&Path>, config: &CompiledConfig, asks: bool) -> 
     let root = plain_path(root?);
     let (env, folders) = (&config.project_env, &config.project_folders);
     let mut open = Vec::new();
-    for (section, part, counts) in [("env", env, true), ("workspace", folders, asks)] {
-        if counts && part.is_open() {
-            let names = listed(part.values.keys().map(String::as_str));
-            open.push(format!("`[{section}]`: {names}"));
-        }
+    if env.is_open() {
+        let names = listed(env.values.keys().map(String::as_str));
+        open.push(format!("`[env]`: {names}"));
+    }
+    if asks && folders.is_open() {
+        let names: Vec<_> = folders
+            .values
+            .keys()
+            .map(|it| format!("`[{it}]`"))
+            .collect();
+        open.push(listed(names.iter().map(String::as_str)));
     }
     (!open.is_empty()).then(|| {
         format!(

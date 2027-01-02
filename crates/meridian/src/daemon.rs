@@ -1,6 +1,7 @@
 //! The one daemon of a home. It alone writes threads' journals, and learns what CLIs do only from
 //! their shims' logs. All of it runs on one thread, so what has no `await` in it can't interleave.
 
+mod briefing;
 mod callers;
 mod chat_start;
 mod chats;

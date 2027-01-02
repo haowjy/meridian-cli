@@ -13,7 +13,7 @@ use super::run_there::name_there;
 use super::settings::Project;
 use super::spawn_start::{Prepared, Source};
 use super::state::Recipe;
-use crate::limits::{Audience, Caller, Limits, refused};
+use crate::limits::{Audience, Limits, refused};
 use crate::places::Place;
 use crate::wire::{ClientResponse, Task};
 use meridian_engine::LaunchMode;
@@ -58,18 +58,12 @@ impl Copied {
         })
     }
 
-    /// What the fork is told before its task.
-    pub fn introduction(&self, handle: &str, caller: &Caller) -> String {
+    /// What the fork is told before all else.
+    pub fn introduction(&self, handle: &str) -> String {
         let parent = &self.parent;
-        let who = match caller.parent_name() {
-            None => "Your user asked for you".to_owned(),
-            Some(name) if name == *parent => format!("{parent} asked for you and gets your report"),
-            Some(name) => format!("{name}, another agent, asked for you and gets your report"),
-        };
         let mut text = format!(
             "[Meridian] You are {handle}, a fork of {parent}: all of the conversation above is a copy of {parent}'s, \
-             which goes on without you. {who}. What {parent} was working on stays its work. Yours is only the task \
-             below."
+             which goes on without you. What {parent} was working on stays its work. Yours is only the task below."
         );
         let real = format!(
             "is not real: copying put it there. The call goes on in {parent}, which gets the real result. Don't wait \

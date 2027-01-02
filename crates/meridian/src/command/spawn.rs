@@ -53,8 +53,8 @@ pub const COMMANDS: Commands = Commands {
       --work <name>                the work item it is part of; by default yours
       --desc <text>                what it is for, in one line, for the lists
       --bg                         return at once. A spawn gets the report by itself once its turn has ended,
-                                   and so does a chat, or with its person's next prompt. A person, or a chat in
-                                   agy, gets it with `spawn wait`
+                                   and so does a chat, or with its person's next prompt. A person gets it with
+                                   `spawn wait`
       --continue <handle>          go on with an ended spawn, which becomes yours. It keeps its harness,
                                    directory and instructions
       --machine <machine>          run it on another machine that is trusted here (`hub list`), in the same place in
