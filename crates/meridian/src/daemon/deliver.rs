@@ -21,7 +21,7 @@ use super::waits::is_of_wait;
 use super::{Daemon, Shared};
 use crate::limits::{Audience, Caller};
 use crate::transport::random_id;
-use crate::wire::{Awaited, RefusedBy, Status, ThreadState, duration, now_ms};
+use crate::wire::{Awaited, Status, ThreadState, duration, now_ms};
 use serde_json::json;
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
@@ -183,14 +183,8 @@ fn head_of(spawn: &str, state: &ThreadState) -> String {
         && state.machine.is_none()
     {
         let program = Audience::Agent.program();
-        head += &match state.refusals.iter().any(|it| it.by == RefusedBy::Cli) {
-            true => format!(
-                "\nIt can be continued without the refused action: `{program} spawn --continue {spawn} --prompt <text>`"
-            ),
-            false => {
-                format!("\nTo go on with it: `{program} spawn --continue {spawn} --prompt <text>`")
-            }
-        };
+        head +=
+            &format!("\nTo go on with it: `{program} spawn --continue {spawn} --prompt <text>`");
     }
     if let Some(machine) = &state.machine {
         head += &format!("\nIt ran on {machine}, where the files that it names are.");

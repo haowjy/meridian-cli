@@ -605,7 +605,7 @@ fn refusal(index: u64, tool: &str, info: &Value, approval: Approval) -> Option<H
     Some(HarnessEvent::PermissionRefused {
         tool: tool.into(),
         detail: json!(what),
-        summary: what.map(str::to_owned),
+        summary: None,
         why: why.into(),
         tool_id: Some(index.to_string()),
     })

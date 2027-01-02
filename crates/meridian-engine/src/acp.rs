@@ -6,7 +6,7 @@ use crate::contract::{
     LaunchRequest, NewInstructions, Owed, Phase, Preamble, Readiness, SessionMode, Usage,
     cancelled, failed, text, text_if_any, withdrawn,
 };
-use crate::events::HarnessEvent;
+use crate::events::{HarnessEvent, shown_command};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -446,16 +446,11 @@ impl AcpAdapter {
         let tool = started.cloned().unwrap_or_else(|| tool_name(call));
         // An agent counts from 0 in every process, so its ID alone would fit a later request too.
         let id = format!("{call_id}:{rpc_id}");
-        let summary = text(call, "/rawInput/command")
-            .or_else(|| text(call, "/rawInput/file_path"))
-            .or_else(|| text(call, "/rawInput/path"))
-            .or_else(|| text(call, "/title"))
-            .map(str::to_owned);
         out.events.push(HarnessEvent::PermissionOpened {
             id: id.clone(),
             tool,
             detail: call.clone(),
-            summary,
+            summary: shown_command(&call["rawInput"], None),
         });
         let permission = Permission {
             rpc_id: rpc_id.clone(),

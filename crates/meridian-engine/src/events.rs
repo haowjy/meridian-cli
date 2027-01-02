@@ -73,7 +73,7 @@ pub enum HarnessEvent {
         id: String,
         tool: String,
         detail: Value,
-        /// What the person decides on (command, path, and any CLI reason); the full payload stays in `detail`.
+        /// What of `detail` is shown in its place ([`shown_command`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         summary: Option<String>,
     },
@@ -330,4 +330,14 @@ fn scrubbed(text: &str) -> String {
         rest = next;
     }
     shown
+}
+
+/// A request to run a command, as it is shown to whoever decides. Of anything else they are shown all of the request: a part of it could
+/// hide what they allow.
+pub fn shown_command(input: &Value, reason: Option<&str>) -> Option<String> {
+    let command = input["command"].as_str().filter(|it| !it.is_empty())?;
+    Some(match reason {
+        Some(reason) => format!("{command} ({reason})"),
+        None => command.to_owned(),
+    })
 }

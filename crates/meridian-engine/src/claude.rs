@@ -9,7 +9,7 @@ use crate::contract::{
     LaunchRequest, NewInstructions, Owed, Phase, Readiness, SessionMode, Surroundings, Timer,
     Usage, cancelled, failed, text, text_if_any,
 };
-use crate::events::HarnessEvent;
+use crate::events::{HarnessEvent, shown_command};
 use crate::policy::{Approval, Policy};
 use crate::transcript::Conversations;
 use serde_json::{Map, Value, json};
@@ -338,7 +338,7 @@ impl ClaudeAdapter {
                 // The rest tells the model what to do about it.
                 let why = text(line, "/message").and_then(|it| it.split(". ").next());
                 let input = call.map_or(Value::Null, |it| it.input.clone());
-                let summary = summarize_input(&input, None);
+                let summary = shown_command(&input, None);
                 out.events.push(HarnessEvent::PermissionRefused {
                     tool: text(line, "/tool_name").unwrap_or("a tool").into(),
                     detail: input,
@@ -527,7 +527,8 @@ impl ClaudeAdapter {
             self.permissions.insert(id.into(), request.clone());
             let reason =
                 text(request, "/decision_reason").or_else(|| text(request, "/description"));
-            let summary = summarize_input(&request["input"], reason);
+            let input = &request["input"];
+            let summary = shown_command(input, reason).or_else(|| Some(input.to_string()));
             out.events.push(HarnessEvent::PermissionOpened {
                 id: id.into(),
                 tool: tool.into(),
@@ -830,28 +831,5 @@ fn outcome(line: &Value, execution: Option<&Execution>, out: &mut AdapterStep) -
             cut_off(reason)
         }
         (_, Some(reason)) => changed(&format!("with the unknown stop_reason {reason}")),
-    }
-}
-
-/// What a person decides on: the command, file path, URL or pattern, and Claude's reason if any.
-fn summarize_input(input: &Value, reason: Option<&str>) -> Option<String> {
-    let keys = [
-        "command",
-        "file_path",
-        "path",
-        "notebook_path",
-        "url",
-        "pattern",
-        "query",
-    ];
-    let what = keys
-        .iter()
-        .find_map(|key| input[key].as_str().filter(|it| !it.is_empty()));
-    let reason = reason.filter(|it| !it.is_empty() && Some(*it) != what);
-    match (what, reason) {
-        (Some(what), Some(reason)) => Some(format!("{what} ({reason})")),
-        (Some(what), None) => Some(what.to_owned()),
-        (None, Some(reason)) => Some(reason.to_owned()),
-        (None, None) => None,
     }
 }

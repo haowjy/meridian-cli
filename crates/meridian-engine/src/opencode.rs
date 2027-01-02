@@ -20,7 +20,7 @@ use crate::contract::{
     Owed, Phase, Readiness, SessionMode, StreamState, Surroundings, Usage, all_of, cancelled,
     failed, text, withdrawn,
 };
-use crate::events::{HarnessEvent, recorded_payload};
+use crate::events::{HarnessEvent, recorded_payload, shown_command};
 use crate::policy::Policy;
 use crate::transcript::Conversations;
 use serde_json::{Map, Value, json};
@@ -1322,25 +1322,11 @@ impl OpenCodeAdapter {
             true => text(asked, "/metadata/kind").unwrap_or("form"),
             false => text(asked, "/action").unwrap_or("permission"),
         };
-        let summary = text(asked, "/metadata/command")
-            .or_else(|| text(asked, "/metadata/filepath"))
-            .or_else(|| text(asked, "/metadata/path"))
-            .or_else(|| text(asked, "/title"))
-            .or_else(|| text(asked, "/message"))
-            .map(str::to_owned)
-            .or_else(|| {
-                let patterns: Vec<_> = asked["patterns"]
-                    .as_array()?
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .collect();
-                (!patterns.is_empty()).then(|| patterns.join(", "))
-            });
         out.events.push(HarnessEvent::PermissionOpened {
             id: id.into(),
             tool: tool.into(),
             detail: asked.clone(),
-            summary,
+            summary: shown_command(&asked["metadata"], None),
         });
         let fields = asked["fields"].as_array().cloned().unwrap_or_default();
         let ask = Ask {
