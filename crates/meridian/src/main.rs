@@ -41,39 +41,50 @@ usage:
       -s, --skills <name>[,...]    add skills (with dependencies); repeatable, works without -a
       -p, --prompt <text>          initial prompt sent automatically
       --prompt-file <path>         initial prompt from a file (- for stdin)
-      -f, --file <path>            attach a file (short text inline, else by path; repeatable; relative to cwd)
+      -f, --file <path>            attach a file (short text inline, else by path; repeatable; relative to cwd, not --task-dir)
       -m, --model <name>           model override
-      --effort <level>             none, minimal, low, medium, high, xhigh, max, or auto (default: agent, else primary.effort)
-      --approval <mode>            open, auto (CLI's model decides), or confirm (you decide); spawns are never more open than their parent
+      --effort <level>             none, minimal, low, medium, high, xhigh, max, or auto for the harness's own (default: agent's own,
+                                   else primary.effort)
+      --approval <mode>            open (asks nothing), auto (CLI's model decides), or confirm (you decide). Default: agent's own, else
+                                   primary.approval, else open. An agent's spawns are never more open than it is
       --yolo                       same as --approval open
       --program <path>             override the harness binary
       --arg <argument>             extra argument for the CLI (repeatable)
-      --task-dir <path>            directory to work in (default: cwd; CLI starts in project root / main checkout)
+      --task-dir <path>            directory to work in (default: cwd). The agent is told it; the CLI itself starts in the project root
+                                   (main checkout for a linked worktree)
       --work <name>                work item (default: first --from's)
-      --dry-run [--json]           print what would start without starting it
-      --continue <handle>          continue an ended chat in its directory (-p sends at once)
+      --dry-run [--json]           print what would start, and which rules of the profile the CLI can't be held to, without starting it
+      --continue <handle>          continue an ended chat, with its agent, skills, harness, directory and work item (-p sends at once)
       --from <handle>              start a new chat briefed on a session's status and report (repeatable; expires after 7 days;
                                    does not copy the conversation). In the same project here, the first source's directory and
                                    explicit agent, harness, model and effort carry over unless overridden; naming another -a puts
-                                   its profile above what the source had. Stricter --approval carries over unless you set one";
+                                   its profile above what the source had. Its --approval carries over only if stricter and you
+                                   set none
+      A chat exits with its program's code, or 128 and the number of the signal that ended it.";
 
 const ATTACH_USAGE: &str = "\
-  meridian-next attach <handle>
+usage:
+  meridian-next attach <handle> [--machine <machine>]
       Watch a spawn. Typed lines send messages; /interrupt stops its reply. Permission requests wait while you are attached:
-      /allow <id> [<answer>] or /deny <id> [<why>] (declined after 5s with nobody attached). Remote: <machine>/<handle>.
+      /allow <id> [<answer>], also to answer a question of its, or /deny <id> [<why>]. With nobody attached for 5s they are
+      declined. Remote: <machine>/<handle>.
   meridian-next attach --tui <handle> [--model <name>] [--effort <level>] [--approval <mode>] [--program <path>] [--arg <argument>]
       Take over an idle spawn's conversation in its CLI's TUI. Messages arrive there until you exit; your turns make no report.
       Not for remote or ACP spawns.";
 
 const DAEMON_USAGE: &str = "\
+usage:
   meridian-next daemon
       Run the daemon in the foreground. Other commands start it automatically.
   meridian-next daemon stop [--json]
-      Stop the daemon. Running spawns and chats continue; the next command starts it again.";
+      Stop the daemon. Running spawns and chats continue, and one of them or the next command soon starts it again.
+      One that runs as a service also starts at your next login.";
 
-const END_OF_USAGE: &str = "
--C <directory> runs as if in that directory. --version prints the version.
-Exit codes: 0 done, 1 failed/cancelled/refused, 2 wrong usage, 3 not finished yet.
+const EXIT_CODES: &str =
+    "Exit codes: 0 done, 1 failed/cancelled/refused, 2 wrong usage, 3 not finished yet.";
+
+const END_OF_USAGE: &str = "\
+-C <directory>, with any command, runs as if in that directory. --version prints the version.
 State: $MERIDIAN_NEXT_HOME, else $MERIDIAN_HOME, else ~/.meridian-next.";
 
 fn usage() -> String {
@@ -87,20 +98,33 @@ fn usage() -> String {
         command::summary_lines(),
     );
     // The end names the directory of the state, which is called the same for everyone.
-    format!("{}\n\n{JSON_USAGE}\n{END_OF_USAGE}", usage_here(&commands))
+    format!(
+        "{}\n\n{JSON_USAGE}\n{EXIT_CODES}\n{END_OF_USAGE}",
+        usage_here(&commands)
+    )
 }
 
 fn help_for(args: &[String]) -> String {
     match args.first().map(String::as_str) {
         Some("hub") => hub_usage(),
-        Some("chat") => format!("{}\n\n{JSON_USAGE}", usage_here(CHAT_USAGE)),
-        Some("attach") => format!("{}\n\n{JSON_USAGE}", usage_here(ATTACH_USAGE)),
-        Some("daemon") => format!("{}\n\n{JSON_USAGE}", usage_here(DAEMON_USAGE)),
+        // What these take of --json is in their own text.
+        Some("chat") => usage_here(CHAT_USAGE),
+        Some("attach") => usage_here(ATTACH_USAGE),
+        Some("daemon") => usage_here(DAEMON_USAGE),
         _ => match command::help_for(args) {
-            Some(text) => format!("{}\n\n{JSON_USAGE}", usage_here(&text)),
+            Some(text) => format!("{}\n\n{JSON_USAGE}\n{EXIT_CODES}", usage_here(&text)),
             None => usage(),
         },
     }
+}
+
+/// The command that these arguments are for, as its `-h` is asked for.
+fn command_of(args: &[String]) -> String {
+    let name = match args.first().map(String::as_str) {
+        Some(name @ ("attach" | "daemon" | "hub")) => Some(name),
+        _ => command::named(args).map(|it| it.name),
+    };
+    name.map_or(String::new(), |it| format!("{it} "))
 }
 
 fn hub_usage() -> String {
@@ -132,6 +156,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let mut json = asks_for_json(&args);
+    let of = command_of(&args);
     let result = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["--version" | "-V" | "-v"] => {
             println!("meridian-next {BUILD}");
@@ -160,17 +185,17 @@ fn main() -> ExitCode {
                 json |= command.json();
                 command.run()
             }
-            Err(problem) => return misuse(&problem, json, "hub "),
+            Err(problem) => return misuse(&problem, json, &of),
         },
         _ => {
             let preferences = match Preferences::here() {
                 Ok(preferences) => preferences,
-                Err(problem) => return misuse(&problem, json, ""),
+                Err(problem) => return misuse(&problem, json, &of),
             };
             json |= preferences.json;
             match parse(args, &preferences) {
                 Ok(program) => in_runtime(program.run()),
-                Err(problem) => return misuse(&problem, json, ""),
+                Err(problem) => return misuse(&problem, json, &of),
             }
         }
     };

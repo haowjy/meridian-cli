@@ -11,15 +11,22 @@ pub const COMMANDS: &[Entry] = &[Entry {
     summary: "send a message to a spawn or open chat",
     usage: "\
 usage:
-  meridian-next message <handle> <text> [--wake] [--may-join=false]
-  meridian-next message <handle> --wake --held <id>
+  meridian-next message <handle> <text> [--wake] [--may-join=false] [--machine <machine>]
+  meridian-next message <handle> --held <id> [--machine <machine>]
 
-  Send a message to a spawn or open chat (remote: `<machine>/<handle>`). A working spawn reads it
-  mid-turn unless --may-join=false. An ended local spawn restarts (remote ended spawns must be continued
-  there). A cold idle spawn refuses with exit 1 and holds the text unless --wake is given (also wakes
-  cancelled spawns). --held <id> sends a held message by its ID from `spawn show`.
-  An open chat receives messages when idle or with its user's next prompt; held messages expire after 7 days.
-  When a message isn't taken, the answer names any successor sessions (`--from`, `/clear`, forks).",
+  To a spawn: a working one reads it mid-turn, or with --may-join=false after that. An ended one starts again (one that
+  ran on another machine: only by a command there). One that is idle with an expired prompt cache, unless its
+  conversation is short (`idle.min_warm_tokens`), refuses with exit 1: its text is kept but not sent until you say so.
+  --wake         send it all the same; also wakes a cancelled spawn
+  --held <id>    send a kept message, by the ID in the answer and in `spawn show`
+
+  To an open chat: it arrives once the chat is idle, or with its user's next prompt. A cold chat waits for that prompt,
+  unless --wake is given. After the user stopped a turn, or before their first prompt, even --wake waits. After 7 days
+  the message expires, and only --held sends it. A chat that isn't open takes none.
+
+  When a message isn't taken, the answer names the sessions that go on with the work (`--from`, `/clear`, forks) and the
+  command for each; nothing is sent there by itself. A cold chat refuses while such a session, other than a fork, is open.
+  A handle on another machine is <machine>/<handle>, or --machine.",
     parse,
 }];
 

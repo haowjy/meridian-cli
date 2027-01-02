@@ -142,6 +142,7 @@ async fn perform(mut args: Vec<String>, origin: io::Result<Origin>) -> Reply {
         return Reply::new(help_for(&args), false, 0);
     }
     let mut json = asks_for_json(&args);
+    let help = help_for(&args);
     let preferences = Preferences::here().inspect(|it| json |= it.json);
     let is_hub = args.first().is_some_and(|it| it == "hub");
     let command = preferences.and_then(|preferences| match is_hub {
@@ -153,7 +154,7 @@ async fn perform(mut args: Vec<String>, origin: io::Result<Origin>) -> Reply {
         Ok(command) => command,
         Err(problem) if json => return Reply::new(error_json("usage", &problem), json, 2),
         Err(problem) => {
-            let text = format!("{problem}. This tool takes these commands:\n{}", usage());
+            let text = format!("{problem}.\n{help}");
             return Reply::new(text, json, 2);
         }
     };

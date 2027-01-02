@@ -26,8 +26,10 @@ usage:
 usage:
   meridian-next live [--global] [--local | --machine <machine>] [--refresh] [--details]
 
-  Running spawns and open chats in this project, here and on trusted hub machines (`hub list`).
-  Outside a project, lists every local project. Remote spawns show as `<machine>/<handle>`.
+  Running spawns and open chats in this project, here and on trusted hub machines (`hub list`) whose project has the
+  same `[project] id`. Outside a project, lists every local project. Those of other machines show as <machine>/<handle>;
+  a spawn of yours that runs there has its handle here. [for <machine>] marks one that runs here for another machine.
+  HEARD is how long ago a machine told of a row; a slow one is shown as last heard.
 
   --global               every project, on every machine
   --local                this machine only (excludes spawns running remotely)

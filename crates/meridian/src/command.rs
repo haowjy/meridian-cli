@@ -65,6 +65,17 @@ fn summary_line(entry: &Entry) -> String {
     format!("  meridian-next {:<18} {}\n", entry.name, entry.summary)
 }
 
+/// The command that these arguments begin with. `spawn show` is no spawn.
+pub fn named(args: &[String]) -> Option<&'static Entry> {
+    let is_it = |entry: &&Entry| {
+        let length = entry.name.split(' ').count();
+        args.len() >= length && entry.name.split(' ').eq(&args[..length])
+    };
+    all_entries()
+        .filter(is_it)
+        .max_by_key(|entry| entry.name.len())
+}
+
 /// One line per command, for top-level `-h`.
 pub fn summary_lines() -> String {
     all_entries().map(summary_line).collect()
@@ -80,13 +91,7 @@ pub fn help_for(args: &[String]) -> Option<String> {
     if words.is_empty() {
         return None;
     }
-    let exact = all_entries()
-        .filter(|entry| {
-            let count = entry.name.split(' ').count();
-            words.len() >= count && entry.name.split(' ').eq(words[..count].iter().copied())
-        })
-        .max_by_key(|entry| entry.name.len());
-    if let Some(entry) = exact {
+    if let Some(entry) = named(args) {
         let mut text = entry.usage.trim_end().to_owned();
         let prefix = format!("{} ", entry.name);
         let subs: Vec<_> = all_entries()
@@ -174,14 +179,7 @@ impl Reply {
 
 impl Command {
     pub fn parse(mut args: Vec<String>, preferences: &Preferences) -> Result<Self, String> {
-        let is_it = |entry: &&Entry| {
-            let length = entry.name.split(' ').count();
-            args.len() >= length && entry.name.split(' ').eq(&args[..length])
-        };
-        let found = all_entries().filter(is_it);
-        // `spawn show` is no spawn.
-        let found = found.max_by_key(|entry| entry.name.len());
-        let Some(entry) = found else {
+        let Some(entry) = named(&args) else {
             return Err(match args.first().map(String::as_str) {
                 Some("work") => "it is `work list`",
                 Some("session") => "it is `session log`",

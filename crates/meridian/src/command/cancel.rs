@@ -17,10 +17,11 @@ pub const COMMANDS: &[Entry] = &[
         summary: "stop a spawn and its child spawns",
         usage: "\
 usage:
-  meridian-next spawn cancel <handle> [--give-up]
+  meridian-next spawn cancel <handle> [--give-up] [--machine <machine>]
 
-  End a spawn and every spawn below it, waiting until they exit.
-  --give-up    for an unreachable remote spawn, end it locally now (it may still run there)",
+  End a spawn and every spawn below it, waiting until they exit. One on a machine that is away is cancelled once
+  that is back.
+  --give-up    end it here now all the same (it may still run there; `spawn show` says until when)",
         parse: parse_cancel,
     },
     Entry {
@@ -28,9 +29,10 @@ usage:
         summary: "let a spawn finish without waiting for children or rearm",
         usage: "\
 usage:
-  meridian-next spawn done [<handle>]
+  meridian-next spawn done [<handle>] [--machine <machine>]
 
-  Let a spawn finish with its turn (default: yourself), cancelling its child spawns and clearing any rearm.",
+  Let a spawn finish with its turn (default: yourself), without waiting for its own spawns, which are cancelled, for
+  background commands, or for what `spawn rearm` named.",
         parse: parse_done,
     },
     Entry {
@@ -38,11 +40,12 @@ usage:
         summary: "keep a spawn open past its turn with a reason",
         usage: "\
 usage:
-  meridian-next spawn rearm [<handle>] --reason <text> | --reason-file <path> [--long]
+  meridian-next spawn rearm [<handle>] --reason <text> | --reason-file <path> [--long] [--machine <machine>]
 
-  Keep a spawn open past its turn for external work (default: yourself; child spawns and background
-  commands keep you open without this). After 270s idle (--long: `timeouts.child_idle_seconds`, 1800s),
-  you are asked once with your reason whether you are done. --reason-file - reads stdin.",
+  Keep a spawn open past its turn for something Meridian can't see (default: yourself; its own spawns and background
+  commands keep it open without this): `meridian-next spawn rearm --reason \"waiting for CI\" --long`
+  After 270s idle (--long: `timeouts.child_idle_seconds`, 1800s) you are asked once, with your reason, whether you are
+  done. Your answer ends the spawn, unless you run this again. --reason-file - reads stdin.",
         parse: parse_rearm,
     },
 ];

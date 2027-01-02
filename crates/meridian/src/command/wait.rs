@@ -22,10 +22,11 @@ pub const COMMANDS: &[Entry] = &[Entry {
 usage:
   meridian-next spawn wait [<handle>] [--timeout <seconds>] [--machine <machine>]
 
-  Wait for a spawn's report (without a handle: every report owed to you). Default timeout:
-  `timeouts.wait_seconds` (1800s). Exits 3 on timeout or if a remote machine is unreachable
-  for `timeouts.remote_unreachable_seconds` (600s); cancels nothing and can be repeated.
-  A report received here is not delivered again.",
+  Wait for a spawn's report (without a handle: every report owed to you). A spawn, or a chat in anything but agy, gets
+  the reports of its spawns by itself once its turn has ended, so wait only for one you need before you go on.
+  A report received here is not delivered again.
+  Default timeout: `timeouts.wait_seconds` (1800s). Exits 3 on timeout, or once for a spawn whose machine was unreachable
+  for `timeouts.remote_unreachable_seconds` (600s). Neither ends the spawn; wait again, or see `spawn show`.",
     parse,
 }];
 

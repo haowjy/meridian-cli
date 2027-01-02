@@ -15,7 +15,8 @@ pub const COMMANDS: &[Entry] = &[
 usage:
   meridian-next config show [--all]
 
-  Show effective settings, where each value comes from, and when changes apply.",
+  Show effective settings, where each value comes from, and when changes apply.
+  --all    the idle settings of every harness too",
         parse: parse_show,
     },
     Entry {
@@ -35,8 +36,8 @@ usage:
 usage:
   meridian-next config confirm
 
-  Review and confirm `[env]`, `[workspace]` and `[context]` entries from this project's meridian.toml.
-  Interactive (requires a terminal; person only).",
+  Review and confirm `[env]`, `[workspace]` and `[context]` entries from this project's meridian.toml, which count only
+  once its user has agreed. Interactive (requires a terminal; person only).",
         parse: parse_confirm,
     },
     Entry {
@@ -46,9 +47,10 @@ usage:
 usage:
   meridian-next config reload [--dry-run] [--force]
 
-  Re-read configuration files (invalid files keep previous settings; confirms nothing).
+  Re-read configuration files, which otherwise happens within seconds (invalid files keep previous settings; confirms
+  nothing).
   --dry-run    validate without applying
-  --force      have warm spawns rebuild their profile on next start (running spawns continue)",
+  --force      have warm spawns rebuild their profile on next start (running spawns continue; person only)",
         parse: parse_reload,
     },
 ];

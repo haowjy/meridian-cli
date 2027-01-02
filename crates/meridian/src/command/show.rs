@@ -11,8 +11,10 @@ pub const COMMANDS: &[Entry] = &[Entry {
 usage:
   meridian-next spawn show <handle> [--assignment <id>] [--machine <machine>]
 
-  Status, report (or text so far), and what it waits for. Default: latest assignment.
-  Remote spawns use `<machine>/<handle>`.",
+  Status, report (or text so far), and what it waits for. Default: its latest work; --assignment shows earlier work, by
+  the ID that its report came with.
+  A spawn on another machine is <machine>/<handle>. While that runs one that you started from here, its name there means
+  that spawn; afterwards, what that machine has by it.",
     parse,
 }];
 

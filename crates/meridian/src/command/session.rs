@@ -21,20 +21,23 @@ pub const COMMANDS: &[Entry] = &[Entry {
     summary: "read turns and tool calls of a session",
     usage: "\
 usage:
-  meridian-next session log <session> [options]
+  meridian-next session log <session> [options] [--machine <machine>]
   meridian-next session log --file <path> [options]
 
-  Read a session's transcript (default: newest turns, up to 8 turns / 8 KB). Accepts a handle
-  (p12, c3) or a native CLI session ID (other commands don't accept native IDs). Turn numbers are stable.
+  Read a session's transcript (default: newest turns, up to 8 turns / 8 KB). Accepts a handle (p12, c3) or the ID that
+  Claude, Codex, OpenCode, Pi or agy gave a session, also one Meridian didn't start (other commands don't accept those).
+  Each turn shows the last thing said in it and its number of tool calls; the first lines give the commands for the turns
+  before and after. Turn numbers are stable.
 
   --expand <turn>           show every tool call in a turn (one line each)
   --expand <turn>.<item>    show one item in full (arguments and output)
   --user                    user messages only
   --tools                   tool calls only (one line each, oldest first)
   --around <turn>           this turn and its neighbors
-  --from <turn>             from this turn onward (accepts <turn>.<item> with --tools)
+  --from <turn>             from this turn onward
   --before <turn>           before this turn; with --from, the range between
-  --limit <n>               at most N turns or items
+                            These three take <turn>.<item> with --tools, and an item of the turn with --expand <turn>
+  --limit <n>               at most N turns or items (alone: the newest)
   --no-truncate             do not truncate output
   --file <path>             read a transcript file directly (not OpenCode's database)",
     parse,

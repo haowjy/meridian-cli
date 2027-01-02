@@ -22,44 +22,55 @@ pub const COMMANDS: &[Entry] = &[Entry {
 usage:
   meridian-next spawn --agent <name> | --skills <names> | --harness <name> | --fork [<handle>] | --from [<handle>]
                       --prompt <text> | --prompt-file <path> [options]
+  meridian-next spawn --continue <handle> --prompt <text> | --prompt-file <path> [options]
 
-  Start an agent: `meridian-next spawn --bg -a coder --prompt-file brief.md`
+  Start an agent and print its report: `meridian-next spawn --bg -a coder --prompt-file brief.md`
 
   -a, --agent <name>           agent profile from Mars (instructions, model, harness; --harness/--model override)
   -s, --skills <name>[,...]    add skills with dependencies; repeatable, works without -a
   --harness <name>             claude, codex, agy, pi or opencode
-  --fork [<handle>]            copy a conversation (default: yours); original runs on undisturbed. Keeps parent's
-                               recipe and work item (override with --work), so takes no -a, -s, --harness, -m,
-                               --effort, --approval, --yolo, --program, --arg, --task-dir or --system-prompt-file.
-                               An agent forks only itself and its own spawns. Warns if the harness forks cold
+  --fork [<handle>]            copy a conversation, a spawn's or a chat's (default: yours); the original runs on
+                               undisturbed. Keeps the parent's recipe and work item (override with --work), so takes
+                               no -a, -s, --harness, -m, --effort, --approval, --yolo, --program, --arg, --task-dir
+                               or --system-prompt-file. An agent forks only itself and its own spawns. Warns where
+                               the harness can't read the copy from the prompt cache
   --from [<handle>]            start fresh, briefed on a session's status, report, work item and directory (no
                                conversation copy; default: yours; repeatable). First source's explicit agent,
                                harness, model and effort carry over unless overridden; naming another -a puts its
-                               profile above what the source had (--agent \"\" for none). Stricter --approval
-                               carries over unless set here. Cross-project/remote sources pass only references
+                               profile above what the source had (--agent \"\" for none). Its --approval carries over
+                               only if stricter and none is set here. Another project or machine passes only references
   -p, --prompt <text>          task prompt
   --prompt-file <path>         read prompt from file (- for stdin)
-  -f, --file <path>            attach file (<=100 KiB inline, else by path; repeatable; relative to cwd, not --task-dir)
+  -f, --file <path>            attach file (text up to 100 KiB inline, else by path; repeatable; relative to cwd, not
+                               --task-dir)
   --system-prompt-file <path>  custom instructions (not with -a or -s)
   -m, --model <name>           model override
-  --effort <level>             none, minimal, low, medium, high, xhigh, max, or auto (default: agent's own)
-  --approval <mode>            open, auto (CLI's model decides), or confirm (person decides in `attach`). Never more
-                               open than the caller; pi and opencode only run open
+  --effort <level>             none, minimal, low, medium, high, xhigh, max, or auto for the harness's own (default:
+                               agent's own)
+  --approval <mode>            open (asks nothing), auto (CLI's model decides), or confirm (person decides in
+                               `attach`). Default: agent's own, else open. Never more open than the agent that
+                               starts it; pi and opencode only run open
   --yolo                       same as --approval open
   --program <path>             override the harness binary
   --arg <argument>             extra CLI argument (repeatable)
-  --task-dir <path>            directory to work in (default: caller's). CLI starts in project root (main checkout
-                               for a linked worktree)
-  --env <name>=<value>         extra env var (repeatable; not kept across later restarts)
+  --task-dir <path>            directory to work in (default: yours if you are an agent, else cwd). The agent is told
+                               it; the CLI itself starts in the project root (main checkout for a linked worktree)
+  --env <name>=<value>         extra env var (repeatable; not kept when the spawn is started again; not with --machine)
   --work <name>                work item (default: caller's, or parent's on --fork)
   --desc <text>                one-line description for lists
-  --dry-run                    print what would start without starting it (--json includes the full first prompt)
-  --bg / --no-bg               --bg returns at once; --no-bg (default) waits for the report. An agent gets child
-                               reports automatically after its turn
-  --continue <handle>          continue an ended spawn (keeps harness, directory and instructions)
-  --machine <machine>          run on a trusted hub machine (`hub list`) with matching `project.id`; files stay there
+  --dry-run                    print what would start, and which rules of the profile the CLI can't be held to, without
+                               starting it (--json includes the full first prompt). New spawns and forks here only
+  --bg / --no-bg               --bg returns at once; --no-bg (default) waits for the report. An agent gets its spawns'
+                               reports by itself after its turn; a person gets them with `spawn wait`
+  --continue <handle>          continue an ended spawn, which becomes yours. Keeps its agent, skills, harness, directory,
+                               instructions and description; takes -m, --effort, --approval, --program, --arg, --work
+  --machine <machine>          run on a trusted hub machine (`hub list`), in the same place in the project with the same
+                               `project.id`, with that user's login shell environment. It is your spawn by its handle
+                               here; its files stay there, and once ended it continues only there. Only a person can
+                               use --program, --arg or --task-dir (absolute) with it
 
-  Permission requests wait while a person is attached (`attach`); unattended requests are declined after 5s.",
+  A permission request waits while a person is attached (`attach`). With nobody there for 5s it is declined: the agent
+  hears why and goes on, and its report names the tool.",
     parse,
 }];
 
