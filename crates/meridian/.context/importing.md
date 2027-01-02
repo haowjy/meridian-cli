@@ -5,9 +5,10 @@
 
 - **Python goes on with its sessions while they are here too**, and the import runs again and again. So it changes nothing of Python's, and
   one rule says who a session is: a person's chat is its chat ID (from `sessions.jsonl` or from the spawn's own `chat_id` when only that is
-  left, recorded in `Imported::chat`); a spawn is its spawn ID (from its own record, or else the last unowned one that its chat names,
-  recorded in `Imported::spawn` alongside `Imported::has_spawn_record`). Two different spawn IDs are always two sessions; only where one side
-  names no spawn at all is a spawn recognized by its chat ID. A person's chat with several primary spawns is one thread (all their `pN` are
+  left, recorded in `Imported::chat`); a spawn is its chat ID and its spawn ID together (from its own record, else the last one that its chat
+  names whether or not that record exists or belongs to another session, recorded in `Imported::spawn` alongside `Imported::has_spawn_record`).
+  Where one side lacks one of the two, the other decides; where both have it and it differs, they are two sessions. Two records in one scan
+  with the same key are reported as a problem rather than guessed. A person's chat with several primary spawns is one thread (all their `pN` are
   `old_ids` of it), and a chat that names a last spawn pairs only with that spawn's record or with none—an earlier spawn never stands in for
   it. A record that changes while it is being read may come over half old and half new; the next import puts it right.
 - **An imported thread is the import's until something here adds a line to its journal**, also a line that this build doesn't know. Until then
@@ -23,13 +24,16 @@
   and read (`Thread::load`). Reports that a journal no longer names stay in `answers/` and are never seen. A kill between two of these steps
   leaves a whole thread, and the next daemon or the next import does the rest.
 - **One table gives each record its handle before anything is written** (`import/table.rs`), and parents, forks and sources go through it. A
-  handle never changes again. An ID that two projects used stays with the session that was used last; the other gets a new one. **No old ID is
-  claimed in `machine/ids/`** (Python reads those claims and would find its own old IDs ambiguous); `state/id-floor` (`ids.rs`) keeps newly
-  allocated IDs above every imported ID, also when Rust's home is another folder than Python's. A parent must be strictly older than its spawn,
-  so there can be no cycle.
+  handle never changes again. **Names stay:** what an imported thread is called (its handle or an `old_id`) stays its own in that project, also
+  when Python has deleted all of it and the scan no longer sees it; a new record takes an old ID only if nobody has it, with one exception: a
+  session's own ID (a chat's `c…`, a spawn's `p…`) goes before another thread's alias. An ID that two projects used stays with the session that
+  was used last; the other gets a new one. **No old ID is claimed in `machine/ids/`** (Python reads those claims and would find its own old IDs
+  ambiguous); `state/id-floor` (`ids.rs`) keeps newly allocated IDs above every imported ID, also when Rust's home is another folder than
+  Python's. A parent must be strictly older than its spawn, so there can be no cycle.
 - **The handle that a person gives goes through `Daemon::resolve`** (`daemon/named.rs`), which says what an old ID means: first
-  in the caller's project, also if it was left behind there, then the thread with that handle, then the only one anywhere (counting those left
-  behind elsewhere too). Don't ask the index for an alias anywhere else.
+  in the caller's project (preferring the thread whose own ID it is, then an alias, and of several the one used last—decided from journals alone
+  so an index rebuild gives the same answer), also if it was left behind there, then the thread with that handle, then the only one anywhere
+  (counting those left behind elsewhere too). Don't ask the index for an alias anywhere else.
 - **A session with neither a spawn record nor a conversation is left behind**: it becomes no thread, and `state/left-behind.jsonl` says what
   it was. That file is updated off the daemon's request thread (`blocking`) after all sessions are in their places, and an entry is dropped
   only once its own `(project, chat)` is a thread here, so it outlives Python's own files, shared-spawn chats, and a failed import.

@@ -351,6 +351,37 @@ fn reimport_keeps_history_when_records_shrink() {
     let p6_final = home.show("p6");
     assert_eq!(format!("{:?}", p6_final.status), "Failed");
     assert_eq!(p6_final.exit_code, Some(1));
+
+    // A child spawn shared by two chats (observed second conversation) stays two stable threads after pruning.
+    let dir_a = claude_transcript(store.path(), "conv-shared-a");
+    claude_transcript(store.path(), "conv-shared-b");
+    append_chat(
+        python.path(),
+        json!({
+            "v": 1, "event": "start", "chat_id": "c10", "kind": "child", "harness": "claude",
+            "harness_session_id": "conv-shared-a", "native_store": dir_a, "spawn_id": "p10",
+            "session_instance_id": "i10a", "started_at": "2026-12-23T10:00:00Z"
+        }),
+    );
+    append_chat(
+        python.path(),
+        json!({
+            "v": 1, "event": "start", "chat_id": "c11", "kind": "child", "harness": "claude",
+            "harness_session_id": "conv-shared-b", "native_store": dir_a, "spawn_id": "p10",
+            "session_instance_id": "i10b", "started_at": "2026-12-23T10:05:00Z"
+        }),
+    );
+    let fourth = import(&home, python.path());
+    assert_eq!(fourth["new"], 2, "{fourth}");
+    assert_eq!(fourth["updated"], 0, "{fourth}");
+    let fifth = import(&home, python.path());
+    assert_eq!(fifth["new"], 0, "{fifth}");
+    assert_eq!(fifth["updated"], 0, "{fifth}");
+    let a = home.show("c10");
+    let b = home.show("c11");
+    assert_ne!(a.handle, b.handle);
+    assert_eq!(a.native_id.as_deref(), Some("conv-shared-a"));
+    assert_eq!(b.native_id.as_deref(), Some("conv-shared-b"));
 }
 
 #[test]
@@ -472,4 +503,62 @@ fn primary_chat_with_several_spawns_is_one_thread() {
     let shown = home.show("c1");
     assert_eq!(format!("{:?}", shown.status), "Ok");
     assert_eq!(shown.agent.as_deref(), Some("second-agent"));
+
+    // Pruned child p3 of chat c3, then c3 continued as primary with p4: p3 keeps its handle and report, c3 resolves to the primary chat (also after an index rebuild).
+    let dir_c3 = claude_transcript(store.path(), "conv-c3");
+    append_chat(
+        python.path(),
+        json!({
+            "v": 1, "event": "start", "chat_id": "c3", "kind": "child", "harness": "claude",
+            "harness_session_id": "conv-c3", "native_store": dir_c3, "spawn_id": "p3",
+            "agent": "child-agent", "session_instance_id": "i3",
+            "started_at": "2026-12-22T10:00:00Z"
+        }),
+    );
+    let p3 = python
+        .path()
+        .join("projects")
+        .join(PROJECT)
+        .join("spawns/p3");
+    fs::create_dir_all(p3.join("launches/1")).unwrap();
+    fs::write(p3.join("launches/1/report.md"), "Report of p3").unwrap();
+    fs::write(
+        p3.join("state.json"),
+        json!({
+            "v": 5, "id": "p3", "kind": "child", "chat_id": "c3", "session_instance_id": "i3",
+            "harness": "claude", "harness_session_id": "conv-c3", "agent": "child-agent",
+            "status": "succeeded", "started_at": "2026-12-22T10:00:00Z", "launch": {"n": 1},
+            "terminal": {"exit_code": 0, "finished_at": "2026-12-22T10:05:00Z"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let fourth = import(&home, python.path());
+    assert_eq!(fourth["new"], 1, "{fourth}");
+    assert_eq!(home.show("p3").report, "Report of p3");
+
+    fs::remove_dir_all(&p3).unwrap();
+    append_chat(
+        python.path(),
+        json!({
+            "v": 1, "event": "start", "chat_id": "c3", "kind": "primary", "harness": "claude",
+            "harness_session_id": "conv-c3", "native_store": dir_c3, "spawn_id": "p4",
+            "agent": "primary-agent", "session_instance_id": "i4",
+            "started_at": "2026-12-23T10:00:00Z"
+        }),
+    );
+    let fifth = import(&home, python.path());
+    assert_eq!(fifth["new"], 1, "{fifth}");
+    for rebuilt in [false, true] {
+        if rebuilt {
+            home.kill_daemon();
+            home.delete_index();
+        }
+        let p3_show = home.show("p3");
+        assert_eq!(p3_show.handle, "p3");
+        assert_eq!(p3_show.report, "Report of p3");
+        let c3_show = home.show("c3");
+        assert_eq!(c3_show.handle, "c3");
+        assert_eq!(c3_show.agent.as_deref(), Some("primary-agent"));
+    }
 }
