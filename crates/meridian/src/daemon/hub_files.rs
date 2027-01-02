@@ -107,7 +107,8 @@ impl HubFiles {
     }
 
     pub fn device(&self) -> io::Result<Option<Device>> {
-        let remedy = "Restore it, or give this machine a new key: `meridian-next hub leave`, then join again.";
+        let remedy = "Restore it. If it is lost, delete it, have `meridian-next hub revoke` with this machine's ID run on the hub's \
+                      computer, and join again with a new token. The machine gets a new key then.";
         let Some(DeviceFile {
             identity,
             private_key,
@@ -124,12 +125,7 @@ impl HubFiles {
         Ok(Some(Device { key, identity }))
     }
 
-    /// Whether there is one, readable or not.
-    pub fn has_device(&self) -> bool {
-        fs::symlink_metadata(self.0.join(DEVICE)).is_ok()
-    }
-
-    /// Only where there is none: this machine is nobody without the key it enrolled.
+    /// Only in place of one that no hub takes any more: this machine is nobody without the key it enrolled.
     pub fn save_device(&self, device: &Device) -> io::Result<()> {
         let file = DeviceFile {
             identity: device.identity.clone(),

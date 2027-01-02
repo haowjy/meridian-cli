@@ -7,8 +7,8 @@
 //! **What a machine still has to be told of the others is a set of their IDs, not a queue of frames.** The frame is
 //! made when it can be sent, so a machine that reads slowly takes no memory. Don't queue frames for it.
 //!
-//! **Leaving marks a machine and ends no key** (`Machines::leave`). A copy of its home may still have that key, and
-//! the hub can't know: whoever says a valid `hello` later is one, and it is as if nothing had been. So never refuse a
+//! **Leaving marks a machine and ends no key** (`Machines::leave`). The machine keeps it for joining again, and a copy of
+//! its home may have it too. The hub can't know which comes: whoever says a valid `hello` later is one, and it is as if nothing had been. So never refuse a
 //! key because it left, never remove such an entry after a while, and don't look for signs of a copy: each guess has
 //! locked an original out. Only `hub revoke` ends a key, and only the hub's owner a quarantine, whoever leaves.
 //!

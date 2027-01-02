@@ -1458,6 +1458,9 @@ fn checked(
         RawText => expected("text"),
         Text => words(value).map_or_else(|| expected("text that isn't empty"), |s| Ok(s.into())),
         Id => match words(value) {
+            Some(id) if id.starts_with(RESERVED) => Err(format!(
+                "`{RESERVED}` starts the IDs of folders that have none of their own: choose another one"
+            )),
             Some(id) if is_file_name(&id) => Ok(id.into()),
             _ => Err("expected letters, digits, `-`, `_` and `.`, not starting with `.`".into()),
         },
@@ -1603,6 +1606,9 @@ fn converted(convert: Convert, value: &Value) -> Result<Value, String> {
         }
     }
 }
+
+/// A project that could give itself such an ID would be taken for a folder of the user's.
+pub(super) const RESERVED: &str = "adhoc.";
 
 fn is_file_name(id: &str) -> bool {
     let is_plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');

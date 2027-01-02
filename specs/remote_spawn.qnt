@@ -376,7 +376,7 @@ module remote_spawn {
   action distrust(side: Side): bool = all {
     machine(s, side).trusts != 0, s' = setMachine(s, side, { ...machine(s, side), trusts: 0 })
   }
-  // `hub leave` and `hub join`: the machine's ID and journals stay, its key is another.
+  // `hub revoke` and `hub join`: the machine's ID and journals stay, its key is another.
   action enrollAgain(side: Side): bool = all {
     machine(s, side).key < s.most.keys,
     val t = setMachine(s, side, { ...machine(s, side), key: machine(s, side).key + 1 })

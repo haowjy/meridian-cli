@@ -228,11 +228,6 @@ impl Thread {
         self.directory.join("procs").join(name)
     }
 
-    /// Perhaps with a journal that can't be read, or none yet.
-    pub fn is_on_disk(&self) -> bool {
-        self.directory.exists()
-    }
-
     /// Never one that a power loss left a file of.
     pub fn next_process(&self) -> u32 {
         let used = |number: &u32| {

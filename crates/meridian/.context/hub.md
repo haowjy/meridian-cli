@@ -14,7 +14,10 @@ Joining one, trust, draining, and the hub's own server.
   (`Daemon::machine_called`). What the hub calls it is only shown. A name that means two is refused.
 - **Whatever changes the device key or `[hub]` holds what `Daemon::change_hub` returns** meanwhile, and only
   `follow_hub` starts the link. Else a mere `hub status` during `leave` connects with the key that is being given up,
-  and the hub takes that for a copy of the home.
+  and that undoes the leaving at the hub.
+- **A machine is one key for good.** It keeps `hub/device.key` when it leaves, and joins the next hub with it, so those that trust it needn't
+  do so again. A hub gives an ID that it knows another key only after its owner has revoked the one before, as after a lost key; so never
+  make a new key where the old one may still count. A home that was copied is a machine of its own once its `machine.json` is deleted.
 - **A request that depends on what `config.toml` says at this moment calls `reread_user_configuration` first.** All
   others go by the files' modification times, which miss a change made a moment ago.
 - **Only the owner changes anything about the hub.** A new `hub` request is for the owner alone unless it only reads,
