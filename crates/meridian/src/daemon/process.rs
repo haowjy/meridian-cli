@@ -130,10 +130,6 @@ impl Daemon {
             start.given.variables,
         )?;
         recipe.cache_ttl_seconds = cache_lifetime(recipe.harness, &launch.env);
-        let launch = ShimLaunch {
-            instructions_changed,
-            ..launch
-        };
         let mut facts = start.facts;
         facts.push(Fact::ProcessStarted {
             proc_num,
@@ -169,18 +165,29 @@ impl Daemon {
         cleared: Cleared,
         given: Vec<(String, String)>,
     ) -> io::Result<(ShimLaunch, Recipe)> {
+        let instructions_changed = cleared.instructions_changed;
         let (recipe, env) = cleared.into_parts(thread)?;
-        let launch = self.launch_by(thread, proc_num, attempt_id, &recipe, env, given)?;
+        let launch = self.launch_by(
+            thread,
+            proc_num,
+            attempt_id,
+            &recipe,
+            instructions_changed,
+            env,
+            given,
+        )?;
         Ok((launch, recipe))
     }
 
     /// What the shim is told. The files that it names are there only for one that starts.
+    #[allow(clippy::too_many_arguments, reason = "fields of one ShimLaunch")]
     pub fn launch_by(
         &self,
         thread: &Thread,
         proc_num: u32,
         attempt_id: &str,
         recipe: &Recipe,
+        instructions_changed: bool,
         env: Vec<(String, String)>,
         given: Vec<(String, String)>,
     ) -> io::Result<ShimLaunch> {
@@ -209,7 +216,7 @@ impl Daemon {
             policy_file: policy.map(|hash| thread.input_path(hash)),
             agent: recipe.agent.clone(),
             instructions_name: recipe.instructions().to_owned(),
-            instructions_changed: false,
+            instructions_changed,
             env: child_environment(env, &self.home.root, &self.home.launchers(), given, token)?,
             shim_key: self.key.shim_key(&thread.handle, proc_num),
             home: self.home.root.clone(),

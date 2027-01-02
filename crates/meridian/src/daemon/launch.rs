@@ -29,6 +29,7 @@ use meridian_engine::adapter::{
     Approval, HarnessKind, NewInstructions, capabilities, refuses_message, tui_takes_instructions,
 };
 use meridian_engine::{LaunchMode, plain_path};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -53,12 +54,12 @@ pub struct Profile {
 
 /// The large texts that a recipe names by their hash. They go to `inputs/` once a launch by it is let through.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Texts(Vec<String>);
+pub struct Texts(BTreeMap<String, String>);
 
 impl Texts {
     pub fn add(&mut self, text: String) -> String {
         let name = hash(&text);
-        self.0.push(text);
+        self.0.entry(name.clone()).or_insert(text);
         name
     }
 
@@ -83,11 +84,13 @@ impl Texts {
 
     /// Of one that isn't kept yet.
     pub fn named(&self, name: &str) -> Option<&String> {
-        self.0.iter().find(|it| hash(it) == name)
+        self.0.get(name)
     }
 
     pub fn keep(&self, thread: &Thread) -> io::Result<()> {
-        self.0.iter().try_for_each(|it| thread.keep_input(it))
+        self.0
+            .iter()
+            .try_for_each(|(name, text)| thread.keep_input(name, text))
     }
 }
 
