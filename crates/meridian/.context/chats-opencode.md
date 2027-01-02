@@ -22,6 +22,11 @@ An OpenCode chat's client is in the shim of its server (`shim/opencode.rs`, `shi
   TUI's stream only passes: one that read slowly and then closed once hid that a turn ran, and the conversation was opened a second time beside
   it. While the shim's own is broken off, `activity.known` says so in its log, and `must_be_free` refuses whatever may be at work there.
 
+- **A conversation goes by its own agent's rules, and never by those of the chat that shows it** (`Daemon::chat_instructions`, by the recipe that also says its
+  instructions). The shim once had one list for the chat, and a restricted agent's conversation lost its rules when it was opened from
+  another's. One that no thread has, or that Python ran last, goes by the chat. What else a policy has is nothing that an
+  OpenCode chat can be held to, so nothing else of it goes by the chat.
+
 ## Passwords, tabs, subagents and shells
 
 - **OpenCode's own user has two passwords**: the TUI's opens only the proxy, and the server's never leaves the shim and the server's

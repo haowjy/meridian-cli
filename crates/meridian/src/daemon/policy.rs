@@ -11,6 +11,7 @@ use super::state::Recipe;
 use crate::config::schema::Access;
 use crate::git::repository_of;
 use mars_schema::launch_bundle::{ExecutionPolicy, NativeStatus, ToolRuleSpec, ToolsSpec};
+use mars_schema::tool_natives::opencode_v2_action;
 use mars_schema::tool_policy::ToolAction;
 use meridian_engine::LaunchMode;
 use meridian_engine::adapter::{
@@ -146,9 +147,9 @@ impl Rules {
         policy.opencode_rules = rules
             .iter()
             .map(|rule| OpenCodeRule {
-                permission: rule.permission.clone(),
-                pattern: rule.pattern.clone(),
-                action: match rule.action {
+                action: opencode_v2_action(&rule.permission).to_owned(),
+                resource: rule.pattern.clone(),
+                effect: match rule.action {
                     ToolAction::Allow => "allow",
                     ToolAction::Ask => "ask",
                     ToolAction::Deny => "deny",

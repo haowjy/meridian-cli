@@ -228,14 +228,9 @@ pub fn read_session(reply: &Value) -> Option<Session> {
     })
 }
 
-/// The policy as rules of OpenCode's, for [`set_rules`].
-pub fn rules(policy: &Policy) -> Vec<Value> {
-    crate::opencode::rules(policy)
-}
-
-/// Put our rules into the session, unless it already has them.
-pub fn set_rules(native_id: &str, held: Option<&Value>, ours: &[Value]) -> Option<HttpRequest> {
-    crate::opencode::set_rules(native_id, held, ours, String::new())
+/// None if the session has those of the policy already.
+pub fn set_rules(native_id: &str, held: Option<&Value>, policy: &Policy) -> Option<HttpRequest> {
+    crate::opencode::set_rules(native_id, held, policy, String::new())
 }
 
 pub fn ask_for_session(native_id: &str) -> HttpRequest {

@@ -176,15 +176,14 @@ impl Harness for OpenCode {
         let effort = (mode == LaunchMode::NativeTui)
             .then(|| policy.effort.as_ref().map(|it| format!("the effort {it}")))
             .flatten();
-        let has_ask = policy.opencode_rules.iter().any(|it| it.action == "ask");
+        let has_ask = policy.opencode_rules.iter().any(|it| it.effect == "ask");
         let saved = has_ask.then(|| {
             "ask rules for anything already saved as Always allow in this project".to_owned()
         });
-        let has_command_rule = policy.opencode_rules.iter().any(|it| {
-            matches!(it.permission.as_str(), "bash" | "shell")
-                && it.pattern != "*"
-                && it.action != "allow"
-        });
+        let has_command_rule = policy
+            .opencode_rules
+            .iter()
+            .any(|it| it.action == "shell" && it.resource != "*" && it.effect != "allow");
         let changed = has_command_rule.then(|| {
             "the command rules: a plugin of yours can change a command before OpenCode checks it, and then these rules may not match"
                 .to_owned()
@@ -801,8 +800,8 @@ impl OpenCodeAdapter {
         }
         // A session keeps its rules, and a fork has its parent's.
         let held = reply.data().map(|data| &data["permissions"]);
-        let ours = rules(&self.request.policy);
-        let Some(ask) = set_rules(&self.session_id, held, &ours, RULES.into()) else {
+        let policy = &self.request.policy;
+        let Some(ask) = set_rules(&self.session_id, held, policy, RULES.into()) else {
             return self.go_on(out);
         };
         self.send(vec![ask], out);
@@ -2032,38 +2031,16 @@ fn asked_about(asked: &Value) -> Option<String> {
     Some(resources.join(", ")).filter(|it| !it.is_empty())
 }
 
-/// The policy as rules of OpenCode's, of which the last that matches counts.
-pub(crate) fn rules(policy: &Policy) -> Vec<Value> {
-    policy
-        .opencode_rules
-        .iter()
-        .map(|rule| {
-            // Mars 0.57 still names them as OpenCode 1 did, and OpenCode 2's session API doesn't alias them.
-            let action = match rule.permission.as_str() {
-                "bash" => "shell",
-                "write" | "patch" => "edit",
-                "task" => "subagent",
-                other => other,
-            };
-            json!({
-                "action": action,
-                "resource": rule.pattern,
-                "effect": rule.action,
-            })
-        })
-        .collect()
-}
-
-/// Put our rules into the session, unless it already has them. OpenCode answers 204.
+/// Put the policy's rules into the session, unless it already has them. OpenCode answers 204.
 pub(crate) fn set_rules(
     session_id: &str,
     held: Option<&Value>,
-    ours: &[Value],
+    policy: &Policy,
     id: String,
 ) -> Option<HttpRequest> {
-    let held = held.filter(|it| !it.is_null());
-    let ours = json!(ours);
-    if held.is_some_and(|it| *it == ours) || (held.is_none() && ours == json!([])) {
+    let ours = json!(policy.opencode_rules);
+    let none = json!([]);
+    if *held.filter(|it| !it.is_null()).unwrap_or(&none) == ours {
         return None;
     }
     Some(HttpRequest {

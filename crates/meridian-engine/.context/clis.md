@@ -367,11 +367,13 @@ is gone or crashes. A hook that takes too long is worse: each CLI then lets the 
   - Our hook is in the directory with its instructions, which counts as a workspace: its sandbox would let the agent change the hook. A deny rule
     for `write_file(<directory>)` closes it, for the shell too. `agy` runs it beside the person's hooks, and only it can refuse
     `run_workflow` and `invoke_subagent`: `permissions.deny` doesn't know them.
-- **OpenCode** has ordered rules (`permissions`, each with an action, a resource and an effect), and the last that matches counts (`opencode::rules`,
-  from Mars's `tools.opencode_permission`; Mars 0.57 still emits OpenCode 1 names like `bash` and `task`, which OpenCode 2's session API doesn't
-  alias, so `opencode::rules` maps them to OpenCode 2's `shell`, `edit` and `subagent`). Both spawns and chats put them in the session, where they
+- **OpenCode** has ordered rules (`permissions`, each with an action, a resource and an effect), and the last that matches counts. Ours are Mars's
+  `tools.opencode_permission`, which the daemon puts into `Policy::opencode_rules` under OpenCode 2's names: Mars 0.57 still says `bash` and `task`, and the
+  session API takes those with 204 and then holds nobody to them. Both spawns and chats put them in the session, where they
   come after all others — including any `agents.<name>.permissions` in `opencode.json` — and hold for subagents too. The session keeps them and a
-  fork takes them along, so each opening compares them and puts ours there.
+  fork takes them along, so each opening compares them and puts ours there (`opencode::set_rules`).
+  - **They are the conversation's, whichever chat shows it**: one chat has those of several agents (`Telling::policy`), and what it puts
+    there stays after it, for a bare OpenCode too. A subagent takes those that its parent had when it began, and keeps them.
   - Its rules see a command only after the person's plugins: `git stash *` didn't match once their plugin had made it `rtk git stash list`. A rule
     covering the whole shell (`*`) still matches; for specific command patterns, `leaves_open` says so.
   - Ours come after the person's own, so what they deny and a profile has it ask before is asked. Nothing of ours allows anything unless the profile's

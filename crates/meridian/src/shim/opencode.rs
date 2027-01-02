@@ -70,8 +70,6 @@ pub struct Link {
     theirs: String,
     /// For the agent of a conversation that begins here.
     telling: Telling,
-    /// OpenCode's session permission rules for this chat.
-    rules: Vec<Value>,
     daemon: Asker,
     record: Rc<RefCell<Record>>,
     client: Rc<Client>,
@@ -94,13 +92,11 @@ enum Comes {
 }
 
 impl Link {
-    #[expect(clippy::too_many_arguments, reason = "parts of one link")]
     pub fn new(
         name: Name,
         server: Rc<Server>,
         password: &str,
         telling: Telling,
-        rules: Vec<Value>,
         daemon: Asker,
         record: Rc<RefCell<Record>>,
         client: Rc<Client>,
@@ -114,7 +110,6 @@ impl Link {
                 is_changed,
                 ..telling
             },
-            rules,
             daemon,
             record,
             client,
@@ -292,7 +287,7 @@ impl Link {
         comes: Comes,
         permissions: Option<Value>,
     ) -> io::Result<()> {
-        if let Some(ask) = set_rules(native_id, permissions.as_ref(), &self.rules) {
+        if let Some(ask) = set_rules(native_id, permissions.as_ref(), &telling.policy) {
             self.server
                 .must(ask, "take the rules for its tools")
                 .await?;
