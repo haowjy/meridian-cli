@@ -175,7 +175,8 @@ pub fn opening(handle: &str, caller: &Caller, given: &Given, places: &Places) ->
     };
     let mut text = format!(
         "[Meridian] You are {handle}, a spawn. {who} started you on this task and gets your last message as your report. \
-         Say in it what you did and decided, which files changed, what you checked and what came out, and what is left open."
+         Say in it what you did and decided, which files changed, what you checked and what came out, and what is left open. \
+         Your newest message is the report, so if woken again restate what still holds, and never send your report by `meridian message`."
     );
     if let Some(reply) = caller.reply() {
         text += &format!(" Before that ask {whose} only for what you can't go on without: {reply}");
