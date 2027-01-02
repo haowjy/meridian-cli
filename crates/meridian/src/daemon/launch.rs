@@ -149,10 +149,6 @@ impl Profile {
         }
     }
 
-    pub fn approval(&self) -> io::Result<Option<Approval>> {
-        self.rules().approval()
-    }
-
     /// What Mars had to say.
     pub fn warnings(&self) -> Vec<String> {
         let mut warnings = self.bundle.warnings.clone();
@@ -495,7 +491,6 @@ impl Daemon {
             state.at_birth(),
             &recipe.places,
             note,
-            overrides.approval.is_some(),
             config.spawn.max_depth,
         )?;
         recipe.limits = Limits {

@@ -2,7 +2,6 @@
 //! is one that scripts read.
 
 use super::{ChatReports, HubPresence, HubProblem, RemoteScope};
-use crate::config::load::EnvStanding;
 use crate::git::PROJECT_FILE;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -199,43 +198,26 @@ pub struct ConfigReloaded {
 pub struct EnvReview {
     /// The project's root. Goes back with the answer.
     pub place: PathBuf,
-    /// Goes back with the answer too: it is about this and nothing later.
-    pub seen: String,
-    pub standing: EnvStanding,
-    pub variables: Vec<EnvVariable>,
+    /// What its owner has said, if anything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<bool>,
+    pub variables: BTreeMap<String, String>,
     /// The folders' paths, by `workspace.<name>` and `context.<name>`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub folders: Vec<EnvVariable>,
-    /// Those that the last answer was about too, and that are there no more.
-    pub gone: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub folders: BTreeMap<String, String>,
 }
 
 impl EnvReview {
     /// What of it has no answer yet, without a value.
     pub fn open(&self) -> Vec<String> {
-        let variables = self.variables.iter().map(|it| format!("[env] {}", it.name));
-        let folders = self.folders.iter().map(|it| format!("[{}]", it.name));
+        let variables = self.variables.keys().map(|it| format!("[env] {it}"));
+        let folders = self.folders.keys().map(|it| format!("[{it}]"));
         variables
             .chain(folders)
-            .filter(|_| self.standing == EnvStanding::Unanswered)
+            .filter(|_| self.answer.is_none())
             .map(|it| format!("`{it}` in {PROJECT_FILE}"))
             .collect()
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct EnvVariable {
-    pub name: String,
-    pub value: String,
-    /// Since the last answer. Absent also where there was none.
-    pub change: Option<EnvChange>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum EnvChange {
-    New,
-    Changed,
 }
 
 /// Which threads `config reload --force` has start by the new configuration next time.

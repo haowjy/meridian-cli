@@ -8,8 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use toml::{Table, Value};
 
 use super::schema::{
@@ -155,41 +154,12 @@ pub struct CompiledConfig {
     pub warnings: Vec<ConfigWarning>,
     /// `None` outside any project.
     pub project_identity: Option<ProjectIdentity>,
-    pub project_env: Aside,
-    pub project_folders: Aside,
-}
-
-/// What needs the owner's agreement: the project's variables and folders. Contexts are also in the merged settings;
-/// `Contexts::get` checks [`CompiledConfig::lets_into`] before using them.
-#[derive(Debug, Clone, Default)]
-pub struct Aside {
-    /// The variables by name, or the folders' paths by `workspace.<name>` and `context.<name>`.
-    pub values: BTreeMap<String, String>,
-    pub standing: EnvStanding,
-}
-
-/// What the project's owner has said of exactly these.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum EnvStanding {
-    #[default]
-    Unanswered,
-    Declined,
-    Counts,
-}
-
-impl Aside {
-    fn new(values: BTreeMap<String, String>) -> Self {
-        Self {
-            values,
-            standing: EnvStanding::default(),
-        }
-    }
-
-    /// Its owner has still to look at them.
-    pub fn is_open(&self) -> bool {
-        !self.values.is_empty() && self.standing == EnvStanding::Unanswered
-    }
+    /// What needs the owner's agreement: the project's variables by name, and its folders' paths by `workspace.<name>` and
+    /// `context.<name>`. Contexts are also in the merged settings; `Contexts::get` checks [`lets_into`](Self::lets_into) before using them.
+    pub project_env: BTreeMap<String, String>,
+    pub project_folders: BTreeMap<String, String>,
+    /// What the project's owner has said of these, if anything.
+    pub project_agreed: Option<bool>,
 }
 
 /// What a newer reading changed.
@@ -206,20 +176,19 @@ impl CompiledConfig {
         compile(&[], None, 0).expect("the defaults are valid")
     }
 
-    /// Have the project's own variables count, before the user's and behind those of its `meridian.local.toml`.
-    pub fn count_project_env(&mut self) {
-        self.project_env.standing = EnvStanding::Counts;
-        for (name, value) in self.project_env.values.clone() {
+    /// The owner's answer to whether the project's own variables and folders count. With a yes they come before the user's and behind those
+    /// of its `meridian.local.toml`. Of a context only the answer matters ([`Self::lets_into`]).
+    pub fn answered(&mut self, counts: bool) {
+        self.project_agreed = Some(counts);
+        if !counts {
+            return;
+        }
+        for (name, value) in self.project_env.clone() {
             if self.takes_from_project(&["env", &name], &value) {
                 self.effective_config.env.insert(name, value);
             }
         }
-    }
-
-    /// The same for the folders that it names. Of a context only the standing matters ([`Self::lets_into`]).
-    pub fn count_project_folders(&mut self) {
-        self.project_folders.standing = EnvStanding::Counts;
-        for (name, path) in self.project_folders.values.clone() {
+        for (name, path) in self.project_folders.clone() {
             let Some(name) = name.strip_prefix("workspace.") else {
                 continue;
             };
@@ -232,9 +201,10 @@ impl CompiledConfig {
 
     /// Whether this context counts for the project.
     pub fn lets_into(&self, context: &str) -> bool {
-        let folders = &self.project_folders;
-        let is_asked_about = folders.values.contains_key(&format!("context.{context}"));
-        !is_asked_about || folders.standing == EnvStanding::Counts
+        let is_asked_about = self
+            .project_folders
+            .contains_key(&format!("context.{context}"));
+        !is_asked_about || self.project_agreed == Some(true)
     }
 
     /// Unless the `meridian.local.toml` beside it has another.
@@ -470,7 +440,8 @@ fn compile(
         provenance,
         warnings,
         project_identity,
-        project_env: Aside::new(project_env),
-        project_folders: Aside::new(project_folders),
+        project_env,
+        project_folders,
+        project_agreed: None,
     })
 }

@@ -92,7 +92,6 @@ impl Daemon {
             harness: new.harness,
             model: new.model.take(),
             effort: new.effort.take(),
-            approval: new.approval,
         };
         let choice = handoff.choose(asked, std::mem::take(&mut new.skills), None);
         if !choice.asks_mars() && choice.chosen.harness.is_none() {
@@ -129,7 +128,7 @@ impl Daemon {
             )
             .await?;
         new.model = chosen.model;
-        (new.effort, new.approval) = (chosen.effort, chosen.approval);
+        new.effort = chosen.effort;
         Ok(Prepared {
             env,
             warnings,
@@ -292,7 +291,7 @@ impl Daemon {
             forked_from: copied.as_ref().map(|it| it.parent.clone()),
             from_threads: handoff.ids(),
             asked_by: Some(self.caller_record(asked)),
-            ..project.created(handle.clone(), cleared.at_birth)
+            ..project.created(handle.clone(), cleared.recipe().limits.remaining_depth)
         };
         let mut facts = vec![Fact::ThreadCreated(Box::new(created))];
         // Those that its parent's conversation went by.

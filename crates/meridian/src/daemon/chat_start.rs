@@ -145,7 +145,6 @@ impl Daemon {
                     harness: request.harness,
                     model: request.model.take(),
                     effort: request.effort.take(),
-                    approval: request.approval,
                 };
                 let skills = std::mem::take(&mut request.skills);
                 let choice = handoff.choose(asked, skills, Some(DEFAULT_HARNESS));
@@ -160,7 +159,7 @@ impl Daemon {
                     )
                     .await?;
                 (request.harness, request.model) = (chosen.harness, chosen.model);
-                (request.effort, request.approval) = (chosen.effort, chosen.approval);
+                request.effort = chosen.effort;
                 warnings.extend(settled_warnings);
                 profile
             }
@@ -321,7 +320,8 @@ impl Daemon {
         warnings.append(&mut cleared.policy_notes);
         let recipe = cleared.recipe();
         let own_place = is_named.then(|| recipe.places.task_dir.clone());
-        let (instructions_changed, at_birth) = (cleared.instructions_changed, cleared.at_birth);
+        let (instructions_changed, remaining_depth) =
+            (cleared.instructions_changed, recipe.limits.remaining_depth);
         warnings.extend(where_a_chat_works(recipe));
         let clone = synced_clone(&self.home.root, &recipe.places.task_dir);
         warnings.extend(
@@ -398,9 +398,7 @@ impl Daemon {
                 conversation_of: continued.as_ref().map(|it| it.borrow().handle.clone()),
                 prompt: Some(prompt).filter(|it| !it.is_empty()),
                 warnings,
-                effort: policy.effort,
-                approval: policy.approval,
-                ..would_start(recipe, plan, project.root.clone(), length)
+                ..would_start(recipe, policy, plan, project.root.clone(), length)
             })));
         }
         let process = ProcessState::new(
@@ -454,7 +452,7 @@ impl Daemon {
                 work_dir_name,
                 task_dir_named,
                 asked_by: Some(self.caller_record(asked)),
-                ..project.created(handle.clone(), at_birth)
+                ..project.created(handle.clone(), remaining_depth)
             };
             // The CLI is told it, so it is known from the start.
             let mut bound = None;

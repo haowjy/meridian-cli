@@ -13,7 +13,6 @@ use super::deliver::MOST_IN_CHAT;
 use super::describe::Reader;
 use super::held::HeldMessage;
 use super::launch::Profile;
-use super::policy::default_approval;
 use super::requests::{Asked, invalid, own_handle};
 use super::settings::Project;
 use super::state::{Runs, State};
@@ -23,7 +22,7 @@ use crate::places::Place;
 use crate::transport::error;
 use crate::wire::{ClientRequest, ClientResponse, ThreadRef, ThreadState};
 use crate::works::Item;
-use meridian_engine::adapter::{Approval, HarnessKind};
+use meridian_engine::adapter::HarnessKind;
 use meridian_engine::{LaunchMode, plain_path};
 use serde_json::json;
 use std::cell::Cell;
@@ -48,7 +47,6 @@ pub struct Chosen {
     pub harness: Option<HarnessKind>,
     pub model: Option<String>,
     pub effort: Option<String>,
-    pub approval: Option<Approval>,
 }
 
 impl State {
@@ -59,7 +57,6 @@ impl State {
                 harness: recipe.harness_chosen.then_some(recipe.harness),
                 model: recipe.model_override.clone(),
                 effort: recipe.effort_override.clone(),
-                approval: recipe.approval_override,
             },
             Some(Runs::There(remote)) => remote.asked.chosen(),
             None => Chosen::default(),
@@ -198,7 +195,6 @@ impl Handoff {
                 harness: goes_to,
                 model: asked.model.or(model),
                 effort: asked.effort.or(effort),
-                approval: asked.approval,
             },
             taken,
             warnings: left_out.into_iter().collect(),
@@ -443,7 +439,7 @@ impl Daemon {
     pub async fn settle(
         &self,
         handoff: &Handoff,
-        mut choice: Choice,
+        choice: Choice,
         (project, directory): (&Project, &Path),
         mode: LaunchMode,
         env: &[(String, String)],
@@ -463,16 +459,6 @@ impl Daemon {
             false => None,
         };
         let mut chosen = choice.chosen.clone();
-        // It may only narrow what the new one would get, which its own agent or the settings say.
-        if chosen.approval.is_none()
-            && let Some(inherited) = handoff.first().and_then(|(_, it)| it.approval)
-        {
-            let own = profile.as_ref().map(Profile::approval).transpose()?;
-            if inherited < default_approval(own.flatten(), mode, project) {
-                choice.taken.push(format!("approval {inherited}"));
-                chosen.approval = Some(inherited);
-            }
-        }
         chosen.model = chosen.model.filter(|_| profile.is_none());
         let mut warnings = handoff.notes(choice, profile.as_ref());
         warnings.extend(profile.iter().flat_map(Profile::warnings));

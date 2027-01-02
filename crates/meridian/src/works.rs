@@ -559,8 +559,7 @@ impl Works {
         let mut text = serde_json::to_vec_pretty(&InOrder(&item.fields, ORDER))?;
         text.push(b'\n');
         let path = item.path.join(FILE);
-        let permissions = fs::metadata(&path).ok().map(|it| it.permissions());
-        replace(&path, &text, permissions)?;
+        replace(&path, &text)?;
         self.set_links(item)
     }
 

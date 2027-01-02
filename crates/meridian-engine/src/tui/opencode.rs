@@ -12,6 +12,7 @@ use crate::contract::{Harness, HttpRequest, text};
 use crate::opencode::{
     NESTED, OpenCode, PASSWORD_VARIABLE, encoded, instructions, provider_and_model,
 };
+use crate::policy::Policy;
 use serde_json::{Value, json};
 
 pub use crate::opencode::{REST_LIMIT_MS, Rest, Said};
@@ -83,7 +84,7 @@ pub(super) fn server_plan(request: &TuiServerRequest) -> Result<TuiServerPlan, &
     let mut variables = request.env.iter();
     let theirs = variables.find(|(name, value)| name == CONFIG_VARIABLE && !value.is_empty());
     let theirs = theirs.map(|(_, value)| value.as_str());
-    let config = tool::with_tool(theirs, request.model, request.meridian).map_err(|_| {
+    let config = tool::configured(theirs, request.model, request.meridian).map_err(|_| {
         "OPENCODE_CONFIG_CONTENT can't be read as JSON, and Meridian has to add its tool to what is in it. Take the \
          comments out, or keep it in a file and set OPENCODE_CONFIG to that"
     })?;
@@ -212,13 +213,29 @@ pub struct Session {
     pub native_id: String,
     /// Whose agent began it and writes to it, if it is a subagent's.
     pub parent: Option<String>,
+    /// The rules the session already holds.
+    pub permissions: Option<Value>,
 }
 
 pub fn read_session(reply: &Value) -> Option<Session> {
     Some(Session {
         native_id: text(reply, "/data/id")?.to_owned(),
         parent: text(reply, "/data/parentID").map(str::to_owned),
+        permissions: reply
+            .pointer("/data/permissions")
+            .filter(|it| !it.is_null())
+            .cloned(),
     })
+}
+
+/// The policy as rules of OpenCode's, for [`set_rules`].
+pub fn rules(policy: &Policy) -> Vec<Value> {
+    crate::opencode::rules(policy)
+}
+
+/// Put our rules into the session, unless it already has them.
+pub fn set_rules(native_id: &str, held: Option<&Value>, ours: &[Value]) -> Option<HttpRequest> {
+    crate::opencode::set_rules(native_id, held, ours, String::new())
 }
 
 pub fn ask_for_session(native_id: &str) -> HttpRequest {

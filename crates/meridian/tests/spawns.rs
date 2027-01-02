@@ -176,7 +176,8 @@ fn wait_takes_nothing_and_stays_with_its_assignment() {
         let output = home.output(&wait);
         assert!(output.status.success());
         let done: ThreadState = serde_json::from_slice(&output.stdout).unwrap();
-        let report = "echo: one [denied]\n\n(Not allowed: Write, the person declined)";
+        let report =
+            "echo: one [denied]\n\n(Not allowed: Write /etc/hosts (the person declined: no))";
         assert_eq!(done.report, report);
     }
 
@@ -271,7 +272,7 @@ fn a_saved_report_needs_neither_the_index_nor_the_log() {
     assert!(home.show("p3").report.ends_with("again"));
 }
 
-const UNATTENDED: &str = "(Not allowed: Write, no person was attached to decide)";
+const UNATTENDED: &str = "(Not allowed: Write /etc/hosts (no person was attached to decide))";
 
 /// Whoever is attached is away twice, for longer in all than a request waits, before they stay away.
 fn asks_until_they_leave_for_good(home: &Home, handle: &str) {
@@ -319,7 +320,7 @@ fn a_request_whose_shim_is_away_is_declined_as_well_and_the_shim_hears_it_later(
 }
 
 #[test]
-fn an_agent_is_told_which_tool_was_refused_and_not_what_it_was_to_do_or_why() {
+fn an_agent_is_told_what_was_refused_and_why_as_the_person_is() {
     let home = Home::new();
     let handle = home.start("one", &["--permission"]);
     let _person = home.attend(&handle);
@@ -335,7 +336,6 @@ fn an_agent_is_told_which_tool_was_refused_and_not_what_it_was_to_do_or_why() {
         ClientResponse::Done
     ));
     home.end(&handle);
-    let secrets = ["/etc/hosts", "a private note"];
     for args in [
         &["spawn", "show", &handle][..],
         &["spawn", "show", &handle, "--json"],
@@ -343,13 +343,10 @@ fn an_agent_is_told_which_tool_was_refused_and_not_what_it_was_to_do_or_why() {
         let person = home.run(args);
         let agent = home.report("look", &["--run-meridian", &json(args)]);
         for told in [&person, &agent] {
-            assert!(
-                told.contains("Not allowed: Write, the person declined"),
-                "{told}"
-            );
+            for words in ["Not allowed: Write", "/etc/hosts", "a private note"] {
+                assert!(told.contains(words), "{told}");
+            }
         }
-        assert!(secrets.iter().all(|it| person.contains(it)), "{person}");
-        assert!(!secrets.iter().any(|it| agent.contains(it)), "{agent}");
     }
 }
 
@@ -1246,22 +1243,6 @@ fn a_cli_starts_in_the_project_wherever_its_agent_works() {
         ]);
         assert!(refusal.contains(why) && refusal.contains(name), "{refusal}");
     }
-}
-
-/// By its parents alone the daemon knows it for an agent's, and would otherwise take it for the person.
-#[test]
-fn an_agents_command_without_its_token_is_refused() {
-    let home = Home::new();
-    let unset = match cfg!(windows) {
-        true => "set MERIDIAN_NEXT_TOKEN=&",
-        false => "unset MERIDIAN_NEXT_TOKEN;",
-    };
-    let start = format!("{unset} meridian spawn --bg --harness fake --prompt two --json");
-    let refused = home.report("one", &["--run-shell", &start]);
-    assert!(refused.contains("\"code\":\"token_missing\""), "{refused}");
-    assert!(!home.journal("p2").exists());
-    let journal = std::fs::read_to_string(home.journal("p1")).unwrap();
-    assert!(journal.contains("runs inside p1"), "{journal}");
 }
 
 /// What Python Meridian says of a session that may do everything.

@@ -1,5 +1,5 @@
 //! What a spawn asks permission for. Only the person who is attached to it decides (`thread.answer` is the owner's alone
-//! in `registry.rs`), and only the person is told ([`keep_from_agents`], [`is_kept_from`]).
+//! in `registry.rs`). Whoever can see the thread sees what it asks for and what was refused.
 //!
 //! **A request waits for as long as somebody is attached who can answer it, and is declined once nobody has been for
 //! [`COMING_BACK`]** ([`Daemon::declines_at`]). Whoever may have been attached before the daemon was started has as long
@@ -9,13 +9,12 @@
 //! own ID again.
 
 use super::control::may_control;
-use super::remote::Via;
 use super::requests::{Asked, invalid};
 use super::state::Fact;
 use super::thread::Thread;
 use super::{Daemon, Shared};
 use crate::registry::lookup;
-use crate::wire::{ClientResponse, CommandKind, Permission, ThreadState, op};
+use crate::wire::{ClientResponse, CommandKind, Permission, op};
 use serde_json::Value;
 use std::io;
 use std::time::Duration;
@@ -72,38 +71,6 @@ impl Drop for Attending {
     fn drop(&mut self) {
         self.set(false);
     }
-}
-
-/// Of all that is said to an agent here, whichever machine it comes from: it could only look for a way around what it may
-/// not answer. One on another machine is left to that one's daemon, whose person has to see the request.
-pub fn keep_from_agents(asked: &Asked, response: &mut ClientResponse) {
-    if asked.caller.is_owner() || !matches!(asked.via, Via::Local) {
-        return;
-    }
-    let clear = |thread: &mut ThreadState| {
-        thread.permissions.clear();
-        thread.refusals.clear();
-    };
-    match response {
-        ClientResponse::Thread(thread) => clear(thread),
-        ClientResponse::Waited { thread, also, .. } => {
-            let all = std::iter::once(&mut **thread).chain(also);
-            all.for_each(clear);
-        }
-        ClientResponse::Threads(list) => {
-            let all = list.threads.iter_mut();
-            all.for_each(|it| it.waiting_permission = false);
-        }
-        _ => {}
-    }
-}
-
-/// Whether a line of a thread's log says that it asks, or asked, for a permission, and an agent would read it.
-pub fn is_kept_from(asked: &Asked, line: &Value) -> bool {
-    let event = &line["event"];
-    let kind = event["type"].as_str().unwrap_or_default();
-    let is_waiting = kind == "phase" && event["phase"] == "waiting";
-    !asked.caller.is_owner() && (is_waiting || kind.starts_with("permission."))
 }
 
 /// Enough of a tool's arguments to know them by, for a refusal that is kept as long as its assignment.

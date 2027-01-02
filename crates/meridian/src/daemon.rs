@@ -320,13 +320,7 @@ impl Daemon {
     }
 
     async fn answer(self: Rc<Self>, mut connection: Connection<ServerStream>) -> io::Result<()> {
-        let mut opening = connection.receive().await;
-        if let Ok(Some(Opening::Client(hello))) = &mut opening
-            && let Err(error) = self.must_show_token(hello, connection.stream())
-        {
-            return connection.send(&refusal(&error)).await;
-        }
-        match opening {
+        match connection.receive().await {
             Ok(Some(Opening::Client(hello))) => match hello.request {
                 ClientRequest::ReportConversation {
                     native_id,

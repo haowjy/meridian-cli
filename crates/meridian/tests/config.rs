@@ -166,7 +166,7 @@ fn layers_combine_as_each_key_says() {
 
     // Once their owner has said yes, a project's variables are like its other settings.
     let mut config = config;
-    config.count_project_env();
+    config.answered(true);
     let env = &config.effective_config.env;
     assert_eq!((&*env["A"], &*env["B"]), ("project", "local"));
     assert_eq!(config_row(&config, "env.A").unwrap().source, "project");
@@ -209,7 +209,7 @@ fn a_file_that_is_being_replaced_never_counts_as_missing() {
 /// one of these, or it is the user's alone** (`UserOnly`).
 const JUDGED: [(&str, &[&str]); 6] = [
     (
-        "the owner confirms each change (`daemon/confirmed.rs`)",
+        "the owner has to say yes to the project once (`daemon/confirmed.rs`)",
         &["env.<name>", "workspace.<name>.path"],
     ),
     (
@@ -356,7 +356,7 @@ fn a_projects_folders_are_set_aside_until_they_count() {
     assert_eq!(folder(&config, "b"), b);
     let let_in = |config: &CompiledConfig| ["mine", "inside", "its"].map(|it| config.lets_into(it));
     assert_eq!(let_in(&config), [true, true, false]);
-    config.count_project_folders();
+    config.answered(true);
     assert_eq!(let_in(&config), [true, true, true]);
     assert_eq!(folder(&config, "a"), (files.project.join(".."), Access::Ro));
     assert_eq!(folder(&config, "b"), b);
@@ -460,7 +460,7 @@ fn a_projects_variables_are_set_aside_and_nobody_sets_one_of_meridians() {
     );
     assert_eq!(config.warnings.len(), 4);
     assert!(config.warnings.iter().all(|w| w.code == "ignored_env"));
-    let aside = config.project_env.values.keys();
+    let aside = config.project_env.keys();
     assert!(aside.eq(["HARMLESS", "NODE_OPTIONS"]));
 }
 
