@@ -1516,19 +1516,14 @@ impl State {
         let handle = &self.handle;
         let cli = self.harness.map_or("its CLI", HarnessKind::name);
         let was = format!("{handle} was a session of Python Meridian's");
-        let why = match (&imported.conversation_of, &imported.gone) {
-            (Some(other), _) => {
-                format!(
-                    "{was}, and its conversation is that of {other}, which went on with it later"
-                )
-            }
-            (None, Some(Gone { native_id, store })) => format!(
+        let why = match &imported.gone {
+            Some(Gone { native_id, store }) => format!(
                 "{was}, and {cli} has its conversation no more: it was {native_id}{}",
                 store
                     .as_ref()
                     .map_or(String::new(), |it| format!(" in {it}")),
             ),
-            (None, None) => match self.resume_it_there() {
+            None => match self.resume_it_there() {
                 Some(there) => format!("{was}, and this build can't go on with one yet{there}"),
                 None => format!("{was}, and never got as far as a conversation"),
             },

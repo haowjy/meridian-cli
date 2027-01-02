@@ -49,9 +49,6 @@ pub struct Imported {
     /// When its last program was started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_ms: Option<u64>,
-    /// The thread that went on with the same conversation later, and has it now.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conversation_of: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gone: Option<Gone>,
 }
@@ -68,8 +65,6 @@ pub struct Gone {
 pub struct Known {
     pub handle: String,
     pub project: String,
-    /// Its CLI, its store and its ID there.
-    pub conversation: Option<(String, String, String)>,
     pub imported: Option<KnownImport>,
 }
 
@@ -188,7 +183,6 @@ impl Importer {
         let projects: Vec<_> = ids.map(|id| python::read(&self.python_home, id)).collect();
         let mut table = Table::new(&self.python_home, &projects, &self.known);
         table.give_handles(&Ids::new(&self.home.root), &self.known)?;
-        table.share_out(&self.known);
         let mut report = ImportReport {
             python_home: self.python_home.clone(),
             left_behind: left_behind::write(&self.home.root, &table)?,
@@ -258,8 +252,7 @@ impl Importer {
                 report.unchanged += 1;
                 return Ok(None);
             }
-            let is_shared = matches!(record.conversation, Conversation::Of(_));
-            let lost_it = known.has_conversation && !made.has_conversation && !is_shared;
+            let lost_it = known.has_conversation && !made.has_conversation;
             if lost_it || made.reports < known.reports {
                 report.kept += 1;
                 return Ok(None);

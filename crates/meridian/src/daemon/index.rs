@@ -431,8 +431,8 @@ impl Index {
         found.optional().map_err(failed)
     }
 
-    /// The thread of a harness's own conversation. Another store of that harness may have one with the same ID, and whether it is another
-    /// isn't in what was recorded alone ([`stores::is_same`]).
+    /// The thread of a harness's own conversation (the one used last, if several share it). Another store of that harness may have one
+    /// with the same ID, and whether it is another isn't in what was recorded alone ([`stores::is_same`]).
     pub fn find_by_native(
         &self,
         harness: &str,
@@ -440,7 +440,7 @@ impl Index {
         native_id: &str,
     ) -> io::Result<Option<Found>> {
         let query = "SELECT handle, project, journal_offset, open, native_store FROM threads
-            WHERE harness = ? AND native_id = ? ORDER BY created_at";
+            WHERE harness = ? AND native_id = ? ORDER BY updated_at DESC, created_at DESC, handle DESC";
         let mut query = self.database.prepare_cached(query).map_err(failed)?;
         let mut rows = query.query([harness, native_id]).map_err(failed)?;
         while let Some(row) = rows.next().map_err(failed)? {
@@ -566,32 +566,27 @@ impl Index {
 
     /// Every thread there is, for an import.
     pub fn every_thread(&self) -> io::Result<Vec<Known>> {
-        let query = "SELECT handle, project, harness, native_store, native_id, chat, spawn, hash, is_untouched, reports
+        let query = "SELECT handle, project, native_id, chat, spawn, hash, is_untouched, reports
             FROM threads LEFT JOIN imports USING (handle)
             WHERE journal_offset > 0 OR status = 'unreadable'";
         let mut query = self.database.prepare(query).map_err(failed)?;
         let rows = query.query_map([], |row| {
-            let native_id: Option<String> = row.get(4)?;
-            let store: Option<String> = row.get(3)?;
-            let harness: Option<String> = row.get(2)?;
+            let native_id: Option<String> = row.get(2)?;
             let has_conversation = native_id.is_some();
-            let conversation = harness.zip(native_id);
-            let imported = match row.get::<_, Option<String>>(7)? {
+            let imported = match row.get::<_, Option<String>>(5)? {
                 None => None,
                 Some(hash) => Some(KnownImport {
-                    chat: row.get(5)?,
-                    spawn: row.get(6)?,
+                    chat: row.get(3)?,
+                    spawn: row.get(4)?,
                     hash,
-                    is_untouched: row.get(8)?,
+                    is_untouched: row.get(6)?,
                     has_conversation,
-                    reports: row.get(9)?,
+                    reports: row.get(7)?,
                 }),
             };
             Ok(Known {
                 handle: row.get(0)?,
                 project: row.get(1)?,
-                conversation: conversation
-                    .map(|(harness, native_id)| (harness, store.unwrap_or_default(), native_id)),
                 imported,
             })
         });
@@ -934,20 +929,32 @@ impl Index {
         rows.collect::<Result<_, _>>().map_err(failed)
     }
 
-    /// Only of what runs here: another machine's have IDs of their own there.
+    /// Only of what runs here: another machine's have IDs of their own there. Where several threads share the same conversation
+    /// (same harness and store), returns the one used last; different stores with the same ID stay distinct.
     pub fn with_conversation(&self, native_id: &str) -> io::Result<Vec<String>> {
         // By the index, which begins with the harness.
         let harnesses = HarnessKind::ALL.map(|it| format!("'{}'", it.name()));
         let query = format!(
-            "SELECT handle FROM threads WHERE harness IN ({}) AND native_id = ? AND machine IS NULL ORDER BY created_at, handle",
+            "SELECT handle, harness, native_store FROM threads
+             WHERE harness IN ({}) AND native_id = ? AND machine IS NULL
+             ORDER BY updated_at DESC, created_at DESC, handle DESC",
             harnesses.join(", ")
         );
         let mut query = self.database.prepare_cached(&query).map_err(failed)?;
-        let found = query.query_map([native_id], |row| row.get(0));
-        found
-            .map_err(failed)?
-            .collect::<Result<_, _>>()
-            .map_err(failed)
+        let mut rows = query.query([native_id]).map_err(failed)?;
+        let mut found: Vec<(String, Option<String>, Option<String>)> = Vec::new();
+        while let Some(row) = rows.next().map_err(failed)? {
+            let handle: String = row.get(0).map_err(failed)?;
+            let harness: Option<String> = row.get(1).map_err(failed)?;
+            let store: Option<String> = row.get(2).map_err(failed)?;
+            let seen = found
+                .iter()
+                .any(|(_, h, s)| *h == harness && stores::is_same(s.as_deref(), store.as_deref()));
+            if !seen {
+                found.push((handle, harness, store));
+            }
+        }
+        Ok(found.into_iter().map(|(handle, _, _)| handle).collect())
     }
 }
 

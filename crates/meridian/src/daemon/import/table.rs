@@ -12,12 +12,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// One spawn's record, one chat's, or both where the two are of one session. **A spawn is never two of these, and two are never one**: a
-/// chat that several spawns name is that of one of them, and the others stand alone.
+/// One spawn's record, one chat's, or both where the two are of one session. A person's chat with several primary spawns is one record.
 pub struct Record<'a> {
     pub project: &'a str,
     pub chat: Option<&'a Chat>,
     pub spawn: Option<&'a Spawn>,
+    /// Earlier primary spawns of this chat that still have directories of their own.
+    extra_spawns: Vec<&'a str>,
     /// All that it was called, the one that it is called now first. In its project no other record has one of them.
     pub ids: Vec<String>,
     pub conversation: Conversation,
@@ -35,8 +36,6 @@ pub enum Conversation {
     None,
     /// In this store, as [`stores::recorded`] writes that.
     Kept { native_id: String, store: String },
-    /// Another thread has it: the one that went on with it last.
-    Of(String),
     /// It isn't where the CLI had it, or nothing tells where that was.
     Gone {
         native_id: String,
@@ -58,11 +57,17 @@ pub enum Fate {
 }
 
 impl<'a> Record<'a> {
-    fn new(project: &'a str, chat: Option<&'a Chat>, spawn: Option<&'a Spawn>) -> Self {
+    fn new(
+        project: &'a str,
+        chat: Option<&'a Chat>,
+        spawn: Option<&'a Spawn>,
+        extra_spawns: Vec<&'a str>,
+    ) -> Self {
         Self {
             project,
             chat,
             spawn,
+            extra_spawns,
             ids: Vec::new(),
             conversation: Conversation::None,
             fate: Fate::Import,
@@ -161,9 +166,11 @@ impl<'a> Table<'a> {
             let own: Vec<_> = own.into_iter().flatten().collect();
             let chat_of_spawn = record.spawn.and_then(|it| it.chat_id.clone());
             let earlier = record.chat.map_or(&[][..], |it| &it.spawn_ids);
+            let extra = record.extra_spawns.iter().map(|it| (*it).to_owned());
             let others = chat_of_spawn
                 .into_iter()
-                .chain(earlier.iter().rev().cloned());
+                .chain(earlier.iter().rev().cloned())
+                .chain(extra);
             (own, others.collect::<Vec<_>>())
         };
         for is_own in [true, false] {
@@ -186,31 +193,85 @@ impl<'a> Table<'a> {
         }
     }
 
-    /// Those that an earlier import brought. Each stays the thread that it is.
+    /// Those that an earlier import brought. A person's chat is known by its chat ID, a spawn by its spawn ID.
     fn recognize(&mut self, known: &'a [Known]) {
-        let mut by_id = HashMap::new();
+        let mut chat_by_chat = HashMap::new();
+        let mut chat_by_spawn = HashMap::new();
+        let mut spawn_by_spawn = HashMap::new();
+        let mut spawn_by_chat = HashMap::new();
         for it in known {
             let Some(imported) = &it.imported else {
                 continue;
             };
-            for id in [&imported.spawn, &imported.chat].into_iter().flatten() {
-                by_id.insert((it.project.as_str(), id.as_str()), it);
+            let is_chat = it.handle.starts_with('c');
+            if let Some(chat) = imported.chat.as_deref() {
+                if is_chat {
+                    chat_by_chat.insert((it.project.as_str(), chat), it);
+                } else {
+                    spawn_by_chat.insert((it.project.as_str(), chat), it);
+                }
+            }
+            if let Some(spawn) = imported.spawn.as_deref() {
+                if is_chat {
+                    chat_by_spawn.insert((it.project.as_str(), spawn), it);
+                } else {
+                    spawn_by_spawn.insert((it.project.as_str(), spawn), it);
+                }
             }
         }
         let mut found = HashSet::new();
-        for by_spawn in [true, false] {
-            for record in &mut self.records {
-                let id = match by_spawn {
-                    true => record.spawn.map(|it| it.id.as_str()),
-                    false => record.chat.map(|it| it.id.as_str()),
-                };
-                let it = id.and_then(|id| by_id.get(&(record.project, id)));
-                if let Some(it) = it.filter(|_| record.known.is_none())
-                    && found.insert(&it.handle)
-                {
-                    record.known = Some(it);
-                    record.handle = Some(it.handle.clone());
-                }
+        for record in &mut self.records {
+            let project = record.project;
+            let matched = if record.is_chat() {
+                let chat_id = record
+                    .chat
+                    .map(|it| it.id.as_str())
+                    .or_else(|| record.spawn.and_then(|it| it.chat_id.as_deref()));
+                chat_id
+                    .and_then(|id| chat_by_chat.get(&(project, id)))
+                    .or_else(|| {
+                        let spawns = record
+                            .spawn
+                            .map(|it| it.id.as_str())
+                            .into_iter()
+                            .chain(record.extra_spawns.iter().copied())
+                            .chain(
+                                record
+                                    .chat
+                                    .map_or(&[][..], |it| &it.spawn_ids)
+                                    .iter()
+                                    .rev()
+                                    .map(String::as_str),
+                            );
+                        spawns
+                            .into_iter()
+                            .find_map(|id| chat_by_spawn.get(&(project, id)))
+                    })
+            } else {
+                let by_spawn = record
+                    .spawn
+                    .map(|it| it.id.as_str())
+                    .into_iter()
+                    .chain(
+                        record
+                            .chat
+                            .map_or(&[][..], |it| &it.spawn_ids)
+                            .iter()
+                            .rev()
+                            .map(String::as_str),
+                    )
+                    .find_map(|id| spawn_by_spawn.get(&(project, id)));
+                by_spawn.or_else(|| {
+                    record
+                        .chat
+                        .and_then(|it| spawn_by_chat.get(&(project, it.id.as_str())))
+                })
+            };
+            if let Some(it) = matched.copied()
+                && found.insert(&it.handle)
+            {
+                record.known = Some(it);
+                record.handle = Some(it.handle.clone());
             }
         }
     }
@@ -312,46 +373,9 @@ impl<'a> Table<'a> {
             .map(|(_, (project, id))| (id.as_str(), *project));
         ids.take(&highest.collect::<Vec<_>>()).map(drop)
     }
-
-    /// **A conversation is one thread's**, so that whatever looks for it finds the same: that of the one that went on with it last. A
-    /// thread that Meridian here has gone on with keeps it.
-    pub fn share_out(&mut self, known: &[Known]) {
-        let mut sharing: BTreeMap<(&str, String, String), Vec<usize>> = BTreeMap::new();
-        for (at, record) in self.records.iter().enumerate() {
-            if let (Conversation::Kept { native_id, store }, Some(cli)) =
-                (&record.conversation, record.cli())
-                && record.handle.is_some()
-            {
-                let key = (cli.name(), store.clone(), native_id.clone());
-                sharing.entry(key).or_default().push(at);
-            }
-        }
-        let mut held = HashMap::new();
-        for it in known {
-            let is_free = it.imported.as_ref().is_some_and(|it| it.is_untouched);
-            if let Some((cli, store, native_id)) = it.conversation.as_ref().filter(|_| !is_free) {
-                let key = (cli.as_str(), store.clone(), native_id.clone());
-                held.insert(key, &it.handle);
-            }
-        }
-        for (key, those) in sharing {
-            let latest = those
-                .iter()
-                .max_by_key(|at| (self.records[**at].last_ms(), &self.records[**at].handle));
-            let latest = latest.and_then(|at| self.records[*at].handle.clone());
-            let Some(owner) = held.get(&key).map(|it| (*it).to_owned()).or(latest) else {
-                continue;
-            };
-            for at in those {
-                if self.records[at].handle.as_ref() != Some(&owner) {
-                    self.records[at].conversation = Conversation::Of(owner.clone());
-                }
-            }
-        }
-    }
 }
 
-/// The chats and spawns of one project, each once.
+/// The chats and spawns of one project, each once. A person's chat absorbs all of its primary spawns into one record.
 fn pair<'a>(project: &'a Project, records: &mut Vec<Record<'a>>) {
     let mut naming: BTreeMap<&str, Vec<&Spawn>> = BTreeMap::new();
     for spawn in project.spawns.values() {
@@ -366,14 +390,39 @@ fn pair<'a>(project: &'a Project, records: &mut Vec<Record<'a>>) {
         let last = chat.spawn_ids.last();
         let own = those.iter().find(|it| Some(&it.id) == last).copied();
         let own = own.or_else(|| those.iter().copied().max_by_key(|it| number(it)));
+        let mut extra = Vec::new();
+        if chat.is_primary {
+            for spawn in those.iter().filter(|it| it.is_primary) {
+                paired.insert(&spawn.id);
+                if own.is_none_or(|it| it.id != spawn.id) {
+                    extra.push(spawn.id.as_str());
+                }
+            }
+        }
         paired.extend(own.map(|it| &it.id));
-        records.push(Record::new(&project.id, Some(chat), own));
+        records.push(Record::new(&project.id, Some(chat), own, extra));
     }
-    let alone = project
+    let mut orphan_primaries: BTreeMap<&str, Vec<&Spawn>> = BTreeMap::new();
+    for spawn in project
         .spawns
         .values()
-        .filter(|it| !paired.contains(&it.id));
-    records.extend(alone.map(|it| Record::new(&project.id, None, Some(it))));
+        .filter(|it| !paired.contains(&it.id))
+    {
+        if let (true, Some(chat_id)) = (spawn.is_primary, spawn.chat_id.as_deref()) {
+            orphan_primaries.entry(chat_id).or_default().push(spawn);
+        } else {
+            records.push(Record::new(&project.id, None, Some(spawn), Vec::new()));
+        }
+    }
+    for those in orphan_primaries.values() {
+        let own = those.iter().copied().max_by_key(|it| number(it));
+        let extra = those
+            .iter()
+            .filter(|it| own.is_none_or(|o| o.id != it.id))
+            .map(|it| it.id.as_str())
+            .collect();
+        records.push(Record::new(&project.id, None, own, extra));
+    }
 }
 
 /// What each store has, so that none is gone through twice.

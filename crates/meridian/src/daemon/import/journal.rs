@@ -75,10 +75,6 @@ pub fn write<'a>(
             imported.gone = Some(Gone { native_id, store });
             None
         }
-        Conversation::Of(other) => {
-            imported.conversation_of = Some(other.clone());
-            None
-        }
         Conversation::None => None,
     };
     let has_conversation = conversation.is_some();
@@ -279,7 +275,6 @@ fn imported(record: &Record) -> Imported {
         hash: String::new(),
         lines: 0,
         started_ms: None,
-        conversation_of: None,
         gone: None,
     }
 }
