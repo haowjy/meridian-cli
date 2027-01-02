@@ -60,7 +60,7 @@ pub struct Record<'a> {
     pub project: &'a str,
     pub chat: Option<&'a Chat>,
     pub spawn: Option<&'a Spawn>,
-    /// Earlier primary spawns of this chat that still have directories of their own.
+    /// Earlier primary spawns of this chat that still have their own record.
     extra_spawns: Vec<&'a str>,
     /// All that it was called, the one that it is called now first. In its project no other record has one of them.
     pub ids: Vec<String>,
@@ -241,8 +241,13 @@ impl<'a> Table<'a> {
         }
     }
 
-    /// Names stay: every retained thread keeps its handle and old IDs in its project, except that a session's own ID
-    /// (a chat's `c…`, a spawn's `p…`) goes before another thread's alias.
+    /// Who has which ID. In this order, each where nobody has it yet:
+    /// 1. The ID that a session is known by (a chat's `c…`, a spawn's `p…`), first of those that an earlier import brought.
+    /// 2. The other IDs that an earlier import gave. Names stay, also when Python has deleted the session.
+    /// 3. A spawn's ID, to the session that has this spawn's own record.
+    /// 4. What a chat was called besides, by who was used last.
+    ///
+    /// One that runs or can't be read isn't imported, but takes its IDs all the same: another would get them for good.
     fn name(&mut self, known: &'a [Known]) {
         let matched: HashMap<&str, usize> = self
             .records
@@ -250,109 +255,61 @@ impl<'a> Table<'a> {
             .enumerate()
             .filter_map(|(at, r)| Some((r.known?.handle.as_str(), at)))
             .collect();
-
-        // Tier 1: own IDs of already-known threads first, then own IDs of records in this scan.
-        for it in known {
-            let owner = match matched.get(it.handle.as_str()) {
-                Some(&at) => Owner::Record(at),
-                None => Owner::Known(it),
-            };
-            let project = it.project.as_str();
-            if let Entry::Vacant(free) = self.by_id.entry((project, it.handle.clone())) {
-                free.insert(owner);
-                if let Owner::Record(at) = owner {
-                    self.records[at].ids.push(it.handle.clone());
-                }
-            }
-            if let Some(imp) = &it.imported {
-                let own_old = if it.handle.starts_with('c') {
-                    imp.chat.as_deref()
-                } else {
-                    imp.spawn
-                        .as_deref()
-                        .filter(|s| it.handle == *s || it.old_ids.iter().any(|o| o == s))
-                };
-                if let Some(own_old) = own_old
-                    && let Entry::Vacant(free) = self.by_id.entry((project, own_old.to_owned()))
-                {
-                    free.insert(owner);
-                    if let Owner::Record(at) = owner {
-                        self.records[at].ids.push(own_old.to_owned());
-                    }
-                }
-            }
-        }
-        let mut by_own_priority: Vec<_> = (0..self.records.len())
-            .filter(|at| matches!(self.records[*at].fate, Fate::Import | Fate::LeaveBehind))
-            .collect();
-        by_own_priority.sort_by_key(|at| {
-            let r = &self.records[*at];
-            Reverse((r.spawn.is_some(), r.last_ms()))
-        });
-        for &at in &by_own_priority {
-            let record = &mut self.records[at];
-            if let Some(id) = record.own() {
-                let key = (record.project, id.to_owned());
-                if let Entry::Vacant(free) = self.by_id.entry(key) {
-                    free.insert(Owner::Record(at));
-                    record.ids.push(id.to_owned());
-                }
-            }
-        }
-
-        // Tier 2: aliases (old_ids) of already-known threads first, then other IDs of records in this scan.
-        for it in known {
-            let owner = match matched.get(it.handle.as_str()) {
-                Some(&at) => Owner::Record(at),
-                None => Owner::Known(it),
-            };
-            for id in &it.old_ids {
-                if let Entry::Vacant(free) = self.by_id.entry((it.project.as_str(), id.clone())) {
-                    free.insert(owner);
-                    if let Owner::Record(at) = owner {
-                        self.records[at].ids.push(id.clone());
-                    }
-                }
-            }
-        }
-        // First every record takes its own ID and the ID of its own spawn record (where pair() matched it), if nobody has it yet.
-        // Then, by last_ms alone, the IDs that a record was only called besides. Fate::Runs doesn't enter the ordering, so an import
-        // during a run and one after it give the same names by construction.
+        let owner = |it: &'a Known| match matched.get(it.handle.as_str()) {
+            Some(&at) => Owner::Record(at),
+            None => Owner::Known(it),
+        };
         let mut latest: Vec<_> = (0..self.records.len()).collect();
         latest.sort_by_key(|at| Reverse(self.records[*at].last_ms()));
-        for &at in &latest {
-            let record = &mut self.records[at];
-            let own = record.own().map(str::to_owned);
-            let spawn = record.spawn.map(|it| it.id.clone());
-            for id in own.into_iter().chain(spawn) {
-                let key = (record.project, id.clone());
-                if let Entry::Vacant(free) = self.by_id.entry(key) {
-                    free.insert(Owner::Record(at));
-                    record.ids.push(id);
-                }
+
+        for it in known {
+            self.give(&it.project, &it.handle, owner(it));
+            let imported = it.imported.as_ref();
+            let own = match it.handle.starts_with('c') {
+                true => imported.and_then(|it| it.chat.as_ref()),
+                false => imported
+                    .and_then(|it| it.spawn.as_ref())
+                    .filter(|id| it.handle == **id || it.old_ids.contains(id)),
+            };
+            if let Some(own) = own {
+                self.give(&it.project, own, owner(it));
+            }
+        }
+        // One without a spawn's record knows its spawn only from what its chat names.
+        let (with_spawn, without): (Vec<usize>, Vec<usize>) =
+            (latest.iter().copied()).partition(|at| self.records[*at].spawn.is_some());
+        for at in with_spawn.into_iter().chain(without) {
+            let record = &self.records[at];
+            if let Some(own) = record.own() {
+                self.give(record.project, own, Owner::Record(at));
+            }
+        }
+        for it in known {
+            for id in &it.old_ids {
+                self.give(&it.project, id, owner(it));
             }
         }
         for &at in &latest {
-            let record = &mut self.records[at];
-            let own = record.own().map(str::to_owned);
-            let chat = record.chat_id().map(str::to_owned);
-            let earlier = record.chat.map_or(&[][..], |it| &it.spawn_ids);
-            let extra = record.extra_spawns.iter().map(|it| (*it).to_owned());
-            let others: Vec<String> = chat
+            let record = &self.records[at];
+            let (project, last) = (record.project, record.spawn.map(|it| it.id.as_str()));
+            for id in last.into_iter().chain(record.extra_spawns.clone()) {
+                self.give(project, id, Owner::Record(at));
+            }
+        }
+        for &at in &latest {
+            let record = &self.records[at];
+            let (project, chat) = (record.project, record.chat_id());
+            let spawns = record.chat.map_or(&[][..], |it| &it.spawn_ids);
+            for id in chat
                 .into_iter()
-                .chain(earlier.iter().rev().cloned())
-                .chain(extra)
-                .collect();
-            for id in others {
-                let key = (record.project, id.clone());
-                if let Entry::Vacant(free) = self.by_id.entry(key) {
-                    free.insert(Owner::Record(at));
-                    record.ids.push(id);
-                }
+                .chain(spawns.iter().rev().map(String::as_str))
+            {
+                self.give(project, id, Owner::Record(at));
             }
             // For the report. One that is imported must not have a name that is another's.
+            let record = &mut self.records[at];
             if record.ids.is_empty() && matches!(record.fate, Fate::Runs | Fate::Unseen) {
-                record.ids.extend(own);
+                record.ids.extend(record.own().map(str::to_owned));
             }
         }
         for record in &mut self.records {
@@ -362,6 +319,16 @@ impl<'a> Table<'a> {
                     .cmp(&(!b.starts_with(kind)))
                     .then_with(|| a.cmp(b))
             });
+        }
+    }
+
+    /// Unless somebody has it.
+    fn give(&mut self, project: &'a str, id: &str, owner: Owner<'a>) {
+        if let Entry::Vacant(free) = self.by_id.entry((project, id.to_owned())) {
+            free.insert(owner);
+            if let Owner::Record(at) = owner {
+                self.records[at].ids.push(id.to_owned());
+            }
         }
     }
 
