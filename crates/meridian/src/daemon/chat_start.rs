@@ -309,7 +309,8 @@ impl Daemon {
         warnings.append(&mut cleared.warnings);
         warnings.append(&mut cleared.policy_notes);
         let recipe = cleared.recipe();
-        let (instructions_changed, at_birth) = (cleared.instructions_changed, cleared.at_birth);
+        let (instructions_changed, remaining_depth) =
+            (cleared.instructions_changed, recipe.limits.remaining_depth);
         warnings.extend(where_a_chat_works(recipe));
         let clone = synced_clone(&self.home.root, &recipe.places.task_dir);
         warnings.extend(
@@ -427,7 +428,7 @@ impl Daemon {
                 from_threads: handoff.ids(),
                 work_dir_name,
                 asked_by: Some(self.caller_record(asked)),
-                ..project.created(handle.clone(), at_birth)
+                ..project.created(handle.clone(), remaining_depth)
             };
             // The CLI is told it, so it is known from the start.
             let mut bound = None;

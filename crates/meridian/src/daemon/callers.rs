@@ -596,7 +596,7 @@ impl Daemon {
         let handle = thread.handle.clone();
         recipe.resume = Some(native_id.clone());
         let project = beside.project.clone();
-        let created = Created::new(handle.clone(), project, recipe.limits);
+        let created = Created::new(handle.clone(), project, recipe.limits.remaining_depth);
         let created = Fact::ThreadCreated(Box::new(Created {
             recipe: Some(recipe),
             project_shared: beside.project_shared,

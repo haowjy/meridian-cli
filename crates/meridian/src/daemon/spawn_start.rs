@@ -258,7 +258,7 @@ impl Daemon {
             forked_from: copied.as_ref().map(|it| it.parent.clone()),
             from_threads: handoff.ids(),
             asked_by: Some(self.caller_record(asked)),
-            ..project.created(handle.clone(), cleared.at_birth)
+            ..project.created(handle.clone(), cleared.recipe().limits.remaining_depth)
         };
         let mut facts = vec![Fact::ThreadCreated(Box::new(created))];
         // Those that its parent's conversation went by.

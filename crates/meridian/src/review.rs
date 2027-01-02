@@ -8,7 +8,7 @@
 
 use crate::person;
 use meridian::git::PROJECT_FILE;
-use meridian::wire::EnvReview;
+use meridian::wire::{EnvReview, refusal};
 use meridian_engine::plain_path;
 use std::io;
 use std::path::Path;
@@ -25,6 +25,19 @@ pub fn ask(env: &EnvReview) -> io::Result<bool> {
             Some(_) => question = "Type yes or no: ".to_owned(),
         }
     }
+}
+
+pub fn without_a_person(review: Option<EnvReview>, here: &str) -> io::Result<String> {
+    let names = review.map_or(Vec::new(), |it| it.open());
+    let names: Vec<_> = names.iter().map(|it| visible(it)).collect();
+    if names.is_empty() {
+        return Ok(format!("There is nothing left to confirm in {here}."));
+    }
+    let message = format!(
+        "a person has to look at this, at a terminal and without --json: {}. Run `meridian-next config confirm` in {here} there",
+        names.join(", ")
+    );
+    Err(refusal(message, "not_confirmed".to_owned()))
 }
 
 fn about(env: &EnvReview) -> String {
@@ -57,7 +70,7 @@ pub fn shown(path: &Path) -> String {
 }
 
 /// Without a character that a terminal obeys, or shows as nothing or in another order.
-pub fn visible(text: &str) -> String {
+fn visible(text: &str) -> String {
     let each = text.chars().map(|it| match it {
         '"' | '\'' | '\\' => it.to_string(),
         it => it.escape_debug().to_string(),

@@ -5,7 +5,6 @@ mod bridge;
 mod chat;
 mod client;
 mod command;
-mod confirm;
 mod hook;
 mod hub_commands;
 mod listing;

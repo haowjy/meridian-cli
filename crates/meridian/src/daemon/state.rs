@@ -340,12 +340,12 @@ pub struct Created {
 }
 
 impl Created {
-    pub fn new(handle: String, project: String, at_birth: Limits) -> Self {
+    pub fn new(handle: String, project: String, remaining_depth: u32) -> Self {
         Self {
             handle,
             project,
             parent: None,
-            remaining_depth: at_birth.remaining_depth,
+            remaining_depth,
             recipe: None,
             forked_from: None,
             from_threads: Vec::new(),

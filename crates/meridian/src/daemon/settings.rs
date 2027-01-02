@@ -12,7 +12,7 @@ use crate::config::load::{
 use crate::config::schema::{ConfigWarning, MeridianConfig, ReadBy, Secrecy, key_meta};
 use crate::config::snapshot::{ConfigRow, config_row, config_rows};
 use crate::git::PROJECT_FILE;
-use crate::limits::{Caller, Limits, is_variable};
+use crate::limits::{Caller, is_variable};
 use crate::transport::error;
 use crate::wire::{
     ClientResponse, ConfigNotice, ConfigReloaded, ConfigSetting, ConfigShown, EnvReview,
@@ -60,12 +60,12 @@ impl Project {
         })
     }
 
-    /// A thread that begins in it, none of whose processes gets more than this.
-    pub fn created(&self, handle: String, at_birth: Limits) -> Created {
+    /// A thread that begins in it, none of whose processes gets more than this depth.
+    pub fn created(&self, handle: String, remaining_depth: u32) -> Created {
         Created {
             project_shared: self.shared,
             project_root: self.root.clone(),
-            ..Created::new(handle, self.id.clone(), at_birth)
+            ..Created::new(handle, self.id.clone(), remaining_depth)
         }
     }
 }
@@ -197,13 +197,9 @@ impl Daemon {
 
     /// The configuration for one of a project's roots, or for outside of any.
     pub fn configuration(&self, root: Option<&Path>) -> io::Result<Arc<CompiledConfig>> {
-        self.with_project_env(root, self.unanswered_configuration(root)?)
-    }
-
-    /// The same, but whatever its owner has said of the project's own variables, none of them counts. **Nothing starts by this one.**
-    pub fn unanswered_configuration(&self, root: Option<&Path>) -> io::Result<Arc<CompiledConfig>> {
         let config = self.config.borrow_mut().fresh(root);
-        config.map_err(|problem| unusable(&problem))
+        let config = config.map_err(|problem| unusable(&problem))?;
+        self.with_project_env(root, config)
     }
 
     /// Take in what was changed meanwhile, so that what applies at once does so even when nobody asks.

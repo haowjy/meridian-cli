@@ -179,8 +179,7 @@ fn a_chat_a_continued_one_a_message_and_a_fork_ask_too() {
         "--arg",
         "--tui",
     ];
-    let mut version = 0;
-    for chat in [&tui[..], &["--continue", "c1"]] {
+    for (version, chat) in [&tui[..], &["--continue", "c1"]].into_iter().enumerate() {
         home.set(&format!("[env]\nAPI = 'v{version}'\n"));
         let mut at = home.at_terminal(chat);
         let shown = at.sees("", ASKS);
@@ -191,7 +190,6 @@ fn a_chat_a_continued_one_a_message_and_a_fork_ask_too() {
         at.enter("exit 0");
         assert!(at.end().0);
         home.forget_answers();
-        version += 1;
     }
     home.confirm(home.work.path(), true);
     home.run(&start());
@@ -203,14 +201,12 @@ fn a_chat_a_continued_one_a_message_and_a_fork_ask_too() {
     ];
     for command in again {
         home.forget_answers();
-        home.set(&format!("[env]\nAPI = 'v{version}'\n"));
         let mut at = home.at_terminal(command);
         at.sees("", ASKS);
         at.enter("yes");
         let (done, shown) = at.end();
         assert!(done, "{command:?}: {shown}");
         home.end("p1");
-        version += 1;
     }
 }
 

@@ -104,14 +104,13 @@ impl Daemon {
     /// Of the project at this root, with its file as it was last taken in. `None` where it sets none of it. For its owner alone, or
     /// its names for anyone.
     pub fn review(&self, root: &Path) -> io::Result<Option<EnvReview>> {
-        let config = self.unanswered_configuration(Some(root))?;
+        let config = self.configuration(Some(root))?;
         if has_none(&config) {
             return Ok(None);
         }
-        let answer = self.confirmed()?.env.get(root).map(|it| it.counts);
         Ok(Some(EnvReview {
             place: root.to_owned(),
-            answer,
+            answer: config.project_agreed,
             variables: config.project_env.clone(),
             folders: config.project_folders.clone(),
         }))
