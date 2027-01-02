@@ -10,7 +10,6 @@ use super::socket::{self, Address, Ended, Socket};
 use crate::transport::error;
 use crate::wire::BUILD;
 use std::io;
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::task::spawn_blocking;
@@ -35,10 +34,10 @@ pub struct Greeted {
     session: Session,
 }
 
-/// Reach the hub and see that it is this one. `certificates` are trusted besides the system's.
+/// Reach the hub and see that it is this one. `certificates`, in PEM, are trusted besides the system's.
 pub async fn greet(
     address: &Address,
-    certificates: Option<&Path>,
+    certificates: Option<&str>,
     hub_id: HubId,
 ) -> Result<Greeted, Ended> {
     let mut socket = within(socket::connect(address, certificates)).await?;
