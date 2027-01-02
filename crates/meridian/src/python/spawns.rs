@@ -1,7 +1,7 @@
 //! `spawns/<ID>/`: a spawn's row in `state.json`, and what each of its launches left. A row of version 3 has one launch, in the spawn's own
 //! directory; later ones say in `launch` which is the last, and the earlier ones have a row of their own in `launches/<n>/launch.json`.
 
-use super::{Policy, PolicyRef, or_default, runs, time};
+use super::{runs, time};
 use crate::transport::names_in;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone)]
 pub struct Spawn {
     pub id: String,
-    pub history_id: Option<String>,
     /// The CLI of a person's chat, which Python counts among the spawns too.
     pub is_primary: bool,
     /// Absent where it never had a session of its own.
@@ -24,14 +23,12 @@ pub struct Spawn {
     pub native_id: Option<String>,
     pub model: Option<String>,
     pub agent: Option<String>,
-    pub skills: Vec<String>,
     pub label: Option<String>,
     pub work: Option<String>,
     pub control_root: Option<String>,
     pub task_cwd: Option<String>,
     pub execution_cwd: Option<String>,
     pub account: Option<String>,
-    pub policy: Option<PolicyRef>,
     /// In order. The last one is never missing.
     pub launches: Vec<Launch>,
     pub runs: bool,
@@ -97,15 +94,11 @@ struct Row {
     v: u32,
     id: String,
     #[serde(default)]
-    history_id: Option<String>,
-    #[serde(default)]
     session_instance_id: Option<String>,
     #[serde(default)]
     chat_id: Option<String>,
     #[serde(default)]
     current_chat_id: Option<String>,
-    #[serde(default, deserialize_with = "or_default")]
-    run_boundary: Option<Boundary>,
     #[serde(default)]
     owner_chat_id: Option<String>,
     #[serde(default)]
@@ -114,8 +107,6 @@ struct Row {
     model: Option<String>,
     #[serde(default)]
     agent: Option<String>,
-    #[serde(default)]
-    skills: Vec<String>,
     #[serde(default)]
     harness: Option<String>,
     #[serde(default)]
@@ -147,13 +138,7 @@ struct Row {
     #[serde(default)]
     started_at: Option<String>,
     #[serde(default)]
-    last_attempt_exited_at: Option<String>,
-    #[serde(default)]
     terminal: Option<Terminal>,
-    #[serde(default)]
-    launch_policy_hash: Option<String>,
-    #[serde(default, deserialize_with = "or_default")]
-    launch_policy_snapshot: Option<Box<Policy>>,
     #[serde(default)]
     launch: Option<LaunchRef>,
 }
@@ -166,13 +151,6 @@ struct Terminal {
     finished_at: Option<String>,
     #[serde(default)]
     error: Option<String>,
-}
-
-/// What its program told of itself as it ended.
-#[derive(Deserialize)]
-struct Boundary {
-    #[serde(default)]
-    exit_chat_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -250,30 +228,26 @@ fn read_one(own: &Path, problems: &mut Vec<String>) -> io::Result<Option<Spawn>>
         .is_some_and(|it: &Launch| it.state != State::Open);
     let label = [row.goal.take(), row.desc.take(), row.display_label.take()];
     let owner = some(row.owner_chat_id);
-    let shown_last = row.run_boundary.and_then(|it| some(it.exit_chat_id));
     // `has_no_session_of_its_own`: until its session began, an older build named its owner's chat here.
     let has_own = is_primary
         || row.session_instance_id.is_some_and(|it| !it.is_empty())
         || row.chat_id.is_some() && owner.is_some() && some(row.chat_id.clone()) != owner;
     Ok(Some(Spawn {
         id: row.id,
-        history_id: row.history_id,
         is_primary,
         chat_id: some(row.chat_id).filter(|_| has_own),
-        current_chat_id: some(row.current_chat_id).or(shown_last),
+        current_chat_id: some(row.current_chat_id),
         owner_chat_id: owner,
         cli: some(row.harness),
         native_id: some(row.harness_session_id),
         model: some(row.model),
         agent: some(row.agent),
-        skills: row.skills,
         label: label.into_iter().find_map(some),
         work: some(row.work_id),
         control_root: some(row.control_root),
         task_cwd: some(row.task_cwd),
         execution_cwd: some(row.execution_cwd),
         account: some(row.claude_config_dir),
-        policy: PolicyRef::of(row.launch_policy_hash, row.launch_policy_snapshot),
         launches,
         runs: !has_ended && runs(row.runner_pid, row.runner_created_at_epoch),
     }))
@@ -283,22 +257,18 @@ fn launch(number: u32, row: &Row, directory: &Path) -> Launch {
     let path = directory.join("report.md");
     let time = |text: &Option<String>| text.as_deref().and_then(time::read);
     let terminal = row.terminal.as_ref();
-    let ended = terminal.and_then(|it| time(&it.finished_at));
     Launch {
         number,
         parent_id: some(row.parent_id.clone()),
         started_ms: time(&row.started_at),
-        ended_ms: ended.or_else(|| time(&row.last_attempt_exited_at)),
+        ended_ms: terminal.and_then(|it| time(&it.finished_at)),
         state: match (row.status.as_str(), terminal) {
             ("succeeded", _) => State::Succeeded,
             ("cancelled", _) => State::Cancelled,
             ("failed" | "timed_out", _) => State::Failed,
             _ => State::Open,
         },
-        error: terminal.and_then(|it| some(it.error.clone())).or_else(|| {
-            // Python shows the word itself.
-            (row.status == "timed_out").then(|| "it ran out of time".to_owned())
-        }),
+        error: terminal.and_then(|it| some(it.error.clone())),
         exit_code: terminal.and_then(|it| it.exit_code),
         report: path.exists().then_some(path),
     }

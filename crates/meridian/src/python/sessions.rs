@@ -1,7 +1,7 @@
 //! `sessions.jsonl`: a line for each thing that happened to a chat. Python never shortens it, so the file can be larger than memory should
 //! hold, and is read line by line. This follows `project_session_event` in `session_fold.py`.
 
-use super::{Policy, PolicyRef, or_default, time};
+use super::time;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -13,8 +13,6 @@ use std::path::Path;
 #[derive(Debug, Clone)]
 pub struct Chat {
     pub id: String,
-    /// **Not the same for good**: a generation that a harness's own `/clear` or `/resume` began has another.
-    pub history_id: Option<String>,
     /// A person had it in their terminal.
     pub is_primary: bool,
     pub cli: String,
@@ -23,14 +21,12 @@ pub struct Chat {
     pub native_store: Option<String>,
     pub model: Option<String>,
     pub agent: Option<String>,
-    pub skills: Vec<String>,
     pub control_root: Option<String>,
     pub task_cwd: Option<String>,
     pub execution_cwd: Option<String>,
-    /// Claude's directory for the account that it had.
+    /// Claude's directory for the account that it had, for finding its store.
     pub account: Option<String>,
     pub work: Option<String>,
-    pub policy: Option<PolicyRef>,
     /// Of the first generation.
     pub created_ms: u64,
     pub started_ms: u64,
@@ -39,7 +35,6 @@ pub struct Chat {
     pub spawn_ids: Vec<String>,
     pub forked_from: Option<String>,
     pub context_from: Vec<String>,
-    pub moved_from: Option<String>,
     pub runs: bool,
     generation: String,
 }
@@ -73,21 +68,17 @@ struct Row {
     #[serde(default)]
     chat_id: Option<String>,
     #[serde(default)]
-    history_id: Option<String>,
-    #[serde(default)]
     kind: Option<String>,
     #[serde(default)]
     harness: Option<String>,
     #[serde(default)]
     harness_session_id: Option<String>,
     #[serde(default)]
-    native_store: Option<Store>,
+    native_store: Option<serde_json::Value>,
     #[serde(default)]
     model: Option<String>,
     #[serde(default)]
     agent: Option<String>,
-    #[serde(default)]
-    skills: Vec<String>,
     #[serde(default)]
     control_root: Option<String>,
     #[serde(default)]
@@ -98,10 +89,6 @@ struct Row {
     claude_config_dir: Option<String>,
     #[serde(default)]
     active_work_id: Option<String>,
-    #[serde(default)]
-    launch_policy_hash: Option<String>,
-    #[serde(default, deserialize_with = "or_default")]
-    launch_policy_snapshot: Option<Box<Policy>>,
     #[serde(default)]
     session_instance_id: String,
     #[serde(default)]
@@ -117,8 +104,6 @@ struct Row {
     #[serde(default)]
     context_from_chat_ids: Vec<String>,
     #[serde(default)]
-    moved_from_chat_id: Option<String>,
-    #[serde(default)]
     paths: Option<Move>,
 }
 
@@ -126,33 +111,14 @@ fn first_version() -> serde_json::Value {
     1.into()
 }
 
-/// A `relocate` says what it replaces.
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Store {
-    Is(String),
-    Moved { old: String, new: String },
+fn store_path(value: Option<serde_json::Value>) -> Option<String> {
+    some(value?.as_str().map(str::to_owned))
 }
 
-impl Store {
-    fn path(self) -> Option<String> {
-        match self {
-            Self::Is(path) => some(Some(path)),
-            Self::Moved { .. } => None,
-        }
-    }
-}
-
-/// A directory that was moved, by every name that it had.
 #[derive(Deserialize)]
 struct Move {
     old: String,
     new: String,
-    #[serde(default)]
-    also: Vec<String>,
-    /// These stayed.
-    #[serde(default)]
-    keep: Vec<String>,
 }
 
 fn some(text: Option<String>) -> Option<String> {
@@ -233,7 +199,7 @@ fn name_generation(chat: &mut Chat, named: String) {
 fn start(id: String, row: Row, known: Option<&Chat>) -> Option<Chat> {
     let cli = row.harness?;
     let native_id = some(row.harness_session_id);
-    let native_store = row.native_store.and_then(Store::path);
+    let native_store = store_path(row.native_store);
     if known
         .is_some_and(|it| it.contradicts(Some(&cli), native_store.as_deref(), native_id.as_deref()))
     {
@@ -247,27 +213,23 @@ fn start(id: String, row: Row, known: Option<&Chat>) -> Option<Chat> {
         context_from.insert(0, first);
     }
     let own = Chat {
-        history_id: row.history_id,
         is_primary: row.kind.as_deref() == Some("primary"),
         cli,
         native_id,
         native_store,
         model: some(row.model),
         agent: some(row.agent),
-        skills: row.skills,
         control_root: some(row.control_root),
         task_cwd: some(row.task_cwd),
         execution_cwd: some(row.execution_cwd),
         account: some(row.claude_config_dir),
         work: some(row.active_work_id),
-        policy: PolicyRef::of(row.launch_policy_hash, row.launch_policy_snapshot),
         created_ms: started_ms,
         started_ms,
         stopped_ms: None,
         spawn_ids: some(row.spawn_id).into_iter().collect(),
         forked_from: some(row.forked_from_chat_id),
         context_from,
-        moved_from: some(row.moved_from_chat_id),
         runs: false,
         generation: row.session_instance_id,
         id,
@@ -292,7 +254,6 @@ fn start(id: String, row: Row, known: Option<&Chat>) -> Option<Chat> {
             .or_else(|| before.native_store.clone()),
         created_ms: before.created_ms,
         forked_from: before.forked_from.clone().or(own.forked_from.clone()),
-        moved_from: before.moved_from.clone().or(own.moved_from.clone()),
         context_from,
         spawn_ids,
         ..own
@@ -309,7 +270,7 @@ fn update(chat: &mut Chat, row: Row) {
         return;
     }
     let native_id = some(row.harness_session_id);
-    let native_store = row.native_store.and_then(Store::path);
+    let native_store = store_path(row.native_store);
     if chat.contradicts(None, native_store.as_deref(), native_id.as_deref()) {
         return;
     }
@@ -325,64 +286,24 @@ fn update(chat: &mut Chat, row: Row) {
     if let Some(spawn) = some(row.spawn_id) {
         name_spawn(&mut chat.spawn_ids, &spawn);
     }
-    chat.history_id = row.history_id.or(chat.history_id.take());
-    let policy = PolicyRef::of(row.launch_policy_hash, row.launch_policy_snapshot);
-    chat.policy = policy.or(chat.policy.take());
 }
 
 fn relocate(chat: &mut Chat, row: Row) {
-    if let Some(moved) = row.paths {
-        let paths = [
-            &mut chat.control_root,
-            &mut chat.task_cwd,
-            &mut chat.execution_cwd,
-        ];
-        for path in paths.into_iter().flatten() {
-            if let Some(new) = moved.apply(path) {
-                *path = new;
-            }
+    let Some(moved) = row.paths else {
+        return;
+    };
+    let old = moved.old.trim_end_matches('/');
+    let new = moved.new.trim_end_matches('/');
+    let paths = [
+        &mut chat.control_root,
+        &mut chat.task_cwd,
+        &mut chat.execution_cwd,
+    ];
+    for path in paths.into_iter().flatten() {
+        if let Some(rest) = path.strip_prefix(old)
+            && (rest.is_empty() || rest.starts_with('/'))
+        {
+            *path = format!("{new}{rest}");
         }
-    }
-    if let Some(Store::Moved { old, new }) = row.native_store
-        && chat.native_store.as_deref() == Some(&old)
-    {
-        chat.native_store = Some(new);
-    }
-}
-
-fn without_slash(path: &str) -> &str {
-    match path.trim_end_matches('/') {
-        "" => "/",
-        path => path,
-    }
-}
-
-fn below<'a>(path: &'a str, root: &str) -> Option<&'a str> {
-    let rest = path.strip_prefix(root.trim_end_matches('/'))?;
-    (rest.is_empty() || rest.starts_with('/')).then(|| rest.trim_start_matches('/'))
-}
-
-impl Move {
-    /// `rebase_path` in `paths.py`.
-    fn apply(&self, path: &str) -> Option<String> {
-        if self.keep.iter().any(|it| it == path) {
-            return None;
-        }
-        let new = without_slash(&self.new);
-        let mut olds = std::iter::once(&self.old).chain(&self.also);
-        let rest = olds.clone().find_map(|old| below(path, old))?;
-        // One that was recorded after the move, or was moved already. Where the new place is in the old one, that goes by each name of it.
-        let mut inside = olds.clone().filter_map(|old| below(new, old));
-        let is_there = |new: &str| below(path, new).is_some();
-        let is_moved = is_there(new)
-            || inside
-                .any(|tail| olds.any(|old| is_there(&format!("{}/{tail}", without_slash(old)))));
-        if is_moved {
-            return None;
-        }
-        Some(match rest {
-            "" => new.to_owned(),
-            rest => format!("{}/{rest}", new.trim_end_matches('/')),
-        })
     }
 }

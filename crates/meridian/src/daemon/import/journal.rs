@@ -1,10 +1,10 @@
 //! The journal of a thread that was a session of Python Meridian's. It is written in one go, each line with the time of then.
 
 use super::table::{Conversation, Record, Table};
-use super::{Gone, HowStarted, Imported, Unknown};
+use super::{Gone, Imported};
 use crate::config::load::is_shared_project;
 use crate::daemon::state::{Answer, Created, Entry, Fact, Message, Outcome, ProcessEnd, Purpose};
-use crate::python::{Launch, Policy, PolicyRef, Spawn, State};
+use crate::python::{Launch, Spawn, State};
 use crate::transport::hash;
 use meridian_engine::events::HarnessEvent;
 use std::io;
@@ -30,30 +30,16 @@ pub fn write<'a>(
 ) -> io::Result<Journal> {
     let project = record.project;
     let spawn = record.spawn.filter(|it| !it.is_primary);
-    let mut unknown = Unknown::default();
     let named = |id: &str| table.handle(project, id).map(str::to_owned);
-    let find = |id: Option<&String>, unknown: &mut Option<String>| {
-        let id = id?;
-        let found = named(id).filter(|it| it != handle);
-        if found.is_none() {
-            *unknown = Some(id.clone());
-        }
-        found
-    };
+    let find = |id: Option<&String>| named(id?).filter(|it| it != handle);
     let chat = record.chat;
-    let parent = spawn.and_then(|it| it.last().parent_id.as_ref());
-    let parent = find(parent, &mut unknown.parent);
-    let forked_from = chat.and_then(|it| it.forked_from.as_ref());
-    let forked_from = find(forked_from, &mut unknown.forked_from);
-    let moved_from = chat.and_then(|it| it.moved_from.as_ref());
-    let moved_from = find(moved_from, &mut unknown.moved_from);
-    let mut from_threads = Vec::new();
-    for id in chat.map_or(&[][..], |it| &it.context_from) {
-        match named(id).filter(|it| it != handle) {
-            Some(it) => from_threads.push(it),
-            None => unknown.from.push(id.clone()),
-        }
-    }
+    let parent = find(spawn.and_then(|it| it.last().parent_id.as_ref()));
+    let forked_from = find(chat.and_then(|it| it.forked_from.as_ref()));
+    let from_threads = chat
+        .map_or(&[][..], |it| &it.context_from)
+        .iter()
+        .filter_map(|id| named(id).filter(|it| it != handle))
+        .collect();
 
     let mut lines = Lines::default();
     let launches = spawn.map_or(&[][..], |it| &it.launches);
@@ -74,7 +60,6 @@ pub fn write<'a>(
     created.old_ids = old_ids;
     let mut imported = imported(record);
     imported.started_ms = started_ms;
-    imported.unknown = unknown;
     let conversation = match &record.conversation {
         Conversation::Kept { native_id, store } => {
             created.native_store = Some(store.clone());
@@ -101,7 +86,6 @@ pub fn write<'a>(
     created.imported = Some(Box::new(imported));
     let mut facts = vec![Fact::ThreadCreated(Box::new(created))];
     facts.extend(conversation.map(|native_id| log(HarnessEvent::NativeBound { native_id })));
-    facts.extend(moved_from.map(|thread| Fact::MovedFrom { thread }));
     lines.add(record.created_ms(), facts);
 
     let mut answers = Vec::new();
@@ -251,13 +235,6 @@ fn depth(record: &Record, table: &Table) -> u32 {
     depth
 }
 
-fn policy<'a>(record: &Record<'a>) -> Option<&'a Policy> {
-    let of_spawn = record.spawn.and_then(|it| it.policy.as_ref());
-    let of_chat = || record.chat.and_then(|it| it.policy.as_ref());
-    let policy = of_spawn.and_then(PolicyRef::read);
-    policy.or_else(|| of_chat().and_then(PolicyRef::read))
-}
-
 /// What lists and `spawn show` say of it.
 fn describe(record: &Record, created: &mut Created) {
     let (chat, spawn) = (record.chat, record.spawn);
@@ -287,8 +264,7 @@ fn describe(record: &Record, created: &mut Created) {
         .map(Into::into);
     created.task_dir = task.or(ran_in).or_else(|| root.clone()).map(Into::into);
     created.project_root = root.map(Into::into);
-    let agent = policy(record).and_then(Policy::agent).map(str::to_owned);
-    created.agent = agent.or_else(|| text(|it| &it.agent, chat.and_then(|it| it.agent.as_ref())));
+    created.agent = text(|it| &it.agent, chat.and_then(|it| it.agent.as_ref()));
     created.harness = record.cli();
     created.model = text(|it| &it.model, chat.and_then(|it| it.model.as_ref()));
     created.work_dir_name = text(|it| &it.work, chat.and_then(|it| it.work.as_ref()));
@@ -297,42 +273,14 @@ fn describe(record: &Record, created: &mut Created) {
 
 fn imported(record: &Record) -> Imported {
     let (chat, spawn) = (record.chat, record.spawn);
-    let history = chat.and_then(|it| it.history_id.clone());
-    let account = chat.and_then(|it| it.account.clone());
-    let skills = spawn.map(|it| &it.skills).filter(|it| !it.is_empty());
-    let skills = skills.or(chat.map(|it| &it.skills));
     Imported {
         chat: chat.map(|it| it.id.clone()),
         spawn: spawn.map(|it| it.id.clone()),
-        history_id: history.or_else(|| spawn?.history_id.clone()),
         hash: String::new(),
         lines: 0,
         started_ms: None,
-        unknown: Unknown::default(),
         conversation_of: None,
         gone: None,
-        account: account.or_else(|| spawn?.account.clone()),
-        skills: skills.cloned().unwrap_or_default(),
-        how_started: policy(record).map(how_started),
-    }
-}
-
-fn how_started(policy: &Policy) -> HowStarted {
-    HowStarted {
-        agent: policy.agent().map(str::to_owned),
-        without_agent: policy.agent_opt_out,
-        requested_skills: policy.requested_skills.clone(),
-        skills: policy.skills.clone(),
-        requested_model: policy.model_selection_requested_token.clone(),
-        model: policy.model_selection_canonical_id.clone(),
-        harness_model: policy.model_selection_harness_model_id.clone(),
-        effort: policy.execution_policy.effort.clone(),
-        approval: policy.execution_policy.approval.clone(),
-        sandbox: policy.execution_policy.sandbox.clone(),
-        args: policy.extra_args.clone(),
-        subagents: policy.subagents.clone(),
-        may_spawn: policy.may_spawn(),
-        chosen_by: policy.field_provenance.clone(),
     }
 }
 

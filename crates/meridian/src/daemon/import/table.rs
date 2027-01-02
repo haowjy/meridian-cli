@@ -366,12 +366,6 @@ fn pair<'a>(project: &'a Project, records: &mut Vec<Record<'a>>) {
         let last = chat.spawn_ids.last();
         let own = those.iter().find(|it| Some(&it.id) == last).copied();
         let own = own.or_else(|| those.iter().copied().max_by_key(|it| number(it)));
-        // One that never said which chat it had.
-        let own = own.or_else(|| {
-            let named = chat.spawn_ids.iter().rev();
-            let mut named = named.filter_map(|it| project.spawns.get(it));
-            named.find(|it| it.chat_id.is_none() && !paired.contains(&it.id))
-        });
         paired.extend(own.map(|it| &it.id));
         records.push(Record::new(&project.id, Some(chat), own));
     }

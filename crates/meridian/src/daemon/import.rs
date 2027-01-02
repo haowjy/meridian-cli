@@ -15,11 +15,10 @@ use super::requests::{Asked, invalid};
 use super::{Daemon, projects, unread_thread};
 use crate::ids::Ids;
 use crate::python;
-use crate::transport::{Home, blocking, error, names_in, replace_private};
+use crate::transport::{Home, blocking, error, replace_private};
 use crate::wire::{ClientResponse, ImportReport, NewId, NotImported};
 use journal::Journal;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -35,8 +34,7 @@ const PREPARED: &str = "journal.imported";
 const AT_ONCE: usize = 128;
 const WRITERS: usize = 16;
 
-/// What only a session of Python Meridian's has, in its thread's first fact. **Going on with one is still to come**, and this has all that it
-/// will take, as Python recorded it: what those words come to here is for whoever starts it.
+/// What only a session of Python Meridian's has, in its thread's first fact.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Imported {
     /// Its directory `sessions/<chat>/` in Python's project has the links that its transcript names.
@@ -44,8 +42,6 @@ pub struct Imported {
     pub chat: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spawn: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub history_id: Option<String>,
     /// Of what the import wrote, so that the next one sees whether there is anything new.
     pub hash: String,
     /// How many lines the import wrote.
@@ -53,41 +49,11 @@ pub struct Imported {
     /// When its last program was started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Unknown::is_empty")]
-    pub unknown: Unknown,
     /// The thread that went on with the same conversation later, and has it now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation_of: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gone: Option<Gone>,
-    /// Claude's directory for the account that it had.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub account: Option<String>,
-    /// All that it had, also those that others brought along.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub skills: Vec<String>,
-    /// Absent where Python didn't record it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub how_started: Option<HowStarted>,
-}
-
-/// The sessions that it names and that aren't here, by their IDs in its project.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Unknown {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub forked_from: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub moved_from: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub from: Vec<String>,
-}
-
-impl Unknown {
-    fn is_empty(&self) -> bool {
-        *self == Self::default()
-    }
 }
 
 /// A conversation that its CLI didn't have any more when it was imported.
@@ -96,43 +62,6 @@ pub struct Gone {
     pub native_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct HowStarted {
-    /// By the name that Mars finds it by.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent: Option<String>,
-    /// It was asked to have none.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub without_agent: bool,
-    /// Absent where an older build recorded only what they came to.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub requested_skills: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub skills: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub requested_model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub harness_model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub approval: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sandbox: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub args: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub subagents: Vec<String>,
-    /// Absent where it had no profile, which then didn't forbid it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub may_spawn: Option<bool>,
-    /// By what each setting was chosen, by Python's names: `model_source` is `cli`, `overlay`, `profile`, `unset` or another.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub chosen_by: BTreeMap<String, String>,
 }
 
 /// A thread here, as an import has to know it.
@@ -158,8 +87,6 @@ pub struct KnownImport {
 struct Prepared {
     handle: String,
     project: String,
-    /// The names of its files in `answers/`.
-    answers: Vec<String>,
     is_new: bool,
 }
 
@@ -167,14 +94,6 @@ struct Prepared {
 fn place_of(home: &Home, prepared: &Prepared) -> PathBuf {
     let threads = projects(home).join(&prepared.project).join("threads");
     threads.join(&prepared.handle)
-}
-
-/// The reports in its place that its journal doesn't name.
-fn superseded(home: &Home, prepared: &Prepared) -> io::Result<Vec<PathBuf>> {
-    let answers = place_of(home, prepared).join("answers");
-    let names = names_in(&answers)?.into_iter();
-    let names = names.filter(|it| !prepared.answers.contains(it));
-    Ok(names.map(|it| answers.join(it)).collect())
 }
 
 impl Daemon {
@@ -251,11 +170,6 @@ impl Daemon {
         crate::platform::rename(&place.join(PREPARED), &place.join("journal.jsonl"))?;
         let thread = unread_thread(&self.home, &self.index, project, handle.clone());
         thread.load(None)?;
-        if !prepared.is_new {
-            for file in superseded(&self.home, prepared)? {
-                fs::remove_file(file)?;
-            }
-        }
         Ok(true)
     }
 }
@@ -337,12 +251,10 @@ impl Importer {
         let prepared = Prepared {
             handle: handle.clone(),
             project: record.project.to_owned(),
-            answers: made.answers.iter().map(|it| it.0.clone()).collect(),
             is_new: known.is_none(),
         };
         if let Some(known) = known {
-            // A daemon that is killed while it publishes one may leave a report of before.
-            if known.hash == made.hash && superseded(&self.home, &prepared)?.is_empty() {
+            if known.hash == made.hash {
                 report.unchanged += 1;
                 return Ok(None);
             }

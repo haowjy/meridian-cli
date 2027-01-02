@@ -12,15 +12,12 @@ use crate::transport::names_in;
 use meridian_engine::adapter::{HarnessKind, Surroundings, native_store};
 use meridian_engine::{HOME_VARIABLE, running_since};
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
-use serde_json::Value;
 pub use sessions::Chat;
 pub use spawns::{Launch, Spawn, State};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::time::Duration;
 
 /// One of the directories in `projects/`.
@@ -61,23 +58,13 @@ pub fn read(home: &Path, id: String) -> Project {
             .problems
             .push(format!("{}: {why}", spawns.display())),
     }
-    let policies = Policies {
-        directory: directory.join("policies"),
-        read: BTreeMap::new(),
-    };
-    project.settle(&directory, policies);
+    project.settle(&directory);
     project
 }
 
 impl Project {
-    /// What needs more than one record: how each was started, and which still run.
-    fn settle(&mut self, directory: &Path, mut policies: Policies) {
-        for spawn in self.spawns.values_mut() {
-            policies.resolve(&mut spawn.policy, &mut self.problems);
-        }
-        for chat in self.chats.values_mut() {
-            policies.resolve(&mut chat.policy, &mut self.problems);
-        }
+    /// What needs more than one record: which still run.
+    fn settle(&mut self, directory: &Path) {
         for id in with_live_owner(directory) {
             if let Some(chat) = self.chats.get_mut(&id) {
                 chat.runs = true;
@@ -132,140 +119,6 @@ fn runs(pid: Option<u32>, born: Option<f64>) -> bool {
         return true;
     };
     since.abs_diff(born) <= TOLERANCE
-}
-
-/// How a session was started, as far as it was recorded: Python's `LaunchPolicySnapshot`, of which this is what a session can be
-/// started from again. Its environment isn't here, which can hold secrets.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub struct Policy {
-    #[serde(deserialize_with = "or_default")]
-    pub agent: Option<String>,
-    #[serde(deserialize_with = "or_default")]
-    pub agent_opt_out: bool,
-    #[serde(deserialize_with = "or_default")]
-    agent_profile: AgentProfile,
-    #[serde(deserialize_with = "or_default")]
-    pub skills: Vec<String>,
-    /// As they were asked for. Absent where an older build recorded only what they came to.
-    #[serde(deserialize_with = "or_default")]
-    pub requested_skills: Option<Vec<String>>,
-    #[serde(deserialize_with = "or_default")]
-    pub subagents: Vec<String>,
-    #[serde(deserialize_with = "or_default")]
-    pub extra_args: Vec<String>,
-    #[serde(deserialize_with = "or_default")]
-    pub execution_policy: ExecutionPolicy,
-    #[serde(deserialize_with = "or_default")]
-    pub model_selection_requested_token: Option<String>,
-    #[serde(deserialize_with = "or_default")]
-    pub model_selection_canonical_id: Option<String>,
-    #[serde(deserialize_with = "or_default")]
-    pub model_selection_harness_model_id: Option<String>,
-    /// Which of them were chosen, and by what: `model_source` is `cli`, `overlay`, `profile`, `unset` or another.
-    #[serde(deserialize_with = "or_default")]
-    pub field_provenance: BTreeMap<String, String>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub struct ExecutionPolicy {
-    #[serde(deserialize_with = "or_default")]
-    pub effort: Option<String>,
-    #[serde(deserialize_with = "or_default")]
-    pub approval: Option<String>,
-    #[serde(deserialize_with = "or_default")]
-    pub sandbox: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-struct AgentProfile {
-    #[serde(deserialize_with = "or_default")]
-    name: Option<String>,
-    #[serde(deserialize_with = "or_default")]
-    path: Option<PathBuf>,
-    #[serde(deserialize_with = "or_default")]
-    mode: Option<String>,
-}
-
-impl Policy {
-    /// By the name that Mars finds it by, which is its file's. An older build recorded the one that the profile gives itself.
-    pub fn agent(&self) -> Option<&str> {
-        let recorded = self.agent.as_deref()?;
-        let profile = &self.agent_profile;
-        let file = profile.path.as_deref().and_then(Path::file_stem);
-        let file = file.and_then(|it| it.to_str());
-        match profile.name.as_deref() == Some(recorded) {
-            true => file.or(Some(recorded)),
-            false => Some(recorded),
-        }
-    }
-
-    /// Whether its profile let it start spawns. `None` where it had none, which didn't forbid it.
-    pub fn may_spawn(&self) -> Option<bool> {
-        self.agent()?;
-        let is_primary = self.agent_profile.mode.as_deref() == Some("primary");
-        Some(is_primary || !self.subagents.is_empty())
-    }
-}
-
-/// One of another type than this build knows counts as none, and the rest is still read.
-fn or_default<'de, D: serde::Deserializer<'de>, T: DeserializeOwned + Default>(
-    from: D,
-) -> Result<T, D::Error> {
-    let value = Value::deserialize(from)?;
-    Ok(serde_json::from_value(value).unwrap_or_default())
-}
-
-/// Where a record says how its session was started.
-#[derive(Debug, Clone)]
-pub enum PolicyRef {
-    /// In `policies/`, by this name.
-    Kept(String),
-    Read(Rc<Policy>),
-}
-
-impl PolicyRef {
-    pub fn read(&self) -> Option<&Policy> {
-        match self {
-            Self::Read(policy) => Some(policy),
-            Self::Kept(_) => None,
-        }
-    }
-
-    fn of(hash: Option<String>, inline: Option<Box<Policy>>) -> Option<Self> {
-        hash.map(Self::Kept)
-            .or(inline.map(|it| Self::Read(it.into())))
-    }
-}
-
-/// Many sessions have the same.
-struct Policies {
-    directory: PathBuf,
-    read: BTreeMap<String, Option<Rc<Policy>>>,
-}
-
-impl Policies {
-    fn resolve(&mut self, policy: &mut Option<PolicyRef>, problems: &mut Vec<String>) {
-        let Some(PolicyRef::Kept(name)) = policy else {
-            return;
-        };
-        let read = self.read.entry(name.clone()).or_insert_with_key(|name| {
-            let path = self.directory.join(format!("{name}.json"));
-            let read = || io::Result::Ok(serde_json::from_slice(&fs::read(&path)?)?);
-            match read() {
-                Ok(policy) => Some(Rc::new(policy)),
-                Err(why) => {
-                    problems.push(format!("{}: {why}", path.display()));
-                    None
-                }
-            }
-        });
-        if let Some(read) = read {
-            *policy = Some(PolicyRef::Read(read.clone()));
-        }
-    }
 }
 
 /// Where the conversation is, in the terms of [`crate::stores`]: Python records the directory that its file is in, which is below that.
