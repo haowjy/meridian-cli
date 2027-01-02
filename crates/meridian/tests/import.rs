@@ -265,14 +265,27 @@ fn reimport_keeps_history_when_records_shrink() {
     // Child p7 with launch 1 report.
     record(python.path(), "p7", 1, "First of p7");
 
+    // Chat c8 whose conversation will change to a newer native session.
+    let c8_dir = claude_transcript(store.path(), "conv-c8-first");
+    append_chat(
+        python.path(),
+        json!({
+            "v": 1, "event": "start", "chat_id": "c8", "kind": "primary", "harness": "claude",
+            "harness_session_id": "conv-c8-first", "native_store": c8_dir,
+            "session_instance_id": "i8", "started_at": "2026-12-20T10:00:00Z"
+        }),
+    );
+
     let first = import(&home, python.path());
-    assert_eq!(first["new"], 2, "{first}");
+    assert_eq!(first["new"], 3, "{first}");
     let p6_show = home.show("p6");
     assert_eq!(format!("{:?}", p6_show.status), "Failed");
     assert_eq!(p6_show.exit_code, Some(1));
     assert_eq!(home.show("p7").report, "First of p7");
+    assert_eq!(home.show("c8").native_id.as_deref(), Some("conv-c8-first"));
 
-    // Prune p6's spawn dir, and on p7 add launch 2 while deleting launch 1's report.
+    // Prune p6's spawn dir, add launch 2 on p7 while deleting launch 1's report,
+    // and move c8 to a second native session (which must update, not be kept).
     fs::remove_dir_all(&p6).unwrap();
     record(python.path(), "p7", 2, "Second of p7");
     fs::remove_file(
@@ -283,14 +296,25 @@ fn reimport_keeps_history_when_records_shrink() {
             .join("spawns/p7/launches/1/report.md"),
     )
     .unwrap();
+    claude_transcript(store.path(), "conv-c8-second");
+    let sessions_path = python
+        .path()
+        .join("projects")
+        .join(PROJECT)
+        .join("sessions.jsonl");
+    let updated_sessions = fs::read_to_string(&sessions_path)
+        .unwrap()
+        .replace("conv-c8-first", "conv-c8-second");
+    fs::write(&sessions_path, updated_sessions).unwrap();
 
     let second = import(&home, python.path());
     assert_eq!(second["kept"], 2, "{second}");
-    assert_eq!(second["updated"], 0, "{second}");
+    assert_eq!(second["updated"], 1, "{second}");
     let p6_after = home.show("p6");
     assert_eq!(format!("{:?}", p6_after.status), "Failed");
     assert_eq!(p6_after.exit_code, Some(1));
     assert_eq!(home.show("p7").report, "First of p7");
+    assert_eq!(home.show("c8").native_id.as_deref(), Some("conv-c8-second"));
 }
 
 #[test]

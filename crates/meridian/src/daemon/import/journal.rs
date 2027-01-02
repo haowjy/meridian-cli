@@ -24,25 +24,28 @@ pub struct Journal {
 }
 
 /// Whether `new_bytes` keeps every launch, outcome, report, conversation and spawn ID that `old_bytes` has.
+/// Only absence (`Some -> None`) rejects a replacement; a changed value means Python went on and must come over.
 pub fn keeps_everything(old_bytes: &[u8], new_bytes: &[u8]) -> io::Result<bool> {
     let old = read_state(old_bytes)?;
     let new = read_state(new_bytes)?;
-    if old.native_id.is_some() && new.native_id != old.native_id {
+    if old.native_id.is_some() && new.native_id.is_none() {
         return Ok(false);
     }
-    if let Some(old_spawn) = old.imported.as_ref().and_then(|it| it.spawn.as_deref()) {
-        let new_spawn = new.imported.as_ref().and_then(|it| it.spawn.as_deref());
-        let kept = new_spawn.is_some()
-            && (new_spawn == Some(old_spawn) || new.old_ids.iter().any(|it| it == old_spawn));
-        if !kept {
-            return Ok(false);
-        }
+    let has_spawn = |state: &ThreadState| {
+        state
+            .imported
+            .as_ref()
+            .and_then(|it| it.spawn.as_deref())
+            .is_some()
+    };
+    if has_spawn(&old) && !has_spawn(&new) {
+        return Ok(false);
     }
     for old_a in &old.assignments {
         let Some(new_a) = new.assignments.iter().find(|it| it.id == old_a.id) else {
             return Ok(false);
         };
-        if old_a.outcome.is_some() && new_a.outcome != old_a.outcome {
+        if old_a.outcome.is_some() && new_a.outcome.is_none() {
             return Ok(false);
         }
         if new_a.answers.len() < old_a.answers.len() {
