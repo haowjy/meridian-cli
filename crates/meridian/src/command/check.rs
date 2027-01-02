@@ -22,7 +22,7 @@ usage:
   - links:    links to files that aren't there (headings and URLs aren't checked), [[wikilinks]] (not supported; use a
               Markdown link), Git conflict markers, and open `> [!FLAG]` blocks
   - mermaid:  diagrams of no known type, or with a block or `%%{` directive left open
-  - guides:   broken links in AGENTS.md and .context/CONTEXT.md, and a .context/ without its CONTEXT.md or AGENTS.md
+  - guides:   broken links in AGENTS.md and .context/CONTEXT.md, and a .context/CONTEXT.md with no AGENTS.md beside it
   Exits with 1 if there are errors.
 
   --strict    warnings are errors too. Broken links outside of guides are warnings

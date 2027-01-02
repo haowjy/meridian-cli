@@ -47,7 +47,6 @@ fn every_mistake_is_found_on_its_line() {
         (".kgignore", "/ignored/"),
         ("node_modules/page.md", "[gone](gone.md)"),
         ("AGENTS.md", "[gone](gone.md)"),
-        ("empty/.context/notes.md", ""),
         ("alone/.context/CONTEXT.md", ""),
         ("new.mmd", "newDiagram\n"),
     ];
@@ -62,7 +61,6 @@ fn every_mistake_is_found_on_its_line() {
     let expected = [
         "error: AGENTS.md:1 [guides] Broken link: gone.md",
         "warning: alone/.context/CONTEXT.md [guides] there is no AGENTS.md",
-        "error: empty/.context [guides] .context/ has no CONTEXT.md",
         "error: new.mmd:1 [mermaid] unrecognized diagram type: newDiagram",
         "warning: page.md:4 [links] Broken link: gone.md",
         "warning: page.md:5 [links] Broken link: gone.png",
@@ -72,7 +70,7 @@ fn every_mistake_is_found_on_its_line() {
         "error: page.md:22 [links] Git conflict",
         "error: page.md:23 [links] Git conflict",
         "error: page.md:24 [links] Git conflict",
-        "7 errors, 5 warnings (",
+        "6 errors, 5 warnings (",
     ];
     assert_eq!(found.len(), expected.len(), "{said}");
     for (found, expected) in found.iter().zip(expected) {

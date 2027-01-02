@@ -9,7 +9,7 @@ use markdown::{Page, PageLink};
 use meridian::files;
 use meridian_engine::plain_path;
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read};
@@ -88,7 +88,6 @@ pub fn run(paths: &[PathBuf], checks: &[Check]) -> io::Result<Report> {
     let mut run = Run {
         checks,
         files: BTreeMap::new(),
-        contexts: BTreeSet::new(),
         report: Report::default(),
     };
     for path in paths {
@@ -119,8 +118,6 @@ struct Run<'a> {
     checks: &'a [Check],
     /// By their real paths: two of the paths given may hold the same one.
     files: BTreeMap<PathBuf, FoundFile>,
-    /// The `.context/` folders that were looked at, for the same reason.
-    contexts: BTreeSet<PathBuf>,
     report: Report,
 }
 
@@ -139,16 +136,21 @@ impl Run<'_> {
         };
         let mut left = vec![(root, shown)];
         while let Some((directory, shown)) = left.pop() {
-            let entries = fs::read_dir(&directory).and_then(Iterator::collect::<io::Result<_>>);
-            let entries: Vec<fs::DirEntry> = match entries {
+            let entries = match fs::read_dir(&directory) {
                 Ok(entries) => entries,
                 Err(why) => {
                     self.cannot_read(self.checks[0], &shown, &why);
                     continue;
                 }
             };
-            self.check_folder(&directory, &shown, &entries);
             for entry in entries {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(why) => {
+                        self.cannot_read(self.checks[0], &shown, &why);
+                        continue;
+                    }
+                };
                 let (path, name) = (entry.path(), entry.file_name());
                 let shown = shown.join(&name);
                 let kind = entry.file_type();
@@ -191,26 +193,6 @@ impl Run<'_> {
         file.checks.extend(checks);
     }
 
-    fn check_folder(&mut self, directory: &Path, shown: &Path, entries: &[fs::DirEntry]) {
-        let has = |name: &str| entries.iter().any(|it| it.file_name() == name);
-        let context = directory.join(CONTEXT);
-        if !self.checks.contains(&Check::Guides) || !has(CONTEXT) || !context.is_dir() {
-            return;
-        }
-        if !self.contexts.insert(context.clone()) {
-            return;
-        }
-        let shown = shown.join(CONTEXT);
-        if !context.join(CONTEXT_GUIDE).is_file() {
-            let message = format!("{CONTEXT}/ has no {CONTEXT_GUIDE}");
-            self.find(Check::Guides, Severity::Error, &shown, None, message);
-        } else if !has(GUIDE) {
-            let message = format!("there is no {GUIDE} beside {CONTEXT}/");
-            let shown = shown.join(CONTEXT_GUIDE);
-            self.find(Check::Guides, Severity::Warning, &shown, None, message);
-        }
-    }
-
     fn read(&mut self, path: &Path, file: &FoundFile) {
         let shown = &file.shown;
         let wants = |check| file.checks.contains(&check);
@@ -228,6 +210,15 @@ impl Run<'_> {
         let page = Page::read(&text);
         if wants(Check::Guides) {
             self.report.guides += 1;
+            if path.ends_with(CONTEXT_GUIDE)
+                && !path
+                    .parent()
+                    .and_then(Path::parent)
+                    .is_some_and(|it| it.join(GUIDE).is_file())
+            {
+                let message = format!("there is no {GUIDE} beside {CONTEXT}/");
+                self.find(Check::Guides, Severity::Warning, shown, None, message);
+            }
         }
         if wants(Check::Links) {
             self.report.links += page.links.len();
