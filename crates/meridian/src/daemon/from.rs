@@ -13,6 +13,7 @@ use super::deliver::MOST_IN_CHAT;
 use super::describe::Reader;
 use super::held::HeldMessage;
 use super::launch::{Profile, Wanted};
+use super::policy::default_approval;
 use super::requests::{Asked, invalid, own_handle};
 use super::settings::Project;
 use super::state::{Runs, State};
@@ -475,9 +476,7 @@ impl Daemon {
             && let Some(inherited) = handoff.first().and_then(|(_, it)| it.approval)
         {
             let own = profile.as_ref().map(Profile::approval).transpose()?;
-            let primary = &project.config.effective_config.primary;
-            let primary = primary.approval.filter(|_| mode == LaunchMode::NativeTui);
-            if inherited < own.flatten().or(primary).unwrap_or_default() {
+            if inherited < default_approval(own.flatten(), mode, project) {
                 choice.taken.push(format!("approval {inherited}"));
                 approval = Some(inherited);
             }

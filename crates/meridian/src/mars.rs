@@ -218,30 +218,47 @@ pub fn run_launch_bundle(
     }
 }
 
-/// Whether an agent by this bundle may start spawns, by the rule of Python Meridian's `resolve_spawn_access`. `subagents` in
+/// What of a profile only Meridian goes by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ForMeridian {
+    pub may_spawn: bool,
+    /// The project's standing orders and the work item are for it.
+    pub has_standing_context: bool,
+}
+
+/// Whether an agent by this bundle may start spawns goes by the rule of Python Meridian's `resolve_spawn_access`. `subagents` in
 /// the bundle are the profile's and its skills', with what `mars.toml` says of them. The rest is in the profile's file alone, and
 /// one that can't be read gives no right.
-pub fn gives_spawns(bundle: &LaunchBundle, mode: LaunchMode) -> bool {
+pub fn for_meridian(bundle: &LaunchBundle, mode: LaunchMode) -> ForMeridian {
     let mut is_primary = mode == LaunchMode::NativeTui;
+    let mut has_standing_context = true;
+    let says = |may_spawn, has_standing_context| ForMeridian {
+        may_spawn,
+        has_standing_context,
+    };
     if bundle.agent.is_some() {
         let file = bundle.agent_source_path.as_ref();
         let text = file.and_then(|it| crate::files::read(it).ok());
         let Some(profile) = text.and_then(|it| agent::read(&it).into_fields().ok()) else {
-            return false;
+            return says(false, true);
         };
+        has_standing_context = profile.standing_context;
         let own = profile.harness_overrides.entries.get("meridian-cli");
-        let says = match own.and_then(|it| it.get("capabilities")) {
+        let says_of_spawns = match own.and_then(|it| it.get("capabilities")) {
             Some(OrderedValue::Object(all)) => all.get("spawn"),
             _ => None,
         };
-        if let Some(OrderedValue::Bool(says)) = says {
-            return *says;
+        if let Some(OrderedValue::Bool(may_spawn)) = says_of_spawns {
+            return says(*may_spawn, has_standing_context);
         }
         is_primary = profile
             .mode
             .map_or(is_primary, |it| it == AgentMode::Primary);
     }
-    is_primary || !bundle.subagents.is_empty()
+    says(
+        is_primary || !bundle.subagents.is_empty(),
+        has_standing_context,
+    )
 }
 
 fn run_mars_command(
@@ -472,14 +489,11 @@ mod tests {
                 None => bundle.agent = None,
             }
             bundle.agent_source_path = profile.map(|_| file.clone());
-            gives_spawns(
-                &bundle,
-                if is_chat {
-                    LaunchMode::NativeTui
-                } else {
-                    LaunchMode::Contained
-                },
-            )
+            let mode = match is_chat {
+                true => LaunchMode::NativeTui,
+                false => LaunchMode::Contained,
+            };
+            for_meridian(&bundle, mode).may_spawn
         };
         let says = |spawn: &str| {
             format!("harness-overrides: {{meridian-cli: {{capabilities: {{spawn: {spawn}}}}}}}")
@@ -504,7 +518,7 @@ mod tests {
         }
         let mut gone = read(&valid_bundle_json()).unwrap();
         gone.agent_source_path = Some(directory.path().join("gone.md"));
-        assert!(!gives_spawns(&gone, LaunchMode::NativeTui));
+        assert!(!for_meridian(&gone, LaunchMode::NativeTui).may_spawn);
     }
 
     #[test]

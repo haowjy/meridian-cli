@@ -65,8 +65,8 @@ pub const COMMANDS: Commands = Commands {
                                    CLI's command, and which rules of the agent's profile that CLI can't be held to. --json has
                                    the whole first prompt too. For a new spawn or a fork on this machine
       --bg                         return at once; --no-bg, which is the default, waits for the report. A spawn gets the report by itself once its turn has ended,
-                                   and so does a chat, or with its person's next prompt. A person, or a chat in
-                                   agy, gets it with `spawn wait`
+                                   and so does a chat, or with its person's next prompt. A person gets it with
+                                   `spawn wait`
       --continue <handle>          go on with an ended spawn, which becomes yours. It keeps its harness,
                                    directory and instructions
       --machine <machine>          run it on another machine that is trusted here (`hub list`), in the same place in

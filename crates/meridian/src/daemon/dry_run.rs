@@ -2,10 +2,11 @@
 //! the CLI is planned by what plans the real one: for a spawn the shim's own function.
 
 use super::Daemon;
+use super::briefing::{give, opening};
 use super::clearance::Cleared;
 use super::launch::Texts;
 use super::requests::Asked;
-use super::spawn_start::{Prepared, Source};
+use super::spawn_start::{Prepared, Source, introduction};
 use super::state::Recipe;
 use crate::files;
 use crate::shim;
@@ -37,18 +38,14 @@ impl Daemon {
             Source::Copy(copied) => Some(copied),
             Source::New(..) => None,
         };
-        let introduction = match &copied {
-            Some(copied) => Some(copied.introduction(&thread.handle, &asked.caller)),
-            None => handoff.introduction(),
-        };
-        let prompt = match introduction {
-            Some(notice) => format!("{notice}\n\n{}", task.prompt),
-            None => task.prompt.clone(),
-        };
-        let root = cleared.root.clone();
+        let recipe = cleared.recipe();
+        let given = give(&project, &thread.handle, work_dir_name.as_deref(), recipe)?;
+        let opening = opening(&thread.handle, &asked.caller, &given, &recipe.places);
+        let introduction = introduction(&thread.handle, opening, copied.as_deref(), &handoff);
+        let prompt = format!("{introduction}\n\n{}", task.prompt);
         let (policy, changed) = (cleared.policy.clone(), cleared.instructions_changed);
         let (texts, (recipe, env)) = cleared.into_unkept();
-        let launch = self.launch_by(&thread, 1, &thread.handle, &recipe, env, root.as_deref())?;
+        let launch = self.launch_by(&thread, 1, &thread.handle, &recipe, env, given.variables)?;
         let launch = ShimLaunch {
             instructions_changed: changed,
             ..launch
@@ -69,7 +66,7 @@ impl Daemon {
             warnings,
             effort: policy.effort,
             approval: policy.approval,
-            ..would_start(recipe, (program, args), root, length)
+            ..would_start(recipe, (program, args), project.root, length)
         })))
     }
 }

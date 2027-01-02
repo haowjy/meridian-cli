@@ -319,6 +319,7 @@ impl Daemon {
         let told_by = conversation.filter(|_| teller.handle != own);
         Ok(ClientResponse::ChatInstructions {
             file,
+            agent: recipe.agent,
             name,
             told_by,
             is_changed,
@@ -472,7 +473,7 @@ impl Daemon {
             return Ok(None);
         };
         let new = capabilities(recipe.harness).new_instructions;
-        if shown == thread.handle || !matches!(new, NewInstructions::Replaced { .. }) {
+        if shown == thread.handle || new != NewInstructions::Replaced {
             return Ok(None);
         }
         let shown = self.thread(shown)?;

@@ -22,7 +22,7 @@ module is said at its head: read both before you change it.
 | What `import` writes, who may replace a journal, what an old ID means | [importing.md](.context/importing.md) |
 | Messages, reports, `spawn wait`, permission requests, who counts as cold | [delivery.md](.context/delivery.md) |
 | `--task-dir`, a project's root, or any code that takes a thread's directory | [places.md](.context/places.md) |
-| What happens before a CLI starts, or which instructions a conversation has | [starting-a-cli.md](.context/starting-a-cli.md) |
+| What happens before a CLI starts, what its agent is told and given, or which instructions a conversation has | [starting-a-cli.md](.context/starting-a-cli.md) |
 | `--fork`, `--from`, successors, a new field of `Recipe` or option of a launch | [forks-and-from.md](.context/forks-and-from.md) |
 | What a person, an agent or another machine may do, and how deep spawns go | [callers.md](.context/callers.md) |
 | Settings, `[env]`, agents and skills from Mars, anything that asks git | [configuration.md](.context/configuration.md) |
@@ -42,6 +42,7 @@ that asks a question and says the answer is its arguments and `question!` (`comm
    for one goes into `ALSO` there. An option that both a chat and a spawn take is read in `command/start.rs`. One of Python Meridian's that isn't
    built is in `NOT_HERE`, with what to use instead: an agent that learned it there can't ask.
 3. `listing.rs`, for what a new kind of answer looks like to a person.
+4. `daemon/briefing.rs`, if agents should know of it without looking: that text is all that they are told of Meridian's commands.
 
 **An operation of the daemon**, if none does what the command needs, is a variant of `ClientRequest` with its name (`wire.rs`; `target_mut` too if it is about a
 thread), its row and its sample in `registry.rs`, and an arm in `Daemon::perform` (`daemon/requests.rs`) that calls the module whose subject it is. A new kind of

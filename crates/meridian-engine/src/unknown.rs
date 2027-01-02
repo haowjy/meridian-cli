@@ -35,7 +35,6 @@ impl Harness for Unknown {
             forks_apart: false,
             can_join_mid_execution: false,
             supports_permissions: false,
-            reports_background: false,
             takes_skills: false,
             takes_extensions: false,
             needs_program: false,

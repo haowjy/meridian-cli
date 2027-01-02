@@ -16,9 +16,18 @@ pub(crate) fn args(policy: &Policy) -> Vec<String> {
         Approval::Auto => vec!["--permission-mode".into(), "auto".into()],
         Approval::Confirm => vec!["--permission-mode".into(), "manual".into()],
     };
-    if !policy.denied_tools.is_empty() {
+    let mut denied: Vec<_> = policy.denied_tools.iter().map(String::as_str).collect();
+    if !policy.allow_native_subagents {
+        denied.extend([
+            "Agent(Explore)",
+            "Agent(Plan)",
+            "Agent(General-purpose)",
+            "Agent(general-purpose)",
+        ]);
+    }
+    if !denied.is_empty() {
         // In one argument, as it takes every one that follows for another tool. It holds in all modes.
-        let denied = policy.denied_tools.join(",");
+        let denied = denied.join(",");
         args.push(format!("--disallowedTools={denied}"));
     }
     if let Some(effort) = policy.effort.as_deref().filter(|it| EFFORTS.contains(it)) {

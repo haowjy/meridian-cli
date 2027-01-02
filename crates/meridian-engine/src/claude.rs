@@ -90,7 +90,6 @@ impl Harness for Claude {
             forks_apart: false,
             can_join_mid_execution: true,
             supports_permissions: true,
-            reports_background: true,
             takes_skills: false,
             takes_extensions: false,
             needs_program: false,
@@ -101,7 +100,7 @@ impl Harness for Claude {
             // An hour on some accounts. The shorter one is never wrong about a warm cache.
             default_cache_lifetime_secs: Some(300),
             min_version: "2.1.345",
-            new_instructions: NewInstructions::Replaced { since: "2.1.257" },
+            new_instructions: NewInstructions::Replaced,
         }
     }
 
@@ -145,6 +144,16 @@ impl Harness for Claude {
     }
 }
 
+/// Have it be this agent in the place of its own prompt. What the agent is stands in what is appended to that.
+pub(crate) fn be_an_agent(name: &str) -> [String; 4] {
+    let agent = json!({ name: {
+        "description": "Meridian agent profile",
+        "prompt": "Follow the agent profile in the appended system prompt.",
+    } });
+    let [define, choose] = ["--agents", "--agent"].map(str::to_owned);
+    [define, agent.to_string(), choose, name.to_owned()]
+}
+
 fn args(request: &LaunchRequest) -> Vec<OsString> {
     let mut args: Vec<OsString> = "-p --input-format stream-json --output-format stream-json \
         --verbose --include-partial-messages --permission-prompt-tool stdio"
@@ -167,6 +176,8 @@ fn args(request: &LaunchRequest) -> Vec<OsString> {
         (None, Some(prompt)) => flag("--append-system-prompt", prompt.into()),
         (None, None) => {}
     }
+    let agent = request.agent.as_deref().map(be_an_agent);
+    args.extend(agent.into_iter().flatten().map(OsString::from));
     if request.instructions_changed {
         args.extend(NOT_THE_FIRST.map(OsString::from));
     }

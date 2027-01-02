@@ -98,7 +98,6 @@ impl Harness for Codex {
             can_join_mid_execution: true,
             supports_permissions: true,
             // A command that it left running may go on.
-            reports_background: false,
             takes_skills: false,
             takes_extensions: false,
             needs_program: false,
@@ -178,6 +177,11 @@ pub(crate) fn add_instructions(params: &mut Value, configured: Option<&str>, our
     let own = given.or(configured).filter(|it| !it.trim().is_empty());
     let all = own.map_or_else(|| ours.to_owned(), |own| format!("{own}\n\n{ours}"));
     params["developerInstructions"] = json!(all);
+}
+
+/// In the place of Codex's own, where ours make an agent of it. Codex goes by what it was last opened with.
+pub(crate) fn be_an_agent(params: &mut Value) {
+    params["baseInstructions"] = json!("Follow the agent profile in your developer instructions.");
 }
 
 /// The request that adds ours to the history of a thread, which has others or none.
@@ -500,6 +504,9 @@ impl CodexAdapter {
         }
         if let Some(ours) = &request.system_prompt {
             add_instructions(&mut params, self.configured.as_deref(), ours);
+        }
+        if request.agent.is_some() {
+            be_an_agent(&mut params);
         }
         let method = match &request.mode {
             SessionMode::Fresh => "thread/start",

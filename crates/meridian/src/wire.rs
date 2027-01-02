@@ -110,6 +110,9 @@ pub struct ShimLaunch {
     /// The file with what the agent is held to (`meridian_engine::policy::Policy`). It is open without one, as an older build has all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy_file: Option<PathBuf>,
+    /// Its profile, which is in there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     /// What a recipe calls them (`Recipe::instructions`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub instructions_name: String,
@@ -844,7 +847,7 @@ pub struct ChatStartRequest {
     #[serde(default)]
     pub task_dir: Option<PathBuf>,
     pub terminal: TerminalInfo,
-    /// For the server behind the TUI, for Mars, to ask a CLI for its version, and for where it keeps its sessions. Where none of that is needed, only what sets
+    /// For the server behind the TUI, for Mars, and for where it keeps its sessions. Where none of that is needed, only what sets
     /// a launch's configuration.
     #[serde(default)]
     pub env: Vec<(String, String)>,
@@ -934,9 +937,9 @@ pub struct ChatLaunch {
     pub args: Vec<String>,
     pub env_remove: Vec<String>,
     pub cwd: PathBuf,
-    /// For what its agent runs elsewhere. Absent outside of any project.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub project_root: Option<PathBuf>,
+    /// Meridian's own variables for its agent, none of which is a secret.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub given: Vec<(String, String)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
     /// Where neither a plugin nor a server tells of the chat's conversations.
@@ -1116,6 +1119,9 @@ pub enum ClientResponse {
     ChatInstructions {
         /// Holds them. Absent when its agent is told nothing of ours.
         file: Option<PathBuf>,
+        /// Whose profile is in there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
         /// What the log is to say that the conversation holds.
         name: String,
         /// The thread that they are of, unless it is the TUI's own.

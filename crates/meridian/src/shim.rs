@@ -193,6 +193,7 @@ fn request(
         policy_hook,
         system_prompt: system_prompt.map(|it| read(it)).transpose()?,
         system_prompt_file: launch.system_prompt_file.clone(),
+        agent: launch.agent.clone(),
         instructions_name: launch.instructions_name.clone(),
         instructions_changed: launch.instructions_changed,
         own_dir: thread_directory.map(|it| it.join("instructions")),

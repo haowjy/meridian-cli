@@ -16,15 +16,8 @@ use std::path::{Path, PathBuf};
 
 /// The files that a CLI's settings may be in. Errors are for a person, and name the file.
 pub struct UserFiles<'a> {
-    pub home: &'a Path,
-    /// What a file says, wherever links lead. Empty where there is no such file.
-    pub read: &'a dyn Fn(&Path) -> Result<String, String>,
-}
-
-impl UserFiles<'_> {
-    pub fn read(&self, path: &Path) -> Result<String, String> {
-        (self.read)(path)
-    }
+    /// Read relative to the home that the CLI gets. Empty where there is no such file.
+    pub read_at_home: &'a dyn Fn(&Path) -> Result<String, String>,
 }
 
 /// `adapter.rs` says which module each one is. Written and read by its name (`unknown.rs`).
@@ -129,9 +122,6 @@ pub struct HarnessCapabilities {
     pub forks_apart: bool,
     pub can_join_mid_execution: bool,
     pub supports_permissions: bool,
-    /// Whether it says that work goes on after an execution, as `background.changed`. Of a CLI that doesn't,
-    /// silence tells nothing.
-    pub reports_background: bool,
     pub takes_skills: bool,
     pub takes_extensions: bool,
     /// Whether it is a protocol that many programs speak, so that a launch has to name one and may describe
@@ -172,17 +162,11 @@ pub enum NewInstructions {
     /// It has that of each launch.
     Taken,
     /// It keeps the one it began with. A launch with [`LaunchRequest::instructions_changed`] goes by its own instead, which
-    /// the next one needs again. An older version than this doesn't start with that.
-    Replaced { since: &'static str },
+    /// the next one needs again.
+    Replaced,
     /// A launch with that adds it at the end of the conversation, which then has it for good. All that came before stays
     /// in the provider's cache.
     Added,
-}
-
-/// Whether a CLI that calls itself this, if it does, has what came with that version.
-pub fn is_version_from(found: Option<&str>, since: &str) -> bool {
-    let found = found.and_then(version);
-    found.is_some() && found >= version(since)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -243,6 +227,8 @@ pub struct LaunchRequest {
     /// The same text on disk, for a CLI that takes it as an argument: one argument holds at most
     /// 128 KiB on Linux, and a whole command line 32 KiB on Windows.
     pub system_prompt_file: Option<PathBuf>,
+    /// The agent that the system prompt makes of it. Claude and Codex then go by that in the place of their own.
+    pub agent: Option<String>,
     /// What the host calls this system prompt, or its having none.
     pub instructions_name: String,
     /// The conversation that goes on may go by another system prompt than this, so the CLI is to be given it anew, or told that
@@ -275,6 +261,7 @@ impl LaunchRequest {
             policy_settings: None,
             cwd,
             system_prompt: None,
+            agent: None,
             system_prompt_file: None,
             instructions_name: String::new(),
             instructions_changed: false,

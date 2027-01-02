@@ -9,7 +9,7 @@ use crate::{HOME_VARIABLE, same_variable};
 use serde_json::Value;
 use std::ffi::OsString;
 use std::io::{self, ErrorKind, Read};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// For [`LaunchRequest::policy_settings`], once the request has its policy and its other settings.
 ///
@@ -30,11 +30,11 @@ pub fn policy_settings(
     let mut variables = environment.iter().chain(&request.extra_env).rev();
     let home = variables.find(|(name, _)| same_variable(name, HOME_VARIABLE));
     let home = home.filter(|(_, value)| !value.is_empty());
-    let no_home = || io::Error::other(format!("the CLI's environment has no {HOME_VARIABLE}"));
-    let home = PathBuf::from(&home.ok_or_else(no_home)?.1);
-    let read = |path: &Path| {
-        let path =
-            std::fs::canonicalize(path).map_or_else(|_| path.to_owned(), |it| plain_path(&it));
+    let read_at_home = |path: &Path| {
+        let no_home = || format!("the CLI's environment has no {HOME_VARIABLE}");
+        let home = Path::new(&home.ok_or_else(no_home)?.1);
+        let path = home.join(path);
+        let path = std::fs::canonicalize(&path).map_or(path, |it| plain_path(&it));
         let mut bytes = Vec::new();
         let read = open_file(&path).and_then(|file| file.take(LONGEST).read_to_end(&mut bytes));
         match read {
@@ -51,8 +51,7 @@ pub fn policy_settings(
         }
     };
     let files = UserFiles {
-        home: &home,
-        read: &read,
+        read_at_home: &read_at_home,
     };
     let settings = harness(request.kind).policy_settings(&request, &files);
     settings.map_err(|why| io::Error::new(ErrorKind::InvalidData, why))

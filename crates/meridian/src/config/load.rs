@@ -172,11 +172,11 @@ pub struct CompiledConfig {
     pub project_folders: Aside,
 }
 
-/// `[env]` or `[workspace]` of the project's `meridian.toml`, which an agent or a clone may have written. **As it is read it is in no
-/// other field**: only [`CompiledConfig::count_project_env`] and [`CompiledConfig::count_project_folders`] put it there.
+/// What needs the owner's agreement: the project's variables and folders. Contexts are also in the merged settings;
+/// `Contexts::of` checks [`CompiledConfig::lets_into`] before using them.
 #[derive(Debug, Clone, Default)]
 pub struct Aside {
-    /// The variables, or the folders' paths, by name.
+    /// The variables by name, or the folders' paths by `workspace.<name>` and `context.<name>`.
     pub values: BTreeMap<String, String>,
     pub standing: EnvStanding,
 }
@@ -229,15 +229,25 @@ impl CompiledConfig {
         }
     }
 
-    /// The same for the folders that it names.
+    /// The same for the folders that it names. Of a context only the standing matters ([`Self::lets_into`]).
     pub fn count_project_folders(&mut self) {
         self.project_folders.standing = EnvStanding::Counts;
         for (name, path) in self.project_folders.values.clone() {
-            if self.takes_from_project(&["workspace", &name, "path"], &path) {
-                let folder = self.effective_config.workspace.entry(name);
+            let Some(name) = name.strip_prefix("workspace.") else {
+                continue;
+            };
+            if self.takes_from_project(&["workspace", name, "path"], &path) {
+                let folder = self.effective_config.workspace.entry(name.to_owned());
                 folder.or_default().path = Some(path.into());
             }
         }
+    }
+
+    /// Whether this context counts for the project.
+    pub fn lets_into(&self, context: &str) -> bool {
+        let folders = &self.project_folders;
+        let is_asked_about = folders.values.contains_key(&format!("context.{context}"));
+        !is_asked_about || folders.standing == EnvStanding::Counts
     }
 
     /// Unless the `meridian.local.toml` beside it has another.

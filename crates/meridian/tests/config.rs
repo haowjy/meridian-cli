@@ -263,7 +263,8 @@ const JUDGED: [(&str, &[&str]); 6] = [
     ),
     (
         "it names texts for the owner's own agents, in the project or in a clone that the user has. An agent on \
-         another machine gets the user's alone. Before a CLI is let into one, its owner has to confirm it",
+         another machine gets the user's alone. An agent that asks before it acts works in a clone only once its owner has confirmed \
+         it (`daemon/confirmed.rs`)",
         &[
             "context.<name>.source",
             "context.<name>.path",
@@ -336,8 +337,11 @@ fn a_project_cannot_set_what_is_the_users() {
 fn a_projects_folders_are_set_aside_until_they_count() {
     let files = Files::new();
     files
-        .user("[workspace.a]\npath = '/mine'\naccess = 'ro'")
-        .project("[workspace.a]\npath = '..'\naccess = 'rw'\n[workspace.b]\npath = '../its'")
+        .user("[workspace.a]\npath = '/mine'\naccess = 'ro'\n[context.mine]\nsource = 'git'\nremote = 'git@host:me/mine'")
+        .project(
+            "[workspace.a]\npath = '..'\naccess = 'rw'\n[workspace.b]\npath = '../its'\n\
+             [context.its]\nsource = 'git'\nremote = 'git@host:me/other'\n[context.inside]\npath = 'docs'",
+        )
         .local("[workspace.b]\npath = '../b'");
     let mut config = files.valid();
     assert_eq!(codes(&config), []);
@@ -350,7 +354,10 @@ fn a_projects_folders_are_set_aside_until_they_count() {
     // On Windows it gets a drive.
     assert!(path.ends_with("mine") && access == Access::Ro, "{path:?}");
     assert_eq!(folder(&config, "b"), b);
+    let let_in = |config: &CompiledConfig| ["mine", "inside", "its"].map(|it| config.lets_into(it));
+    assert_eq!(let_in(&config), [true, true, false]);
     config.count_project_folders();
+    assert_eq!(let_in(&config), [true, true, true]);
     assert_eq!(folder(&config, "a"), (files.project.join(".."), Access::Ro));
     assert_eq!(folder(&config, "b"), b);
 }

@@ -477,15 +477,6 @@ pub async fn connect(home: &Path, id: &str) -> io::Result<ClientStream> {
     UnixStream::connect(socket(home, id)?).await
 }
 
-/// What a program that the engine started has left behind in its own session. Only before its exit is collected: until then
-/// its number is still its own.
-pub fn end_left_by(pid: u32) {
-    if let Ok(group) = libc::pid_t::try_from(pid) {
-        // SAFETY: a system call that takes no pointer.
-        unsafe { libc::kill(-group, libc::SIGKILL) };
-    }
-}
-
 /// A shim this program started.
 pub struct ShimProcess(Child);
 

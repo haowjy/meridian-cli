@@ -2,6 +2,7 @@
 //! disk. A fork (`fork.rs`) and another machine's start (`run_for.rs`) begin here too.
 
 use super::Daemon;
+use super::briefing;
 use super::clearance::{Cleared, Launching, Seen};
 use super::converse::first_message;
 use super::environment::Environment;
@@ -147,7 +148,9 @@ impl Daemon {
         if let Some(text) = &task.description {
             check_description(text)?;
         }
-        caller.child(place, config.spawn.max_depth)
+        let begun = caller.child(place, config.spawn.max_depth)?;
+        project.check_spawn_directory(&begun.0)?;
+        Ok(begun)
     }
 
     /// What a new spawn is started by, as things stand now.
@@ -188,8 +191,11 @@ impl Daemon {
                     ..Recipe::new(harness, LaunchMode::Contained, places, limits)
                 };
                 match profile {
-                    Some(profile) => profile.apply(&mut recipe, &mut texts),
-                    None => give_instructions(&mut recipe, &mut texts, new.system_prompt.clone()),
+                    Some(profile) => profile.apply(&mut recipe, &mut texts, project),
+                    None => {
+                        let own = new.system_prompt.clone();
+                        give_instructions(&mut recipe, &mut texts, own, project, None);
+                    }
                 }
                 (recipe, None)
             }
@@ -248,6 +254,7 @@ impl Daemon {
             warnings,
         };
         let response = ClientResponse::Accepted(accepted);
+        let created_work = work_dir_name.clone();
         let created = Created {
             parent: asked.caller.parent_name(),
             work_dir_name,
@@ -263,20 +270,21 @@ impl Daemon {
             .as_ref()
             .and_then(|it| it.before.instructions_held.clone());
         facts.extend(held.map(|name| Fact::InstructionsHeld { name }));
-        let introduction = match copied {
-            Some(copied) => Some(copied.introduction(&handle, &asked.caller)),
-            None => handoff.introduction(),
-        };
+        let recipe = cleared.recipe();
+        let given = briefing::give(&project, &handle, created_work.as_deref(), recipe)?;
+        let opening = briefing::opening(&handle, &asked.caller, &given, &recipe.places);
+        let introduction = introduction(&handle, opening, copied.as_deref(), &handoff);
         let mut message = first_message(
             attempt.2.clone(),
             &asked.caller,
             task.prompt.clone(),
-            introduction,
+            Some(introduction),
         );
         message.report_to = report_to;
         let start = Start {
             facts,
             cleared,
+            given,
             message,
             request: asked.record(&response)?,
         };
@@ -284,4 +292,19 @@ impl Daemon {
         self.threads.borrow_mut().insert(handle, thread);
         Ok(response)
     }
+}
+
+/// What a new spawn is told ahead of its task.
+pub fn introduction(
+    handle: &str,
+    opening: String,
+    copied: Option<&Copied>,
+    handoff: &Handoff,
+) -> String {
+    let (first, last) = match copied {
+        Some(copied) => (Some(copied.introduction(handle)), None),
+        None => (None, handoff.introduction()),
+    };
+    let parts = first.into_iter().chain([opening]).chain(last);
+    Vec::from_iter(parts).join("\n\n")
 }
