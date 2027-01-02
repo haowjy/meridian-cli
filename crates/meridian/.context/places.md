@@ -40,9 +40,8 @@ The task directory, the start directory and the project, and who tells an agent 
   looked at for the last time. Don't take the bare path out before that, and don't look at one that the request doesn't use.
 - **A session's `MERIDIAN_PROJECT_DIR` is its `project_root`** (`Daemon::give`), for a command that works without the daemon and
   runs outside of any project. An agent can change it, as it can every variable that it is given, so the daemon never asks for one, but of a Python session.
-- **An agent is told where it works by `briefing.rs`.** A spawn has the path in its first message, and its instructions name only the variable
-  that holds it: with the path in there two spawns in two worktrees would share no prompt cache, and after a summary the variable still says it. A chat's
-  instructions have the path, since nobody writes its first message. The text names the instruction files of the task directory and doesn't
+- **An agent is told where it works by `briefing.rs`.** A spawn gets the path in its first message and only the variable
+  in its instructions ([starting-a-cli.md](starting-a-cli.md)); a chat gets the path in its instructions, since nobody writes its first message. The text names the instruction files of the task directory and doesn't
   quote them: in a worktree the CLI has mostly loaded the same file from the main checkout, and a quote would leave out imports and rules.
 - **No agent of ours works in a clone that Meridian keeps in sync** (`synced_clone` in `context.rs`), as its changes would be committed and pulled
   over. A spawn is refused there, and a chat is warned.
