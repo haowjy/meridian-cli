@@ -7,7 +7,6 @@ use super::table::{Conversation, Fate, Identity, Table};
 use crate::transport::replace_private;
 use crate::wire::{Refusal, utc};
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io;
@@ -15,121 +14,8 @@ use std::path::{Path, PathBuf};
 
 const FILE: &str = "left-behind.jsonl";
 
-/// The left-behind IDs kept in memory: per ID, the projects where it was left behind and whether it was that session's own ID there.
-#[derive(Default)]
-pub struct Names {
-    loaded: RefCell<Option<Snapshot>>,
-}
-
-/// Built off the daemon's thread by an import or on first need.
-#[derive(Default)]
-pub struct Snapshot {
-    projects: Vec<String>,
-    by_id: HashMap<String, Vec<(u32, bool)>>,
-}
-
-#[derive(Deserialize)]
-struct Entry {
-    project: String,
-    #[serde(default)]
-    is_chat: bool,
-    #[serde(default)]
-    chat: Option<String>,
-    #[serde(default)]
-    spawns: Vec<String>,
-}
-
-fn own_id<'a>(is_chat: bool, chat: Option<&'a str>, spawns: &'a [String]) -> Option<&'a str> {
-    if is_chat {
-        chat.or_else(|| spawns.first().map(String::as_str))
-    } else {
-        spawns.first().map(String::as_str).or(chat)
-    }
-}
-
-impl Snapshot {
-    fn from_entries<'a>(entries: impl Iterator<Item = &'a LeftBehind>) -> Self {
-        let mut built = Self::default();
-        let mut index = HashMap::new();
-        for entry in entries {
-            let own = own_id(entry.is_chat, entry.chat.as_deref(), &entry.spawns);
-            let ids = entry.chat.iter().chain(&entry.spawns).map(String::as_str);
-            built.record(&mut index, &entry.project, own, ids);
-        }
-        built.by_id.shrink_to_fit();
-        built
-    }
-
-    fn load(home: &Path) -> io::Result<Self> {
-        let text = match fs::read_to_string(path(home)) {
-            Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            text => text?,
-        };
-        let mut built = Self::default();
-        let mut index = HashMap::new();
-        for line in text.lines() {
-            let Ok(entry) = serde_json::from_str::<Entry>(line) else {
-                continue;
-            };
-            let own = own_id(entry.is_chat, entry.chat.as_deref(), &entry.spawns);
-            let ids = entry.chat.iter().chain(&entry.spawns).map(String::as_str);
-            built.record(&mut index, &entry.project, own, ids);
-        }
-        built.by_id.shrink_to_fit();
-        Ok(built)
-    }
-
-    fn record<'a>(
-        &mut self,
-        index: &mut HashMap<String, u32>,
-        project: &str,
-        own: Option<&str>,
-        ids: impl Iterator<Item = &'a str>,
-    ) {
-        let slot = match index.get(project) {
-            Some(&slot) => slot,
-            None => {
-                let slot = self.projects.len() as u32;
-                self.projects.push(project.to_owned());
-                index.insert(project.to_owned(), slot);
-                slot
-            }
-        };
-        for id in ids {
-            let is_own = own == Some(id);
-            let list = self.by_id.entry(id.to_owned()).or_default();
-            if let Some((_, had)) = list.iter_mut().find(|(p, _)| *p == slot) {
-                *had |= is_own;
-            } else {
-                list.push((slot, is_own));
-            }
-        }
-    }
-}
-
-impl Names {
-    /// Projects where `id` was left behind, sorted by project name, and whether any entry there has `id` as its own ID.
-    pub fn of(&self, home: &Path, id: &str) -> io::Result<Vec<(String, bool)>> {
-        if self.loaded.borrow().is_none() {
-            *self.loaded.borrow_mut() = Some(Snapshot::load(home)?);
-        }
-        let loaded = self.loaded.borrow();
-        let snapshot = loaded.as_ref().expect("loaded above");
-        let Some(entries) = snapshot.by_id.get(id) else {
-            return Ok(Vec::new());
-        };
-        let mut found: Vec<_> = entries
-            .iter()
-            .map(|&(slot, is_own)| (snapshot.projects[slot as usize].clone(), is_own))
-            .collect();
-        found.sort_by(|one, other| one.0.cmp(&other.0));
-        Ok(found)
-    }
-
-    pub fn replace(&self, snapshot: Snapshot) {
-        *self.loaded.borrow_mut() = Some(snapshot);
-    }
-}
+/// Per left-behind ID, the projects where it was left behind and whether any entry there has it as its own ID.
+pub type Names = HashMap<String, BTreeMap<String, bool>>;
 
 #[derive(Serialize, Deserialize)]
 pub struct LeftBehind {
@@ -171,7 +57,16 @@ impl LeftBehind {
     }
 
     fn own_id(&self) -> Option<&str> {
-        own_id(self.is_chat, self.chat.as_deref(), &self.spawns)
+        if self.is_chat {
+            self.chat
+                .as_deref()
+                .or_else(|| self.spawns.first().map(String::as_str))
+        } else {
+            self.spawns
+                .first()
+                .map(String::as_str)
+                .or(self.chat.as_deref())
+        }
     }
 }
 
@@ -206,12 +101,8 @@ pub fn collect(table: &Table) -> Vec<LeftBehind> {
 }
 
 /// Merge new left-behind entries with what was already recorded, dropping an entry only once that very session is a thread here.
-/// Returns how many entries remain and the in-memory index built from them.
-pub fn update(
-    home: &Path,
-    found: Vec<LeftBehind>,
-    threads: &[Known],
-) -> io::Result<(usize, Snapshot)> {
+/// Returns how many entries remain.
+pub fn update(home: &Path, found: Vec<LeftBehind>, threads: &[Known]) -> io::Result<usize> {
     let path = path(home);
     let mut entries: BTreeMap<(String, bool, Option<String>, Option<String>), LeftBehind> =
         BTreeMap::new();
@@ -246,22 +137,41 @@ pub fn update(
         text.push(b'\n');
     }
     let count = entries.len();
-    let snapshot = Snapshot::from_entries(entries.values());
     // It is the same as long as nothing came back.
     if fs::read(&path).is_ok_and(|it| it == text) {
-        return Ok((count, snapshot));
+        return Ok(count);
     }
     replace_private(&path, &text)?;
-    Ok((count, snapshot))
+    Ok(count)
 }
 
-/// Read the file to say what a left-behind ID was, once `Names::of` has settled that the answer is this refusal.
-pub fn explain(
-    home: &Path,
-    project: Option<&str>,
-    id: &str,
-    own_only: bool,
-) -> io::Result<io::Error> {
+/// Every left-behind ID in `state/left-behind.jsonl`: per ID, the projects where it was left behind and whether it was that session's own ID there.
+pub fn names(home: &Path) -> io::Result<Names> {
+    let text = match fs::read_to_string(path(home)) {
+        Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(HashMap::new()),
+        text => text?,
+    };
+    let mut found: Names = HashMap::new();
+    for line in text.lines() {
+        let Ok(entry) = serde_json::from_str::<LeftBehind>(line) else {
+            continue;
+        };
+        let own = entry.own_id();
+        for id in entry.chat.iter().chain(&entry.spawns) {
+            let is_own = own == Some(id.as_str());
+            let slot = found
+                .entry(id.clone())
+                .or_default()
+                .entry(entry.project.clone())
+                .or_default();
+            *slot |= is_own;
+        }
+    }
+    Ok(found)
+}
+
+/// Read the file to say what a left-behind ID was, once [`names`] has settled that the answer is this refusal.
+pub fn why(home: &Path, project: Option<&str>, id: &str, own_only: bool) -> io::Result<io::Error> {
     let text = match fs::read_to_string(path(home)) {
         Err(why) if why.kind() == io::ErrorKind::NotFound => String::new(),
         text => text?,

@@ -125,7 +125,7 @@ struct Daemon {
     /// Held by the one import that may run.
     importing: Arc<Mutex<()>>,
     /// IDs in `state/left-behind.jsonl`, loaded on first need and replaced after an import.
-    left_behind: import::left_behind::Names,
+    left_behind: RefCell<Option<import::left_behind::Names>>,
     others: Others,
     unmet: Unmet,
 }
@@ -250,7 +250,7 @@ fn hold(home: Home, lock: ShimLock, supervised: bool) -> io::Result<Left> {
         link: Link::new()?,
         guests: Guests::default(),
         importing: Arc::default(),
-        left_behind: import::left_behind::Names::default(),
+        left_behind: RefCell::default(),
         others: Others::default(),
         unmet: Unmet::default(),
         home,

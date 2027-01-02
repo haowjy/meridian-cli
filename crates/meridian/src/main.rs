@@ -191,8 +191,9 @@ fn main() -> ExitCode {
         ["session", "index", ..] => {
             let mut args = Args::new(args[2..].to_vec());
             let anew = args.flag(fill::ANEW);
+            let background = args.flag(fill::BACKGROUND);
             match args.positional("only --anew") {
-                Ok([]) => in_runtime(fill::run(anew)),
+                Ok([]) => in_runtime(fill::run(anew, background)),
                 Err(problem) => return misuse(&problem, json, &of),
             }
         }

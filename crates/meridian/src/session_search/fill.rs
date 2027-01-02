@@ -21,8 +21,8 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 pub const ANEW: &str = "--anew";
-/// Set when started in the background so it never resurrects a daemon that was stopped meanwhile.
-const BACKGROUND: &str = "MERIDIAN_NEXT_SEARCH_BACKGROUND";
+/// Hidden flag set when started in the background so it never resurrects a daemon that was stopped meanwhile.
+pub const BACKGROUND: &str = "--background";
 /// What was read is kept so often.
 const KEEP: Duration = Duration::from_secs(2);
 
@@ -39,20 +39,18 @@ pub fn start(home: &Home, anew: bool) -> io::Result<()> {
     if matches!(ShimLock::is_free(&home.run("search.lock")), Ok(false)) {
         return Ok(());
     }
-    let mut args = vec!["session".into(), "index".into()];
+    let mut args = vec!["session".into(), "index".into(), BACKGROUND.into()];
     args.extend(anew.then(|| ANEW.into()));
-    let mut environment = home.environment();
-    environment.push((BACKGROUND.into(), "1".into()));
-    detach_daemon(&Image::own(home)?.path, &args, &environment, None).map(drop)
+    detach_daemon(&Image::own(home)?.path, &args, &home.environment(), None).map(drop)
 }
 
-pub async fn run(anew: bool) -> io::Result<ExitCode> {
+pub async fn run(anew: bool, background: bool) -> io::Result<ExitCode> {
     let home = Home::from_environment()?;
     let client = Client {
         origin: Origin::owner(),
         machine: None,
         asks_person: false,
-        may_start: std::env::var_os(BACKGROUND).is_none(),
+        may_start: !background,
     };
     // The home's directories are the daemon's to make.
     client.ask(ClientRequest::Ping).await?;

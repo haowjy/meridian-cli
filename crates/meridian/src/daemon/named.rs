@@ -41,14 +41,15 @@ impl Daemon {
         if let Some(it) = local.filter(|it| it.is_own) {
             return Ok(Some(it.handle.clone()));
         }
-        let left = self.left_behind.of(&self.home.root, id)?;
+        if self.left_behind.borrow().is_none() {
+            *self.left_behind.borrow_mut() = Some(left_behind::names(&self.home.root)?);
+        }
+        let loaded = self.left_behind.borrow();
+        let left = loaded.as_ref().and_then(|it| it.get(id));
         if let Some(project) = project {
-            let local_left = left
-                .iter()
-                .find(|(p, _)| p == &project.id)
-                .map(|(_, own)| *own);
+            let local_left = left.and_then(|it| it.get(&project.id)).copied();
             if local_left == Some(true) {
-                return Err(left_behind::explain(
+                return Err(left_behind::why(
                     &self.home.root,
                     Some(&project.id),
                     id,
@@ -59,7 +60,7 @@ impl Daemon {
                 return Ok(Some(it.handle.clone()));
             }
             if local_left.is_some() {
-                return Err(left_behind::explain(
+                return Err(left_behind::why(
                     &self.home.root,
                     Some(&project.id),
                     id,
@@ -71,9 +72,9 @@ impl Daemon {
             return Ok(Some(id.to_owned()));
         }
         if named.is_empty() {
-            return match left.is_empty() {
-                true => Ok(None),
-                false => Err(left_behind::explain(&self.home.root, None, id, false)?),
+            return match left {
+                None => Ok(None),
+                Some(_) => Err(left_behind::why(&self.home.root, None, id, false)?),
             };
         }
         // Within each project `Index::named` already put the winning thread first (own ID, then most recently used).
@@ -84,19 +85,24 @@ impl Daemon {
                 .all(|seen: &&super::index::Named| seen.project != it.project)
             {
                 // A left-behind session's own ID outranks another thread's alias in that project.
-                if !it.is_own && left.iter().any(|(p, own)| p == &it.project && *own) {
+                if !it.is_own
+                    && left
+                        .and_then(|m| m.get(&it.project))
+                        .copied()
+                        .unwrap_or(false)
+                {
                     continue;
                 }
                 per_project.push(it);
             }
         }
         let left_only: Vec<_> = left
-            .iter()
-            .map(|(p, _)| p.as_str())
-            .filter(|project| per_project.iter().all(|it| it.project != *project))
+            .into_iter()
+            .flat_map(|m| m.keys())
+            .filter(|project| per_project.iter().all(|it| it.project != **project))
             .collect();
         if per_project.is_empty() {
-            return Err(left_behind::explain(&self.home.root, None, id, false)?);
+            return Err(left_behind::why(&self.home.root, None, id, false)?);
         }
         if let [only] = &per_project[..]
             && left_only.is_empty()
