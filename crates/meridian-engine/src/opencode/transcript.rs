@@ -2,7 +2,7 @@
 //! that one's conversations there.
 
 use crate::transcript::text::{body_of, first_text, input_of, some, text_of, tool};
-use crate::transcript::{Builder, Conversations, Database, Kept, Message, Speaker, strip};
+use crate::transcript::{Builder, Conversations, Database, Kept, Message, Speaker};
 use serde_json::{Map, Value};
 use std::io;
 
@@ -41,6 +41,7 @@ fn sessions(database: &dyn Database, which: &str, values: &[&str]) -> io::Result
 }
 
 fn read(database: &dyn Database, id: &str, builder: &mut Builder) -> io::Result<()> {
+    builder.set_id(id);
     // Before there was a table for them, a message had all of its parts itself. By the order of the index on `seq`, so nothing is sorted.
     let query = match tables(database)?.iter().any(|it| it == "session_part") {
         true => {
@@ -63,14 +64,14 @@ fn read(database: &dyn Database, id: &str, builder: &mut Builder) -> io::Result<
             && let Some(done) = last.replace(Row {
                 id: id.to_owned(),
                 kind: kind.unwrap_or_default().to_owned(),
-                data: parsed(data.unwrap_or_default()),
+                data: parsed(data.unwrap_or_default(), builder),
                 parts: Vec::new(),
             })
         {
             done.tell(builder);
         }
         if let (Some(row), Some(part)) = (&mut last, part) {
-            row.parts.push(parsed(part));
+            row.parts.push(parsed(part, builder));
         }
     })?;
     if let Some(done) = last {
@@ -79,9 +80,14 @@ fn read(database: &dyn Database, id: &str, builder: &mut Builder) -> io::Result<
     Ok(())
 }
 
-fn parsed(json: &str) -> Value {
-    let fields = crate::transcript::lines::object(json.as_bytes(), &|_, _| true);
-    fields.map_or_else(|| Value::Object(Map::new()), Value::Object)
+fn parsed(json: &str, builder: &mut Builder) -> Value {
+    match crate::transcript::lines::object(json.as_bytes(), &|_, _| true) {
+        Some(fields) => Value::Object(fields),
+        None => {
+            builder.mark_incomplete();
+            Value::Object(Map::new())
+        }
+    }
 }
 
 struct Row {
@@ -91,12 +97,9 @@ struct Row {
     parts: Vec<Value>,
 }
 
-const MALFORMED: &str = "Malformed OpenCode part content; rendering is incomplete.";
-
 impl Row {
     fn tell(self, builder: &mut Builder) {
         let by = match self.kind.as_str() {
-            "idle" | "model-switched" => return,
             "user" => Speaker::User,
             // Such as the text of a file that the person named.
             "synthetic" => Speaker::Injected,
@@ -105,10 +108,7 @@ impl Row {
                 let parts = own.chain(&self.parts).filter(|it| it.is_object());
                 return parts.for_each(|it| tell_part(it, builder));
             }
-            _ => {
-                return builder
-                    .leave_out("Unsupported OpenCode V2 message type; rendering is incomplete.");
-            }
+            _ => return,
         };
         if let Some(text) = some(text_of(&self.data["text"])) {
             builder.say(Message::Said { by, text });
@@ -118,25 +118,19 @@ impl Row {
 
 fn tell_part(part: &Value, builder: &mut Builder) {
     let Some(kind) = part["type"].as_str() else {
-        return builder.leave_out(MALFORMED);
+        return builder.mark_incomplete();
     };
     match kind {
-        "text" => match part["text"].as_str().map(strip) {
+        "text" => match part["text"].as_str().map(str::trim) {
             Some("") => {}
             Some(text) => builder.say(Message::Said {
                 by: Speaker::Assistant,
                 text: text.to_owned(),
             }),
-            None => builder.leave_out(MALFORMED),
+            None => builder.mark_incomplete(),
         },
         "tool" => tell_call(part, builder),
-        "reasoning" => {
-            if !part["text"].is_string() {
-                builder.leave_out(MALFORMED);
-            }
-        }
-        "step-start" | "step-finish" | "snapshot" | "patch" | "compaction" => {}
-        _ => builder.leave_out("Unsupported OpenCode part content; rendering is incomplete."),
+        _ => {}
     }
 }
 
@@ -144,23 +138,26 @@ fn tell_call(part: &Value, builder: &mut Builder) {
     let state = &part["state"];
     // One that failed isn't shown, nor one that still runs.
     if state["status"] != "completed" {
-        return builder.leave_out("Unrendered OpenCode tool state; rendering is incomplete.");
+        return;
     }
     let texts = |blocks: &Value| {
         let blocks = blocks.as_array().into_iter().flatten();
         let blocks = blocks.filter(|it| it["type"] == "text");
-        let texts = blocks.filter_map(|it| some(strip(it["text"].as_str()?).to_owned()));
+        let texts = blocks.filter_map(|it| some(it["text"].as_str()?.trim().to_owned()));
         some(texts.collect::<Vec<_>>().join("\n"))
     };
-    let own = state["output"].as_str().map(|it| strip(it).to_owned());
+    let own = state["output"].as_str().map(|it| it.trim().to_owned());
     let output = own.or_else(|| texts(&state["content"]));
-    if output.is_none() || !state["input"].is_object() {
-        builder.leave_out(MALFORMED);
-    }
     let output = output.and_then(some).or_else(|| {
         let shown = state["metadata"]["output"].as_str()?;
-        some(strip(shown).to_owned())
+        some(shown.trim().to_owned())
     });
+    let failed = state["metadata"]["exit"]
+        .as_i64()
+        .is_some_and(|code| code != 0)
+        || state["metadata"].get("error").is_some_and(|it| {
+            !it.is_null() && it != &Value::Bool(false) && it.as_str() != Some("")
+        });
     let fields = part.as_object();
     let text = |keys: &[&str]| fields.and_then(|it| first_text(it, keys));
     let name = text(&["name"])
@@ -178,8 +175,11 @@ fn tell_call(part: &Value, builder: &mut Builder) {
     ];
     let body = body_of(input, &about);
     let tool = tool(name, &body, input_of(input));
-    builder.say(Message::call(id.clone(), name, &body, tool));
+    builder.say(Message::Call {
+        id: id.clone(),
+        tool,
+    });
     if let Some(text) = output {
-        builder.say(Message::Result { id, text });
+        builder.say(Message::Result { id, text, failed });
     }
 }

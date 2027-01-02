@@ -7,7 +7,7 @@ mod render;
 
 use crate::client::program;
 use meridian::transcripts::Transcript;
-use meridian_engine::transcript::{Content, Role, Speaker, Step, ToolCall, preview, strip};
+use meridian_engine::transcript::{Content, Role, Speaker, Step, ToolCall, preview};
 use page::{Bounds, Page, Place, USUAL, Window, name, select};
 use render::{LINE, Readable};
 use serde_json::{Value, json};
@@ -58,9 +58,6 @@ struct Turn {
     segment: usize,
     role: Role,
     items: Vec<Item>,
-    /// The messages of the segment that it is made of. 0 where it is of none.
-    first_message: usize,
-    last_message: usize,
 }
 
 impl Known {
@@ -78,8 +75,7 @@ impl Item {
     fn text(&self) -> &str {
         match &self.content {
             Content::Setup(text) | Content::Said { text, .. } | Content::Note(text) => text,
-            Content::Call { marker, .. } => marker,
-            Content::Output => "",
+            Content::Call(_) | Content::Output => "",
         }
     }
 
@@ -91,24 +87,28 @@ impl Item {
                 Speaker::Injected => "injected",
                 Speaker::Assistant | Speaker::Unseen => "assistant",
             },
-            Content::Call { .. } | Content::Output => "tool",
+            Content::Call(_) | Content::Output => "tool",
             Content::Note(_) => "annotation",
         }
     }
 
     fn tool(&self) -> Option<&ToolCall> {
         match &self.content {
-            Content::Call { tool, .. } => Some(tool),
+            Content::Call(tool) => Some(tool),
             _ => None,
         }
     }
 
     fn json(&self, place: Place, clips: bool, has_input: bool, has_result: bool) -> Value {
         let tool = self.tool();
+        let content = match &self.content {
+            Content::Call(tool) => format!("[tool: {}]", render::call(tool, Some(120))),
+            _ => self.text().to_owned(),
+        };
         json!({
             "number": name(place),
             "role": self.role_name(),
-            "content": self.text(),
+            "content": content,
             "tool_call": tool.map(|it| match clips {
                 true => [it.name.clone(), preview(&it.body, LINE)],
                 false => [it.name.clone(), it.body.clone()],
@@ -140,7 +140,7 @@ impl Turn {
 
     fn tools(&self) -> Vec<&Item> {
         let tools = self.items.iter();
-        let is_one = |it: &&Item| matches!(it.content, Content::Call { .. } | Content::Output);
+        let is_one = |it: &&Item| matches!(it.content, Content::Call(_) | Content::Output);
         tools.filter(is_one).collect()
     }
 
@@ -165,8 +165,6 @@ impl Turn {
         json!({
             "index": self.number,
             "segment": self.segment,
-            "segment_start_message": self.first_message,
-            "segment_end_message": self.last_message,
             "role": role_name(self.role),
             "kind": if self.role == Role::Setup { "setup" } else { "interaction" },
             "content": content,
@@ -175,7 +173,7 @@ impl Turn {
     }
 
     fn summary_json(&self) -> Value {
-        let shown = self.shown(|at| !strip(self.items[at].text()).is_empty());
+        let shown = self.shown(|at| !self.items[at].text().trim().is_empty());
         let shown = shown.iter().map(|at| (*at, &self.items[*at]));
         let texts: Vec<_> = shown.clone().map(|(_, it)| it.text()).collect();
         let content = match self.role {
@@ -220,7 +218,7 @@ impl Turns {
             if !self.is_wanted(turn, item) {
                 let item = &mut self.all[turn].items[item - 1];
                 item.result = None;
-                if let Content::Call { tool, .. } = &mut item.content {
+                if let Content::Call(tool) = &mut item.content {
                     tool.input = None;
                 }
             }
@@ -247,8 +245,6 @@ impl Turns {
                     segment,
                     role,
                     items: Vec::new(),
-                    first_message: 0,
-                    last_message: 0,
                 });
                 if let Some(before) = number.checked_sub(1) {
                     self.forget_unwanted_turn(before);
@@ -257,19 +253,14 @@ impl Turns {
             Step::Item {
                 turn: number,
                 item,
-                message,
                 mut content,
             } => {
-                if let Content::Call { tool, .. } = &mut content
+                if let Content::Call(tool) = &mut content
                     && !self.shows_one_item()
                 {
                     tool.input = None;
                 }
                 let turn = &mut self.all[number];
-                if turn.first_message == 0 {
-                    turn.first_message = message;
-                }
-                turn.last_message = turn.last_message.max(message);
                 turn.items.push(Item {
                     content,
                     result: None,
@@ -283,13 +274,12 @@ impl Turns {
             Step::Result {
                 turn: number,
                 item,
-                message,
                 text,
+                ..
             } => {
                 let is_wanted = self.is_wanted(number, item);
                 let is_whole = self.is_raw || self.shows_one_item();
                 let turn = &mut self.all[number];
-                turn.last_message = turn.last_message.max(message);
                 let item = &mut turn.items[item - 1];
                 item.result = match (is_wanted, is_whole) {
                     (false, _) => None,
@@ -318,14 +308,19 @@ pub fn show(
         true => "file".to_owned(),
         false => format!("{} transcript", transcript.cli.name()),
     };
-    let id = transcript.id.clone();
-    let missing = transcript.read(&mut |step| turns.take(step))?;
+    let summary = transcript.read(&mut |step| turns.take(step))?;
+    let id = summary.id.unwrap_or_default();
+    let hints = if summary.incomplete {
+        vec!["Part of this conversation couldn't be read.".to_owned()]
+    } else {
+        Vec::new()
+    };
     let log = Log {
         turns: turns.all,
         readable: turns.readable,
         source,
         id,
-        hints: missing.hints(),
+        hints,
         asked,
         known,
         as_json,

@@ -1,7 +1,7 @@
 //! What a turn and an item look like to a reader.
 
 use super::{Item, Turn};
-use meridian_engine::transcript::{Content, Role, ToolCall, is_space, preview, squeezed, strip};
+use meridian_engine::transcript::{Content, Role, ToolCall, preview, squeezed};
 
 /// The most of a call that is on one line.
 pub const LINE: usize = 200;
@@ -18,7 +18,7 @@ impl Readable {
         let text = (self.0)(&text.replace("\r\n", "\n"));
         let mut short = String::with_capacity(text.len());
         let mut breaks = 0;
-        for it in strip(&text).chars() {
+        for it in text.trim().chars() {
             breaks = if it == '\n' { breaks + 1 } else { 0 };
             if breaks <= 2 {
                 short.push(it);
@@ -44,7 +44,7 @@ pub fn call(tool: &ToolCall, limit: Option<usize>) -> String {
 /// The calls of a turn in which nothing was said.
 pub fn calls(items: &[&Item]) -> String {
     let named = items.iter().take(NAMED).map(|it| match &it.content {
-        Content::Call { tool, .. } => call(tool, Some(NAME)),
+        Content::Call(tool) => call(tool, Some(NAME)),
         _ => "(tool output)".to_owned(),
     });
     let mut named: Vec<_> = named.collect();
@@ -118,7 +118,7 @@ pub fn raw(place: &str, item: &Item, is_whole: bool) -> String {
     if !text.is_empty() {
         lines.push(text.to_owned());
     }
-    if let Content::Call { tool, .. } = &item.content
+    if let Content::Call(tool) = &item.content
         && let Some(input) = tool.input.as_ref().filter(|_| is_whole)
     {
         lines.push(format!("[tool_input]\n{input}"));
@@ -135,7 +135,7 @@ pub fn raw(place: &str, item: &Item, is_whole: bool) -> String {
 pub fn item(place: &str, item: &Item, readable: &Readable) -> String {
     let result = item.result.as_deref();
     match &item.content {
-        Content::Call { tool, .. } => {
+        Content::Call(tool) => {
             let line = format!("[{place}] {}", call(tool, Some(LINE)));
             result.map_or(line.clone(), |it| format!("{line}\n  {it}"))
         }
@@ -151,7 +151,7 @@ pub fn item(place: &str, item: &Item, readable: &Readable) -> String {
 pub fn whole_item(place: &str, item: &Item, readable: &Readable) -> String {
     let result = item.result.as_ref().map(|it| indented(&readable.of(it)));
     match &item.content {
-        Content::Call { tool, .. } => {
+        Content::Call(tool) => {
             let result = result.unwrap_or_else(|| "  (no result)".to_owned());
             let input = tool.input.as_ref();
             match input.filter(|it| **it != squeezed(&tool.body)) {
@@ -197,13 +197,13 @@ fn indented(text: &str) -> String {
 
 fn first_line(text: &str, readable: &Readable) -> Option<String> {
     let text = readable.of(text);
-    let line = lines(&text).find(|it| !strip(it).is_empty())?;
+    let line = lines(&text).find(|it| !it.trim().is_empty())?;
     Some(preview(line, RESULT))
 }
 
 /// What the line of a call says of its result, if anything. Of one without a call, how it begins.
 pub fn outcome(content: &Content, result: &str, readable: &Readable) -> Option<String> {
-    let Content::Call { tool, .. } = content else {
+    let Content::Call(tool) = content else {
         return first_line(result, readable);
     };
     match tool.name.as_str() {
@@ -217,7 +217,9 @@ pub fn outcome(content: &Content, result: &str, readable: &Readable) -> Option<S
             }
         }
         "task" => {
-            let state = task_state(result).map(strip).filter(|it| !it.is_empty());
+            let state = task_state(result)
+                .map(str::trim)
+                .filter(|it| !it.is_empty());
             let first = first_line(between_tags(result).unwrap_or(result), readable);
             match (state, first) {
                 (Some(state), Some(first)) => Some(format!("({state}) {first}")),
@@ -248,15 +250,15 @@ fn after<'a>(text: &'a str, word: &str) -> Option<&'a str> {
 
 /// The first that the output names, such as `exit 1`, `exited with code 1`, `exit_code: 1` or `[exit_code] 1`. Empty for 0.
 fn exit_code(text: &str) -> Option<&str> {
-    let space = |it: &str| it.starts_with(is_space);
+    let space = |it: &str| it.starts_with(char::is_whitespace);
     places_of(text, "exit").find_map(|at| {
         let rest = &text[at + "exit".len()..];
         let mut ends = Vec::new();
         for rest in [after(rest, "ed"), Some(rest)].into_iter().flatten() {
-            let words = rest.trim_start_matches(is_space);
+            let words = rest.trim_start();
             if space(rest) {
                 let with = after(words, "with").filter(|it| space(it));
-                let words = with.map_or(words, |it| it.trim_start_matches(is_space));
+                let words = with.map_or(words, str::trim_start);
                 ends.extend(after(words, "status").or_else(|| after(words, "code")));
             }
             ends.push(rest);
@@ -267,9 +269,9 @@ fn exit_code(text: &str) -> Option<&str> {
             ends.push(rest);
         }
         ends.into_iter().find_map(|rest| {
-            let rest = rest.trim_start_matches(is_space);
+            let rest = rest.trim_start();
             let rest = rest.strip_prefix([':', '=']).unwrap_or(rest);
-            let rest = rest.trim_start_matches(is_space);
+            let rest = rest.trim_start();
             let length = rest.find(|it: char| !it.is_ascii_digit());
             let digits = &rest[..length.unwrap_or(rest.len())];
             (!digits.is_empty()).then(|| digits.trim_start_matches('0'))

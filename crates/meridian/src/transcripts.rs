@@ -9,10 +9,10 @@ use crate::files;
 use crate::stores;
 use crate::transport::error;
 use meridian_engine::adapter::{HarnessKind, Surroundings, conversations, store_variables};
-use meridian_engine::transcript::{Builder, Conversations, Database, Kept, Missing, Step, head};
+use meridian_engine::transcript::{Builder, Conversations, Database, Kept, Step, Summary, head};
 use meridian_engine::{HOME_VARIABLE, plain_path};
 use rusqlite::{Connection, OpenFlags, params_from_iter};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, ErrorKind};
@@ -25,8 +25,9 @@ const BUSY: Duration = Duration::from_millis(100);
 /// A conversation that is there, opened.
 pub struct Transcript {
     pub cli: HarnessKind,
-    /// Its ID, by its CLI.
+    /// Its ID, by its CLI (or filename fallback for `--file` until `read` sees the file's own ID).
     pub id: String,
+    check_id: bool,
     kept_in: KeptIn,
     how: &'static Conversations,
 }
@@ -63,14 +64,6 @@ pub fn find(cli: HarnessKind, store: &Path, id: &str) -> io::Result<Option<Trans
                 return Err(several(id, &files));
             }
             let file = files::open(&path).map_err(|why| cannot_read(&path, &why))?;
-            let lines = head(&file).map_err(|why| cannot_read(&path, &why))?;
-            if let Some(own) = begins(how, &lines).flatten().filter(|it| it != id) {
-                let problem = format!(
-                    "{} is named for the conversation {id}, and says that it is {own}. To read it all the same: --file",
-                    path.display()
-                );
-                return Err(error(ErrorKind::InvalidData, problem));
-            }
             KeptIn::File(path, file)
         }
         Kept::InDatabase { has, .. } => {
@@ -87,6 +80,7 @@ pub fn find(cli: HarnessKind, store: &Path, id: &str) -> io::Result<Option<Trans
     Ok(Some(Transcript {
         cli,
         id: id.to_owned(),
+        check_id: true,
         kept_in,
         how,
     }))
@@ -144,20 +138,29 @@ pub fn own_store(cli: HarnessKind) -> io::Result<Option<PathBuf>> {
 pub fn open(path: &Path) -> io::Result<Transcript> {
     let file = files::open(path).map_err(|why| cannot_read(path, &why))?;
     let lines = head(&file).map_err(|why| cannot_read(path, &why))?;
+    let is_runner_stream = lines
+        .first()
+        .and_then(|it| it.get("record"))
+        .and_then(Value::as_str)
+        .is_some_and(|it| it.starts_with("meridian."));
     let mut read = Vec::new();
     for cli in HarnessKind::ALL {
         let Some(how) = conversations(cli) else {
             continue;
         };
-        let Kept::InFiles { id_of, .. } = &how.kept else {
+        let Kept::InFiles {
+            id_of, begins_with, ..
+        } = &how.kept
+        else {
             continue;
         };
         read.push(cli.name());
-        if let Some(own) = begins(how, &lines) {
+        if !is_runner_stream && lines.iter().any(begins_with) {
             let stem = || path.file_stem().unwrap_or_default().to_string_lossy();
             return Ok(Transcript {
                 cli,
-                id: id_of(path).or(own).unwrap_or_else(|| stem().into_owned()),
+                id: id_of(path).unwrap_or_else(|| stem().into_owned()),
+                check_id: false,
                 kept_in: KeptIn::File(path.to_owned(), file),
                 how,
             });
@@ -169,18 +172,6 @@ pub fn open(path: &Path) -> io::Result<Transcript> {
         read.join(", ")
     );
     Err(error(ErrorKind::InvalidData, problem))
-}
-
-/// Absent for a file that isn't this CLI's by its first lines, and else with the ID that is in them, if one is.
-fn begins(how: &Conversations, lines: &[Map<String, Value>]) -> Option<Option<String>> {
-    let Kept::InFiles {
-        begins_with, id_in, ..
-    } = &how.kept
-    else {
-        return None;
-    };
-    let first = lines.iter().find(|it| begins_with(it))?;
-    Some(id_in(first).map(str::to_owned))
 }
 
 impl Transcript {
@@ -197,7 +188,7 @@ impl Transcript {
     }
 
     /// As far as it is written now.
-    pub fn read(self, tell: &mut dyn FnMut(Step)) -> io::Result<Missing> {
+    pub fn read(self, tell: &mut dyn FnMut(Step)) -> io::Result<Summary> {
         let path = self.path().to_owned();
         let mut builder = Builder::new(tell);
         let read = match (&self.how.kept, self.kept_in) {
@@ -208,7 +199,23 @@ impl Transcript {
             _ => unreachable!("it was opened as it is kept"),
         };
         read.map_err(|why| cannot_read(&path, &why))?;
-        Ok(builder.finish())
+        let mut summary = builder.finish();
+        if self.check_id {
+            if let Some(own) = &summary.id
+                && own != &self.id
+            {
+                let problem = format!(
+                    "{} is named for the conversation {}, and says that it is {own}. To read it all the same: --file",
+                    path.display(),
+                    self.id
+                );
+                return Err(error(ErrorKind::InvalidData, problem));
+            }
+            summary.id = Some(self.id);
+        } else if summary.id.is_none() {
+            summary.id = Some(self.id);
+        }
+        Ok(summary)
     }
 }
 

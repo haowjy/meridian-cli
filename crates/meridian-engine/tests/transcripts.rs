@@ -1,7 +1,7 @@
 //! The numbers of turns and items are cited in people's notes, so each CLI's reader keeps them. The conversations are made up.
 
 use meridian_engine::adapter::{HarnessKind, conversations};
-use meridian_engine::transcript::{Builder, Content, Kept, Missing, Step};
+use meridian_engine::transcript::{Builder, Content, Kept, Step};
 use serde_json::{Value, json};
 
 /// A line for each item: its number, and what it says.
@@ -24,7 +24,7 @@ fn read(cli: HarnessKind, lines: &[Value], unfinished: &str) -> Vec<String> {
         } => said.push(match content {
             Content::Setup(text) => format!("{turn}.{item} setup {text}"),
             Content::Said { by, text } => format!("{turn}.{item} {by:?} {text}"),
-            Content::Call { tool, .. } => format!("{turn}.{item} {} {}", tool.name, tool.body),
+            Content::Call(tool) => format!("{turn}.{item} {} {}", tool.name, tool.body),
             Content::Output => format!("{turn}.{item} output"),
             Content::Note(text) => format!("{turn}.{item} note {text}"),
         }),
@@ -34,7 +34,7 @@ fn read(cli: HarnessKind, lines: &[Value], unfinished: &str) -> Vec<String> {
     };
     let mut builder = Builder::new(&mut tell);
     read(std::fs::File::open(&path).unwrap(), &mut builder).unwrap();
-    assert_eq!(builder.finish(), Missing::default(), "{}", cli.name());
+    assert!(!builder.finish().incomplete, "{}", cli.name());
     said
 }
 
