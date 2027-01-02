@@ -118,23 +118,7 @@ impl Ended {
         match self {
             Self::Closed(closed) => closed.is_lasting(),
             Self::BadFrame | Self::WrongHub => true,
-            // The owner may put it right at any time, on either machine.
             Self::WrongAddress(_) | Self::WrongCaCert(_) | Self::Broken(_) => false,
-        }
-    }
-}
-
-impl std::fmt::Display for Ended {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Closed(Closed { code, reason }) if reason.is_empty() => {
-                write!(f, "the hub closed the connection with code {code}")
-            }
-            Self::Closed(Closed { reason, .. }) => f.write_str(reason),
-            Self::BadFrame => f.write_str("what it sent can't be read"),
-            Self::WrongHub => f.write_str("this is another hub than the one that was joined"),
-            Self::WrongAddress(why) | Self::WrongCaCert(why) => f.write_str(why),
-            Self::Broken(error) => write!(f, "{error}"),
         }
     }
 }
@@ -454,7 +438,7 @@ pub struct Address {
 impl Address {
     /// `wss://hub.example.com`, with a port or a path if need be. `ws://` leads only to this machine.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let bad = |why: &str| Err(format!("{text} is no hub's address: {why}"));
+        let bad = |why: &str| Err(why.to_owned());
         let Ok(uri) = text.parse::<Uri>() else {
             return bad("it isn't a URL");
         };
@@ -594,7 +578,7 @@ pub async fn connect(address: &Address, certificates: Option<&str>) -> Result<So
         let found = lookup_host((bare, *port)).await?;
         let own: Vec<_> = found.filter(|it| it.ip().is_loopback()).collect();
         if own.is_empty() {
-            let why = format!("{host} is another machine, so its hub needs wss://");
+            let why = "the hub is on another machine, so it needs wss://".to_owned();
             return Err(Ended::WrongAddress(why));
         }
         TcpStream::connect(&own[..]).await?

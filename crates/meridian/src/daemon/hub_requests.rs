@@ -3,15 +3,8 @@
 //!
 //! **`join` greets the hub, then writes a new key if it needs one, then enrolls, then writes that this machine is in the
 //! hub. `leave` tells the hub, then writes that it is in none.** Run again, either goes on from wherever it was killed. In
-//! another order the hub could know a key that nobody has. The service comes after joining and after leaving, from the
-//! command line, so neither it nor a slow hub makes joining fail: the answer says what is missing.
-//!
-//! **A machine keeps its key for good, also when it leaves**, and is the same one at every hub that it joins. It gets a
-//! new one only where the old one is lost or was made for another ID or kind, or where the hub's owner revoked it: a hub
-//! gives a known ID another key only then. The old one stays what this machine is until the hub has taken the new one. A
-//! new key is given up at once when the hub's first answer to it is no, never after an answer that can't be read.
-//!
-//! **Leaving a hub keeps the trusted peers.** Trust is in a machine's key, and a hub can't use it.
+//! another order the hub could know a key that nobody has. A new key is given up at once when the hub's first answer to it
+//! is no, never after an answer that can't be read.
 
 use super::Daemon;
 use super::hub_files::{Drain, JoinedHub, Membership};
@@ -63,24 +56,23 @@ impl Daemon {
             self.link.settled(DIAL_LIMIT, || true).await;
         }
         let _ = self.reread(None);
-        self.follow_hub();
-        let mut answer = self.status()?;
+        let own_file = self.follow_hub();
+        let mut answer = self.status(own_file)?;
         if let ClientResponse::HubStatus { status, .. } = &mut answer
             && !caller.is_owner()
-            && let Some(url) = status.url.take()
         {
-            for problem in &mut status.problems {
-                problem.message = problem.message.replace(&url, "the hub's address");
-            }
+            status.url = None;
         }
         Ok(answer)
     }
 
     pub async fn reconnect(self: &Rc<Self>) -> io::Result<ClientResponse> {
         // Whoever joins or leaves is done first.
-        drop(self.change_hub().await);
-        let own = self.hub_files().membership()?;
-        if own.is_none_or(|it| it.hub.is_none()) {
+        let own = match self.change_hub().await.finish() {
+            Some(read) => read?,
+            None => self.hub_files().membership()?,
+        };
+        if own.as_ref().is_none_or(|it| it.hub.is_none()) {
             return Err(not_joined());
         }
         if !self.link.dial_now(DIAL_LIMIT).await {
@@ -90,7 +82,7 @@ impl Daemon {
                  `meridian-next hub status` says how it stands",
             ));
         }
-        self.status()
+        self.status(Some(Ok(own)))
     }
 
     pub fn drain(&self, retire_at: Option<u64>) -> io::Result<ClientResponse> {
@@ -101,13 +93,13 @@ impl Daemon {
         let since = before.map_or_else(unix, |it| it.since);
         self.hub_files().save_drain(&Drain { since, retire_at })?;
         self.link.look();
-        self.status()
+        self.status(None)
     }
 
     pub fn cancel_drain(&self) -> io::Result<ClientResponse> {
         self.hub_files().cancel_drain()?;
         self.link.look();
-        self.status()
+        self.status(None)
     }
 
     /// The key is on disk before the hub hears of it, and the hub is only once it has taken the key. Cut off anywhere,
@@ -120,7 +112,7 @@ impl Daemon {
         kind: Option<Kind>,
     ) -> io::Result<ClientResponse> {
         let _turn = self.change_hub().await;
-        Address::parse(url).map_err(invalid)?;
+        Address::parse(url).map_err(|why| invalid(format!("this is no hub's address: {why}")))?;
         let token = Token::parse(token).ok_or_else(|| {
             invalid(
                 "this is no enrollment token, which begins with mhub_. `meridian-next hub token create` on the hub's \
@@ -130,17 +122,17 @@ impl Daemon {
         let files = self.hub_files();
         let before = files.membership()?;
         let joined = before.as_ref().and_then(|it| it.hub.as_ref());
-        if let Some(JoinedHub { url, hub_id, .. }) = joined
+        if let Some(JoinedHub { hub_id, .. }) = joined
             && *hub_id != token.hub_id
         {
-            return Err(invalid(format!(
-                "this machine is in another hub, {url}, and can be in only one. Leave that first with \
-                 `meridian-next hub leave`. The machines it trusts stay trusted"
-            )));
+            return Err(invalid(
+                "this machine is in another hub, and can be in only one. Leave that first with \
+                 `meridian-next hub leave`. The machines it trusts stay trusted",
+            ));
         }
         let machine = Machine::read_or_create(&self.home)?;
         let failed = |ended: Ended| {
-            let mut problem = explain(url, &machine.id, &ended);
+            let mut problem = explain(&machine.id, &ended);
             // Here nothing tries again by itself.
             if ["unreachable", "closed", "too_slow", "busy"].contains(&&*problem.code) {
                 problem.next_step = "Look whether the address is right and the hub runs, then run the same command again."
@@ -239,8 +231,6 @@ impl Daemon {
             was_joined: false,
             machine_id: id.map_or_else(|| self.own_id(), String::clone),
             hub_not_told: None,
-            // Trust is in a machine's key and not in the hub. Whoever joins again, there or elsewhere, needn't
-            // compare fingerprints anew, and no hub can use it: it hasn't the keys.
             trusted: files.trusted().ok().map(|it| it.len()),
         };
         self.link.stop();
@@ -254,7 +244,7 @@ impl Daemon {
                     // It has forgotten this key already.
                     Ok(Err(it)) if ["revoked", "unknown_machine"].contains(&&*it.code) => None,
                     Ok(Err(it)) => Some(it.message),
-                    Err(_) => Some(format!("{} doesn't answer", hub.url)),
+                    Err(_) => Some("the hub doesn't answer".to_owned()),
                 };
             files.save_membership(Some(&own))?;
             self.forget_heard(None);
@@ -262,7 +252,10 @@ impl Daemon {
         Ok(ClientResponse::HubLeft(left))
     }
 
-    fn status(&self) -> io::Result<ClientResponse> {
+    fn status(
+        &self,
+        own_file: Option<io::Result<Option<Membership>>>,
+    ) -> io::Result<ClientResponse> {
         let files = self.hub_files();
         let own = self.own_at_hub()?;
         let mut problems = Vec::new();
@@ -276,13 +269,6 @@ impl Daemon {
                     Some(_) => "Correct it. Until then what it said before is used.",
                     None => "Correct it. Until then no other machine may do anything here.",
                 },
-            ));
-        }
-        if self.says_no_tags() {
-            problems.push(problem(
-                "config_unusable",
-                "hub.tags are too long, or have a control character in them".to_owned(),
-                "Correct them in config.toml. Until then the other machines see none.",
             ));
         }
         let named = view.named.as_ref();
@@ -299,7 +285,7 @@ impl Daemon {
         }
         let drain = files.drain().err();
         problems.extend(drain.map(|it| told("drain_unreadable", &it)));
-        let own_file = files.membership();
+        let own_file = own_file.unwrap_or_else(|| files.membership());
         let unreadable = own_file.as_ref().err().map(key_unreadable);
         // It may be why there is no connection, and that was said above.
         problems.extend(
@@ -325,7 +311,7 @@ impl Daemon {
         let (connected_since, next_try) = match view.phase {
             Phase::Connected { since } => (Some(since), None),
             Phase::Waiting { next_try } => (None, Some(next_try)),
-            Phase::Off | Phase::Unusable | Phase::Dialing => (None, None),
+            Phase::Off | Phase::Dialing => (None, None),
         };
         let (admission, retire_at) = self.admission();
         let status = HubStatus {

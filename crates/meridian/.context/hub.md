@@ -26,7 +26,8 @@ Joining one, trust, draining, and the hub's own server.
   the old one was revoked. Without `--kind` a machine joins as what it was before: another default would cost a sandbox its key.
 - **Only the owner changes anything about the hub.** A new `hub` request is for the owner alone unless it only reads,
   and none has a `remote_scope`. `token create`, `revoke` and `unquarantine` go to the hub, which can't tell who asks,
-  so the command line refuses an agent those.
+  so the command line refuses an agent those. **The hub's address never goes into a shared message or problem**: it can
+  hold a password, so it stands only in `HubStatus::url`, which is cleared for non-owners.
 - **Draining is checked where work begins** (`takes_new_work`), right before the process is journaled. A new way to
   start or wake a CLI has to check it too. `drained` is worked out, never stored.
 - **An enrollment token stays on the machine that enrolls.** Never send it or suggest it as an argument, and print it

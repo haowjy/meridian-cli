@@ -201,10 +201,12 @@ fn the_daemon_follows_its_configuration() {
     assert_eq!(status["connection"], "connected");
     assert_eq!(problem_codes(&status), ["config_invalid"]);
     std::fs::write(&path, "[hub]\ntags = [\"\\u001b[2J\"]\n").unwrap();
-    desk.sees(&id, |it| it["tags"] == json!([]));
     let status = laptop.status();
     assert_eq!(status["connection"], "connected");
-    assert_eq!(problem_codes(&status), ["config_unusable"]);
+    assert_eq!(problem_codes(&status), ["config_invalid"]);
+    std::fs::write(&path, "[hub]\ntags = [\"arm\"]\n").unwrap();
+    desk.sees(&id, |it| it["tags"] == json!(["arm"]));
+    assert!(problem_codes(&laptop.status()).is_empty());
 }
 
 /// A home with this one's files, whose daemon doesn't run yet.
@@ -1096,9 +1098,11 @@ fn joining_and_leaving_wait_for_each_other() {
 
 #[test]
 fn an_agent_only_looks() {
-    let hub = Hub::start();
+    let mut hub = Hub::start();
     let home = machine("laptop");
+    let desk = machine("desk");
     let status = home.join(&hub);
+    desk.join(&hub);
     let token = hub.token(&[]).text();
     let url = hub.url();
     let id = status["machine_id"].as_str().unwrap();
@@ -1124,15 +1128,13 @@ fn an_agent_only_looks() {
         "drain --cancel",
         "reconnect",
     ];
-    let hub_args = |command: &str| {
-        let args: Vec<_> = ["hub"].into_iter().chain(command.split(' ')).collect();
-        json!(args).to_string()
-    };
-    // At its shell, or with its tool.
-    let look = |commands: &[&str]| {
+    let run_agent = |commands: &[&str]| {
         let mut args = vec!["spawn", "--bg", "--harness", "fake", "--program", AGENT];
         args.extend(["--prompt", "look"]);
-        let commands: Vec<_> = commands.iter().map(|it| hub_args(it)).collect();
+        let commands: Vec<_> = commands
+            .iter()
+            .map(|it| json!(it.split(' ').collect::<Vec<_>>()).to_string())
+            .collect();
         for way in ["--run-meridian", "--meridian-tool"] {
             for command in &commands {
                 args.extend(["--arg", way, "--arg", command]);
@@ -1140,13 +1142,15 @@ fn an_agent_only_looks() {
         }
         home.end(&home.run(&args)).report
     };
-    let refused = look(&owners);
+    let owner_cmds: Vec<String> = owners.iter().map(|it| format!("hub {it}")).collect();
+    let owner_refs: Vec<&str> = owner_cmds.iter().map(String::as_str).collect();
+    let refused = run_agent(&owner_refs);
     assert_eq!(
         refused.matches("only this machine's owner").count(),
         2 * owners.len(),
         "{refused}"
     );
-    let looked = look(&["status", "list", "status --json"]);
+    let looked = run_agent(&["hub status", "hub list", "hub status --json"]);
     assert_eq!(
         looked.matches("Connected to its hub").count(),
         2,
@@ -1161,6 +1165,18 @@ fn an_agent_only_looks() {
         (&after["trusted"], &after["admission"]),
         (&json!(0), &json!("accepting"))
     );
+    // When the hub is away, neither hub status nor remote-peer errors may leak the address.
+    home.trust(&desk);
+    hub.kill();
+    home.until(&["status"], |it| it["connection"] == "waiting");
+    let away = run_agent(&[
+        "hub status",
+        "hub status --json",
+        "spawn show desk/p1",
+        "spawn show desk/p1 --json",
+    ]);
+    assert!(away.contains("the hub can't be reached"), "{away}");
+    assert!(!away.contains(&url), "{away}");
 }
 
 /// Where the system keeps no services for this user, it says so in a `[SKIP <system>]` line and joining still works.

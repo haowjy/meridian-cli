@@ -104,7 +104,7 @@ fn every_key_of_the_catalog_has_its_place_in_the_typed_config() {
             ValueKind::FlooredCount => "-4".to_owned(),
             ValueKind::Text | ValueKind::RawText | ValueKind::Path => "\"x\"".to_owned(),
             ValueKind::Choice(words) => format!("\"{}\"", words[0]),
-            ValueKind::TextList | ValueKind::PathList => "[\"x\"]".to_owned(),
+            ValueKind::TextList | ValueKind::PathList | ValueKind::Tags => "[\"x\"]".to_owned(),
             ValueKind::Hooks => "[{ builtin = \"notify\" }]".to_owned(),
         };
         text += &format!("{key} = {value}\n");

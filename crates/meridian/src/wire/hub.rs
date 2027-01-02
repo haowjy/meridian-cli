@@ -33,8 +33,6 @@ pub enum HubConnection {
     Connected,
     /// It will try again by itself, at `next_try`.
     Waiting,
-    /// The file that says which hub it is in can't be read.
-    Unusable,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

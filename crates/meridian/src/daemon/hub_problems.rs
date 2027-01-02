@@ -47,7 +47,7 @@ fn printable(text: &str) -> String {
         .collect()
 }
 
-pub fn explain(url: &str, machine_id: &str, ended: &Ended) -> HubProblem {
+pub fn explain(machine_id: &str, ended: &Ended) -> HubProblem {
     let certificate = match ended {
         Ended::Broken(problem) => certificate_problem(problem),
         _ => None,
@@ -55,7 +55,7 @@ pub fn explain(url: &str, machine_id: &str, ended: &Ended) -> HubProblem {
     if let Some(why) = certificate {
         return HubProblem {
             code: "bad_certificate".to_owned(),
-            message: format!("the certificate of {url} isn't accepted: {}", printable(&why)),
+            message: format!("the hub's certificate isn't accepted: {}", printable(&why)),
             next_step: "If the hub has a certificate of its own, join again with --ca-cert and the certificate that \
                         signed it."
                 .to_owned(),
@@ -64,30 +64,29 @@ pub fn explain(url: &str, machine_id: &str, ended: &Ended) -> HubProblem {
     let (code, message, next_step) = match ended {
         Ended::Broken(problem) => (
             "unreachable",
-            format!("{url} can't be reached: {problem}"),
+            format!("the hub can't be reached: {problem}"),
             "Look whether the hub runs, this machine is online and the address is right. It is tried again by itself, at \
              least every 30 seconds.",
         ),
         Ended::WrongAddress(why) => (
             "bad_address",
-            format!("{url} can't be the hub's address: {why}"),
-            "Waiting won't help. Join again with the right one, which `meridian-next hub serve` and whatever is in front of \
-             it decide.",
+            format!("the hub's address can't be used: {why}"),
+            "Join again with the right one, which `meridian-next hub serve` and whatever is in front of it decide.",
         ),
         Ended::WrongCaCert(why) => (
             "bad_ca_cert",
             format!("the certificate given with --ca-cert can't be used: {why}"),
-            "Waiting won't help. Join again with the path of a certificate in PEM.",
+            "Join again with the path of a certificate in PEM.",
         ),
         Ended::WrongHub => (
             "wrong_hub",
-            format!("another hub answers at {url} than the one that was meant"),
+            "another hub answers than the one that was meant".to_owned(),
             "Look whether the address and the token are of the same hub. If the hub was set up anew: `meridian-next \
              hub leave`, then join it.",
         ),
         Ended::BadFrame => (
             "bad_frame",
-            format!("what {url} sent can't be read"),
+            "what the hub sent can't be read".to_owned(),
             "Look whether it is a Meridian hub, and whether both are up to date.",
         ),
         // Below 4000 are WebSocket's own codes, which a proxy uses too. No hub has refused anything with those.
@@ -95,9 +94,9 @@ pub fn explain(url: &str, machine_id: &str, ended: &Ended) -> HubProblem {
             "closed",
             match closed.code {
                 1001 | 1012 => {
-                    format!("{url} has closed the connection, as when it stops or restarts")
+                    "the hub has closed the connection, as when it stops or restarts".to_owned()
                 }
-                code => format!("{url} has closed the connection (WebSocket code {code})"),
+                code => format!("the hub has closed the connection (WebSocket code {code})"),
             },
             "It is tried again by itself.",
         ),

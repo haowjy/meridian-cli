@@ -1,10 +1,6 @@
 //! `<home>/hub/`: this machine's key and the hub it is in, the machines it trusts, and whether it takes new work. Each
 //! file is written whole and read when it is needed, so a repaired one counts at once. One that can't be read is refused with its
-//! path: taking it for an absent one would lose a key, a trust or a drain.
-//!
-//! **`device.key` alone says which hub this machine is in, and only once that hub has taken the key beside it.** Both are
-//! one file, so neither is ever there without the other. A key that is to replace it is in `next` until a hub has answered.
-//! The hub's address can hold a password.
+//! path: taking it for an absent one would lose a key, a trust or a drain. The hub's address can hold a password.
 //!
 //! **`cache.json` can be lost at any time**, so it is the one file here that is taken for an empty one when it can't
 //! be read. It is for a daemon that starts while another machine is away. Whatever ends a trust calls
