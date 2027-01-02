@@ -59,7 +59,7 @@ pub fn instructions(recipe: &Recipe, project: &Project, profile: Option<&Profile
     parts.push(where_it_works(recipe));
     parts.extend(folders(&project.contexts().0));
     if recipe.limits.may_spawn {
-        parts.push(spawns(profile));
+        parts.push(spawns(recipe.subagents.as_deref().unwrap_or_default()));
     }
     parts.join("\n\n")
 }
@@ -147,8 +147,7 @@ fn folders(contexts: &[ContextFolder]) -> Option<String> {
     })
 }
 
-fn spawns(profile: Option<&Profile>) -> String {
-    let agents = profile.map(Profile::subagents).unwrap_or_default();
+fn spawns(agents: &[String]) -> String {
     let who = match agents {
         [] => "`meridian spawn subagents` lists the agents, what each is for, and its models."
             .to_owned(),

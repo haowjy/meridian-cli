@@ -129,7 +129,7 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
         let warnings = say_warnings(client, &warnings, json);
         let text = if names.is_empty() {
             if !all {
-                offer(&mut agents, own.and_then(|it| it.agent).as_deref());
+                offer(&mut agents, own.as_ref());
             }
             match json {
                 true => json!({ "agents": agents }).to_string(),
@@ -166,6 +166,7 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
 struct Asking {
     agent: Option<String>,
     may_spawn: bool,
+    subagents: Option<Vec<String>>,
 }
 
 /// The session that asks, if one of Meridian's does. Only the daemon knows that: a CLI's tool server has the variables of the conversation
@@ -178,13 +179,28 @@ async fn asking(client: &Client) -> io::Result<Option<Asking>> {
     Ok(Some(Asking {
         may_spawn: own.may_spawn != Some(false),
         agent: own.agent,
+        subagents: own.subagents,
     }))
 }
 
-/// Those that the agent's profile and skills name, or all where they name none.
-fn offer(agents: &mut Vec<Agent>, asking: Option<&str>) {
-    let own = agents.iter().find(|it| Some(&*it.name) == asking);
-    let named = own.map_or(Vec::new(), |it| it.subagents.clone());
+/// Those that the session may start, or all model-invocable ones where none were named.
+/// A session from before this build has nothing recorded, so take its profile's list.
+fn offer(agents: &mut Vec<Agent>, own: Option<&Asking>) {
+    let named = match own {
+        Some(Asking {
+            subagents: Some(recorded),
+            ..
+        }) => recorded.clone(),
+        Some(Asking {
+            agent,
+            subagents: None,
+            ..
+        }) => agents
+            .iter()
+            .find(|it| Some(&*it.name) == agent.as_deref())
+            .map_or(Vec::new(), |it| it.subagents.clone()),
+        None => Vec::new(),
+    };
     agents.retain(|it| it.model_invocable && (named.is_empty() || named.contains(&it.name)));
 }
 

@@ -1067,6 +1067,7 @@ impl Thread {
             cwd: state.cwd.clone(),
             runs_on: None,
             may_spawn: None,
+            subagents: None,
         })
     }
 }

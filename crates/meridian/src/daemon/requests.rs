@@ -517,6 +517,7 @@ impl Daemon {
                 let mut state = self.describe(&thread, assignment.as_deref(), reader)?;
                 if asked.caller.handle() == Some(&handle) {
                     state.may_spawn = Some(asked.caller.may_start().is_ok());
+                    state.subagents = thread.borrow().state.subagents().map(<[String]>::to_vec);
                 }
                 Ok(ClientResponse::Thread(state))
             }

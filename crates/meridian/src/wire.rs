@@ -1546,6 +1546,9 @@ pub struct ThreadState {
     /// Only for whoever asks about itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub may_spawn: Option<bool>,
+    /// Agents that the caller may start, as decided at its launch. Empty means all model-invocable ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagents: Option<Vec<String>>,
 }
 
 impl ThreadState {

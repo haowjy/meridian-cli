@@ -107,11 +107,6 @@ impl Profile {
         self.says.has_standing_context
     }
 
-    /// Those that it may start, as far as somebody has named any.
-    pub fn subagents(&self) -> &[String] {
-        &self.bundle.subagents
-    }
-
     /// Where the directories of the skills are that are in its instructions.
     pub fn skill_directories(&self) -> Vec<&Path> {
         let loaded = self.bundle.skills.loaded.iter();
@@ -126,6 +121,7 @@ impl Profile {
     /// Into the recipe, and with it whether the agent may start spawns.
     pub fn apply(&self, recipe: &mut Recipe, texts: &mut Texts, project: &Project) {
         recipe.limits.may_spawn = self.says.may_spawn;
+        recipe.subagents = Some(self.bundle.subagents.clone());
         let bundle = &self.bundle;
         let name = |text: &String| Some(text.clone()).filter(|it| !it.is_empty());
         let rules = serde_json::to_string(&self.rules()).expect("Mars wrote it as JSON");
