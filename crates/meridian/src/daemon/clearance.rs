@@ -8,17 +8,18 @@
 //! **Nothing of a launch is on disk before it is cleared**, its instructions among them ([`Texts`]).
 //!
 use super::Daemon;
-use super::confirmed::{open_env, unanswered};
+use super::confirmed::{unanswered, unconfirmed};
 use super::instructions::Renewal;
 use super::launch::Texts;
+use super::policy::{Held, hold};
 use super::requests::{Asked, invalid};
 use super::settings::Project;
-use super::state::{Recipe, State};
+use super::state::Recipe;
 use super::thread::Thread;
-use crate::limits::with_configured;
+use crate::limits::{Limits, with_configured};
 use crate::wire::ClientResponse;
 use crate::{stores, version};
-use meridian_engine::adapter::{NewInstructions, Surroundings, capabilities};
+use meridian_engine::adapter::{NewInstructions, Policy, Surroundings, capabilities};
 use std::io;
 use std::path::PathBuf;
 use tokio::task::spawn_blocking;
@@ -28,10 +29,13 @@ use tokio::task::spawn_blocking;
 pub struct Launching {
     recipe: Recipe,
     texts: Texts,
+    held: Held,
+    /// The most that it was given.
+    most: Limits,
     /// Of whoever asks, with the `[env]` of its project.
     env: Vec<(String, String)>,
-    /// Which variables of its project it goes without, for want of an answer. With somebody to give one it doesn't start.
-    open_env: Option<String>,
+    /// What its project sets and it goes without, for want of an answer. With somebody to give one it doesn't start.
+    open: Option<String>,
     /// Of its project. A CLI finds there what the project gives it to run.
     root: Option<PathBuf>,
     /// It goes on with a conversation that may not go by its instructions.
@@ -45,15 +49,18 @@ pub struct Before {
     pub instructions_held: Option<String>,
     /// Absent before there is one.
     store: Option<Option<String>>,
+    inputs: PathBuf,
 }
 
 impl Before {
-    pub fn of(state: &State) -> Self {
+    pub fn of(thread: &Thread) -> Self {
+        let state = &thread.state;
         let store = state.native_id.as_ref();
         Self {
             handle: state.handle.clone(),
             instructions_held: state.instructions_held.clone(),
             store: store.map(|_| state.native_store.clone()),
+            inputs: thread.inputs().to_owned(),
         }
     }
 }
@@ -73,12 +80,17 @@ pub struct Cleared {
     recipe: Recipe,
     texts: Texts,
     env: Vec<(String, String)>,
+    pub policy: Policy,
+    /// The most that a process of a thread which it begins ever gets.
+    pub at_birth: Limits,
     /// Of its project.
     pub root: Option<PathBuf>,
     /// Its conversation is given its instructions anew.
     pub instructions_changed: bool,
     /// For whoever starts it.
     pub warnings: Vec<String>,
+    /// The same, of what its agent is and isn't held to. That doesn't change with each message.
+    pub policy_notes: Vec<String>,
 }
 
 type Parts = (Recipe, Vec<(String, String)>);
@@ -86,7 +98,7 @@ type Parts = (Recipe, Vec<(String, String)>);
 impl Launching {
     /// **A conversation is only gone on with where it is.** Elsewhere the CLI would find none with its ID, or another one.
     pub fn new(
-        (mut recipe, texts): (Recipe, Texts),
+        (mut recipe, mut texts): (Recipe, Texts),
         before: Option<&Before>,
         project: &Project,
         env: &[(String, String)],
@@ -117,13 +129,24 @@ impl Launching {
             )));
         }
         recipe.native_store = here;
-        let held = before.and_then(|it| it.instructions_held.as_deref());
+        let inputs = before.map(|it| &*it.inputs);
+        let rules = recipe.policy_hash.as_ref();
+        let rules = rules.map(|it| texts.rules(it, inputs)).transpose()?;
+        let most = recipe.limits;
+        let held = hold(&mut recipe, &mut texts, rules.as_ref(), project)?;
+        let goes_by = before.and_then(|it| it.instructions_held.as_deref());
         Ok(Self {
-            may_lack: recipe.may_miss_in(held),
+            may_lack: recipe.may_miss_in(goes_by),
             recipe,
             texts,
+            open: unconfirmed(
+                project.root.as_deref(),
+                &project.config,
+                !held.policy.approval.is_open(),
+            ),
+            held,
+            most,
             env,
-            open_env: open_env(project.root.as_deref(), &project.config),
             root: project.root.clone(),
         })
     }
@@ -134,9 +157,12 @@ impl Launching {
             recipe: self.recipe,
             texts: self.texts,
             env: self.env,
+            policy: self.held.policy,
+            at_birth: self.most,
             root: self.root,
             instructions_changed: renewal.is_due,
-            warnings: renewal.warning.into_iter().chain(self.open_env).collect(),
+            warnings: renewal.warning.into_iter().chain(self.open).collect(),
+            policy_notes: self.held.notes,
         }
     }
 
@@ -175,7 +201,7 @@ impl Daemon {
                 Seen::Answer(answer) => return Ok(Seen::Answer(answer)),
                 Seen::Launch(launching, found) => (launching, found),
             };
-            if let (Some(why), Some(root)) = (&launching.open_env, &launching.root)
+            if let (Some(why), Some(root)) = (&launching.open, &launching.root)
                 && asked.has_person()
             {
                 return Err(unanswered(root, why.clone()));

@@ -9,7 +9,9 @@ mod spawning;
 
 use home::{Home, text};
 use meridian::daemon::state::Recipe;
+use meridian::policy_file::read_policy;
 use meridian::wire::Status;
+use meridian_engine::adapter::Approval;
 use serde_json::{Value, json};
 use spawning::AGENT;
 use std::path::Path;
@@ -30,6 +32,42 @@ impl Home {
         });
         recipes.collect()
     }
+}
+
+#[test]
+fn only_the_person_can_lift_the_parents_limit_and_only_for_one_start() {
+    let home = Home::new();
+    let mut child = spawning::spawn("child", &[]);
+    child.extend(["--approval", "open"]);
+    let call = spawning::json(&child);
+    let mut parent = spawning::spawn("parent", &["--run-meridian", &call]);
+    parent.extend(["--approval", "auto"]);
+    home.run(&parent);
+    home.end("p1");
+    home.end("p2");
+    home.run(&[
+        "spawn",
+        "--continue",
+        "p2",
+        "--approval",
+        "open",
+        "--prompt",
+        "once",
+    ]);
+    home.end("p2");
+    home.run(&["message", "p2", "again", "--wake"]);
+    home.end("p2");
+
+    let inputs = home.project().join("inputs");
+    let starts = home.starts("p2");
+    let modes = starts.iter().map(|start| {
+        let hash = start["recipe"]["held_to_hash"].as_str().unwrap();
+        read_policy(&inputs.join(hash)).unwrap().approval
+    });
+    assert_eq!(
+        modes.collect::<Vec<_>>(),
+        [Approval::Auto, Approval::Open, Approval::Auto]
+    );
 }
 
 /// What it starts or wakes would be held to nothing.
@@ -125,7 +163,7 @@ fn a_sandbox_that_a_profile_asks_for_is_said_not_to_be_applied() {
             "{output:?}"
         );
         assert!(
-            warned.contains("doesn't apply helper's sandbox"),
+            warned.contains("doesn't apply the profile's sandbox"),
             "{warned}"
         );
     }
@@ -135,7 +173,7 @@ fn a_sandbox_that_a_profile_asks_for_is_said_not_to_be_applied() {
         &["spawn", "--agent", "helper", "--prompt", "one", "--json"],
     );
     assert!(
-        answer.contains("doesn't apply helper's sandbox"),
+        answer.contains("doesn't apply the profile's sandbox"),
         "{answer}"
     );
 }

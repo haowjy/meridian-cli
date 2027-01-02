@@ -21,7 +21,7 @@ use super::settings::Project;
 use super::state::{Conversation, Created, Debt, Fact, ProcessEnd, ProcessState, Recipe};
 use super::thread::{GoesBy, Thread, Visit, Visited};
 use super::{Daemon, Shared};
-use crate::limits::{Caller, Claim, Origin, TOKEN_VARIABLE, refused};
+use crate::limits::{Caller, Claim, Limits, Origin, TOKEN_VARIABLE, refused};
 use crate::places::{Place, look_at};
 use crate::platform::{ServerStream, client_pid};
 use crate::registry::OperationSpec;
@@ -662,7 +662,11 @@ impl Daemon {
         let handle = thread.handle.clone();
         recipe.resume = Some(native_id.clone());
         let project = beside.project.clone();
-        let created = Created::new(handle.clone(), project, recipe.limits.remaining_depth);
+        let at_birth = Limits {
+            approval: beside.at_birth().approval,
+            ..recipe.limits
+        };
+        let created = Created::new(handle.clone(), project, at_birth);
         let created = Fact::ThreadCreated(Box::new(Created {
             recipe: Some(recipe),
             project_shared: beside.project_shared,

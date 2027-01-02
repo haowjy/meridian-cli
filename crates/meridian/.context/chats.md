@@ -75,7 +75,7 @@ What holds for a chat in any CLI, and what is Codex's alone. OpenCode has [a pag
 
 ## Codex
 
-- **In Codex the person is asked to approve in every turn**, also in one that a report began; a "no" stops reports until their
+- **A turn that a report began has the chat's approval mode too.** When Codex asks the person, a "no" stops reports until their
   next prompt.
 - **Limit: a message that goes along with the first prompt of a new Codex conversation is listed as one that may have arrived, if the
   server is killed before the thread has a file**, and waits for somebody to send it again (`held.rs`). A file that isn't found proves

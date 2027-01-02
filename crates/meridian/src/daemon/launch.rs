@@ -6,9 +6,10 @@
 //! again. What it answers is kept in `inputs/` and stays the same until the model changes or `config reload --force`
 //! has asked for a new one, so that the prompt cache survives. The harness and the conversation never change with it.
 //!
-//! **A profile narrows what the caller gives.** What of it isn't applied yet, its sandbox among that, is said in `Accepted::warnings`: take a name off that list once it is.
+//! **A profile narrows what the caller gives**: `policy.rs` works out what of it holds, and says what doesn't.
 
 use super::from::Chosen;
+use super::policy::Rules;
 use super::requests::{Asked, invalid};
 use super::settings::Project;
 use super::state::{CallerRecord, Recipe};
@@ -23,9 +24,9 @@ use crate::mars::{
 };
 use crate::places::Places;
 use crate::transport::{error, hash};
-use meridian_engine::adapter::{HarnessKind, refuses_message, tui_takes_instructions};
+use meridian_engine::adapter::{Approval, HarnessKind, refuses_message, tui_takes_instructions};
 use meridian_engine::{LaunchMode, plain_path};
-use serde_json::json;
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use tokio::task::spawn_blocking;
@@ -38,6 +39,7 @@ pub struct Profile {
     skills: Vec<String>,
     pub harness: HarnessKind,
     model_override: Option<String>,
+    effort_override: Option<String>,
     harness_chosen: bool,
     /// What of the thread that this one starts `--from` it goes by.
     inherited: Vec<String>,
@@ -50,10 +52,29 @@ pub struct Profile {
 pub struct Texts(Vec<String>);
 
 impl Texts {
-    fn add(&mut self, text: String) -> String {
+    pub fn add(&mut self, text: String) -> String {
         let name = hash(&text);
         self.0.push(text);
         name
+    }
+
+    /// The rules of a profile by this name: of one that comes with this launch, or that was kept in `inputs`. **Without those that it
+    /// is to be held to nothing starts.**
+    pub fn rules(&self, name: &str, inputs: Option<&Path>) -> io::Result<Rules> {
+        let new = self.0.iter().find(|it| hash(it) == name).cloned();
+        let kept = || {
+            let inputs = inputs.ok_or(io::ErrorKind::NotFound)?;
+            fs::read_to_string(inputs.join(name))
+        };
+        let rules = new.map_or_else(kept, Ok);
+        let rules = rules.and_then(|it| Ok(serde_json::from_str(&it)?));
+        rules.map_err(|why| {
+            let problem = format!(
+                "what the agent's profile allows can't be read, so it isn't started: {why}. `config reload --force` has the profile \
+                 read again"
+            );
+            error(io::ErrorKind::InvalidData, problem)
+        })
     }
 
     pub fn keep(&self, thread: &Thread) -> io::Result<()> {
@@ -85,9 +106,9 @@ impl Profile {
     pub fn apply(&self, recipe: &mut Recipe, texts: &mut Texts) {
         recipe.limits.may_spawn = self.may_spawn;
         let bundle = &self.bundle;
-        let policy = json!({ "execution": bundle.execution_policy, "tools": bundle.tools });
         let name = |text: &String| Some(text.clone()).filter(|it| !it.is_empty());
-        recipe.policy_hash = Some(texts.add(policy.to_string()));
+        let rules = serde_json::to_string(&self.rules()).expect("Mars wrote it as JSON");
+        recipe.policy_hash = Some(texts.add(rules));
         // What is appended and the skills' texts are in there, though the bundle has them by themselves too.
         let told = bundle.prompt_surface.system_instruction.trim();
         give_instructions(recipe, texts, name(&told.to_owned()));
@@ -97,36 +118,22 @@ impl Profile {
         recipe.harness_model = name(&bundle.routing.harness_model);
         recipe.model_override = self.model_override.clone();
         recipe.harness_chosen = self.harness_chosen;
-        recipe.effort = bundle.execution_policy.effort.clone();
+        recipe.effort_override = self.effort_override.clone();
     }
 
-    /// What Mars had to say, and what of the profile the agent isn't held to.
+    fn rules(&self) -> Rules {
+        Rules {
+            execution: self.bundle.execution_policy.clone(),
+            tools: self.bundle.tools.clone(),
+        }
+    }
+
+    pub fn approval(&self) -> io::Result<Option<Approval>> {
+        self.rules().approval()
+    }
+
+    /// What Mars had to say.
     pub fn warnings(&self) -> Vec<String> {
-        let policy = &self.bundle.execution_policy;
-        let is_set = |it: &Option<String>| it.as_ref().is_some_and(|it| it != "default");
-        let tools = &self.bundle.tools;
-        let has_tool_rules = !tools.rules.is_empty()
-            || !tools.allowed.is_empty()
-            || !tools.disallowed.is_empty()
-            || !tools.mcp.is_empty();
-        // Any other name is of one that this build can't tell from a sandbox.
-        let is_open = |it: &str| matches!(it, "default" | "danger-full-access" | "full-access");
-        let ignored = [
-            (
-                "sandbox",
-                policy.sandbox.as_deref().is_some_and(|it| !is_open(it)),
-            ),
-            ("effort", is_set(&policy.effort)),
-            ("approval mode", is_set(&policy.approval)),
-            ("tool rules", has_tool_rules),
-            ("network rules", policy.network.mode.is_some()),
-            (
-                "compaction limit",
-                policy.autocompact.is_some() || policy.autocompact_pct.is_some(),
-            ),
-        ];
-        let ignored = ignored.into_iter().filter(|(_, is_ignored)| *is_ignored);
-        let ignored: Vec<_> = ignored.map(|(what, _)| what).collect();
         let mut warnings = self.bundle.warnings.clone();
         let notices = self.bundle.diagnostics.iter();
         warnings.extend(notices.map(|it| it.message.clone()));
@@ -136,13 +143,6 @@ impl Profile {
                 "{} starts without these skills, which aren't installed: {}",
                 name_of(self.agent.as_ref()),
                 missing.join(", ")
-            ));
-        }
-        if !ignored.is_empty() {
-            warnings.push(format!(
-                "this build doesn't apply {}'s {} yet",
-                name_of(self.agent.as_ref()),
-                ignored.join(", ")
             ));
         }
         warnings
@@ -206,14 +206,20 @@ pub fn give_instructions(recipe: &mut Recipe, texts: &mut Texts, own: Option<Str
     recipe.system_prompt_hash = all.map(|it| texts.add(it));
 }
 
+/// What is asked for of a process that goes on: another model, and another effort.
+pub type Changes<'a> = (Option<&'a str>, Option<&'a str>);
+
 /// Go on by a new profile, or with another model where the thread has none. A model by another of its names
 /// changes nothing.
 pub fn change_model(
     recipe: &mut Recipe,
-    model: Option<&str>,
+    (model, effort): Changes,
     profile: Option<&Profile>,
     texts: &mut Texts,
 ) {
+    if let Some(effort) = effort {
+        recipe.effort_override = Some(effort.to_owned());
+    }
     if let Some(profile) = profile {
         return profile.apply(recipe, texts);
     }
@@ -293,6 +299,8 @@ impl Daemon {
                     agent,
                     harness,
                     model,
+                    effort,
+                    approval: _,
                 },
             skills,
             harness_chosen,
@@ -308,6 +316,11 @@ impl Daemon {
             agent: agent.clone(),
             skills: skills.clone(),
             model: model.clone(),
+            effort: effort.clone(),
+            config_effort: (mode == LaunchMode::NativeTui)
+                .then_some(&config.primary)
+                .and_then(|it| it.effort)
+                .map(|it| it.as_str().to_owned()),
             harness: harness.map(|it| it.name().to_owned()),
             excluded_harnesses: harnesses_that(|name| !is_here(name) || is_denied(name)),
             inherited: inherited.clone(),
@@ -347,7 +360,12 @@ impl Daemon {
         let from_harness = inherited.harness.filter(|_| is_inherited("harness_source"));
         let from_model = inherited.model.filter(|_| is_inherited("model_source"));
         let named = |what: &str, it: &Option<String>| it.as_ref().map(|it| format!("{what} {it}"));
-        let used = [named("harness", &from_harness), named("model", &from_model)];
+        let from_effort = inherited.effort.filter(|_| is_inherited("effort_source"));
+        let used = [
+            named("harness", &from_harness),
+            named("model", &from_model),
+            named("effort", &from_effort),
+        ];
         Ok(Profile {
             agent,
             skills,
@@ -355,6 +373,7 @@ impl Daemon {
             harness_chosen: harness_chosen || from_harness.is_some(),
             inherited: used.into_iter().flatten().collect(),
             model_override: model.or(from_model),
+            effort_override: effort.or(from_effort),
             may_spawn,
             bundle,
         })
@@ -367,7 +386,7 @@ impl Daemon {
         thread: &Shared,
         project: &Project,
         mode: LaunchMode,
-        model: Option<&str>,
+        (model, effort): Changes<'_>,
         env: &[(String, String)],
     ) -> io::Result<Option<Profile>> {
         let (recipe, is_due) = {
@@ -389,6 +408,8 @@ impl Daemon {
                 agent: recipe.agent.clone(),
                 harness: Some(recipe.harness),
                 model: model.map(str::to_owned).or(recipe.model_override.clone()),
+                effort: effort.map(str::to_owned).or(recipe.effort_override.clone()),
+                approval: None,
             },
             skills: recipe.skills.clone(),
             harness_chosen: recipe.harness_chosen,

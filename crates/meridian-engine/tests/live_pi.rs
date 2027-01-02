@@ -48,7 +48,7 @@ fn live_pi() {
 
     let mut request = cli.request(HarnessKind::Pi, SessionMode::Fresh);
     request.model = Some(MODEL.into());
-    request.effort = Some("off".into());
+    request.policy.effort = Some("off".into());
     request.system_prompt = Some("The first code word is HERON-58.".into());
     request.skills = vec![skill];
     request.extensions = vec![gate];

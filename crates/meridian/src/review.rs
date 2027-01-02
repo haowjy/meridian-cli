@@ -1,5 +1,5 @@
-//! The variables that a project sets, which count only once its owner has seen them: they are shown at their terminal, and they say yes
-//! or no.
+//! The variables and folders that a project sets, which count only once its owner has seen them: they are shown at their terminal, and
+//! they say yes or no.
 //!
 //! **Values are shown here and nowhere else**, since they can be secret. Without a terminal there are only names.
 //!
@@ -30,40 +30,45 @@ pub fn ask(env: &EnvReview) -> io::Result<bool> {
 
 fn about(env: &EnvReview) -> String {
     let file = shown(&env.place.join(PROJECT_FILE));
-    let has_changed = !env.gone.is_empty() || env.variables.iter().any(|it| it.change.is_some());
+    let mut all = env.variables.iter().chain(&env.folders);
+    let has_changed = !env.gone.is_empty() || all.any(|it| it.change.is_some());
     let mut text = match (env.standing, has_changed) {
         (EnvStanding::Counts, _) => {
-            format!("{file} sets these variables, which you have said yes to:\n\n")
+            format!("{file} sets this, which you have said yes to:\n\n")
         }
         (EnvStanding::Declined, _) => {
-            format!("{file} sets these variables, which you have said no to:\n\n")
+            format!("{file} sets this, which you have said no to:\n\n")
         }
         (EnvStanding::Unanswered, true) => {
-            format!("The variables that {file} sets have changed since you were asked:\n\n")
+            format!("What {file} sets has changed since you were asked:\n\n")
         }
         (EnvStanding::Unanswered, false) => {
-            format!("{file} sets variables for every agent in this project:\n\n")
+            format!("{file} sets this for every agent in this project:\n\n")
         }
     };
-    for EnvVariable {
-        name,
-        value,
-        change,
-    } in &env.variables
-    {
+    let variables = env.variables.iter();
+    let variables = variables.map(|it| (visible(&it.name), it));
+    let folders = env.folders.iter();
+    let folders = folders.map(|it| (format!("[workspace.{}] path", visible(&it.name)), it));
+    for (name, EnvVariable { value, change, .. }) in variables.chain(folders) {
         let change = match change {
             None => "",
             Some(EnvChange::New) => "   (new)",
             Some(EnvChange::Changed) => "   (changed)",
         };
-        text += &format!("  {} = {value:?}{change}\n", visible(name));
+        text += &format!("  {name} = {value:?}{change}\n");
     }
     for name in &env.gone {
         text += &format!("  {} is gone\n", visible(name));
     }
-    text + "\nWhoever writes that file sets them, and a variable can make programs load other code or connect elsewhere.\n\
-            Your answer holds until one of them changes. With no, agents start without them.\n\
-            Use them? Type yes or no: "
+    text += "\nWhoever writes that file sets them.";
+    if !env.variables.is_empty() {
+        text += " A variable can make programs load other code or connect elsewhere.";
+    }
+    if !env.folders.is_empty() {
+        text += " An agent that asks before it acts works in these folders without asking.";
+    }
+    text + "\nYour answer holds until one of them changes. With no, agents start without them.\nUse them? Type yes or no: "
 }
 
 pub fn shown(path: &Path) -> String {

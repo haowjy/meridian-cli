@@ -161,7 +161,7 @@ impl AcpAdapter {
             // Which efforts there are depends on the model.
             settings: [
                 setting("model", "model", &request.model),
-                setting("effort", "thought_level", &request.effort),
+                setting("effort", "thought_level", &request.policy.effort),
             ]
             .into_iter()
             .flatten()

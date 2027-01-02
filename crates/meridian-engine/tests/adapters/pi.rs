@@ -638,7 +638,7 @@ fn pi_launch_says_all_that_pi_would_not_miss() {
     let mode = SessionMode::Resume(native.into());
     let mut request = LaunchRequest::new(HarnessKind::Pi, mode, "/work".into());
     request.model = Some("deepseek/deepseek-flash".into());
-    request.effort = Some("low".into());
+    request.policy.effort = Some("low".into());
     request.account_dir = Some("/accounts/work".into());
     request.system_prompt = Some("Be brief.".into());
     request.system_prompt_file = Some("/prompt.md".into());
@@ -653,7 +653,7 @@ fn pi_launch_says_all_that_pi_would_not_miss() {
     assert_eq!(
         args,
         format!("--mode rpc --no-extensions --no-skills --session {native} ")
-            + "--model deepseek/deepseek-flash --thinking low --append-system-prompt /prompt.md --skill /a/skill --extension /a/gate.ts"
+            + "--model deepseek/deepseek-flash --append-system-prompt /prompt.md --skill /a/skill --extension /a/gate.ts --thinking low"
     );
     let account = [("PI_CODING_AGENT_DIR".into(), "/accounts/work".into())];
     assert_eq!(plan_launch(&request).unwrap().env, account);
@@ -668,7 +668,7 @@ fn pi_launch_says_all_that_pi_would_not_miss() {
         plan_launch(&request).unwrap_err().to_string()
     };
     assert_eq!(
-        refusal(&|it| it.effort = Some("huge".into())),
+        refusal(&|it| it.policy.effort = Some("huge".into())),
         "pi can't take an effort other than off, minimal, low, medium, high, xhigh or max"
     );
     assert_eq!(

@@ -215,6 +215,10 @@ impl Thread {
         self.inputs.join(hash)
     }
 
+    pub fn inputs(&self) -> &Path {
+        &self.inputs
+    }
+
     fn journal_path(&self) -> PathBuf {
         self.directory.join("journal.jsonl")
     }

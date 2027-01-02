@@ -6,8 +6,10 @@ use crate::config::load::is_shared_project;
 use crate::daemon::state::{
     Answer, Created, Entry, Fact, Message, Outcome, ProcessEnd, Purpose, State as ThreadState,
 };
+use crate::limits::Limits;
 use crate::python::{Launch, Spawn, State};
 use crate::transport::{error, hash};
+use meridian_engine::adapter::Approval;
 use meridian_engine::events::HarnessEvent;
 use std::io;
 
@@ -95,7 +97,12 @@ pub fn write<'a>(
             .or_else(|| record.spawn?.last().started_ms),
     };
     let depth = DEEPEST.saturating_sub(depth(record, table));
-    let mut created = Created::new(handle.to_owned(), project.to_owned(), depth);
+    let at_birth = Limits {
+        may_spawn: depth > 0,
+        remaining_depth: depth,
+        approval: Approval::Open,
+    };
+    let mut created = Created::new(handle.to_owned(), project.to_owned(), at_birth);
     describe(record, &mut created);
     created.parent = parent;
     created.forked_from = forked_from;

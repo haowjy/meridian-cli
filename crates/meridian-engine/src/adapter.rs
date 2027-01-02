@@ -1,6 +1,5 @@
 //! Which CLIs there are, and all that a host needs to drive one or to open its TUI.
 
-pub use crate::checkouts::System;
 pub use crate::contract::{
     AcpProgram, ChatClient, Connection, HarnessCapabilities, HarnessKind, HttpRequest, HttpServer,
     LaunchError, LaunchPlan, LaunchRequest, NewInstructions, Readiness, SessionMode,
@@ -8,6 +7,7 @@ pub use crate::contract::{
 };
 pub use crate::fake::FakeLine;
 pub use crate::own_files::OwnFiles;
+pub use crate::policy::{Approval, HookRefusal, Policy, PolicyHook};
 /// What stands in for a person's `~/.gemini` while `agy` runs in a chat.
 pub use crate::tui::agy as agy_tui;
 /// What goes between Codex's TUI and its server.
@@ -17,11 +17,14 @@ pub use crate::tui::opencode as opencode_tui;
 pub use crate::tui::{
     Fate, HookedInstructions, Surroundings, Telling, ToolCaller, TuiConnection, TuiHook, TuiPlan,
     TuiRequest, TuiServer, TuiServerPlan, TuiServerRequest, caller_of_tool, headless_args,
-    is_session_saved, plan_tui, plan_tui_server, read_tui_hook, takes_new_session_id, tui_plugin,
-    tui_resumes_by, tui_secret_variable, tui_server_port, tui_takes_instructions,
+    is_session_saved, plan_tui, plan_tui_server, read_tui_hook, takes_new_session_id,
+    tui_add_server, tui_plugin, tui_resumes_by, tui_secret_variable, tui_server_port,
+    tui_takes_instructions,
 };
 
+use crate::LaunchMode;
 use crate::contract::{CliAdapter, Harness};
+use crate::policy::undecided;
 use crate::resolve::plain_path;
 use crate::transcript::Conversations;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -113,11 +116,8 @@ pub(crate) fn adapter(request: &LaunchRequest) -> Box<dyn CliAdapter> {
 
 /// With directories that every CLI takes, whatever a host made them of.
 pub(crate) fn for_cli(request: &LaunchRequest) -> LaunchRequest {
-    let cwd = plain_path(&request.cwd);
-    let task_dir = request.task_dir.as_deref().map(plain_path);
     LaunchRequest {
-        task_dir: task_dir.filter(|it| !it.starts_with(&cwd)),
-        cwd,
+        cwd: plain_path(&request.cwd),
         account_dir: request.account_dir.as_deref().map(plain_path),
         own_dir: request.own_dir.as_deref().map(plain_path),
         ..request.clone()
@@ -152,6 +152,39 @@ pub(crate) fn harness(kind: HarnessKind) -> &'static dyn Harness {
 /// Whether a fork on this model, by the harness's name for it, is known to begin without its parent's prompt cache.
 pub fn forks_cold(kind: HarnessKind, model: Option<&str>) -> bool {
     kind.harness().forks_cold(model)
+}
+
+/// Whether this CLI's agent can be held to this. One that can't runs open.
+pub fn holds(kind: HarnessKind, approval: Approval) -> bool {
+    kind.harness().holds(approval)
+}
+
+/// What of a policy an agent isn't held to in this CLI, to be said at its start.
+pub fn leaves_open(kind: HarnessKind, policy: &Policy, mode: LaunchMode) -> Vec<String> {
+    kind.harness().leaves_open(policy, mode)
+}
+
+/// What the program of the hook answers, by the policy and what the CLI told it. None lets the call run. Whatever can't be read
+/// refuses it.
+pub fn decide(
+    kind: HarnessKind,
+    policy: &Policy,
+    payload: &serde_json::Value,
+) -> Option<HookRefusal> {
+    let harness = kind.harness();
+    let Some(call) = harness.asked_hook(payload) else {
+        let why = format!(
+            "this Meridian can't read what {} says of it",
+            harness.name()
+        );
+        return Some(cannot_decide(kind, &why));
+    };
+    policy.refuses(&call).map(|why| harness.hook_refusal(why))
+}
+
+/// What it answers where it can't decide.
+pub fn cannot_decide(kind: HarnessKind, why: &str) -> HookRefusal {
+    kind.harness().hook_refusal(undecided(why))
 }
 
 /// Why a spawn's CLI can't be given this message, for whoever sends it. The CLI's adapter refuses it too.

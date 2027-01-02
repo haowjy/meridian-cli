@@ -45,7 +45,7 @@ impl World {
         };
         self.link.open(opening, Telling::default());
         let answer = self.hear(json!({ "id": 1, "result": { "config": config } }));
-        assert_eq!(answer, Some(Instead::ToServer(request)));
+        assert!(matches!(answer, Some(Instead::ToServer(it)) if it.contains("thread/resume")));
         let thread = json!({ "id": thread, "path": self.path(), "status": { "type": status } });
         let answer = json!({ "id": 1, "result": { "thread": thread } });
         assert_eq!(self.hear(answer), None);

@@ -460,7 +460,7 @@ fn it_asks_also_where_output_is_json_by_the_settings() {
     at.sees("", ASKS);
     at.enter("yes");
     let (done, shown) = at.end();
-    assert!(done && shown.contains("The variables count"), "{shown}");
+    assert!(done && shown.contains("They count"), "{shown}");
     let shown = home.unasked(&["config", "confirm", "--json"]);
     assert!(shown.contains("\"unconfirmed\":[]"), "{shown}");
 }

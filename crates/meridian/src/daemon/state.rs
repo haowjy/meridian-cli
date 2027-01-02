@@ -20,7 +20,9 @@ use crate::wire::{
     ShimCommand, Status, TerminalInfo, Undelivered,
 };
 use meridian_engine::LaunchMode;
-use meridian_engine::adapter::{ChatClient, HarnessKind, LaunchRequest, SessionMode, capabilities};
+use meridian_engine::adapter::{
+    Approval, ChatClient, HarnessKind, LaunchRequest, SessionMode, capabilities,
+};
 use meridian_engine::core::ExecutionText;
 use meridian_engine::events::HarnessEvent;
 use serde::{Deserialize, Serialize};
@@ -105,6 +107,9 @@ pub struct Recipe {
     /// The resolved policy, in `inputs/` as the system prompt is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy_hash: Option<String>,
+    /// What its agent is held to, by all that has a say in it (`daemon/policy.rs`), in `inputs/` too. Its CLI's hook reads it there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_to_hash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -114,8 +119,14 @@ pub struct Recipe {
     /// As they were asked for, without what they bring along: that may be something else the next time that Mars is asked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<String>,
+    /// What it came to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// These two were asked for by hand, as `model_override` was. What they come to is worked out at each start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort_override: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_override: Option<Approval>,
 }
 
 impl Recipe {
@@ -126,10 +137,8 @@ impl Recipe {
             (None, Some(parent)) => SessionMode::Fork(parent.clone()),
             (None, None) => SessionMode::Fresh,
         };
-        let task_dir = Some(&self.places.task_dir).filter(|it| **it != self.places.cwd);
         LaunchRequest {
             model: self.model_there().map(str::to_owned),
-            task_dir: task_dir.cloned(),
             cli_path: self.program.clone(),
             ..LaunchRequest::new(self.harness, mode, self.places.cwd.clone())
         }
@@ -169,8 +178,8 @@ impl Recipe {
         }
     }
 
-    /// Everything else is left to the harness. `depth` levels of spawns fit below it.
-    pub fn new(harness: HarnessKind, mode: LaunchMode, places: Places, depth: u32) -> Self {
+    /// Everything else is left to the harness.
+    pub fn new(harness: HarnessKind, mode: LaunchMode, places: Places, limits: Limits) -> Self {
         Self {
             harness,
             program: None,
@@ -180,10 +189,7 @@ impl Recipe {
             model_override: None,
             harness_chosen: false,
             places,
-            limits: Limits {
-                may_spawn: true,
-                remaining_depth: depth,
-            },
+            limits,
             native_store: None,
             system_prompt_hash: None,
             resume: None,
@@ -191,11 +197,14 @@ impl Recipe {
             mode,
             terminal: None,
             policy_hash: None,
+            held_to_hash: None,
             account: None,
             cache_ttl_seconds: None,
             agent: None,
             skills: Vec::new(),
             effort: None,
+            effort_override: None,
+            approval_override: None,
         }
     }
 }
@@ -289,6 +298,8 @@ impl There {
             agent: text("agent"),
             harness: HarnessKind::deserialize(&spawn["harness"]).ok(),
             model: text("model"),
+            effort: text("effort"),
+            approval: Approval::deserialize(&spawn["approval"]).ok(),
         }
     }
 }
@@ -303,6 +314,9 @@ pub struct Created {
     pub parent: Option<String>,
     /// How many more levels of spawns fit below it, at the most and for good.
     pub remaining_depth: u32,
+    /// And how much its agent may do unasked, at the most, until the person says otherwise.
+    #[serde(default, skip_serializing_if = "Approval::is_open")]
+    pub approval: Approval,
     /// Of one that was over when it got here: how to continue it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipe: Option<Recipe>,
@@ -346,12 +360,13 @@ pub struct Created {
 }
 
 impl Created {
-    pub fn new(handle: String, project: String, remaining_depth: u32) -> Self {
+    pub fn new(handle: String, project: String, at_birth: Limits) -> Self {
         Self {
             handle,
             project,
             parent: None,
-            remaining_depth,
+            remaining_depth: at_birth.remaining_depth,
+            approval: at_birth.approval,
             recipe: None,
             forked_from: None,
             from_threads: Vec::new(),
@@ -870,7 +885,8 @@ pub struct State {
     pub handle: String,
     pub project: String,
     pub parent: Option<String>,
-    pub depth_at_birth: u32,
+    depth_at_birth: u32,
+    approval_at_birth: Approval,
     pub created_ms: u64,
     pub updated_ms: u64,
     /// With `harness` and `native_store` it names the conversation for good.
@@ -1071,14 +1087,20 @@ impl ProcessState {
 }
 
 impl State {
+    /// The most that a process of it gets, before its profile has a say.
+    pub fn at_birth(&self) -> Limits {
+        Limits {
+            may_spawn: true,
+            remaining_depth: self.depth_at_birth,
+            approval: self.approval_at_birth,
+        }
+    }
+
     pub fn limits(&self) -> Option<Limits> {
         self.process.runs.as_ref().map(|runs| match runs {
             Runs::Here(recipe) => recipe.limits,
             // What its profile says only that machine knows.
-            Runs::There(_) => Limits {
-                may_spawn: true,
-                remaining_depth: self.depth_at_birth,
-            },
+            Runs::There(_) => self.at_birth(),
         })
     }
 
@@ -1168,6 +1190,7 @@ impl State {
                 self.project = created.project;
                 self.parent = created.parent;
                 self.depth_at_birth = created.remaining_depth;
+                self.approval_at_birth = created.approval;
                 self.created_ms = ts_ms;
                 self.forked_from = created.forked_from;
                 self.from_threads = created.from_threads;

@@ -30,6 +30,8 @@ the wire, or a CLI. A build may be older or newer than whoever wrote what it rea
 - **The shim's part of `wire.rs` is a promise once `meridian-next` is released**: what its stdin carries, the
   greeting, the commands and the log's lines. A shim keeps its build while daemons are replaced, so either side may be
   the older one. Add a name; never change or reuse one.
+- **The file with an agent's `Policy` and the words of its hook are read by another build than wrote them**: the hook's program is the one that is
+  installed by then, and the file stays for as long as the CLI runs. Only ever add a field, and one that an older hook may pass over.
 - **Only the log events in that promise may decide an outcome**, so a build can skip any other that it doesn't know. A
   CLI's shim takes the commands in `COMMANDS`, that of a server only `SERVER_COMMANDS`; check `ShimHello::commands`
   before sending any other.

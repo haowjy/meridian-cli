@@ -1,5 +1,5 @@
 use crate::replay::*;
-use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode, System, plan_launch};
+use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode, plan_launch};
 use meridian_engine::core::{Engine, Input};
 use meridian_engine::events::HarnessEvent as Event;
 use serde_json::{Value, json};
@@ -49,7 +49,8 @@ fn agy_is_launched_so_that_it_alone_writes_and_reads_no_commands() {
     assert_eq!(
         args[2..].join(" "),
         "--input-format stream-json --output-format stream-json --no-server \
-         --disable-slash-commands --conversation native --model gemini-4-hydrogen-low"
+         --disable-slash-commands --conversation native --model gemini-4-hydrogen-low \
+         --dangerously-skip-permissions"
     );
     request.account_dir = Some("/accounts/work".into());
     let refusal = plan_launch(&request).unwrap_err().to_string();
@@ -57,17 +58,14 @@ fn agy_is_launched_so_that_it_alone_writes_and_reads_no_commands() {
 
     // What makes a fork is given nothing that is for the one that goes on with it.
     request.account_dir = None;
-    for system in [System::Linux, System::MacOs, System::Windows] {
-        request.system = system;
-        request.mode = SessionMode::Resume("native".into());
-        let goes_on = plan_launch(&request).unwrap();
-        request.mode = SessionMode::Fork("native".into());
-        let plan = plan_launch(&request).unwrap();
-        assert_eq!(plan.env_remove, goes_on.env_remove);
-        assert_eq!(plan.program, Path::new("agy"));
-        assert_eq!(plan.args, ["acp"]);
-        assert_eq!(plan.env, [("_MERIDIAN_AGY_RUNNER".into(), "1".into())]);
-    }
+    request.mode = SessionMode::Resume("native".into());
+    let goes_on = plan_launch(&request).unwrap();
+    request.mode = SessionMode::Fork("native".into());
+    let plan = plan_launch(&request).unwrap();
+    assert_eq!(plan.env_remove, goes_on.env_remove);
+    assert_eq!(plan.program, Path::new("agy"));
+    assert_eq!(plan.args, ["acp"]);
+    assert_eq!(plan.env, [("_MERIDIAN_AGY_RUNNER".into(), "1".into())]);
 }
 
 #[test]

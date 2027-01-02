@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 fn request(mode: SessionMode) -> LaunchRequest {
     let mut request = LaunchRequest::new(HarnessKind::OpenCode, mode, "/work".into());
     request.model = Some("opencode-go/deepseek-v4.1-flash".into());
-    request.effort = Some("low".into());
+    request.policy.effort = Some("low".into());
     request
 }
 

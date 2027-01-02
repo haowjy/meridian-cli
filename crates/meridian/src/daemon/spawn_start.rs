@@ -14,7 +14,7 @@ use super::process::Start;
 use super::requests::{Asked, invalid};
 use super::settings::Project;
 use super::state::{Created, Fact, Recipe, ReportTo};
-use crate::limits::Caller;
+use crate::limits::{Caller, Limits};
 use crate::places::{Place, Places};
 use crate::wire::{Accepted, ClientResponse, NewSpawn, Task};
 use meridian_engine::LaunchMode;
@@ -81,6 +81,8 @@ impl Daemon {
             agent: new.agent.take(),
             harness: new.harness,
             model: new.model.take(),
+            effort: new.effort.take(),
+            approval: new.approval,
         };
         let choice = handoff.choose(asked, std::mem::take(&mut new.skills), None);
         if !choice.asks_mars() && choice.chosen.harness.is_none() {
@@ -116,6 +118,7 @@ impl Daemon {
         );
         let settled = settled.await?;
         new.model = settled.model;
+        (new.effort, new.approval) = (settled.effort, settled.approval);
         Ok(Prepared {
             env,
             warnings: settled.warnings,
@@ -134,7 +137,7 @@ impl Daemon {
         place: &Place,
         task: &Task,
         harness: Option<HarnessKind>,
-    ) -> io::Result<(PathBuf, u32)> {
+    ) -> io::Result<(PathBuf, Limits)> {
         self.takes_new_work()?;
         let config = &project.config.effective_config;
         if let Some(harness) = harness {
@@ -168,10 +171,10 @@ impl Daemon {
             }
             Source::Copy(copied) => copied.recipe.harness,
         };
-        let (task_dir, depth) = self.may_begin(caller, project, place, task, Some(harness))?;
+        let (task_dir, limits) = self.may_begin(caller, project, place, task, Some(harness))?;
         let mut texts = Texts::default();
         let (recipe, before) = match source {
-            Source::Copy(copied) => (copied.recipe_within(depth), Some(&copied.before)),
+            Source::Copy(copied) => (copied.recipe_within(limits), Some(&copied.before)),
             Source::New(new, profile) => {
                 let places = Places::new(project.root.as_deref(), task_dir)?;
                 let mut recipe = Recipe {
@@ -180,7 +183,9 @@ impl Daemon {
                     model: new.model.clone(),
                     model_override: new.model.clone(),
                     harness_chosen: new.harness.is_some(),
-                    ..Recipe::new(harness, LaunchMode::Contained, places, depth)
+                    effort_override: new.effort.clone(),
+                    approval_override: new.approval,
+                    ..Recipe::new(harness, LaunchMode::Contained, places, limits)
                 };
                 match profile {
                     Some(profile) => profile.apply(&mut recipe, &mut texts),
@@ -210,7 +215,7 @@ impl Daemon {
         let work = self.work_of(asked, task.work.clone())?;
         let work_dir_name = work.or_else(|| handoff.work());
         warnings.append(&mut cleared.warnings);
-        let recipe = cleared.recipe();
+        warnings.append(&mut cleared.policy_notes);
         let thread = self.next_thread(&project.id, 'p')?;
         let copied = match source {
             Source::Copy(copied) => Some(copied),
@@ -236,7 +241,7 @@ impl Daemon {
             forked_from: copied.as_ref().map(|it| it.parent.clone()),
             from_threads: handoff.ids(),
             asked_by: Some(self.caller_record(asked)),
-            ..project.created(handle.clone(), recipe.limits.remaining_depth)
+            ..project.created(handle.clone(), cleared.at_birth)
         };
         let mut facts = vec![Fact::ThreadCreated(Box::new(created))];
         // Those that its parent's conversation went by.

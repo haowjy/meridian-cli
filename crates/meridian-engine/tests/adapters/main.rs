@@ -8,7 +8,6 @@ mod codex;
 mod opencode;
 mod pi;
 mod replay;
-mod task_dir;
 
 use meridian_engine::adapter::{
     AcpProgram, HarnessKind, LaunchError, LaunchRequest, SessionMode, capabilities, plan_launch,
@@ -175,7 +174,7 @@ fn launches_say_what_was_asked() {
         "-p --input-format stream-json --output-format stream-json --verbose \
          --include-partial-messages --permission-prompt-tool stdio "
             .to_owned()
-            + &format!("--resume {native} --model haiku")
+            + &format!("--resume {native} --model haiku --dangerously-skip-permissions")
     );
     request.mode = SessionMode::Fork(native.into());
     let (fork, _) = line(&request);
@@ -202,7 +201,7 @@ fn launches_say_what_was_asked() {
     request.cli_version = Some("codex-cli 0.180.0".into());
     assert_eq!(
         line(&request).0,
-        "app-server --stdio -c allow_login_shell=false"
+        "app-server --stdio -c allow_login_shell=false -c approval_policy=\"never\" -c sandbox_mode=\"danger-full-access\""
     );
 }
 

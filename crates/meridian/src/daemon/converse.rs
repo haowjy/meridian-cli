@@ -22,12 +22,13 @@ use super::state::{Fact, Message, ProcessEnd, Purpose, Recipe, State};
 use super::successors::{NOT_RUNNING, Wanted};
 use super::thread::Thread;
 use super::{Daemon, Shared};
-use crate::limits::{Audience, Caller, refused};
+use crate::limits::{Audience, Caller, Limits, refused};
 use crate::wire::{
     Accepted, ClientResponse, HeldBack, HeldBecause, HeldUp, Refusal, Successor, now_ms, utc,
     why_and_how,
 };
 use meridian_engine::LaunchMode;
+use meridian_engine::adapter::Approval;
 use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -50,6 +51,8 @@ pub struct Takeover {
     pub program: Option<PathBuf>,
     pub args: Vec<String>,
     pub model: Option<String>,
+    pub effort: Option<String>,
+    pub approval: Option<Approval>,
     pub work: Option<String>,
 }
 
@@ -164,7 +167,7 @@ impl Daemon {
                             let (project, profile) = (&ready.project, ready.profile.as_ref());
                             let (recipe, note) =
                                 self.woken(asked, &thread, takeover, project, profile)?;
-                            let before = Before::of(&thread.borrow().state);
+                            let before = Before::of(&thread.borrow());
                             let launching =
                                 Launching::new(recipe, Some(&before), project, &ready.env)?;
                             return Ok(Seen::Launch(launching, (ready.clone(), note)));
@@ -500,11 +503,18 @@ impl Daemon {
     ) -> io::Result<Readied> {
         let after = thread.borrow().state.process.proc_num;
         let leftovers = self.leftovers(thread).await?;
-        let model = delivery.takeover.as_ref();
-        let model = model.and_then(|it| it.model.as_deref());
+        let takeover = delivery.takeover.as_ref();
+        let model = takeover.and_then(|it| it.model.as_deref());
+        let effort = takeover.and_then(|it| it.effort.as_deref());
         let env = delivery.env.read().await?;
         let project = project.with_variables(&asked.caller, &env)?;
-        let profile = self.profile_again(thread, &project, LaunchMode::Contained, model, &env);
+        let profile = self.profile_again(
+            thread,
+            &project,
+            LaunchMode::Contained,
+            (model, effort),
+            &env,
+        );
         let profile = profile.await?;
         Ok(Readied {
             after,
@@ -540,10 +550,16 @@ impl Daemon {
             }
             let native_id = conversation(state)?.clone();
             let mut recipe = state.recipe_to_go_on()?.clone();
-            let at_birth = state.depth_at_birth;
+            let mut at_birth = state.at_birth();
+            if caller.is_owner() && takeover.is_some_and(|it| it.approval.is_some()) {
+                at_birth.approval = Approval::Open;
+            }
             check_headless(config, recipe.harness)?;
-            recipe.limits.remaining_depth =
-                caller.waking_depth(at_birth, &recipe.places, note, config.spawn.max_depth)?;
+            let most = caller.waking(at_birth, &recipe.places, note, config.spawn.max_depth)?;
+            recipe.limits = Limits {
+                may_spawn: recipe.limits.may_spawn,
+                ..most
+            };
             recipe.resume = Some(native_id);
             if let Some(changes) = takeover {
                 recipe.program = changes.program.clone().or(recipe.program);
@@ -552,7 +568,10 @@ impl Daemon {
                 }
             }
             let model = takeover.and_then(|it| it.model.as_deref());
-            change_model(&mut recipe, model, profile, &mut texts);
+            let effort = takeover.and_then(|it| it.effort.as_deref());
+            let approval = takeover.and_then(|it| it.approval);
+            change_model(&mut recipe, (model, effort), profile, &mut texts);
+            recipe.approval_override = approval.or(recipe.approval_override);
             recipe
         };
         Ok(((recipe, texts), note))
@@ -569,6 +588,7 @@ impl Daemon {
         note: bool,
     ) -> io::Result<ClientResponse> {
         let takeover = delivery.takeover.take();
+        let is_takeover = takeover.is_some();
         let caller = &asked.caller;
         let successors = match takeover {
             None => self.successors(caller, &thread.borrow(), Wanted::Live),
@@ -597,6 +617,9 @@ impl Daemon {
             is_renewed,
         ));
         warnings.append(&mut cleared.warnings);
+        if is_takeover || ready.profile.is_some() {
+            warnings.append(&mut cleared.policy_notes);
+        }
         let attempt = self.next_attempt(&thread);
         let response = ClientResponse::Accepted(Accepted {
             handle: handle.to_owned(),

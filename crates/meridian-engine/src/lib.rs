@@ -9,7 +9,6 @@
 mod acp;
 pub mod adapter;
 mod agy;
-mod checkouts;
 mod claude;
 mod codex;
 mod connection;
@@ -22,6 +21,7 @@ mod opencode;
 mod own_files;
 mod pi;
 mod platform;
+pub mod policy;
 mod record;
 mod resolve;
 pub mod setup;

@@ -155,3 +155,7 @@ finish, and `follow.rs` is `attach`. A chat outside of the daemon is `chat.rs`, 
 - **A test that joins a hub passes `--no-service`**, or it makes a real service of whoever runs it, as
   `tests/service.rs` does on purpose. When a run of that was killed before it cleaned up, look for `meridian-daemon-*`
   in `systemctl --user list-unit-files`, `~/Library/LaunchAgents` or `schtasks /query`.
+- **Stop and wait for the owners of files before deleting their directories.** `Home` waits for its shims before
+  stopping the daemon, and `Hub` drops and waits for its child before its data directory. Both report deletion
+  failures. When checking for leftovers, use an empty temp directory outside the source tree: some tests require
+  directories that don't belong to any project.

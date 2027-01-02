@@ -4,9 +4,10 @@
 
 mod talk;
 
-use super::{Instructions, Tui, TuiRequest, utf8};
+use super::{Instructions, Tui, TuiRequest, names_any, utf8};
 use crate::agy::rules::rules;
-use crate::agy::{Agy, plugin_files, server_rule, within};
+use crate::agy::{Agy, plugin_files, policy, server_rule, within};
+use crate::policy::{Policy, PolicyHook, quoted};
 use serde_json::{Map, Value, json};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -18,7 +19,7 @@ pub use talk::{
 };
 
 /// Where it keeps all that is the person's, below their home.
-pub use crate::agy::PERSONS;
+pub use crate::agy::{PERSONS, SETTINGS};
 /// What each start of `agy` leaves in the person's home. Where one is missing, it would set up the launch's directory in its place:
 /// move what older versions kept elsewhere into that, and save the conversations there. [`SET_UP`] is such a start, without a turn,
 /// a window or a sign-in.
@@ -45,7 +46,6 @@ pub const PLUGIN: &str = "meridian-next-chat";
 pub const INSTALLED: &str = "config/plugins/meridian-next-chat";
 /// Where the person's plugins are turned on and off.
 pub const CONFIG: &str = "config/config.json";
-pub const SETTINGS: &str = "antigravity-cli/settings.json";
 /// It holds the lock `<ID>.lock` in there for the conversation on its screen, from the first prompt on.
 pub const PRESENCE: &str = "antigravity-cli/presence";
 
@@ -81,6 +81,17 @@ impl Tui for Agy {
                 _ => {}
             }
         }
+        let own_modes = [
+            "--mode",
+            "-mode",
+            "--dangerously-skip-permissions",
+            "-dangerously-skip-permissions",
+        ];
+        if names_any(request.passed, &own_modes) {
+            return Err(
+                "what this chat may do without asking is said with --approval, so agy's own options for that can't be given",
+            );
+        }
         let directory = request.own_dir.ok_or("agy needs a directory of its own")?;
         let mut args = vec![
             format!("--gemini_dir={}", utf8(directory)?),
@@ -92,6 +103,7 @@ impl Tui for Agy {
         let model = request.model.map(|model| ["--model", model]);
         let ours = session.into_iter().chain(model).flatten();
         args.extend(ours.map(str::to_owned));
+        args.extend(policy::args(request.policy));
         args.extend_from_slice(request.passed);
         Ok(args)
     }
@@ -140,6 +152,7 @@ pub fn files(
     prompt: Option<&str>,
     registered: Option<&Path>,
     hook: &[&str],
+    (policy, policy_hook): (&Policy, Option<&PolicyHook>),
 ) -> Vec<(PathBuf, String)> {
     let plugins = launch.join(OURS);
     let path = |it: &Path| json!([{ "path": it }]);
@@ -149,20 +162,18 @@ pub fn files(
     }
     let mut files = plugin(&plugins.join(PLUGIN), name, meridian, prompt);
     let command = std::iter::once(meridian).chain(hook.iter().copied());
-    let command = command.map(quoted).collect::<Vec<_>>().join(" ");
+    let command = command
+        .map(|it| quoted(it, cfg!(windows)))
+        .collect::<Vec<_>>()
+        .join(" ");
     let hook = json!([{ "type": "command", "command": command, "timeout": HOOK_LIMIT_SECS }]);
-    let hooks = json!({ PLUGIN: { "PreInvocation": hook } });
+    let mut hooks = json!({ PLUGIN: { "PreInvocation": hook } });
+    if let Some(decides) = policy::hook(policy, policy_hook) {
+        hooks[policy::HOOK_NAME] = json!({ "PreToolUse": decides });
+    }
     files.push((plugins.join(PLUGIN).join("hooks.json"), hooks.to_string()));
     files.push((launch.join(REGISTERED), names.to_string()));
     files
-}
-
-/// For the shell that runs a hook: `sh`, and `cmd` on Windows, where no path has a quote in it.
-fn quoted(word: &str) -> String {
-    match cfg!(windows) {
-        true => format!("\"{word}\""),
-        false => format!("'{}'", word.replace('\'', r"'\''")),
-    }
 }
 
 /// The conversation that these arguments open.
@@ -215,12 +226,13 @@ fn plugin(
     within(directory, files).collect()
 }
 
-/// These arguments with the rule by which its agent uses Meridian unasked. `agy` counts only the last settings that it is
-/// given, and a list in them takes the place of the saved one. So what the person gave is in ours, and what they `saved` where
-/// that has no list. `read` gives the text of a file that they named. The error is for the person.
+/// These arguments with the rule by which its agent uses Meridian unasked, and with those that hold it to its policy. `agy` counts only
+/// the last settings that it is given, and a list in them takes the place of the saved one. So what the person gave is in ours, and what
+/// they `saved` where that has no list. `read` gives the text of a file that they named. The error is for the person.
 pub fn with_settings(
     args: Vec<String>,
     saved: &str,
+    policy: &Policy,
     read: impl Fn(&str) -> io::Result<String>,
 ) -> Result<Vec<String>, String> {
     let mut passed = None;
@@ -252,19 +264,9 @@ pub fn with_settings(
     };
     // `agy` ignores one that isn't JSON too.
     let saved: Value = serde_json::from_str(saved).unwrap_or_default();
-    let permissions = settings.entry("permissions").or_insert_with(|| json!({}));
-    let permissions = permissions.as_object_mut();
-    let permissions = permissions.ok_or("the `permissions` in --settings are no object")?;
-    let allow =
-        permissions
-            .entry("allow")
-            .or_insert_with(|| match &saved["permissions"]["allow"] {
-                Value::Array(saved) => json!(saved),
-                _ => json!([]),
-            });
-    let allow = allow.as_array_mut();
-    let allow = allow.ok_or("`permissions.allow` in --settings is no list")?;
-    allow.push(server_rule(PLUGIN, SERVER).into());
+    let ours = server_rule(PLUGIN, SERVER);
+    policy::add_rule(&mut settings, &saved, "allow", ours)?;
+    policy::add_settings(&mut settings, &saved, policy)?;
     let ours = ["--settings".to_owned(), Value::from(settings).to_string()];
     Ok(ours.into_iter().chain(others).collect())
 }

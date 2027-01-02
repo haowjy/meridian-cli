@@ -13,6 +13,7 @@ pub mod machine;
 mod mars;
 pub mod places;
 pub mod plain;
+pub mod policy_file;
 mod python;
 pub mod registry;
 pub mod service;

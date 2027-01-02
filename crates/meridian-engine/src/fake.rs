@@ -1,10 +1,12 @@
 //! The fake CLI that tests drive: it takes [`FakeLine`]s and prints the engine's own events.
 
+use crate::LaunchMode;
 use crate::contract::{
     AdapterStep, ChatClient, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan,
     LaunchRequest, NewInstructions, SessionMode, Surroundings,
 };
 use crate::events::HarnessEvent;
+use crate::policy::{Approval, Policy};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::PathBuf;
@@ -47,6 +49,15 @@ impl Harness for Fake {
             min_version: "0",
             new_instructions: NewInstructions::Taken,
         }
+    }
+
+    /// Nothing that it does needs any leave.
+    fn holds(&self, _: Approval) -> bool {
+        true
+    }
+
+    fn leaves_open(&self, _: &Policy, _: LaunchMode) -> Vec<String> {
+        Vec::new()
     }
 
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {

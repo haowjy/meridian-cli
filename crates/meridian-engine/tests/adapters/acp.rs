@@ -92,7 +92,7 @@ fn acp_drives_agents_that_differ_by_what_they_say_of_themselves() {
     ] {
         let mut request = request(SessionMode::Fresh);
         request.model = Some(model.into());
-        request.effort = Some("low".into());
+        request.policy.effort = Some("low".into());
         request.system_prompt = Some("Be brief.".into());
         let mut run = start(&request, recording);
         run.input(message("a", true));
@@ -291,7 +291,7 @@ fn acp_names_the_model_or_effort_that_an_agent_does_not_have() {
     let refusal = |set: Value| {
         let mut asked = request(SessionMode::Fresh);
         asked.model = Some("wanted".into());
-        asked.effort = Some("low".into());
+        asked.policy.effort = Some("low".into());
         let mut run = start(&asked, "");
         run.input(message("a", true));
         run.feed(initialized(json!({})));

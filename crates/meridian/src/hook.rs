@@ -1,22 +1,69 @@
 //! What a CLI, or Meridian's plugin in it, runs when a chat's TUI is in another conversation, and some also when they
 //! call Meridian's tool. The CLI waits for it, so what it reports is on disk before anything else happens there.
 //!
-//! **The `PreToolUse` hook never answers about the call.** Any answer, even one that only changes the input, has a
-//! say in the person's permissions.
+//! **No `PreToolUse` hook has a call run.** Any answer but a refusal, even one that only changes the input, has a say in the person's
+//! permissions. Refusals are [`decide`]'s, by what the agent is held to.
 //!
 //! **A conversation is reported only by a child of the recorded TUI**, which the daemon asks the system about.
 //! So the hooks run without a shell (`args` in the hook's settings), and the `meridian` tool can't report one.
 
 use crate::client::{Client, unexpected};
 use meridian::limits::{Audience, Claim};
+use meridian::policy_file::read_policy;
 use meridian::transport::Home;
 use meridian::wire::{ClientRequest, ClientResponse, LeftBehind};
-use meridian_engine::adapter::{HarnessKind, TuiHook, read_tui_hook};
+use meridian_engine::adapter::{
+    self, HarnessKind, HookRefusal, TuiHook, cannot_decide, read_tui_hook,
+};
+use meridian_engine::policy::DECIDES_WITHIN_SECS;
 use serde_json::{Value, json};
 use std::io;
+use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::mpsc;
 use std::time::Duration;
 use tokio::time::timeout;
+
+/// Whether the agent may make this call, by the policy in this file. **It fails closed**: a CLI takes a hook that breaks off or is late
+/// for one that has nothing to say, so this refuses whatever it can't decide on, in time.
+pub fn decide(cli: &str, policy: &str) -> ExitCode {
+    let Some(kind) = HarnessKind::named(cli) else {
+        return refuse(HookRefusal::Fail(format!(
+            "Meridian doesn't know the CLI {cli}, and so refuses this call"
+        )));
+    };
+    let (sender, decided) = mpsc::channel();
+    let policy = PathBuf::from(policy);
+    std::thread::spawn(move || {
+        let decide = || -> io::Result<_> {
+            let policy = read_policy(&policy)?;
+            let payload = serde_json::from_reader(io::stdin())?;
+            Ok(adapter::decide(kind, &policy, &payload))
+        };
+        let refusal = decide().unwrap_or_else(|why| Some(cannot_decide(kind, &why.to_string())));
+        let _ = sender.send(refusal);
+    });
+    let why = match decided.recv_timeout(Duration::from_secs(DECIDES_WITHIN_SECS)) {
+        Ok(None) => return ExitCode::SUCCESS,
+        Ok(Some(refusal)) => return refuse(refusal),
+        Err(mpsc::RecvTimeoutError::Timeout) => "it took too long",
+        Err(mpsc::RecvTimeoutError::Disconnected) => "it broke off",
+    };
+    refuse(cannot_decide(kind, why))
+}
+
+fn refuse(refusal: HookRefusal) -> ExitCode {
+    match refusal {
+        HookRefusal::Print(answer) => {
+            println!("{answer}");
+            ExitCode::SUCCESS
+        }
+        HookRefusal::Fail(why) => {
+            eprintln!("{why}");
+            ExitCode::from(2)
+        }
+    }
+}
 
 const MOST_NAMED: usize = 5;
 /// The person's prompt waits for it, for less than 500 ms in all.

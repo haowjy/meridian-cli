@@ -13,13 +13,15 @@ mod transcript;
 
 pub use rest::{REST_LIMIT_MS, Rest, Said};
 
+use crate::LaunchMode;
 use crate::contract::{
     AdapterStep, ChatClient, CliAdapter, Connection, Harness, HarnessCapabilities, HttpFailure,
     HttpLine, HttpRequest, HttpServer, LaunchError, LaunchPlan, LaunchRequest, NewInstructions,
-    Owed, Phase, Readiness, SessionMode, StreamState, Surroundings, Usage, cancelled, failed, text,
-    withdrawn,
+    Owed, Phase, Readiness, SessionMode, StreamState, Surroundings, Usage, all_of, cancelled,
+    failed, text, withdrawn,
 };
 use crate::events::{HarnessEvent, recorded_payload};
+use crate::policy::Policy;
 use crate::transcript::Conversations;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -147,7 +149,9 @@ impl Harness for OpenCode {
         let cli = self.name();
         let unsupported = |setting| Err(LaunchError::SettingUnsupported { cli, setting });
         match &request.model {
-            None if request.effort.is_some() => return unsupported("an effort without a model"),
+            None if request.policy.effort.is_some() => {
+                return unsupported("an effort without a model");
+            }
             Some(model) if provider_and_model(model).is_none() => {
                 return unsupported("a model without its provider: provider/model");
             }
@@ -162,6 +166,14 @@ impl Harness for OpenCode {
             events: "/api/event",
         });
         Ok(plan)
+    }
+
+    /// The TUI has no option for an effort.
+    fn leaves_open(&self, policy: &Policy, mode: LaunchMode) -> Vec<String> {
+        let effort = (mode == LaunchMode::NativeTui)
+            .then(|| policy.effort.as_ref().map(|it| format!("the effort {it}")))
+            .flatten();
+        effort.into_iter().chain(all_of(policy)).collect()
     }
 
     fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter> {
@@ -584,7 +596,7 @@ impl OpenCodeAdapter {
             return;
         };
         let mut model = json!({ "providerID": provider, "id": model });
-        if let Some(effort) = &self.request.effort {
+        if let Some(effort) = &self.request.policy.effort {
             model["variant"] = json!(effort);
         }
         self.model = Model::Setting;
