@@ -176,7 +176,7 @@ pub async fn ask_to_stop(home: &Home, origin: Origin) -> io::Result<bool> {
     // One whose program was replaced leaves when it is asked, and doesn't answer. Another may have come by then.
     while Instant::now() < until {
         let Ok(mut daemon) = home.connect().await else {
-            if was_running && matches!(ShimLock::is_free(&home.run("daemon.lock")), Ok(false)) {
+            if matches!(ShimLock::is_free(&home.run("daemon.lock")), Ok(false)) {
                 sleep(Duration::from_millis(5)).await;
                 continue;
             }
@@ -193,9 +193,8 @@ pub async fn ask_to_stop(home: &Home, origin: Origin) -> io::Result<bool> {
                 return Err(refusal(message, code));
             }
             Ok(Some(ClientResponse::Stopping)) => {
-                // It keeps the connection open until it has stopped.
+                // Wait until it leaves its loop, then confirm `daemon.lock` is free.
                 while let Ok(Some(_)) = daemon.receive::<ClientResponse>().await {}
-                return Ok(true);
             }
             Ok(Some(other)) => {
                 return Err(io::Error::other(format!("unexpected answer {other:?}")));
