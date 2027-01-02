@@ -64,8 +64,9 @@ use windows_sys::Win32::System::SystemInformation::{
 };
 use windows_sys::Win32::System::SystemServices::{ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE};
 use windows_sys::Win32::System::Threading::{
-    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, GetCurrentProcess,
-    OpenProcessToken, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
+    BELOW_NORMAL_PRIORITY_CLASS, CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP,
+    DETACHED_PROCESS, GetCurrentProcess, OpenProcessToken, QueryFullProcessImageNameW,
+    SetPriorityClass, TerminateProcess, WaitForSingleObject,
 };
 use windows_sys::Win32::System::WindowsProgramming::GetUserNameW;
 
@@ -152,6 +153,12 @@ pub fn detach(
         Err(error) if !may_stay && is_refused(&error) => Ok(Detached(None)),
         started => started.map(|it| Detached(Some(it))),
     }
+}
+
+/// This program works for nobody who waits.
+pub fn be_low_priority() {
+    // SAFETY: it only concerns this process.
+    unsafe { SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS) };
 }
 
 /// A daemon that this program started, or none if it isn't allowed to.

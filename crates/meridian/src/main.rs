@@ -15,6 +15,7 @@ mod person;
 mod review;
 mod sent;
 mod session_log;
+mod session_search;
 
 use client::{Client, Preferences, code_of, program, usage_here};
 use command::{
@@ -27,6 +28,7 @@ use meridian::wire::{BUILD, ChatStartRequest, LONGEST_FIRST_PROMPT};
 use meridian::{daemon, service, shim};
 use meridian_engine::adapter::HarnessKind;
 use serde_json::json;
+use session_search::fill;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::Path;
@@ -98,7 +100,8 @@ either in ~/.meridian-next.";
 
 fn usage() -> String {
     let commands = format!(
-        "{CHAT_USAGE}{}\n{}",
+        "{CHAT_USAGE}{}{}\n{}",
+        fill::USAGE,
         command::usage(),
         hub_commands::usage()
     );
@@ -154,6 +157,15 @@ fn main() -> ExitCode {
         ["hook", cli, event] => in_runtime(hook::run(cli, event)),
         ["mcp"] => in_runtime(mcp::serve()),
         ["chat-bridge"] => in_runtime(bridge::run()),
+        // It takes as long as it takes and makes this whole program slow, so it is no command of the agent's `meridian` tool.
+        ["session", "index", ..] => {
+            let mut args = Args::new(args[2..].to_vec());
+            let anew = args.flag(fill::ANEW);
+            match args.positional("only --anew") {
+                Ok([]) => in_runtime(fill::run(anew)),
+                Err(problem) => return misuse(&problem, json, ""),
+            }
+        }
         ["hub", ..] => match Preferences::here()
             .and_then(|it| hub_commands::Command::parse(args[1..].to_vec(), &it))
         {
@@ -239,7 +251,7 @@ fn parse(mut args: Vec<String>, preferences: &Preferences) -> Result<Program, St
             Ok(Program::Attach { handle, machine })
         }
         ["daemon", "stop"] => {
-            let mut args = Args::new(args.split_off(2));
+            let mut args = Args::new(args[2..].to_vec());
             let json = args.flag("--json") || preferences.json;
             let [] = args.positional("nothing more")?;
             Ok(Program::StopDaemon { json })

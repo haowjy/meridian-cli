@@ -8,6 +8,7 @@ mod import;
 mod lists;
 mod message;
 mod schema;
+mod search;
 mod session;
 mod show;
 mod spawn;
@@ -64,6 +65,7 @@ const ALL: &[Commands] = &[
     work::COMMANDS,
     config::COMMANDS,
     session::COMMANDS,
+    search::COMMANDS,
     import::COMMANDS,
     schema::COMMANDS,
 ];
@@ -137,7 +139,7 @@ impl Command {
         let Some((name, parse)) = found else {
             return Err(match args.first().map(String::as_str) {
                 Some("work") => "it is `work list`",
-                Some("session") => "it is `session log`",
+                Some("session") => "it is `session log` or `session search`",
                 Some("config") => "it is `config show`, `get`, `confirm` or `reload`",
                 _ => "unknown command",
             }

@@ -1,10 +1,13 @@
 //! `import`.
 
 use super::args::{Args, absolute};
-use super::{Action, Commands, Common, question};
+use super::{Action, Commands, Common, DONE, Reply, action};
 use crate::listing;
-use meridian::transport::python_home;
-use meridian::wire::ClientRequest;
+use crate::session_search::fill;
+use meridian::transport::{Home, python_home};
+use meridian::wire::{ClientRequest, ClientResponse};
+use serde_json::json;
+use std::io;
 
 pub const COMMANDS: Commands = Commands {
     usage: "  meridian-next import [--python-home <dir>]
@@ -27,5 +30,16 @@ fn parse(mut args: Args, _: &mut Common) -> Result<Action, String> {
     let [] = args.positional("only --python-home")?;
     let home = home.ok_or("there is no home directory, so --python-home has to say where it is")?;
     let request = ClientRequest::Import { python_home: home };
-    Ok(question!(request, Imported, listing::import))
+    Ok(action(async move |client, json| {
+        let ClientResponse::Imported(report) = client.ask(request).await? else {
+            return Err(io::Error::other("the daemon didn't say what was imported"));
+        };
+        // So that the first search finds them. Without that it is the one that starts this.
+        let _ = fill::start(&Home::from_environment()?, false);
+        let text = match json {
+            true => json!(report).to_string(),
+            false => listing::import(&report),
+        };
+        Ok(Reply::new(text, json, DONE))
+    }))
 }

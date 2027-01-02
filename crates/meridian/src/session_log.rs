@@ -10,7 +10,8 @@ use meridian::transcripts::Transcript;
 use meridian::transport::error;
 use meridian_engine::transcript::{Content, Role, Speaker, Step, ToolCall, preview};
 use page::{Page, Place, USUAL, Window, name, select};
-use render::{LINE, Readable};
+use render::LINE;
+pub use render::{Readable, call};
 use serde_json::{Value, json};
 use std::io::{self, ErrorKind};
 
@@ -81,16 +82,7 @@ impl Item {
     }
 
     fn role_name(&self) -> &'static str {
-        match &self.content {
-            Content::Setup(_) => "system",
-            Content::Said { by, .. } => match by {
-                Speaker::User => "user",
-                Speaker::Injected => "injected",
-                Speaker::Assistant | Speaker::Unseen => "assistant",
-            },
-            Content::Call(_) | Content::Output => "tool",
-            Content::Note(_) => "annotation",
-        }
+        role_of(&self.content)
     }
 
     fn tool(&self) -> Option<&ToolCall> {
@@ -117,6 +109,20 @@ impl Item {
             "tool_input": tool.and_then(|it| it.input.as_ref()).filter(|_| has_input),
             "tool_result": self.result.as_ref().filter(|_| has_result),
         })
+    }
+}
+
+/// Who an item is by, as the JSON calls it.
+pub fn role_of(content: &Content) -> &'static str {
+    match content {
+        Content::Setup(_) => "system",
+        Content::Said { by, .. } => match by {
+            Speaker::User => "user",
+            Speaker::Injected => "injected",
+            Speaker::Assistant | Speaker::Unseen => "assistant",
+        },
+        Content::Call(_) | Content::Output => "tool",
+        Content::Note(_) => "annotation",
     }
 }
 
@@ -831,7 +837,7 @@ fn range(places: &[Place], place_name: impl Fn(Place) -> String) -> String {
 }
 
 /// For a shell, also of a path with spaces.
-fn quoted(word: &str) -> String {
+pub fn quoted(word: &str) -> String {
     let is_plain = |it: char| it.is_ascii_alphanumeric() || "@%+=:,./_-".contains(it);
     match word.is_empty()
         || !word
