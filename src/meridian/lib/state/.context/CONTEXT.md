@@ -87,10 +87,9 @@ whose status says `done` (as Rust writes when finishing an item in place) is lis
 under `work list --done` instead of `work list`, and is repaired in place by
 `work reopen` (and so by `work switch`), instead of refusing as already active forever.
 
-`names` (all names an item has had, current first) and `parent` (another item's folder
-name) are known optional fields in `__status.json`. They are omitted when unset so older
-builds do not warn on them, ignored for display here, and preserved across writes; a
-malformed value drops only that field.
+The Rust build also writes `names` (every name an item has had, the current one first) and
+`parent` (another item's folder name). They are carried like unknown fields, without the
+warning. Only `work rename` changes `names`; nothing here shows either.
 
 Per-chat work links follow moves, so running spawns need no deferral. A rename moves
 the folder, writes `names` with the new name first (behind it what was there, or else

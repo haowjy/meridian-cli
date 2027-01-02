@@ -284,14 +284,3 @@ def test_names_and_parent_round_trip_and_rename_prepends_names(tmp_path: Path) -
     gamma_payload = json.loads(gamma_status.read_text(encoding="utf-8"))
     assert gamma_payload["names"] == ["gamma", "beta", "alpha"]
     assert gamma_payload["parent"] == "root-item"
-
-    # Malformed values drop only those fields, never the rest of the item.
-    gamma_payload["names"] = ["valid", 123]
-    gamma_payload["parent"] = 99
-    gamma_status.write_text(json.dumps(gamma_payload), encoding="utf-8")
-    loaded = work_store.get_work_item(runtime_root, "gamma")
-    assert loaded is not None
-    assert loaded.description == "updated"
-    assert loaded.goal == "keep goal"
-    assert loaded.names is None
-    assert loaded.parent is None
