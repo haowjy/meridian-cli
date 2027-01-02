@@ -372,7 +372,9 @@ fn a_value_is_kept_nowhere() {
     let mut left = vec![home.root.path().to_owned()];
     let mut files = 0;
     while let Some(place) = left.pop() {
-        if place.is_dir() {
+        if place.is_symlink() {
+            // To what a session works on.
+        } else if place.is_dir() {
             left.extend(
                 std::fs::read_dir(place)
                     .unwrap()
@@ -387,6 +389,44 @@ fn a_value_is_kept_nowhere() {
         }
     }
     assert!(files > 5);
+}
+
+/// A work link would give the agent the clone even if the CLI's list of folders left it out.
+#[test]
+fn a_project_cannot_give_a_spawn_a_clone_before_its_owner_agrees() {
+    let home = Home::new();
+    let work = home.root.path().join("git/me-notes/work/item");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("__status.json"), "{}").unwrap();
+    home.set("[context.work]\nsource = 'git'\nremote = 'git@host:me/notes'\npath = 'work'\n");
+    let start = [
+        "spawn",
+        "--harness",
+        "fake",
+        "--program",
+        AGENT,
+        "--work",
+        "item",
+        "--prompt",
+        "one",
+    ];
+    let project = meridian::config::load::resolve_project_identity(home.work.path(), None);
+    let links = home
+        .root
+        .path()
+        .join("projects")
+        .join(project.id)
+        .join("sessions");
+    let before = home.output(&start);
+    assert!(before.status.success());
+    assert!(text(&before.stderr).contains(HOW));
+    assert!(!links.join("p1/work").exists());
+    home.confirm(home.work.path(), true);
+    home.run(&start);
+    assert_eq!(
+        links.join("p2/work").canonicalize().unwrap(),
+        work.canonicalize().unwrap()
+    );
 }
 
 /// The variables of a project are its agents', whoever starts them.

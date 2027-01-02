@@ -174,7 +174,8 @@ fn launches_say_what_was_asked() {
         "-p --input-format stream-json --output-format stream-json --verbose \
          --include-partial-messages --permission-prompt-tool stdio "
             .to_owned()
-            + &format!("--resume {native} --model haiku --dangerously-skip-permissions")
+            + &format!("--resume {native} --model haiku --dangerously-skip-permissions ")
+            + "--disallowedTools=Agent(Explore),Agent(Plan),Agent(General-purpose),Agent(general-purpose)"
     );
     request.mode = SessionMode::Fork(native.into());
     let (fork, _) = line(&request);
@@ -182,6 +183,12 @@ fn launches_say_what_was_asked() {
     assert_eq!(
         fork,
         args.replace(&resumes, &format!("{resumes} --fork-session"))
+    );
+    request.policy.allow_native_subagents = true;
+    request.policy.denied_tools.push("Write".into());
+    assert_eq!(
+        line(&request).0.split_once("--disallowedTools=").unwrap().1,
+        "Write"
     );
     let expected = [
         ("CLAUDE_CONFIG_DIR", "/accounts/work"),

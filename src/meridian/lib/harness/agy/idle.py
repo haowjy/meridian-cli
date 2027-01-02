@@ -366,31 +366,21 @@ class AgyIdleSensor:
             await terminal.verify(self._proc_dir)
             await asyncio.to_thread(self._require_idle, offset)
             await terminal.follow_live()
-            await terminal.clear_box()
-            await asyncio.to_thread(self._require_idle, offset)
-            self._require_warm(expires_at)
-            await terminal.type_compact()
-            await terminal.verify(self._proc_dir)
-            await terminal.require_compact_box()
-            await asyncio.to_thread(self._require_idle, offset)
-            submitted_at = self._require_warm(expires_at, before_enter=True)
-            self._submitted_at = submitted_at
-            await terminal.press_enter()
-            await self._confirm_compact(terminal, offset, submitted_at)
+            self._submitted_at = submitted_at = self._require_warm(expires_at)
+            await terminal.send_compact()
+            await self._confirm_compact(offset, submitted_at)
         except (CompactionInterrupted, TerminalUnavailable) as exc:
             return CompactionOutcome(skip_reason=str(exc))
         return CompactionOutcome()
 
     @staticmethod
-    def _require_warm(expires_at: int, *, before_enter: bool = False) -> int:
+    def _require_warm(expires_at: int) -> int:
         now = time.time_ns() // 1_000_000
         if now >= expires_at:
-            raise TerminalUnavailable(
-                "the cache went cold before Enter" if before_enter else "the cache went cold"
-            )
+            raise TerminalUnavailable("the cache went cold")
         return now
 
-    async def _confirm_compact(self, terminal: Terminal, offset: int, submitted_at: int) -> None:
+    async def _confirm_compact(self, offset: int, submitted_at: int) -> None:
         # A successful key command does not prove agy accepted or finished the compaction.
         try:
             async with asyncio.timeout(_COMPACT_CONFIRM_LIMIT_SECONDS):
@@ -409,13 +399,8 @@ class AgyIdleSensor:
                             raise CompactionInterrupted("the user returned")
                         if _checkpoint(steps):
                             return
-                        try:
-                            compacting = await terminal.compacting()
-                        except TerminalUnavailable:
-                            # A hidden pane tells us nothing about an accepted command.
-                            compacting = True
-                        if compacting:
-                            deadline = time.monotonic() + _COMPACT_CONFIRM_SECONDS
+                        # agy took the command: wait for its checkpoint up to the limit.
+                        continue
                     if time.monotonic() >= deadline:
                         raise TerminalUnavailable("agy did not confirm compaction")
         except TimeoutError as exc:

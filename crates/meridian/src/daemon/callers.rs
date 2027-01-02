@@ -319,6 +319,7 @@ impl Daemon {
         let told_by = conversation.filter(|_| teller.handle != own);
         Ok(ClientResponse::ChatInstructions {
             file,
+            agent: recipe.agent,
             name,
             told_by,
             is_changed,

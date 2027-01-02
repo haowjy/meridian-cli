@@ -6,6 +6,7 @@
 //! the client asks the next one again, environment included, and nothing is lost. One whose client leaves first is
 //! dropped, with nothing journaled.
 
+use super::briefing;
 use super::clearance::{Before, Cleared, Launching, Seen};
 use super::control::may_control;
 use super::deliver::{LONGEST, MOST_IN_CHAT};
@@ -562,12 +563,18 @@ impl Daemon {
         };
         let handle = &thread.borrow().handle.clone();
         let mut facts = Vec::new();
-        if let Some((_, work)) = takeover {
+        let mut work = thread.borrow().state.work_dir_name.clone();
+        let mut changed = false;
+        if let Some((_, named)) = takeover {
             let parent = caller.parent_name();
+            changed = parent != thread.borrow().state.parent;
             facts.push(Fact::ThreadAdopted { parent });
-            if work.is_some() {
-                let work_dir_name = self.work_of(asked, work)?;
-                facts.push(Fact::WorkChanged { work_dir_name });
+            if named.is_some() {
+                work = self.work_of(asked, named)?;
+                changed = true;
+                facts.push(Fact::WorkChanged {
+                    work_dir_name: work.clone(),
+                });
             }
         }
         let mut warnings = ready
@@ -596,10 +603,23 @@ impl Daemon {
             warnings,
             successors,
         });
-        let notice = thread.borrow().notice(&ready.leftovers)?;
+        let recipe = cleared.recipe();
+        let given = briefing::give(&ready.project, handle, work.as_deref(), recipe)?;
+        let mut notice = thread.borrow().notice(&ready.leftovers)?;
+        if changed {
+            let mut opening = briefing::opening(handle, caller, &given, &recipe.places);
+            if let Some(work) = work {
+                opening += &format!("\n- Your work item is now {work}.");
+            }
+            if let Some(other) = notice {
+                opening += &format!("\n\n{other}");
+            }
+            notice = Some(opening);
+        }
         let start = Start {
             facts,
             cleared,
+            given,
             message: delivery.message(attempt.2.clone(), asked, note, notice),
             request: asked.record(&response)?,
         };

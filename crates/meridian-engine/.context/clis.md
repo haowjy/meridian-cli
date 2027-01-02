@@ -350,6 +350,7 @@ is gone or crashes. A hook that takes too long is worse: each CLI then lets the 
 
 - **Claude**: exit code 2 refuses, any other failure lets the call run. Our hook is in the one `--settings` that counts, beside the
   person's hooks, which stay. `--disallowedTools` holds with `--dangerously-skip-permissions` too.
+  Unless `[harness.claude] allow_native_subagents` is true, it also denies Claude's own Explore, Plan and general-purpose agents.
 - **Codex leaves out a hook that it doesn't trust, without a word.** It trusts one whose hash it was given, which we compute as it does. A
   new version may do that in another way, so the launch asks `hooks/list` and doesn't start unless ours is there and runs.
   - The hook sees no tool that runs at the provider, and not `update_plan`. A setting takes those away (`SWITCHES`).
@@ -385,6 +386,8 @@ worktree of it (Claude 2.1.358, Codex 0.180.0, `agy` 1.6.5, OpenCode 2.6.7, Pi 1
   - **`agy`** gets `read_file`/`write_file` allow rules for `Policy::folders` in `auto` and `confirm` (`agy/policy.rs`). In `open`, `--dangerously-skip-permissions` already lets `agy` read, edit and run commands in a linked worktree even when the person's settings have `toolPermission: proceed-in-sandbox` or `enableTerminalSandbox: true`.
 - **Accepted limit: a relative `deny` rule in a repository's settings is not repeated for a linked worktree.** Claude and `agy` resolve relative rules (such as `Read(/.env)` or `denyRead: ["./.env"]` in `.claude/settings.json`) against the start directory (the main checkout) only. Meridian does not parse or rewrite repository settings for a linked worktree, so a relative `deny` rule that closes a file in the main checkout does not close the matching file in a linked worktree.
 - **An allow list in `--settings` takes the place of the person's** in `agy`, so theirs is in it (`agy::policy_settings`); their `deny` stays.
+- **Claude and Codex can take an agent in the place of their own prompt**, with what is appended behind it: Claude with `--agents <json>
+  --agent <name>` (2.1.358), Codex with `baseInstructions` in the request that opens the thread. Claude has to be told at every start.
 - **`developerInstructions` in a request that opens a Codex thread replace those of the person's configuration.** So
   `add_instructions` in `codex.rs` puts the two together, for a headless run and for a TUI (`TuiLink::open`), after
   `config/read` has said what the person's are. `-c developer_instructions` for `codex app-server` would replace them

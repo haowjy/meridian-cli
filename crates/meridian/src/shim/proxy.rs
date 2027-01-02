@@ -55,11 +55,13 @@ impl Asker {
         match daemon.receive().await? {
             Some(ClientResponse::ChatInstructions {
                 file,
+                agent,
                 name,
                 told_by,
                 is_changed,
             }) => Ok(Telling {
                 instructions: file.map(fs::read_to_string).transpose()?,
+                agent,
                 name,
                 told_by,
                 is_changed,

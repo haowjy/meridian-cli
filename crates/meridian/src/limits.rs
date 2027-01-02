@@ -450,21 +450,31 @@ impl Caller {
         }
     }
 
-    /// What tells an agent that a note isn't from its user.
-    pub fn introduction(&self) -> String {
-        let name = match &self.machine {
+    /// What an agent here calls it.
+    pub fn name(&self) -> String {
+        match &self.machine {
             Some(machine) => format!("{}/{}", machine.name, self.who.key()),
             None => self.key(),
-        };
+        }
+    }
+
+    /// The command that an agent writes to it with. A person has none, and one of Python Meridian's can't be reached from here.
+    pub fn reply(&self) -> Option<String> {
+        let program = Audience::Agent.program();
+        let is_thread = matches!(self.who, Who::Thread(_));
+        is_thread.then(|| format!("{program} message {} <text>", self.name()))
+    }
+
+    /// What tells an agent that a note isn't from its user.
+    pub fn introduction(&self) -> String {
+        let name = self.name();
         let mut text =
             format!("[Meridian] Message from {name}. That is another agent, not your user.");
         if let Some(machine) = &self.machine {
             text += &format!(" It is on another machine, {}.", machine.name);
         }
-        // One of Python Meridian's can't be reached from here.
-        if !matches!(self.who, Who::Python(_)) {
-            let program = Audience::Agent.program();
-            text += &format!(" To answer it: {program} message {name} <text>");
+        if let Some(reply) = self.reply() {
+            text += &format!(" To answer it: {reply}");
         }
         text
     }
@@ -650,12 +660,12 @@ pub fn with_configured<'a>(
 }
 
 /// The environment a CLI gets: its caller's, without Meridian's secrets and either build's own
-/// variables, and with `meridian` meaning this build.
+/// variables, with `meridian` meaning this build, and with what the agent is given to go by.
 pub fn child_environment(
     mut env: Vec<(String, String)>,
     home: &Path,
     launchers: &Path,
-    project_root: Option<&Path>,
+    given: Vec<(String, String)>,
     token: String,
 ) -> io::Result<Vec<(String, String)>> {
     env.retain(|(name, _)| !is_meridians(name));
@@ -673,10 +683,7 @@ pub fn child_environment(
     env.push((name, utf8(path)?));
     env.push((HOME_VARIABLE.to_owned(), utf8(home.into())?));
     env.push((TOKEN_VARIABLE.to_owned(), token));
-    if let Some(root) = project_root {
-        let root = meridian_engine::plain_path(root);
-        env.push((PROJECT_VARIABLE.to_owned(), utf8(root.into())?));
-    }
+    env.extend(given);
     // As a terminal does. Without it bash 3.2, which macOS has, takes a command of an agent's for one over a network and reads
     // `.bashrc`, but not in a sandbox.
     if cfg!(unix) && !env.iter().any(|(name, _)| name == "SHLVL") {

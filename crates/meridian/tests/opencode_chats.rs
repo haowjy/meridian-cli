@@ -155,7 +155,7 @@ fn an_opencode_conversation_is_on_record_before_its_agent_does_anything() {
     let a = chat.begin(json!({}));
     assert_eq!(chat.meridian(&a, spawn.clone()), "p1");
     let told = session(&home, &a)["told"].take();
-    assert!(told.as_str().unwrap().contains("sub\n"), "{told}");
+    assert!(told.as_str().unwrap().contains("sub`."), "{told}");
     assert_eq!(home.show("c1").native_id, Some(a.clone()));
 
     let forked = chat.done(&format!("/api/session/{a}/fork"), json!({}));

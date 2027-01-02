@@ -78,8 +78,6 @@ pub struct Cleared {
     pub policy: Policy,
     /// The most that a process of a thread which it begins ever gets.
     pub at_birth: Limits,
-    /// Of its project.
-    pub root: Option<PathBuf>,
     /// Its conversation is given its instructions anew.
     pub instructions_changed: bool,
     /// For whoever starts it.
@@ -134,11 +132,7 @@ impl Launching {
             may_lack: recipe.may_miss_in(goes_by),
             recipe,
             texts,
-            open: unconfirmed(
-                project.root.as_deref(),
-                &project.config,
-                !held.policy.approval.is_open(),
-            ),
+            open: unconfirmed(project.root.as_deref(), &project.config),
             held,
             most,
             env,
@@ -153,7 +147,6 @@ impl Launching {
             env: self.env,
             policy: self.held.policy,
             at_birth: self.most,
-            root: self.root,
             instructions_changed: self.may_lack,
             warnings: self.open.into_iter().collect(),
             policy_notes: self.held.notes,

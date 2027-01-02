@@ -238,7 +238,7 @@ impl Daemon {
             env,
             &self.home.root,
             &self.home.launchers(),
-            root,
+            Vec::new(),
             String::new(),
         )?;
         let path = env.iter().find(|(name, _)| is_variable(name, "PATH"));

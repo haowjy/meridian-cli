@@ -107,26 +107,14 @@ It also requires the address to resolve to the registered agy process: the proce
 its TTY matches, and its job is in the foreground. A launcher can be above agy even when
 agy owns the screen (`meridian agy` keeps a parent). Before typing, the sensor checks
 ownership again and requires the conversation's presence lock and an unchanged transcript
-since the reminder's reply. It leaves tmux copy mode; in herdr, `hc read` already reads
-the live screen regardless of a viewer's scroll position. `clear_box()` sends Ctrl-End
-(leaving agy's own scrollback and moving to the bottom of the input box), reads the lowest
-box bounded by horizontal rules, and if it is non-empty repeats End and Ctrl-U in a bounded
-loop until the box is empty (raising `TerminalUnavailable` if it stops making progress).
-An empty box can show the permission-mode placeholder (`Auto mode: …`, the default, or
-`Plan mode: …`, cut to `...` when narrow); a single-line `<Name> mode: ` box reads as empty,
-since Ctrl-U can't remove it. Any draft in the box is cleared and not restored. A skip after
-`/compact` was typed leaves it in the box.
-
-The sensor then rechecks idle and cache warmth, types `/compact` without Enter, verifies
-the terminal again, and checks the exact box text and the active slash suggestion below it
-(`require_compact_box`). The statusline can replace the menu's Escape hint, so the check
-uses the navigation hint instead. It never presses Enter unless `require_compact_box`
-confirms `/compact` is in the box.
+since the reminder's reply, and a warm cache. It then leaves tmux copy mode and
+`send_compact()` sends Ctrl-End, a fixed run of Ctrl-U that drops any draft, `/compact`
+and Enter. It never reads the screen: agy rewords its text between versions, and a check that
+matched that text stopped every compaction.
 
 The sensor looks for the `/compact` step it just submitted and agy's following
 `CHECKPOINT`. It confirms compaction from the transcript, not from the terminal
-command's exit code. If agy still shows that it's compacting or the pane can't be read,
-the sensor keeps waiting, but stops after at most three minutes. A person's `/compact`
+command's exit code: up to 30 seconds for the step, and three minutes in all. A person's `/compact`
 counts as a return and closes the idle stretch without arming. The sensor consumes
 Meridian's own `/compact` without reporting a turn end: the sidecar would otherwise
 cancel the attempt before its outcome arrives. That outcome ends the prompts silently and is

@@ -152,7 +152,12 @@ fn main() -> ExitCode {
         ["hook", cli, "pre-tool-use", policy] => return hook::decide(cli, policy),
         ["hook", "agy", chat] => in_runtime(hook::ask_chat(chat)),
         ["hook", cli, event] => in_runtime(hook::run(cli, event)),
-        ["mcp"] => in_runtime(mcp::serve()),
+        // What Python Meridian and Mars have put into the CLIs' own settings. Every session reads those, and here `meridian` is this
+        // program. Nothing but the tool has anything to do in one of ours.
+        ["mcp"] | ["harness-mcp", _] => in_runtime(mcp::serve()),
+        ["statusline", "render", ..] | ["hooks", "list" | "run", ..] | ["harness-hook", ..] => {
+            return ExitCode::SUCCESS;
+        }
         ["chat-bridge"] => in_runtime(bridge::run()),
         ["hub", ..] => match Preferences::here()
             .and_then(|it| hub_commands::Command::parse(args[1..].to_vec(), &it))
