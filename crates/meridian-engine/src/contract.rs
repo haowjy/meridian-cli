@@ -16,15 +16,8 @@ use std::path::{Path, PathBuf};
 
 /// The files that a CLI's settings may be in. Errors are for a person, and name the file.
 pub struct UserFiles<'a> {
-    pub home: &'a Path,
-    /// What a file says, wherever links lead. Empty where there is no such file.
-    pub read: &'a dyn Fn(&Path) -> Result<String, String>,
-}
-
-impl UserFiles<'_> {
-    pub fn read(&self, path: &Path) -> Result<String, String> {
-        (self.read)(path)
-    }
+    /// Read relative to the home that the CLI gets. Empty where there is no such file.
+    pub read_at_home: &'a dyn Fn(&Path) -> Result<String, String>,
 }
 
 /// `adapter.rs` says which module each one is. Written and read by its name (`unknown.rs`).

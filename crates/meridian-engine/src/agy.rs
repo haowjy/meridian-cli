@@ -180,7 +180,7 @@ impl Harness for Agy {
         if !policy::needs_settings(&request.policy) {
             return Ok(None);
         }
-        let saved = files.read(&files.home.join(PERSONS).join(SETTINGS))?;
+        let saved = (files.read_at_home)(&PathBuf::from(PERSONS).join(SETTINGS))?;
         // `agy` ignores one that isn't JSON too.
         let saved = serde_json::from_str(&saved).unwrap_or_default();
         let mut settings = Map::new();
