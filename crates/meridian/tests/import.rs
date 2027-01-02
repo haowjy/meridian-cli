@@ -469,6 +469,84 @@ fn shared_conversation_stays_on_each_thread_and_lookup_picks_latest() {
     let log_b: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(log_b["spawn_agent"], "agent-b", "{log_b}");
     assert_eq!(log_b["session_id"], "conv-proj-b", "{log_b}");
+
+    // Primary p50 starts in c50, moves to c51, returns to c50 (still running), and spawns child p51.
+    // Importing while p50 runs must not give p50 (or p51's parent) to the earlier conversation c51.
+    let dir_r = claude_transcript(store.path(), "conv-c50");
+    claude_transcript(store.path(), "conv-c51");
+    append_chat(
+        python.path(),
+        json!({
+            "v": 1, "event": "start", "chat_id": "c50", "kind": "primary", "harness": "claude",
+            "harness_session_id": "conv-c50", "native_store": dir_r, "spawn_id": "p50",
+            "agent": "lead", "session_instance_id": "i50a", "started_at": "2026-12-23T10:00:00Z"
+        }),
+    );
+    append_chat(
+        python.path(),
+        json!({
+            "v": 1, "event": "start", "chat_id": "c51", "kind": "primary", "harness": "claude",
+            "harness_session_id": "conv-c51", "native_store": dir_r, "spawn_id": "p50",
+            "agent": "lead", "session_instance_id": "i50b", "started_at": "2026-12-23T10:01:00Z"
+        }),
+    );
+    append_chat(
+        python.path(),
+        json!({
+            "v": 1, "event": "stop", "chat_id": "c51", "session_instance_id": "i50b",
+            "stopped_at": "2026-12-23T10:02:00Z"
+        }),
+    );
+    append_chat(
+        python.path(),
+        json!({
+            "v": 1, "event": "start", "chat_id": "c50", "kind": "primary", "harness": "claude",
+            "harness_session_id": "conv-c50", "native_store": dir_r, "spawn_id": "p50",
+            "agent": "lead", "session_instance_id": "i50c", "started_at": "2026-12-23T10:03:00Z"
+        }),
+    );
+    let lease = python
+        .path()
+        .join("projects")
+        .join(PROJECT)
+        .join("sessions/c50.lease.json");
+    fs::create_dir_all(lease.parent().unwrap()).unwrap();
+    fs::write(&lease, json!({"owner_pid": std::process::id()}).to_string()).unwrap();
+    let p51 = python
+        .path()
+        .join("projects")
+        .join(PROJECT)
+        .join("spawns/p51");
+    fs::create_dir_all(&p51).unwrap();
+    fs::write(
+        p51.join("state.json"),
+        json!({
+            "v": 5, "id": "p51", "kind": "child", "parent_id": "p50", "harness": "claude",
+            "agent": "helper", "status": "succeeded", "started_at": "2026-12-23T10:04:00Z",
+            "launch": {"n": 1}, "terminal": {"exit_code": 0, "finished_at": "2026-12-23T10:05:00Z"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let during = import(&home, python.path());
+    assert_eq!(during["new"], 2, "{during}");
+    assert_eq!(home.show("p51").parent.as_deref(), Some("c50"));
+
+    fs::remove_file(&lease).unwrap();
+    let after = import(&home, python.path());
+    assert_eq!(after["new"], 1, "{after}");
+    let repeat = import(&home, python.path());
+    assert_eq!(repeat["new"], 0, "{repeat}");
+    assert_eq!(repeat["updated"], 0, "{repeat}");
+    for rebuilt in [false, true] {
+        if rebuilt {
+            home.kill_daemon();
+            home.delete_index();
+        }
+        assert_eq!(home.show("p50").handle, "c50");
+        assert_eq!(home.show("p51").parent.as_deref(), Some("c50"));
+    }
 }
 
 #[test]
