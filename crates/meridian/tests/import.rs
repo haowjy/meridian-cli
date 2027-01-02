@@ -315,6 +315,42 @@ fn reimport_keeps_history_when_records_shrink() {
     assert_eq!(p6_after.exit_code, Some(1));
     assert_eq!(home.show("p7").report, "First of p7");
     assert_eq!(home.show("c8").native_id.as_deref(), Some("conv-c8-second"));
+
+    // A second child spawn p9 sharing chat c6 (after p6 was pruned) must become its own thread, never overwriting p6.
+    append_chat(
+        python.path(),
+        json!({
+            "v": 1, "event": "start", "chat_id": "c6", "kind": "child", "harness": "claude",
+            "harness_session_id": "conv-p6", "native_store": native_dir, "spawn_id": "p9",
+            "session_instance_id": "i9", "started_at": "2026-12-22T10:00:00Z"
+        }),
+    );
+    let p9 = python
+        .path()
+        .join("projects")
+        .join(PROJECT)
+        .join("spawns/p9");
+    fs::create_dir_all(p9.join("launches/1")).unwrap();
+    fs::write(p9.join("launches/1/report.md"), "Report of p9").unwrap();
+    fs::write(
+        p9.join("state.json"),
+        json!({
+            "v": 5, "id": "p9", "kind": "child", "chat_id": "c6", "session_instance_id": "i9",
+            "harness": "claude", "harness_session_id": "conv-p6", "agent": "helper",
+            "status": "succeeded", "started_at": "2026-12-22T10:00:00Z", "launch": {"n": 1},
+            "terminal": {"exit_code": 0, "finished_at": "2026-12-22T10:01:00Z"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let third = import(&home, python.path());
+    assert_eq!(third["new"], 1, "{third}");
+    assert_eq!(third["updated"], 0, "{third}");
+    assert_eq!(home.show("p9").handle, "p9");
+    assert_eq!(home.show("p9").report, "Report of p9");
+    let p6_final = home.show("p6");
+    assert_eq!(format!("{:?}", p6_final.status), "Failed");
+    assert_eq!(p6_final.exit_code, Some(1));
 }
 
 #[test]
@@ -378,9 +414,9 @@ fn primary_chat_with_several_spawns_is_one_thread() {
         p1.join("state.json"),
         json!({
             "v": 5, "id": "p1", "kind": "primary", "chat_id": "c1", "harness": "claude",
-            "harness_session_id": "conv-chat", "agent": "first-agent", "status": "succeeded",
+            "harness_session_id": "conv-chat", "agent": "first-agent", "status": "failed",
             "started_at": "2026-12-20T10:00:00Z", "launch": {"n": 1},
-            "terminal": {"exit_code": 0, "finished_at": "2026-12-20T10:05:00Z"}
+            "terminal": {"exit_code": 1, "finished_at": "2026-12-20T10:05:00Z", "error": "boom"}
         })
         .to_string(),
     )
@@ -425,5 +461,15 @@ fn primary_chat_with_several_spawns_is_one_thread() {
         let shown = home.show(id);
         assert_eq!(shown.handle, "c1");
         assert_eq!(shown.agent.as_deref(), Some("second-agent"));
+        assert_eq!(format!("{:?}", shown.status), "Ok");
     }
+
+    // Pruning p2's directory (leaving failed p1) must keep c1's ok outcome rather than attributing p1's failure.
+    fs::remove_dir_all(&p2).unwrap();
+    let third = import(&home, python.path());
+    assert_eq!(third["kept"], 1, "{third}");
+    assert_eq!(third["updated"], 0, "{third}");
+    let shown = home.show("c1");
+    assert_eq!(format!("{:?}", shown.status), "Ok");
+    assert_eq!(shown.agent.as_deref(), Some("second-agent"));
 }

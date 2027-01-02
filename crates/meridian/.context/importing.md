@@ -3,16 +3,19 @@
 `meridian-next import` turns the chats and spawns that Python Meridian ran into threads here. `python.rs` reads its records, and
 `daemon/import.rs` makes the threads. A later change that goes on with one, or reads another field, needs these rules.
 
-- **Python goes on with its sessions while they are here too**, and the import runs again and again. So it changes nothing of Python's, and it
-  recognizes a person's chat by `(project, Imported::chat)` and a spawn by `(project, Imported::spawn)`, never by the handle. A person's chat
-  that was started again has several primary spawns: they are one thread, and all of their `pN` are `old_ids` of it. A record that changes while
-  it is being read may come over half old and half new; the next import puts it right.
+- **Python goes on with its sessions while they are here too**, and the import runs again and again. So it changes nothing of Python's, and
+  one rule says who a session is: a person's chat is its chat ID (from `sessions.jsonl` or from the spawn's own `chat_id` when only that is
+  left, recorded in `Imported::chat`); a spawn is its spawn ID (from its own record, or else the last unowned one that its chat names,
+  recorded in `Imported::spawn` alongside `Imported::has_spawn_record`). Two different spawn IDs are always two sessions; only where one side
+  names no spawn at all is a spawn recognized by its chat ID. A person's chat with several primary spawns is one thread (all their `pN` are
+  `old_ids` of it), and a chat that names a last spawn pairs only with that spawn's record or with none—an earlier spawn never stands in for
+  it. A record that changes while it is being read may come over half old and half new; the next import puts it right.
 - **An imported thread is the import's until something here adds a line to its journal**, also a line that this build doesn't know. Until then
   an import may replace the journal as a whole. After that none touches it (`State::lines` against `Imported::lines`). So what goes on with
   such a session writes its first line before it does anything else with it.
-- **An import never replaces a session by one with less.** When the hash differs, it reads the old journal and compares: every launch, outcome
-  and report that it has, its conversation and its spawn ID have to be in the new one too (`journal::keeps_everything`). If not, the old one
-  stays, counted as kept.
+- **An import never replaces a session by one with less.** When the hash differs, it reads the old journal and compares presence only
+  (`Some -> None`): every launch, outcome and report, its conversation, and its spawn record (`Imported::has_spawn_record`) must still be
+  present (`journal::keeps_everything`). If not, the old one stays, counted as kept; changed values come over.
 - **The same record always gives the same bytes.** An import compares hashes to see what is new: a time of now, or an order that
   changes, in `import/journal.rs` rewrites every thread at each run. To bring over another field, add it there; the next import then rewrites
   them all once.
@@ -28,8 +31,8 @@
   in the caller's project, also if it was left behind there, then the thread with that handle, then the only one anywhere (counting those left
   behind elsewhere too). Don't ask the index for an alias anywhere else.
 - **A session with neither a spawn record nor a conversation is left behind**: it becomes no thread, and `state/left-behind.jsonl` says what
-  it was. That file is updated only after the sessions are in their places, and an entry is dropped only once its session is a thread here, so
-  it outlives Python's own files and a failed import.
+  it was. That file is updated off the daemon's request thread (`blocking`) after all sessions are in their places, and an entry is dropped
+  only once its own `(project, chat)` is a thread here, so it outlives Python's own files, shared-spawn chats, and a failed import.
 - **A conversation has no owner.** Several sessions may have the same one, and each records it in its own journal. Lookups by conversation
   (`Index::find_by_native`, `Index::with_conversation`) return the thread used last.
 - **An imported thread has no recipe yet.** Python's launch policy isn't read or stored here; the next pull request reads what it needs at
