@@ -140,12 +140,22 @@ fn go_through(
     Ok(read_here)
 }
 
+fn path_of(place: Option<&Place>) -> String {
+    match place {
+        Some(Place::Files(files)) => files
+            .first()
+            .map(|it| it.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
 fn is_changed(kept: &Kept, was: Option<&Known>, place: Option<&Place>) -> bool {
     let Some(was) = was else {
         return true;
     };
     match place.and_then(Place::stamp) {
-        Some(stamp) => stamp != was.stamp,
+        Some(stamp) => stamp != was.stamp || path_of(place) != was.path,
         // Looked for once after each time that its thread did something.
         None => !was.missing || kept.updated_ms > was.seen_ms,
     }
@@ -156,11 +166,7 @@ fn read(index: &mut Index, kept: &Kept, place: Option<&Place>) -> io::Result<()>
     // Both are from before it is read: what comes while it is being read makes it changed again.
     let seen_ms = now_ms();
     let stamp = place.and_then(Place::stamp).unwrap_or_default();
-    let path = match place {
-        Some(Place::Files(files)) => files.first().map(|it| it.to_string_lossy().into_owned()),
-        _ => None,
-    };
-    let path = path.unwrap_or_default();
+    let path = path_of(place);
     index.replace(&kept.key, &path, &stamp, seen_ms, |tell| {
         let Some(place) = place else {
             return false;

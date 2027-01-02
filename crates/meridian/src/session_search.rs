@@ -54,6 +54,7 @@ pub struct Kept {
     pub key: Key,
     pub handle: String,
     pub project: String,
+    pub project_root: Option<PathBuf>,
     /// See [`ConversationGroup::is_own`](meridian::wire::ConversationGroup::is_own).
     pub is_own: bool,
     pub updated_ms: u64,
@@ -121,13 +122,16 @@ pub async fn conversations(client: &Client, scope: &Scope) -> io::Result<Vec<Kep
                     key: key.clone(),
                     handle: it.handle,
                     project: group.project.clone(),
+                    project_root: group.project_root.clone(),
                     is_own: group.is_own,
                     updated_ms: it.updated_ms,
                     alive: it.alive,
                 };
-                // Threads may share one. It goes by the one that was used last.
+                // Threads may share one. It goes by the one that was used last, breaking ties as the daemon does.
                 match all.get(&key) {
-                    Some(other) if other.updated_ms >= kept.updated_ms => {}
+                    Some(other)
+                        if (other.updated_ms, &other.handle) >= (kept.updated_ms, &kept.handle) => {
+                    }
                     _ => drop(all.insert(key, kept)),
                 }
             }
@@ -183,7 +187,7 @@ pub fn in_one(
         },
         session_id: session_id.clone(),
         source: cli,
-        command: command(&of, &unit),
+        command: command("", &of, &unit),
         preview,
         unit,
     });
@@ -253,10 +257,14 @@ fn look(
         .into_iter()
         .map(|hit| {
             let kept = &kept[hit.of];
-            // To this caller a handle of another project's may mean another thread, and its CLI's ID means this one.
-            let name = match kept.is_own {
-                true => &kept.handle,
-                false => &kept.key.id,
+            // Name the thread itself: in another project, `-C` resolves the handle there; if that folder is gone, fall back to the CLI's ID.
+            let (in_dir, of) = match (kept.is_own, kept.project_root.as_deref()) {
+                (true, _) => (String::new(), quoted(&kept.handle)),
+                (false, Some(root)) if root.is_dir() => (
+                    format!("-C {} ", quoted(&root.to_string_lossy())),
+                    quoted(&kept.handle),
+                ),
+                (false, _) => (String::new(), quoted(&kept.key.id)),
             };
             Match {
                 corpus: kept.project.clone(),
@@ -264,7 +272,7 @@ fn look(
                 session_id: kept.key.id.clone(),
                 source: kept.key.cli.name(),
                 preview: preview(&hit.unit.text, hit.at),
-                command: command(&quoted(name), &hit.unit),
+                command: command(&in_dir, &of, &hit.unit),
                 unit: hit.unit,
             }
         })
@@ -311,12 +319,12 @@ fn coverage(kept: &[Kept], known: &HashMap<Key, Known>) -> (usize, usize) {
 }
 
 /// The place opens with what was said around it, where a turn is one message, and else alone.
-fn command(of: &str, unit: &Unit) -> String {
+fn command(in_dir: &str, of: &str, unit: &Unit) -> String {
     let Unit { turn, item, .. } = unit;
     let program = program();
     match unit.role.as_str() {
-        "user" => format!("{program} session log {of} --around {turn}"),
-        _ => format!("{program} session log {of} --expand {turn}.{item}"),
+        "user" => format!("{program} {in_dir}session log {of} --around {turn}"),
+        _ => format!("{program} {in_dir}session log {of} --expand {turn}.{item}"),
     }
 }
 
