@@ -47,7 +47,7 @@ fn printable(text: &str) -> String {
         .collect()
 }
 
-pub fn explain(url: &str, machine_id: &str, ended: &Ended) -> HubProblem {
+pub fn explain(machine_id: &str, ended: &Ended) -> HubProblem {
     let certificate = match ended {
         Ended::Broken(problem) => certificate_problem(problem),
         _ => None,
@@ -55,7 +55,7 @@ pub fn explain(url: &str, machine_id: &str, ended: &Ended) -> HubProblem {
     if let Some(why) = certificate {
         return HubProblem {
             code: "bad_certificate".to_owned(),
-            message: format!("the certificate of {url} isn't accepted: {}", printable(&why)),
+            message: format!("the hub's certificate isn't accepted: {}", printable(&why)),
             next_step: "If the hub has a certificate of its own, join again with --ca-cert and the certificate that \
                         signed it."
                 .to_owned(),
@@ -64,30 +64,29 @@ pub fn explain(url: &str, machine_id: &str, ended: &Ended) -> HubProblem {
     let (code, message, next_step) = match ended {
         Ended::Broken(problem) => (
             "unreachable",
-            format!("{url} can't be reached: {problem}"),
+            format!("the hub can't be reached: {problem}"),
             "Look whether the hub runs, this machine is online and the address is right. It is tried again by itself, at \
              least every 30 seconds.",
         ),
         Ended::WrongAddress(why) => (
             "bad_address",
-            format!("{url} can't be the hub's address: {why}"),
-            "Waiting won't help. Join again with the right one, which `meridian-next hub serve` and whatever is in front of \
-             it decide.",
+            format!("the hub's address can't be used: {why}"),
+            "Join again with the right one, which `meridian-next hub serve` and whatever is in front of it decide.",
         ),
         Ended::WrongCaCert(why) => (
             "bad_ca_cert",
             format!("the certificate given with --ca-cert can't be used: {why}"),
-            "Waiting won't help. Join again with the path of a certificate in PEM.",
+            "Join again with the path of a certificate in PEM.",
         ),
         Ended::WrongHub => (
             "wrong_hub",
-            format!("another hub answers at {url} than the one that was meant"),
+            "another hub answers than the one that was meant".to_owned(),
             "Look whether the address and the token are of the same hub. If the hub was set up anew: `meridian-next \
              hub leave`, then join it.",
         ),
         Ended::BadFrame => (
             "bad_frame",
-            format!("what {url} sent can't be read"),
+            "what the hub sent can't be read".to_owned(),
             "Look whether it is a Meridian hub, and whether both are up to date.",
         ),
         // Below 4000 are WebSocket's own codes, which a proxy uses too. No hub has refused anything with those.
@@ -95,9 +94,9 @@ pub fn explain(url: &str, machine_id: &str, ended: &Ended) -> HubProblem {
             "closed",
             match closed.code {
                 1001 | 1012 => {
-                    format!("{url} has closed the connection, as when it stops or restarts")
+                    "the hub has closed the connection, as when it stops or restarts".to_owned()
                 }
-                code => format!("{url} has closed the connection (WebSocket code {code})"),
+                code => format!("the hub has closed the connection (WebSocket code {code})"),
             },
             "It is tried again by itself.",
         ),
@@ -135,7 +134,7 @@ fn after(refusal: Option<frame::Refusal>, machine_id: &str) -> String {
         Some(AlreadyEnrolled) => {
             return format!(
                 "If this home is a copy of another machine's, delete its `machine.json` and join again: it is a machine of \
-                 its own then. If not, this machine had another key there, which is lost or was for another hub.kind: run \
+                 its own then. If not, this machine had another key there, which is lost or was for another --kind: run \
                  `meridian-next hub revoke {machine_id}` on the hub's computer, then join again. Those that trusted it have \
                  to trust its new key then."
             );
@@ -149,7 +148,9 @@ fn after(refusal: Option<frame::Refusal>, machine_id: &str) -> String {
                  The one that you keep needs nothing: it connects by itself within half a minute after both."
             );
         }
-        Some(TokenKind) => "Make one with the right --kind, or set hub.kind in config.toml.",
+        Some(TokenKind) => {
+            "Make one with the right --kind, or join with the --kind that it was made for."
+        }
         Some(TokenUnknown | TokenExpired | TokenUsed) => {
             "Make another on the hub's machine with `meridian-next hub token create`, and join with that."
         }

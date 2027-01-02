@@ -37,7 +37,7 @@
 //! **The device key signs for TLS only through `SigningKey::sign_tls`**, which refuses anything that isn't TLS's.
 //! Give `rustls` no copy of the key: it would sign whatever it is asked to.
 
-pub use crate::config::schema::HubKind as Kind;
+pub use crate::machine::Kind;
 use crate::machine::is_machine_id;
 use aws_lc_rs::digest::{SHA256, digest};
 use aws_lc_rs::hmac::{self, HMAC_SHA256};

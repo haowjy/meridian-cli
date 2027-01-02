@@ -4,10 +4,14 @@ use super::table::{Conversation, Record, Table};
 use super::{Gone, Imported};
 use crate::config::load::is_shared_project;
 use crate::daemon::state::{
-    Answer, Created, Entry, Fact, Message, Outcome, ProcessEnd, Purpose, State as ThreadState,
+    Answer, Created, Entry, Fact, Message, Outcome, ProcessEnd, Purpose, Recipe,
+    State as ThreadState,
 };
-use crate::python::{Launch, Spawn, State};
+use crate::limits::Limits;
+use crate::places::Places;
+use crate::python::{Chat, Launch, Policies, Policy, Spawn, State};
 use crate::transport::{error, hash};
+use meridian_engine::LaunchMode;
 use meridian_engine::events::HarnessEvent;
 use std::io;
 
@@ -21,7 +25,7 @@ pub struct Journal {
     pub answers: Vec<(String, String)>,
 }
 
-/// Whether `new_bytes` keeps every launch, outcome, report, conversation and spawn record that `old_bytes` has.
+/// Whether `new_bytes` keeps every launch, outcome, report, conversation and spawn record that `old_bytes` has, and how it was started.
 /// Only absence (`Some -> None` / missing record) rejects a replacement; a changed value means Python went on and must come over.
 pub fn keeps_everything(old_bytes: &[u8], new_bytes: &[u8]) -> io::Result<bool> {
     let old = read_state(old_bytes)?;
@@ -36,6 +40,9 @@ pub fn keeps_everything(old_bytes: &[u8], new_bytes: &[u8]) -> io::Result<bool> 
             .is_some_and(|it| it.has_spawn_record)
     };
     if has_record(&old) && !has_record(&new) {
+        return Ok(false);
+    }
+    if old.process.recipe().is_some() && new.process.recipe().is_none() {
         return Ok(false);
     }
     for old_a in &old.assignments {
@@ -71,6 +78,7 @@ pub fn write<'a>(
     record: &Record<'a>,
     handle: &str,
     table: &Table<'a>,
+    policies: &mut Policies,
     problems: &mut Vec<String>,
 ) -> io::Result<Journal> {
     let project = record.project;
@@ -98,7 +106,25 @@ pub fn write<'a>(
             .map(|it| it.started_ms)
             .or_else(|| record.spawn?.last().started_ms),
     };
-    let depth = DEEPEST.saturating_sub(depth(record, table));
+    let is_chat = record.is_chat();
+    let policy = match record.policy() {
+        Some(recorded) => policies.read(project, recorded, problems),
+        // Of an older build. Python too goes on with such a one by its agent as that is now.
+        None => {
+            let agent = record.said(|it| &it.agent, |it| &it.agent);
+            let model = record.said(|it| &it.model, |it| &it.model);
+            Some(Policy::of_record(agent, model).into())
+        }
+    };
+    let policy = policy.as_deref();
+    let depth = match policy.is_none_or(|it| it.might_spawn(is_chat)) {
+        true => DEEPEST.saturating_sub(depth(record, table)),
+        false => 0,
+    };
+    let at_birth = Limits {
+        may_spawn: depth > 0,
+        remaining_depth: depth,
+    };
     let mut created = Created::new(handle.to_owned(), project.to_owned(), depth);
     describe(record, &mut created);
     created.parent = parent;
@@ -109,6 +135,7 @@ pub fn write<'a>(
     created.old_ids = old_ids;
     let mut imported = imported(record);
     imported.started_ms = started_ms;
+    imported.python = Some(policies.directory_of(project));
     let conversation = match &record.conversation {
         Conversation::Kept { native_id, store } => {
             created.native_store = Some(store.clone());
@@ -126,7 +153,8 @@ pub fn write<'a>(
         }
         Conversation::None => None,
     };
-    // It is filled in below.
+    created.recipe =
+        policy.and_then(|it| recipe(it, &created, at_birth, conversation.as_ref(), is_chat));
     created.imported = Some(Box::new(imported));
     let mut facts = vec![Fact::ThreadCreated(Box::new(created))];
     facts.extend(conversation.map(|native_id| log(HarnessEvent::NativeBound { native_id })));
@@ -179,7 +207,6 @@ pub fn write<'a>(
     }
 
     let last = record.spawn.map(Spawn::last);
-    let is_chat = record.is_chat();
     let mut end = ProcessEnd::default();
     let mut facts = Vec::new();
     if let Some(last) = last {
@@ -279,27 +306,57 @@ fn depth(record: &Record, table: &Table) -> u32 {
     depth
 }
 
+/// How to go on with it, by what Python would go on with it. **Its agent's instructions and rules are absent, so that Mars is asked for them
+/// before the next start**: Python's name Python's commands, and the agent may be another by now. `None` where nothing says where it worked.
+fn recipe(
+    policy: &Policy,
+    created: &Created,
+    limits: Limits,
+    conversation: Option<&String>,
+    is_chat: bool,
+) -> Option<Recipe> {
+    let harness = created.harness.filter(|it| it.is_known())?;
+    let places = Places {
+        task_dir_gone: false,
+        task_dir: created.task_dir.clone()?,
+        cwd: created.cwd.clone()?,
+    };
+    let mode = match is_chat {
+        true => LaunchMode::NativeTui,
+        false => LaunchMode::Contained,
+    };
+    let text = |it: &str| it.to_owned();
+    // One that was held to something stays held to it, whatever its profile says by now. An open one goes by its profile.
+    let (approval, is_chosen) = (policy.approval(), policy.is_chosen("approval"));
+    Some(Recipe {
+        args: policy.extra_args.clone(),
+        agent: policy.agent().map(text),
+        skills: policy.skills(),
+        model: policy.model().map(text),
+        harness_model: policy.model_selection_harness_model_id.clone(),
+        model_override: policy.chosen_model().map(text),
+        effort_override: policy
+            .effort()
+            .filter(|_| policy.is_chosen("effort"))
+            .map(text),
+        approval_override: Some(approval).filter(|it| is_chosen || !it.is_open()),
+        harness_chosen: policy.is_chosen("harness"),
+        native_store: created.native_store.clone(),
+        resume: conversation.cloned(),
+        ..Recipe::new(harness, mode, places, limits)
+    })
+}
+
 /// What lists and `spawn show` say of it.
 fn describe(record: &Record, created: &mut Created) {
-    let (chat, spawn) = (record.chat, record.spawn);
-    let text = |of_spawn: fn(&Spawn) -> &Option<String>, of_chat: Option<&String>| {
-        let of_spawn = spawn.and_then(|it| of_spawn(it).as_ref());
-        // A person's chat may have changed since the record that Python has of its program.
-        match record.is_chat() {
-            true => of_chat.or(of_spawn).cloned(),
-            false => of_spawn.or(of_chat).cloned(),
-        }
+    let spawn = record.spawn;
+    let text = |of_spawn: fn(&Spawn) -> &Option<String>, of_chat: fn(&Chat) -> &Option<String>| {
+        record.said(of_spawn, of_chat).cloned()
     };
     created.project_shared = is_shared_project(record.project);
-    let root = text(
-        |it| &it.control_root,
-        chat.and_then(|it| it.control_root.as_ref()),
-    );
-    let ran_in = text(
-        |it| &it.execution_cwd,
-        chat.and_then(|it| it.execution_cwd.as_ref()),
-    );
-    let task = text(|it| &it.task_cwd, chat.and_then(|it| it.task_cwd.as_ref()));
+    let root = text(|it| &it.control_root, |it| &it.control_root);
+    let ran_in = text(|it| &it.execution_cwd, |it| &it.execution_cwd);
+    let task = text(|it| &it.task_cwd, |it| &it.task_cwd);
     // Python's `execution_cwd` of a chat says where its agent works, as `task_cwd` does. The CLI itself starts in the project.
     let cwd = spawn.and_then(|it| it.execution_cwd.clone());
     created.cwd = cwd
@@ -308,10 +365,10 @@ fn describe(record: &Record, created: &mut Created) {
         .map(Into::into);
     created.task_dir = task.or(ran_in).or_else(|| root.clone()).map(Into::into);
     created.project_root = root.map(Into::into);
-    created.agent = text(|it| &it.agent, chat.and_then(|it| it.agent.as_ref()));
+    created.agent = text(|it| &it.agent, |it| &it.agent);
     created.harness = record.cli();
-    created.model = text(|it| &it.model, chat.and_then(|it| it.model.as_ref()));
-    created.work_dir_name = text(|it| &it.work, chat.and_then(|it| it.work.as_ref()));
+    created.model = text(|it| &it.model, |it| &it.model);
+    created.work_dir_name = text(|it| &it.work, |it| &it.work);
     created.description = spawn.and_then(|it| it.label.clone());
 }
 
@@ -324,6 +381,7 @@ fn imported(record: &Record) -> Imported {
         lines: 0,
         started_ms: None,
         gone: None,
+        python: None,
     }
 }
 

@@ -3,6 +3,7 @@
 mod attach;
 mod bridge;
 mod chat;
+mod check;
 mod client;
 mod command;
 mod hook;

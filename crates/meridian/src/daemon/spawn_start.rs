@@ -9,8 +9,7 @@ use super::environment::Environment;
 use super::fork::Copied;
 use super::from::{Chosen, Handoff, NOTHING_TO_RUN};
 use super::launch::{
-    Overrides, Profile, Texts, check_description, check_headless, give_instructions,
-    must_be_takeable,
+    Overrides, Profile, Texts, check_description, check_headless, must_be_takeable,
 };
 use super::process::Start;
 use super::requests::{Asked, invalid};
@@ -172,16 +171,18 @@ impl Daemon {
             self.may_begin(&asked.caller, project, place, task, Some(harness))?;
         let mut texts = Texts::default();
         let (recipe, before) = match source {
-            Source::Copy(copied) => (copied.recipe_within(limits), Some(&copied.before)),
+            Source::Copy(copied) => {
+                let mut recipe = copied.recipe_within(limits);
+                let profile = copied.profile.as_ref();
+                // All else is as its parent has it, and so are its instructions, if it has any.
+                Overrides::default().apply(&mut recipe, profile, &mut texts, project);
+                (recipe, Some(&copied.before))
+            }
             Source::New(new, profile) => {
                 let places = Places::new(project.root.as_deref(), task_dir)?;
                 let mut recipe = Recipe::new(harness, LaunchMode::Contained, places, limits);
                 recipe.harness_chosen = new.harness.is_some();
                 Overrides::from(&**new).apply(&mut recipe, profile.as_deref(), &mut texts, project);
-                if profile.is_none() {
-                    let own = new.system_prompt.clone();
-                    give_instructions(&mut recipe, &mut texts, own, project, None);
-                }
                 (recipe, None)
             }
         };
@@ -267,7 +268,7 @@ impl Daemon {
             .and_then(|it| it.before.instructions_held.clone());
         facts.extend(held.map(|name| Fact::InstructionsHeld { name }));
         let recipe = cleared.recipe();
-        let given = briefing::give(&project, &handle, created_work.as_deref(), recipe)?;
+        let given = briefing::give(&project, &handle, None, created_work.as_deref(), recipe)?;
         let opening = briefing::opening(&handle, &asked.caller, &given, &recipe.places);
         let introduction = introduction(&handle, opening, copied.as_deref(), &handoff);
         let mut message = first_message(

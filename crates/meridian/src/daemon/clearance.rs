@@ -7,7 +7,7 @@
 //!
 use super::Daemon;
 use super::confirmed::{unanswered, unconfirmed};
-use super::launch::Texts;
+use super::launch::{Texts, works_elsewhere};
 use super::policy::hold;
 use super::requests::{Asked, invalid};
 use super::settings::Project;
@@ -124,13 +124,14 @@ impl Daemon {
         {
             return Err(unanswered(root, why.clone()));
         }
+        let warnings = open.into_iter().chain(works_elsewhere(&recipe));
         Ok(Cleared {
+            warnings: warnings.collect(),
             instructions_changed: recipe.may_miss_in(goes_by),
             recipe,
             texts,
             env,
             policy: held.policy,
-            warnings: open.into_iter().collect(),
             policy_notes: held.notes,
         })
     }

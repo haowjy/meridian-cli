@@ -291,8 +291,8 @@ pub fn hold(
 /// Where a CLI that asks lets it work without a question, and where it commits.
 fn add_folders(policy: &mut Policy, recipe: &Recipe, project: &Project, notes: &mut Vec<String>) {
     let places = &recipe.places;
-    if places.task_dir != places.cwd {
-        policy.folders.push(places.task_dir.clone());
+    if places.works_in() != places.cwd {
+        policy.folders.push(places.works_in().to_owned());
     }
     for (name, folder) in &project.config.effective_config.workspace {
         let Some(path) = folder.path.as_ref().filter(|_| folder.access == Access::Rw) else {

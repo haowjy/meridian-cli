@@ -23,10 +23,10 @@ the wire, or a CLI. A build may be older or newer than whoever wrote what it rea
     doesn't know.
   - **A folder without a committed project ID is called `adhoc.<name>.<hash>`** (`id_of_folder` in `config/load.rs`), also one outside of any
     project.
-  - **`config.toml` is changed under `locks/user-config.lock`** (`config/edit.rs`).
-
-  - **The link to what a session works on is `projects/<project>/sessions/<ID>/work`** (`WorkLink` in `briefing.rs`). An ID is given out
-    once, so no directory there is both programs', and Python passes over one that has none of its own files.
+  - **Python changes `config.toml` under `locks/user-config.lock`.** Nothing here writes it. What ever does has to take that lock too.
+  - **The link to what a session works on is `projects/<project>/sessions/<ID>/work`** (`Links` in `briefing.rs`). An ID is given out
+    once, so no directory there is both programs', and Python passes over one that has none of its own files. The exception is a chat of Python's
+    that was imported and is gone on with here: its `work` and `task` are set as Python sets them.
 
   Python's own are the rest of `projects/`, `context/` and everything else: write nothing there, and take no lock there. An import reads `projects/` (`python.rs`). This program's own are `state/`, `run/`, `secrets/`, `hub/`, `clients/`
   and `bin/meridian`.

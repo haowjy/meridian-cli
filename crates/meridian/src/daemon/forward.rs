@@ -738,7 +738,7 @@ impl Daemon {
         }
         let view = self.link.view();
         match view.phase {
-            Phase::Off | Phase::Unusable => false,
+            Phase::Off => false,
             Phase::Dialing => true,
             Phase::Waiting { next_try } => next_try <= unix() + left.as_secs(),
             Phase::Connected { .. } => match view.known.get(machine_id) {

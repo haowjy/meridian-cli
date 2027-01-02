@@ -104,7 +104,7 @@ fn every_key_of_the_catalog_has_its_place_in_the_typed_config() {
             ValueKind::FlooredCount => "-4".to_owned(),
             ValueKind::Text | ValueKind::RawText | ValueKind::Path => "\"x\"".to_owned(),
             ValueKind::Choice(words) => format!("\"{}\"", words[0]),
-            ValueKind::TextList | ValueKind::PathList => "[\"x\"]".to_owned(),
+            ValueKind::TextList | ValueKind::PathList | ValueKind::Tags => "[\"x\"]".to_owned(),
             ValueKind::Hooks => "[{ builtin = \"notify\" }]".to_owned(),
         };
         text += &format!("{key} = {value}\n");
@@ -775,22 +775,22 @@ fn the_hub_watch_moves_with_the_hub_only() {
     let count = || *hub.borrow();
     store.reload(None).unwrap();
     assert_eq!(count(), 0);
-    files.user("hub.url = 'https://a'");
+    files.user("hub.tags = ['a']");
     store.reload(project).unwrap();
     assert_eq!(count(), 1);
     store.reload(None).unwrap();
-    files.user("hub.url = 'https://a'\nidle.enabled = false");
+    files.user("hub.tags = ['a']\nidle.enabled = false");
     store.reload(None).unwrap();
     assert_eq!(count(), 1);
-    files.user("hub.url = ");
+    files.user("hub.tags = ");
     store.reload(None).unwrap_err();
     assert_eq!(count(), 1);
     // A broken project doesn't hold back the user's change.
-    files.user("hub.url = 'https://b'").project("x = ");
+    files.user("hub.tags = ['b']").project("x = ");
     store.reload(project).unwrap_err();
     assert_eq!(count(), 2);
     let user = store.current(None).unwrap();
-    assert_eq!(user.effective_config.hub.url.as_deref(), Some("https://b"));
+    assert_eq!(user.effective_config.hub.tags, ["b"]);
 }
 
 #[test]
