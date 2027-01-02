@@ -107,6 +107,7 @@ fn input_hash(request: &ClientRequest, runs_on: Option<&str>) -> io::Result<Stri
         fields.remove("env");
         fields.remove("timeout_ms");
     }
+    request.sort_all_objects();
     Ok(hash(format!("{}{request}", runs_on.unwrap_or_default())))
 }
 
