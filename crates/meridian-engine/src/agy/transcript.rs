@@ -4,7 +4,7 @@
 use crate::transcript::lines::{Fields, each_object};
 use crate::transcript::text::{first_text, input_of, json, some, tool};
 use crate::transcript::{
-    Builder, Conversations, Kept, Message, Speaker, ToolCall, entries_of, strip,
+    Builder, Conversations, Kept, Message, Speaker, ToolCall, entries_of, is_uuid, strip,
 };
 use serde_json::Value;
 use std::fs::File;
@@ -13,26 +13,28 @@ use std::path::{Path, PathBuf};
 
 pub static CONVERSATIONS: Conversations = Conversations {
     kept: Kept::InFiles {
-        find,
+        files,
+        id_of,
         begins_with: |line| {
             line.get("step_index").is_some_and(Value::is_i64)
                 && line.get("type").is_some_and(Value::is_string)
         },
-        id_of,
+        id_in: |_| None,
         read,
     },
+    gives: is_uuid,
     readable: str::to_owned,
 };
 
 const BELOW: [&str; 3] = [".system_generated", "logs", "transcript_full.jsonl"];
 
-fn find(store: &Path, id: &str) -> io::Result<Vec<PathBuf>> {
+fn files(store: &Path) -> io::Result<Vec<PathBuf>> {
     let programs = entries_of(vec![store.to_owned()])?;
-    let files = programs.iter().map(|it| {
-        let conversation = it.join("brain").join(id);
-        BELOW.iter().fold(conversation, |path, it| path.join(it))
-    });
-    Ok(files.filter(|it| it.is_file()).collect())
+    let brains = programs.iter().map(|it| it.join("brain"));
+    let mut files = entries_of(brains.collect())?;
+    files.iter_mut().for_each(|it| it.extend(BELOW));
+    files.retain(|it| it.is_file());
+    Ok(files)
 }
 
 fn id_of(path: &Path) -> Option<String> {

@@ -7,21 +7,25 @@ use super::{Action, Commands, Common, DONE, Reply, action};
 use crate::client::{Client, code_of, program};
 use crate::session_log::page::{Place, Window};
 use crate::session_log::{Asked, Known, View, show};
+use meridian::limits::is_handle;
 use meridian::transcripts::{self, Transcript};
 use meridian::transport::error;
 use meridian::wire::{Status, ThreadState};
+use meridian_engine::adapter::HarnessKind;
 use serde_json::json;
 use std::io::{self, ErrorKind};
-use std::path::Path;
+use std::path::PathBuf;
 
 pub const COMMANDS: Commands = Commands {
     usage: "  meridian-next session log <session> [options]
   meridian-next session log --file <path> [options]
       Read back what was said and done in a session: the newest turns, up to 8 of them and 8 KB. The session is a
       spawn or a chat, open or ended (p12, c3), or any session of Claude, Codex, OpenCode, Pi or agy by the ID that
-      its CLI gives it, also one that Meridian didn't start. Each turn shows the last thing that was said in it, whole, and how
-      many tool calls it had. The numbers don't change as the session goes on, so they can be cited. The first lines say
-      which turns these are, and give the commands for those before and after.
+      its CLI gives it, also one that Meridian didn't start. Other commands don't take such an ID. Each turn shows
+      the last thing that was said in it, whole, and how many tool calls it had. The numbers don't change as the
+      session goes on, so they can be cited. The first lines say which turns these are, and give the commands for
+      those before and after. With --json, `spawn_status` has the words of `spawn list`: starting, running, waiting,
+      cancelling, ok, failed, cancelled; `failed (exit 1)` where an exit code is known. `spawn_agent` is a chat's too.
       --expand <turn>              what a turn is made of, one line for each tool call: `session log c3 --expand 25`
       --expand <turn>.<item>       one item in full, with all that a tool was given and gave back: `--expand 25.2`
       --user                       only what the user wrote
@@ -51,7 +55,7 @@ fn place(text: &str) -> Option<(usize, Option<usize>)> {
     }
 }
 
-fn parse(mut args: Args, _: &mut Common) -> Result<Action, String> {
+fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
     let is_raw = args.flag("--raw");
     let (is_users, is_tools) = (args.flag("--user"), args.flag("--tools"));
     let expand = args.value("--expand")?.map(|it| {
@@ -80,6 +84,9 @@ fn parse(mut args: Args, _: &mut Common) -> Result<Action, String> {
     let file = args.value("--file")?;
     let is_file = file.is_some();
     let name = match file {
+        Some(_) if common.machine.is_some() => {
+            return Err("--file is a file on this machine; drop --machine.".to_owned());
+        }
         Some(path) => {
             let [] = args.positional("either a session or --file")?;
             path
@@ -98,24 +105,12 @@ fn parse(mut args: Args, _: &mut Common) -> Result<Action, String> {
         is_whole,
     };
     Ok(action(async move |client, json| {
-        let (transcript, known) = match asked.is_file {
-            true => (
-                None,
-                Known {
-                    label: Some("file"),
-                    ..Known::default()
-                },
-            ),
-            false => {
-                let (found, known) = find(client, &asked.name).await?;
-                (Some(found), known)
-            }
+        let (kept, known) = match asked.is_file {
+            true => (Kept::File(asked.name.clone()), Known::labelled("file")),
+            false => find(client, &asked.name).await?,
         };
         // Other calls of the tool go on meanwhile.
-        let read = tokio::task::spawn_blocking(move || {
-            let transcript = transcript.map_or_else(|| open(&asked.name), Ok)?;
-            show(transcript, &asked, known, json)
-        });
+        let read = tokio::task::spawn_blocking(move || show(kept.open()?, &asked, known, json));
         let text = read.await.map_err(io::Error::other)??;
         Ok(Reply::new(text, json, DONE))
     }))
@@ -193,31 +188,77 @@ fn parse_window(args: &mut Args, view: View) -> Result<Window, String> {
     }
 }
 
-fn open(path: &str) -> io::Result<Transcript> {
-    let path = absolute(path).map_err(io::Error::other)?;
-    transcripts::open(&path)
+/// Where a conversation is to be looked for. That blocks, so it comes after everything that was asked of the daemon.
+enum Kept {
+    File(String),
+    /// By an ID of its CLI's, where the CLIs keep theirs now.
+    Anywhere(String),
+    Of(Box<ThreadState>, HarnessKind, String),
 }
 
-/// The conversation of a thread by any of its IDs, or one that Meridian has no thread of.
-async fn find(client: &Client, name: &str) -> io::Result<(Transcript, Known)> {
-    let state = match client.show(name, None).await {
-        Ok(state) => state,
-        Err(why) if code_of(&why) == "not_found" && client.machine.is_none() => {
-            let known = Known {
-                label: Some("untracked"),
-                ..Known::default()
-            };
-            let found = transcripts::find_anywhere(name)?;
-            let found = found.ok_or_else(|| {
-                let problem = format!(
-                    "there is no session {name} here: Meridian started none that is called so, and no CLI has one with that ID \
-                     where it keeps them now"
-                );
-                error(ErrorKind::NotFound, problem)
-            })?;
-            return Ok((found, known));
+impl Kept {
+    fn open(self) -> io::Result<Transcript> {
+        let (state, cli, id) = match self {
+            Self::File(path) => {
+                return transcripts::open(&absolute(path).map_err(io::Error::other)?);
+            }
+            Self::Anywhere(id) => {
+                let found = transcripts::find_anywhere(&id)?;
+                return found.ok_or_else(|| {
+                    let problem = format!(
+                        "there is no session {id} here: Meridian started none that is called so, and no CLI has one with that ID \
+                         where it keeps them now"
+                    );
+                    error(ErrorKind::NotFound, problem)
+                });
+            }
+            Self::Of(state, cli, id) => (state, cli, id),
+        };
+        let store = match &state.native_store {
+            Some(store) => PathBuf::from(store),
+            None => transcripts::own_store(cli)?.unwrap_or_default(),
+        };
+        let handle = &state.handle;
+        transcripts::find(cli, &store, &id)?.ok_or_else(|| {
+            let problem = format!(
+                "{} has no conversation {id} of {handle} in {} any more. What Meridian has of it: {} spawn show {handle}",
+                cli.name(),
+                store.display(),
+                program()
+            );
+            error(ErrorKind::NotFound, problem)
+        })
+    }
+}
+
+/// The thread that is meant, if Meridian has one. **Only here a CLI's own ID means a thread**, as this does nothing to it.
+async fn thread(client: &Client, name: &str) -> io::Result<Option<ThreadState>> {
+    let why = match client.show(name, None).await {
+        Ok(state) => return Ok(Some(state)),
+        Err(why) => why,
+    };
+    // One of Meridian's own form is never tried as a CLI's: it could then come to mean another session.
+    if code_of(&why) != "not_found" || client.machine.is_some() || is_handle(name) {
+        return Err(why);
+    }
+    // A copy of a CLI's directory has the same IDs.
+    match client.threads_of(name).await?.as_slice() {
+        [] => Ok(None),
+        [handle] => client.show(handle, None).await.map(Some),
+        several => {
+            let several = several.join(" and ");
+            let problem = format!("{name} is the conversation of {several}. Name one of them");
+            Err(error(ErrorKind::InvalidInput, problem))
         }
-        Err(why) => return Err(why),
+    }
+}
+
+async fn find(client: &Client, name: &str) -> io::Result<(Kept, Known)> {
+    let Some(state) = thread(client, name).await? else {
+        return Ok((
+            Kept::Anywhere(name.to_owned()),
+            Known::labelled("untracked"),
+        ));
     };
     let handle = &state.handle;
     let refuse = |why: String| Err(error(ErrorKind::NotFound, why));
@@ -237,7 +278,7 @@ async fn find(client: &Client, name: &str) -> io::Result<(Transcript, Known)> {
             program()
         ));
     }
-    let Some((cli, id)) = state.harness.zip(state.native_id.as_ref()) else {
+    let Some((cli, id)) = state.harness.zip(state.native_id.clone()) else {
         return refuse(format!("{handle} has no conversation yet"));
     };
     if !transcripts::is_readable(cli) {
@@ -246,23 +287,8 @@ async fn find(client: &Client, name: &str) -> io::Result<(Transcript, Known)> {
             cli.name()
         ));
     }
-    let own = || transcripts::own_store(cli).transpose();
-    let store = state
-        .native_store
-        .as_ref()
-        .map(|it| Ok(it.into()))
-        .or_else(own);
-    let store = store.transpose()?.unwrap_or_default();
-    let store: &Path = &store;
-    match transcripts::find(cli, store, id)? {
-        Some(found) => Ok((found, known(&state))),
-        None => refuse(format!(
-            "{} has no conversation {id} of {handle} in {} any more. What Meridian has of it: {} spawn show {handle}",
-            cli.name(),
-            store.display(),
-            program()
-        )),
-    }
+    let known = known(&state);
+    Ok((Kept::Of(Box::new(state), cli, id), known))
 }
 
 fn known(state: &ThreadState) -> Known {

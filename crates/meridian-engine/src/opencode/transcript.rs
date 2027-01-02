@@ -7,7 +7,8 @@ use serde_json::{Map, Value};
 use std::io;
 
 pub static CONVERSATIONS: Conversations = Conversations {
-    kept: Kept::InDatabase { has, read },
+    kept: Kept::InDatabase { has, ids, read },
+    gives: |id| id.starts_with("ses_"),
     readable: str::to_owned,
 };
 
@@ -21,12 +22,22 @@ fn tables(database: &dyn Database) -> io::Result<Vec<String>> {
 }
 
 fn has(database: &dyn Database, id: &str) -> io::Result<bool> {
-    let mut is_there = false;
+    Ok(!sessions(database, "WHERE id = ?", &[id])?.is_empty())
+}
+
+fn ids(database: &dyn Database) -> io::Result<Vec<String>> {
+    sessions(database, "", &[])
+}
+
+fn sessions(database: &dyn Database, which: &str, values: &[&str]) -> io::Result<Vec<String>> {
+    let mut ids = Vec::new();
     if tables(database)?.iter().any(|it| it == "session_v2") {
-        let query = "SELECT id FROM session_v2 WHERE id = ?";
-        database.rows(query, &[id], &mut |_| is_there = true)?;
+        let query = format!("SELECT id FROM session_v2 {which}");
+        database.rows(&query, values, &mut |row| {
+            ids.extend(row[0].map(str::to_owned));
+        })?;
     }
-    Ok(is_there)
+    Ok(ids)
 }
 
 fn read(database: &dyn Database, id: &str, builder: &mut Builder) -> io::Result<()> {

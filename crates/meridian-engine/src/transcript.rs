@@ -20,6 +20,8 @@ pub use text::{is_space, preview, squeezed, strip};
 /// How one CLI keeps its conversations.
 pub struct Conversations {
     pub kept: Kept,
+    /// Whether this CLI could have given a conversation this ID.
+    pub gives: fn(&str) -> bool,
     /// A message for a person to read, without the markup that the CLI puts around some.
     pub readable: fn(&str) -> String,
 }
@@ -27,19 +29,53 @@ pub struct Conversations {
 pub enum Kept {
     /// Each in a file of JSON lines.
     InFiles {
-        /// Those with this ID in a store: more than one where a person copied it.
-        find: fn(&Path, &str) -> io::Result<Vec<PathBuf>>,
+        /// Every one in a store.
+        files: fn(&Path) -> io::Result<Vec<PathBuf>>,
+        /// **Which conversation a file is of, by its path.** Absent where that isn't one that the CLI gives. Nothing else says it: neither who
+        /// resumes nor who reads looks for a name of its own making.
+        id_of: fn(&Path) -> Option<String>,
         /// Whether one of its files can have this line at its beginning, and no other CLI's.
         begins_with: fn(&Map<String, Value>) -> bool,
-        /// The conversation's ID by the file's path. Absent where the name isn't one that the CLI gives.
-        id_of: fn(&Path) -> Option<String>,
+        /// The conversation's ID as that line has it, where it has it.
+        id_in: fn(&Map<String, Value>) -> Option<&str>,
         read: fn(File, &mut Builder) -> io::Result<()>,
     },
     /// All in one database, which is the store itself.
     InDatabase {
         has: fn(&dyn Database, &str) -> io::Result<bool>,
+        /// The ID of every one.
+        ids: fn(&dyn Database) -> io::Result<Vec<String>>,
         read: fn(&dyn Database, &str, &mut Builder) -> io::Result<()>,
     },
+}
+
+impl Conversations {
+    /// The files with this conversation in a store: more than one where a person copied it. None of a CLI that has a database.
+    pub fn files_of(&self, store: &Path, id: &str) -> io::Result<Vec<PathBuf>> {
+        let Kept::InFiles { files, id_of, .. } = &self.kept else {
+            return Ok(Vec::new());
+        };
+        let mut files = files(store)?;
+        files.retain(|it| id_of(it).as_deref() == Some(id));
+        Ok(files)
+    }
+}
+
+/// What a reader of a conversation wasn't told. **The two aren't the same**: with gaps, an index has less than the conversation and has to
+/// try it again when its file has changed. What isn't shown is a kind of entry that Meridian has no words for.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Missing {
+    /// The file itself lacks something or contradicts itself: each kind once, by a word for programs.
+    pub gaps: Vec<&'static str>,
+    pub not_shown: Option<String>,
+}
+
+impl Missing {
+    /// For whoever reads it.
+    pub fn hints(&self) -> Vec<String> {
+        let gaps = self.gaps.iter().map(|it| format!("partial: {it}"));
+        self.not_shown.iter().cloned().chain(gaps).collect()
+    }
 }
 
 /// A CLI's SQLite database, which the host opens: this crate stays without SQLite. It has to be read-only and in one transaction, since the
@@ -180,8 +216,7 @@ pub struct Builder<'a> {
     turn: Option<Turn>,
     /// The last that was said is the assistant's text, so it may have been done.
     has_replied: bool,
-    unread: Option<String>,
-    gaps: Vec<&'static str>,
+    missing: Missing,
 }
 
 impl<'a> Builder<'a> {
@@ -196,18 +231,16 @@ impl<'a> Builder<'a> {
             before_the_first: Vec::new(),
             turn: None,
             has_replied: false,
-            unread: None,
-            gaps: Vec::new(),
+            missing: Missing::default(),
         };
         new.setup_turn = new.begin(Role::Setup);
         new
     }
 
-    /// Everything was read. Returns what a reader has to know of what is missing.
-    pub fn finish(mut self) -> Vec<String> {
+    /// Everything was read.
+    pub fn finish(mut self) -> Missing {
         self.settle();
-        let gaps = self.gaps.iter().map(|it| format!("partial: {it}"));
-        self.unread.into_iter().chain(gaps).collect()
+        self.missing
     }
 
     /// A compaction: what follows is a new segment, and this is its summary, if it is known already.
@@ -233,15 +266,15 @@ impl<'a> Builder<'a> {
 
     /// Something of it isn't shown, and why. The last one counts.
     pub(crate) fn leave_out(&mut self, why: &str) {
-        if self.unread.as_deref() != Some(why) {
-            self.unread = Some(why.to_owned());
+        if self.missing.not_shown.as_deref() != Some(why) {
+            self.missing.not_shown = Some(why.to_owned());
         }
     }
 
     /// The file itself has a gap, by a word for programs.
     pub(crate) fn miss(&mut self, what: &'static str) {
-        if !self.gaps.contains(&what) {
-            self.gaps.push(what);
+        if !self.missing.gaps.contains(&what) {
+            self.missing.gaps.push(what);
         }
     }
 
@@ -383,12 +416,15 @@ impl<'a> Builder<'a> {
     }
 }
 
-/// Whether a file's name can be made of it. One that can't is no CLI's ID.
-pub fn is_native_id(id: &str) -> bool {
-    let is_fine = |it: char| it.is_ascii_alphanumeric() || matches!(it, '-' | '_' | '.');
-    id.starts_with(|it: char| it.is_ascii_alphanumeric())
-        && id.chars().all(is_fine)
-        && !id.contains("..")
+pub(crate) fn is_uuid(id: &str) -> bool {
+    let mut parts = id.split('-');
+    let is_hex = |it: &str| it.bytes().all(|it| it.is_ascii_hexdigit());
+    let has_all = [8, 4, 4, 4, 12].iter().all(|length| {
+        parts
+            .next()
+            .is_some_and(|it| it.len() == *length && is_hex(it))
+    });
+    has_all && parts.next().is_none()
 }
 
 /// What is in each of these directories, and nothing of one that isn't there.
@@ -412,8 +448,8 @@ fn is_absent(error: &io::Error) -> bool {
     matches!(error.kind(), NotFound | NotADirectory)
 }
 
-/// Of a file whose name is the ID.
+/// The name of a file of JSON lines.
 pub(crate) fn stem_of(path: &Path) -> Option<String> {
-    let stem = path.file_stem()?.to_str()?;
-    Some(stem.to_owned())
+    let name = path.file_name()?.to_str()?;
+    name.strip_suffix(".jsonl").map(str::to_owned)
 }

@@ -10,6 +10,7 @@ use home::Home;
 use serde_json::{Value, json};
 use std::path::Path;
 
+const UNTRACKED: &str = "01234567-89ab-cdef-0123-456789abcdef";
 const SAID: &str = "How many moons has Mars?";
 
 fn keep(store: &Path, id: &str, text: &str) {
@@ -39,7 +40,7 @@ fn a_conversation_is_found_by_each_of_its_ids() {
     let stores = tempfile::tempdir().unwrap();
     // What the shell names isn't where the thread's CLI was.
     let (usual, other) = (stores.path().join("usual"), stores.path().join("other"));
-    keep(&usual, "aaaa-1", "Not started by Meridian");
+    keep(&usual, UNTRACKED, "Not started by Meridian");
     keep(&usual, "bbbb-2", "A copy");
     keep(&other, "cccc-3", SAID);
     keep(&other, "bbbb-2", "A copy that went on");
@@ -83,8 +84,8 @@ fn a_conversation_is_found_by_each_of_its_ids() {
         assert_eq!(said(id), SAID, "{id}");
     }
     assert_eq!(ask("cccc-3")["spawn_agent"], "helper");
-    assert_eq!(said("aaaa-1"), "Not started by Meridian");
-    assert_eq!(ask("aaaa-1")["view_label"], "untracked");
+    assert_eq!(said(UNTRACKED), "Not started by Meridian");
+    assert_eq!(ask(UNTRACKED)["view_label"], "untracked");
     // OpenCode is in the middle of writing.
     assert_eq!(said("ses_5"), "Said to OpenCode");
     assert_eq!(said("c3"), "A copy that went on");
