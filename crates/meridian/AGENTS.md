@@ -53,7 +53,7 @@ command is in `ALL`, that its options take values or that `target_mut` names its
 CLI, store and ID a session has (`spawn.show`), finds and opens that in `transcripts.rs`, and makes its page in `session_log.rs`. All that touches the CLI's files is
 off the thread that the `meridian` tool's other calls share.
 
-**A CLI's own session ID means a thread only to what reads a conversation** (`thread.of_conversation`). `Index::resolve_handle`, which every command goes by, doesn't know it:
+**A CLI's own session ID means a thread only to what reads a conversation** (`thread.of_conversation`). `Daemon::resolve`, which every command goes by, doesn't know it:
 any program behind ACP chooses such IDs itself, so `spawn cancel p999` could reach another thread that has `p999` for one.
 
 **A command that asks no daemon and isn't for the agent's `meridian` tool stays out of `ALL` in `command.rs`**, as `mars_command.rs` does: whatever

@@ -947,7 +947,9 @@ impl Index {
                 found.push((handle, harness, store));
             }
         }
-        Ok(found.into_iter().map(|(handle, _, _)| handle).collect())
+        let mut handles: Vec<_> = found.into_iter().map(|(handle, _, _)| handle).collect();
+        handles.sort();
+        Ok(handles)
     }
 }
 
