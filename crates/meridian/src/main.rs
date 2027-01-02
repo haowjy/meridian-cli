@@ -55,8 +55,9 @@ usage:
                                    were asked for by name for the first one count here too, unless you name others, and it
                                    works in the same directory: `meridian-next --from c12`
   meridian-next attach <handle>
-      Watch a spawn. Each line typed is a message; /interrupt ends its reply, /allow <id> and /deny <id>
-      answer a permission request. One on another machine is <machine>/<handle>.
+      Watch a spawn. Each line typed is a message; /interrupt ends its reply. What it asks permission for waits while you
+      are attached: /allow <id> [<answer>], also with your answer to a question of its, or /deny <id> [<why>]. Once nobody
+      has been for 5 seconds, it is declined. One on another machine is <machine>/<handle>.
   meridian-next attach --tui <handle> [--model <name>] [--effort <level>] [--approval <mode>] [--program <path>]
                       [--arg <argument>]
       Go on with a spawn's conversation yourself, in the harness's own screen, which this terminal then shows. Only
@@ -231,7 +232,7 @@ impl Program {
             }
             Self::Attach { handle, machine } => {
                 client.machine = machine;
-                attach::attach(client, handle, environment()).await
+                attach::attach(client, handle, environment(), person::is_here()).await
             }
             Self::StopDaemon { json } => stop_daemon(&client, json).await,
             Self::Command(command) => {

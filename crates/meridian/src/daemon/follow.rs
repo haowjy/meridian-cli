@@ -2,6 +2,7 @@
 
 use super::control::may_control;
 use super::describe::Reader;
+use super::permissions::{Attending, is_kept_from};
 use super::requests::Asked;
 use super::room::{Rest, Room};
 use super::thread::{LogReader, PIECE, Thread};
@@ -21,13 +22,20 @@ impl Daemon {
         asked: &mut Asked,
         handle: &str,
         after: Option<Cursor>,
+        can_answer: bool,
         connection: &mut Connection<S>,
     ) -> io::Result<()> {
-        self.caught_up(asked, handle).await?;
         let thread = self.thread(handle)?;
+        let mut attending = can_answer.then(|| Attending::new(&thread));
+        // First: to read a long log may take longer than whoever attaches again has.
+        if let Some(attending) = &mut attending {
+            self.attend(asked, attending);
+        }
+        self.caught_up(asked, handle).await?;
         self.permit(asked)?;
         may_control(&asked.caller, &thread.borrow())?;
-        self.follow(asked, &thread, after, connection).await
+        self.follow(asked, &thread, after, attending, connection)
+            .await
     }
 
     /// The thread as of a line, then every line after it, and the thread again whenever it changes.
@@ -36,9 +44,12 @@ impl Daemon {
         asked: &mut Asked,
         thread: &Shared,
         after: Option<Cursor>,
+        mut attending: Option<Attending>,
         connection: &mut Connection<S>,
     ) -> io::Result<()> {
         let changed = thread.borrow().changed.clone();
+        // What others may do here is in `[hub]`.
+        let mut hub_changes = self.subscribe_hub();
         let mut offset = match after {
             Some(_) => 0,
             None => thread.borrow().state.process.read.offset,
@@ -52,8 +63,12 @@ impl Daemon {
             response
         };
         loop {
-            let change = changed.notified();
             self.admit(asked)?;
+            // The settings may allow it only now, or not any more.
+            if let Some(attending) = &mut attending {
+                self.attend(asked, attending);
+            }
+            let change = changed.notified();
             // Taken before the lines are read, so they always reach at least as far as it says.
             let (now, latest) = {
                 let thread = thread.borrow();
@@ -84,6 +99,9 @@ impl Daemon {
                             let number = line["line"].as_u64().unwrap_or(0);
                             if number > last.line {
                                 last.line = number;
+                                if is_kept_from(asked, &line) {
+                                    continue;
+                                }
                                 let proc_num = last.proc_num;
                                 if is_long {
                                     let rest = Rest::of(&asked.caller);
@@ -115,6 +133,7 @@ impl Daemon {
             }
             tokio::select! {
                 () = change => {}
+                Ok(()) = hub_changes.changed() => {}
                 _ = connection.receive::<IgnoredAny>() => return Ok(()),
             }
         }

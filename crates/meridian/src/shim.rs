@@ -547,6 +547,7 @@ impl Shim {
                 request_id,
                 allow,
                 message,
+                ..
             } => Input::Answer {
                 id: request_id,
                 allow,

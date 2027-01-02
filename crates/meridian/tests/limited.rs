@@ -37,16 +37,16 @@ impl Home {
 fn a_session_in_a_sandbox_of_python_meridian_can_look_and_not_act() {
     let home = Home::new();
     home.run(&spawning::spawn("one", &["--permission"]));
+    let _person = home.attend("p1");
     home.wait_until("p1", |it| !it.permissions.is_empty());
     home.run(&spawning::spawn("two", &[]));
     home.end("p2");
-    let asks = home.show("p1").permissions[0].id.clone();
     let before: Vec<_> = home
         .every_thread()
         .iter()
         .map(|it| std::fs::read(it.join("journal.jsonl")).unwrap())
         .collect();
-    let acts: [&[&str]; 14] = [
+    let acts: [&[&str]; 13] = [
         &["spawn", "--harness", "fake", "--prompt", "x"],
         &[
             "spawn",
@@ -63,7 +63,6 @@ fn a_session_in_a_sandbox_of_python_meridian_can_look_and_not_act() {
         &["message", "p2", "x", "--wake"],
         &["spawn", "cancel", "p1"],
         &["spawn", "done", "p2"],
-        &["spawn", "answer", "p1", &asks, "--allow"],
         &["config", "reload"],
         &["config", "reload", "--force"],
         &["config", "confirm"],

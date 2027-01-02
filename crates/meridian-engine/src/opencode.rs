@@ -333,6 +333,7 @@ struct Ask {
     fields: Option<Vec<Value>>,
     /// The answer that is on its way.
     given: Option<bool>,
+    tool_id: Option<String>,
 }
 
 /// How the server is found between two of its own steps, or for good. The next look tells which.
@@ -1317,6 +1318,7 @@ impl OpenCodeAdapter {
             session_id: session_id.into(),
             fields: is_form.then_some(fields),
             given: None,
+            tool_id: text(asked, "/source/id").map(str::to_owned),
         };
         self.asks.insert(id.into(), ask);
     }
@@ -1330,6 +1332,7 @@ impl OpenCodeAdapter {
                 Some(allow) => HarnessEvent::PermissionClosed {
                     id: id.into(),
                     decision: if allow { "allow" } else { "deny" }.into(),
+                    tool_id: ask.tool_id,
                 },
             });
         }

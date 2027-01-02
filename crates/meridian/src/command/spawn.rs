@@ -59,9 +59,10 @@ pub const COMMANDS: Commands = Commands {
       --machine <machine>          run it on another machine that is trusted here (`hub list`), in the same place in
                                    this project, which needs the same `project.id` there, and with the environment
                                    of that user's login shell. It is one of your spawns here, by its handle here.
-                                   Its files stay there. When it asks for a permission, a person's `spawn` or `spawn wait`
-                                   returns with that, and they answer with `spawn answer`. Only a person can use
-                                   --program, --arg or --task-dir (an absolute path there). An ended one goes on only there
+                                   Its files stay there. Only a person can use --program, --arg or --task-dir (an
+                                   absolute path there). An ended one goes on only there
+      What it asks permission for goes to the person who is attached to it (`attach`). While none is, it is declined: the
+      agent hears why and goes on, and its report names the tool.
 ",
     parse: &[("spawn", parse)],
 };

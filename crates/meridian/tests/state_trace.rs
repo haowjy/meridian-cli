@@ -271,6 +271,7 @@ impl World {
                     request_id,
                     allow,
                     message: None,
+                    unattended: false,
                 };
                 self.record(vec![Fact::Command { command }]);
             }
@@ -444,6 +445,7 @@ impl World {
                 request_id: id,
                 allow,
                 message,
+                ..
             } => Input::Answer { id, allow, message },
             CommandKind::Interrupt { target_message_id } => Input::Interrupt {
                 interrupt_id: id,
@@ -814,7 +816,7 @@ fn view(state: &State, sent: u64) -> String {
             state.status(assignment),
             messages.collect::<Vec<_>>(),
             State::undelivered(assignment),
-            (&assignment.declined, &assignment.outcome, assignment.waived),
+            (&assignment.refusals, &assignment.outcome, assignment.waived),
         )
     });
     let held = state.held.listed();

@@ -10,6 +10,7 @@ use meridian::wire::{
 };
 use meridian_engine::events::HarnessEvent;
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -23,6 +24,7 @@ pub async fn attach(
     mut client: Client,
     mut handle: String,
     env: Vec<(String, String)>,
+    is_person: bool,
 ) -> io::Result<ExitCode> {
     let (sender, mut typed) = mpsc::channel(1);
     std::thread::spawn(move || {
@@ -41,6 +43,7 @@ pub async fn attach(
         let request = ClientRequest::Attach {
             handle: handle.clone(),
             after: view.last,
+            can_answer: is_person && typing,
         };
         let mut daemon = client.open(request, None).await?;
         // The first answer is the thread as it stands; what the view has already isn't shown again.
@@ -92,7 +95,13 @@ pub async fn attach(
                         Ok(_) => {}
                         Err(error) => view.note(&error.to_string())?,
                     },
-                    None => typing = false,
+                    None => {
+                        typing = false;
+                        // Attached again as one who only watches.
+                        if is_person {
+                            break;
+                        }
+                    }
                 },
             }
             if let (false, Some(state)) = (typing, &view.state)
@@ -173,11 +182,14 @@ async fn act(
     env: &[(String, String)],
 ) -> io::Result<ClientResponse> {
     let handle = handle.to_owned();
-    let answer = |request_id: &str, allow| ClientRequest::Answer {
-        handle: handle.clone(),
-        request_id: request_id.trim().to_owned(),
-        allow,
-        message: None,
+    let answer = |said: &str, allow| {
+        let (request_id, words) = said.trim().split_once(' ').unwrap_or((said.trim(), ""));
+        ClientRequest::Answer {
+            handle: handle.clone(),
+            request_id: request_id.to_owned(),
+            allow,
+            message: Some(words.trim().to_owned()).filter(|it| !it.is_empty()),
+        }
     };
     let request = match line.trim_end() {
         "" => return Ok(ClientResponse::Done),
@@ -185,7 +197,8 @@ async fn act(
         command if command.starts_with("/allow ") => answer(&command[7..], true),
         command if command.starts_with("/deny ") => answer(&command[6..], false),
         command if command.starts_with('/') => {
-            let problem = "the commands are /interrupt, /allow <id> and /deny <id>";
+            let problem =
+                "the commands are /interrupt, /allow <id> [<answer>] and /deny <id> [<why>]";
             return Err(io::Error::other(problem));
         }
         text => ClientRequest::Message {
@@ -206,6 +219,8 @@ async fn act(
 struct View {
     last: Option<Cursor>,
     state: Option<ThreadState>,
+    /// Calls that weren't allowed. Each still ends as an error, which would say it again.
+    not_allowed: BTreeSet<String>,
     /// Text was written since the last line break.
     in_line: bool,
 }
@@ -237,7 +252,7 @@ impl View {
 
     fn ask(&mut self, id: &str, tool: &str, detail: &serde_json::Value) -> io::Result<()> {
         self.note(&format!(
-            "it asks to use {tool} {detail}: /allow {id} or /deny {id}"
+            "it asks to use {tool} {detail}: /allow {id} [<answer>] or /deny {id} [<why>]"
         ))
     }
 
@@ -247,6 +262,9 @@ impl View {
             self.note(&describe(&state))?;
             self.say(&state.report)?;
             self.say(&state.unfinished_text)?;
+            for refusal in &state.refusals {
+                self.note(&refusal.to_string())?;
+            }
             for Permission {
                 id, tool, detail, ..
             } in &state.permissions
@@ -286,6 +304,7 @@ impl View {
                 subagent,
                 ..
             } => self.note(&tool_line(&name, subagent.is_some(), false, input.as_ref())),
+            HarnessEvent::ToolEnd { id, .. } if self.not_allowed.remove(&id) => Ok(()),
             HarnessEvent::ToolEnd {
                 name,
                 is_error: true,
@@ -297,7 +316,19 @@ impl View {
                 let id = format!("{proc_num}.{}", line.line);
                 self.ask(&id, &tool, &detail)
             }
-            HarnessEvent::PermissionClosed { decision, .. } => self.note(&decision),
+            HarnessEvent::PermissionClosed {
+                decision, tool_id, ..
+            } => {
+                self.not_allowed
+                    .extend(tool_id.filter(|_| decision == "deny"));
+                self.note(&decision)
+            }
+            HarnessEvent::PermissionRefused {
+                tool, why, tool_id, ..
+            } => {
+                self.not_allowed.extend(tool_id);
+                self.note(&format!("{tool} was refused: {why}"))
+            }
             HarnessEvent::ResponseCompleted { .. } | HarnessEvent::ExecutionCompleted { .. } => {
                 self.end_line()
             }

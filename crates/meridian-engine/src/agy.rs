@@ -297,6 +297,8 @@ struct Execution {
     tools: BTreeMap<u64, (String, bool)>,
     /// The last tool, while the model has said nothing after it.
     unanswered_tool: Option<String>,
+    /// A step of it said that it was refused.
+    is_refused: bool,
 }
 
 impl AgyAdapter {
@@ -394,6 +396,10 @@ impl AgyAdapter {
                     (name, false)
                 });
                 if !running && !std::mem::replace(ended, true) {
+                    if let Some(refused) = refusal(index, name, &step["tool_info"]) {
+                        execution.is_refused = true;
+                        out.events.push(refused);
+                    }
                     let result = step
                         .pointer("/tool_info/error")
                         .filter(|it| !it.is_null())
@@ -443,7 +449,21 @@ impl AgyAdapter {
             return self.give_up(self.mode.failure(), detail, out);
         }
         match self.execution.take() {
-            Some(execution) => out.events.push(outcome(result, &execution, self.denied)),
+            Some(execution) => {
+                let ending = outcome(result, &execution, self.denied);
+                if let HarnessEvent::ExecutionError { reason, detail, .. } = &ending
+                    && reason == DENIED
+                    && !execution.is_refused
+                {
+                    out.events.push(HarnessEvent::PermissionRefused {
+                        tool: detail.clone().unwrap_or_else(|| "a tool".into()),
+                        detail: Value::Null,
+                        why: NOT_ALLOWED.into(),
+                        tool_id: None,
+                    });
+                }
+                out.events.push(ending);
+            }
             // After a line that it can't read, a second result follows the running execution's.
             None => out.report("result/no_execution", line),
         }
@@ -566,6 +586,32 @@ impl CliAdapter for AgyAdapter {
     }
 }
 
+const NOT_ALLOWED: &str = "Antigravity's settings don't allow it, and it asks nobody";
+
+/// Of a tool that didn't run. Only its error's text tells a refusal from another error: after one by a rule the execution
+/// goes on, and the result has no `denied_actions`.
+fn refusal(index: u64, tool: &str, info: &Value) -> Option<HarnessEvent> {
+    let error = text(info, "/error/message")?;
+    if !error.starts_with("permission check failed") {
+        return None;
+    }
+    let mut named = ["CommandLine", "TargetFile", "AbsolutePath", "Url"].iter();
+    let what = named.find_map(|it| info["parameters"][it].as_str());
+    let why = match error.contains("deny rule") {
+        true => "a deny rule in Antigravity's settings",
+        false => NOT_ALLOWED,
+    };
+    Some(HarnessEvent::PermissionRefused {
+        tool: tool.into(),
+        detail: json!(what),
+        why: why.into(),
+        tool_id: Some(index.to_string()),
+    })
+}
+
+/// It ends the execution.
+const DENIED: &str = "permission_denied";
+
 fn denied_actions(result: &Value) -> &[Value] {
     let denied = result["denied_actions"].as_array();
     denied.map_or(&[], Vec::as_slice)
@@ -612,7 +658,7 @@ fn outcome(result: &Value, execution: &Execution, denied_before: usize) -> Harne
     if !new.is_empty() || (!denied.is_empty() && unanswered.is_some()) {
         let action = new.first().and_then(|it| text(it, "/display_name"));
         let what = unanswered.or(action).map(str::to_owned);
-        return failed("permission_denied", what);
+        return failed(DENIED, what);
     }
     match text(result, "/response") {
         Some(answer) => HarnessEvent::ExecutionCompleted {

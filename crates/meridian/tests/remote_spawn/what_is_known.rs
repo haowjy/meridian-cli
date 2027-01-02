@@ -71,6 +71,7 @@ fn what_the_owner_has_a_thread_do_afterwards_is_never_told() {
     let again = ["spawn", "--continue", &there, "--bg", "--prompt", "for me"];
     let asks = ["--arg", "--permission", "--model", "its-owners"];
     desk.run(&[&again[..], &asks].concat());
+    let _person = desk.attend(&there);
     desk.wait_until(&there, |it| !it.permissions.is_empty());
 
     let check = |told: &ThreadState| {

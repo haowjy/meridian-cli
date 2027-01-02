@@ -209,14 +209,12 @@ impl Daemon {
                 assignment,
                 also,
                 timeout_ms,
-                through_permissions,
                 takes,
             } => {
                 let first = Awaited { handle, assignment };
                 let wanted = Wanted {
                     of: std::iter::once(first).chain(also).collect(),
                     timeout_ms,
-                    through_permissions,
                     takes,
                 };
                 match self.serve_wait(&mut asked, wanted, connection).await {
@@ -224,8 +222,13 @@ impl Daemon {
                     Err(error) => Err(error),
                 }
             }
-            ClientRequest::Attach { handle, after } => {
-                match self.attach(&mut asked, &handle, after, connection).await {
+            ClientRequest::Attach {
+                handle,
+                after,
+                can_answer,
+            } => {
+                let attached = self.attach(&mut asked, &handle, after, can_answer, connection);
+                match attached.await {
                     Ok(()) => return Ok(()),
                     Err(error) => Err(error),
                 }
