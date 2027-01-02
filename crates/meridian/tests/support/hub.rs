@@ -1,19 +1,19 @@
 //! A real `hub serve` in a directory of its own.
 
-use super::home::{Lines, said_by};
+use super::home::{Lines, TestDir, said_by};
 use meridian::hub::keys::{HubId, Token};
 use serde_json::Value;
 use std::fs::File;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-fn command(data: &tempfile::TempDir, args: &[&str]) -> Command {
+fn command(data: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_meridian-next"));
     command
         .args(args)
         .arg("--json")
         .arg("--data-dir")
-        .arg(data.path().join("hub"))
+        .arg(data.join("hub"))
         .stdin(Stdio::null());
     // As the hub's owner runs it, though an agent may run these tests.
     for (name, _) in std::env::vars_os() {
@@ -35,8 +35,8 @@ impl Drop for Process {
 }
 
 pub struct Hub {
-    data: tempfile::TempDir,
     process: Option<Process>,
+    data: TestDir,
     listen: String,
     tls: bool,
     pub id: HubId,
@@ -54,8 +54,8 @@ impl Hub {
     }
 
     fn start_with(tls: bool) -> Self {
-        let data = tempfile::tempdir().unwrap();
-        let (process, listen, id) = serve(&data, "127.0.0.1:0", tls);
+        let data = TestDir::new("mn-hub-");
+        let (process, listen, id) = serve(data.path(), "127.0.0.1:0", tls);
         Self {
             data,
             process: Some(process),
@@ -72,7 +72,7 @@ impl Hub {
     /// In the same place, as the same hub.
     pub fn restart(&mut self) {
         self.kill();
-        let (process, listen, id) = serve(&self.data, &self.listen, self.tls);
+        let (process, listen, id) = serve(self.data.path(), &self.listen, self.tls);
         assert_eq!((&listen, id), (&self.listen, self.id));
         self.process = Some(process);
     }
@@ -84,7 +84,7 @@ impl Hub {
 
     pub fn admin(&self, args: &[&str]) -> Value {
         let args: Vec<_> = ["hub"].iter().chain(args).copied().collect();
-        let output = said_by(&mut command(&self.data, &args));
+        let output = said_by(&mut command(self.data.path(), &args));
         assert!(output.status.success(), "{args:?}: {output:?}");
         serde_json::from_slice(&output.stdout).unwrap()
     }
@@ -118,7 +118,7 @@ pub fn certificate() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hub-certificate.pem")
 }
 
-fn serve(data: &tempfile::TempDir, listen: &str, tls: bool) -> (Process, String, HubId) {
+fn serve(data: &Path, listen: &str, tls: bool) -> (Process, String, HubId) {
     let mut command = command(data, &["hub", "serve", "--listen", listen]);
     if tls {
         let key = certificate().with_file_name("hub-certificate.key.pem");
@@ -128,7 +128,7 @@ fn serve(data: &tempfile::TempDir, listen: &str, tls: bool) -> (Process, String,
     let log = File::options()
         .create(true)
         .append(true)
-        .open(data.path().join("log"));
+        .open(data.join("log"));
     command.stdout(Stdio::piped()).stderr(log.unwrap());
     let mut process = Process(command.spawn().unwrap());
     let said = Lines::of(process.0.stdout.take().unwrap());

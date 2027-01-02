@@ -201,12 +201,18 @@ impl Daemon {
             Err(error) => return connection.send(&refusal(&error)).await,
         };
         let response = match hello.request {
-            ClientRequest::DaemonStop if self.permit(&asked).is_ok() => {
-                connection.send(&ClientResponse::Stopping).await?;
-                self.stop.notify_one();
-                // The caller sees the connection close when this daemon has stopped.
-                return std::future::pending().await;
-            }
+            ClientRequest::DaemonStop => match self.permit(&asked) {
+                Ok(()) => {
+                    let sent = connection.send(&ClientResponse::Stopping).await;
+                    self.stop.notify_one();
+                    if sent.is_ok() {
+                        // The caller sees the connection close when this daemon leaves its loop.
+                        return std::future::pending().await;
+                    }
+                    return Ok(());
+                }
+                Err(error) => Err(error),
+            },
             ClientRequest::Wait {
                 handle,
                 assignment,
