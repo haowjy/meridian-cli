@@ -55,26 +55,21 @@ pub fn instructions(recipe: &Recipe, project: &Project, profile: Option<&Profile
         };
         parts.push(format!("{WORKING_RULES}{on_codex}"));
     }
-    parts.push(about_meridian(recipe.mode, profile));
+    parts.push(about_meridian(profile));
     parts.push(where_it_works(recipe));
     parts.extend(folders(&project.contexts().0));
-    if recipe.limits.may_start().is_ok() {
+    if recipe.limits.may_spawn {
         parts.push(spawns(recipe, profile));
     }
     parts.join("\n\n")
 }
 
-fn about_meridian(mode: LaunchMode, profile: Option<&Profile>) -> String {
-    let what = match mode {
-        LaunchMode::NativeTui => "a chat with your user",
-        _ => {
-            "a spawn: work on by yourself until your task is done, or until you can't without an answer"
-        }
-    };
-    let mut text = format!(
+fn about_meridian(profile: Option<&Profile>) -> String {
+    let mut text = String::from(
         "# Meridian
 
-Meridian started this session, {what}. Run its commands in your shell; `meridian -h` lists them.
+With `$MERIDIAN_SPAWN_ID` set, you're a spawn: work until you're done or need an answer. \
+         Otherwise you're chatting with your user. Run Meridian commands in your shell; `meridian -h` lists them.
 "
     );
     if profile.is_none_or(Profile::has_standing_context) {
@@ -106,7 +101,9 @@ fn where_it_works(recipe: &Recipe) -> String {
         true => (shown(task_dir), shown(cwd)),
         false => (
             format!("named in your first message, and `${TASK_DIR_VARIABLE}` holds it"),
-            format!("the project's root, `${PROJECT_VARIABLE}`"),
+            format!(
+                "the project's root (`${PROJECT_VARIABLE}`) if set, otherwise your task directory"
+            ),
         ),
     };
     let mut text = format!(
@@ -143,7 +140,7 @@ fn folders(contexts: &[ContextFolder]) -> Option<String> {
         format!(
             "# The project's folders
 
-What the project keeps outside of its repository. Each is in the variable behind it.
+These paths are from the start of the conversation. Use the variables for their current locations, if set.
 {each}"
         )
     })
@@ -152,25 +149,25 @@ What the project keeps outside of its repository. Each is in the variable behind
 fn spawns(recipe: &Recipe, profile: Option<&Profile>) -> String {
     let agents = profile.map(Profile::subagents).unwrap_or_default();
     let who = match agents {
-        [] => "`meridian mars agents list` shows the agents that you can start.".to_owned(),
+        [] => "`meridian mars agents list` shows the available agents.".to_owned(),
         _ => format!(
-            "You can start: {}. `meridian mars agents show <agent>` says what one is for and which models it has.",
+            "Your profile names: {}. `meridian mars agents show <agent>` says what one is for and which models it has.",
             agents.join(", ")
         ),
     };
     let mut text = format!(
         "# Spawns
 
-Start another agent with its task in a file:
+Unless `meridian standing` says you can't spawn, start another agent with its task in a file:
 
     meridian spawn --bg --agent <agent> --desc \"<three to five words>\" --prompt-file <file>
 
 - {who} `meridian spawn -h` has the other options, among them `--model`, `--task-dir`, `--from` for an account of another session's work, \
          and `--fork` for a copy of a conversation.
-- It knows nothing of this conversation. Give it the goal, what is decided and why, the files that matter, what it may change, and what done \
+- A fresh spawn knows nothing of this conversation. Give it the goal, what is decided and why, the files that matter, what it may change, and what done \
          looks like. Leave open what it should judge for itself: given a list of problems to look for, it finds only those.
 - Write the file with your file tool or a quoted heredoc. In double quotes the shell runs what is in backquotes.
-- It works while you do. Its report comes to you as a message. With nothing else to do, end your turn and it wakes you. Only if you need \
+- It works while you do. With nothing else to do, end your turn. Its report wakes you or comes with the user's next prompt. Only if you need \
          the report in this turn, run `meridian spawn wait <id>`, and read its whole output.
 - `meridian spawn show <id>` prints how one stands and what it reported, `meridian message <id> \"<text>\"` adds to its task, and \
          `meridian spawn cancel <id>` stops it with all that it started."
@@ -190,8 +187,8 @@ pub fn opening(handle: &str, caller: &Caller, given: &Given, places: &Places) ->
         Some(_) => (format!("{}, another agent,", caller.name()), "it"),
     };
     let mut text = format!(
-        "[Meridian] You are {handle}, a spawn. {who} started you and gets your last message, which is your report, and nothing else that you \
-         write. Say in it what you did and decided, which files changed, what you checked and what came out, and what is left open."
+        "[Meridian] You are {handle}, a spawn. {who} started you and gets your last message as your report. \
+         Say in it what you did and decided, which files changed, what you checked and what came out, and what is left open."
     );
     if let Some(reply) = caller.reply() {
         text += &format!(" Before that ask {whose} only for what you can't go on without: {reply}");
