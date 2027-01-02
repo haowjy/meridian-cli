@@ -81,6 +81,9 @@ pub struct Policy {
     pub asked_tools: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub asked_commands: Vec<String>,
+    /// For OpenCode: the ordered rules from Mars (`tools.opencode_permission`), which include any author overrides.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub opencode_rules: Vec<OpenCodeRule>,
     /// Where the agent works beside the directory that the CLI starts in. In `auto` and `confirm` they save a question and are no
     /// fence; in Claude they also open a worktree for its own sandbox.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -89,6 +92,14 @@ pub struct Policy {
     /// commit, an agent in a sandbox has to write there.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub repositories: Vec<PathBuf>,
+}
+
+/// One rule of OpenCode's permission list, as Mars built it, in the order OpenCode's last-match rule reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenCodeRule {
+    pub permission: String,
+    pub pattern: String,
+    pub action: String,
 }
 
 /// The program that decides on a call ([`crate::adapter::decide`]), which gets the CLI's name and the policy's file.

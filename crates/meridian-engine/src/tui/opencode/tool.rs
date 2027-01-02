@@ -32,21 +32,15 @@ fn put(within: &mut Object, name: &str, value: &impl Serialize) -> Result<()> {
     Ok(())
 }
 
-/// What the person has in the variable, if anything, with the tool, the model and what the agent is held to (`rules`).
+/// What the person has in the variable, if anything, with the tool and the model.
 pub(super) fn configured(
     theirs: Option<&str>,
     model: Option<&str>,
     meridian: &str,
-    rules: &[Value],
 ) -> Result<String> {
     let mut config: Object = serde_json::from_str(theirs.unwrap_or("{}"))?;
     if let Some(model) = model {
         put(&mut config, "model", &model)?;
-    }
-    if !rules.is_empty() {
-        let theirs = config.get("permissions").map(|it| it.get());
-        let theirs: Vec<Value> = serde_json::from_str(theirs.unwrap_or("[]"))?;
-        put(&mut config, "permissions", &[&theirs, rules].concat())?;
     }
     let mut mcp = object(&config, "mcp")?;
     let mut servers = object(&mcp, "servers")?;
@@ -88,11 +82,11 @@ mod tests {
             r#"{"mcp":{"servers":{"meridian":{"url":"theirs"}},"theirs":{"type":"local"}},"#,
             r#""permission":{"shell":{"git *":"allow","*":"ask","echo *":"allow"}}}"#
         );
-        let with = configured(Some(theirs), None, "/bin/meridian-next", &[]).unwrap();
+        let with = configured(Some(theirs), None, "/bin/meridian-next").unwrap();
         let config: Value = serde_json::from_str(&with).unwrap();
         let ours = &config["mcp"]["servers"]["meridian-next-chat"];
         assert_eq!(ours["command"], json!(["/bin/meridian-next", "mcp"]));
         assert!(with.contains(r#"{"git *":"allow","*":"ask","echo *":"allow"}"#));
-        assert!(configured(Some("{ // a comment\n}"), None, "m", &[]).is_err());
+        assert!(configured(Some("{ // a comment\n}"), None, "m").is_err());
     }
 }

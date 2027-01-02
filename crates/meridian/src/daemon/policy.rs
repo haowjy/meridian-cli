@@ -13,7 +13,9 @@ use crate::git::repository_of;
 use mars_schema::launch_bundle::{ExecutionPolicy, NativeStatus, ToolRuleSpec, ToolsSpec};
 use mars_schema::tool_policy::ToolAction;
 use meridian_engine::LaunchMode;
-use meridian_engine::adapter::{Approval, HarnessKind, Policy, asks, holds, leaves_open};
+use meridian_engine::adapter::{
+    Approval, HarnessKind, OpenCodeRule, Policy, asks, holds, leaves_open,
+};
 use meridian_engine::plain_path;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -56,6 +58,9 @@ impl Rules {
 
     /// Into the policy, what of the tools the CLI can be told, and what it can't.
     fn restrict(&self, policy: &mut Policy, harness: HarnessKind) -> Vec<String> {
+        if harness == HarnessKind::OpenCode {
+            return self.restrict_opencode(policy);
+        }
         let mut denied_instead = Vec::new();
         let mut open: BTreeMap<&str, Vec<String>> = BTreeMap::new();
         let mut only_some = false;
@@ -128,6 +133,56 @@ impl Rules {
         });
         notes.extend(open);
         notes
+    }
+
+    /// OpenCode takes Mars's finished rule list, which includes any author overrides.
+    fn restrict_opencode(&self, policy: &mut Policy) -> Vec<String> {
+        let Some(rules) = &self.tools.opencode_permission else {
+            return vec![
+                "Mars didn't send OpenCode's permission rules, so the agent isn't held to the profile's tool rules"
+                    .to_owned(),
+            ];
+        };
+        policy.opencode_rules = rules
+            .iter()
+            .map(|rule| OpenCodeRule {
+                permission: rule.permission.clone(),
+                pattern: rule.pattern.clone(),
+                action: match rule.action {
+                    ToolAction::Allow => "allow",
+                    ToolAction::Ask => "ask",
+                    ToolAction::Deny => "deny",
+                }
+                .to_owned(),
+            })
+            .collect();
+        let mut open: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        for rule in &self.tools.rules {
+            if rule.rule.action == ToolAction::Allow
+                || rule.covered_by.is_some()
+                || rule.native_status != Some(NativeStatus::Unknown)
+            {
+                continue;
+            }
+            let (capability, pattern) = (rule.rule.capability.name(), &rule.rule.pattern);
+            let written = match pattern {
+                Some(pattern) => format!("{capability}({pattern})"),
+                None => capability.to_owned(),
+            };
+            let why = rule
+                .note
+                .as_deref()
+                .unwrap_or("nobody knows its name there");
+            open.entry(why).or_default().push(written);
+        }
+        open.into_iter()
+            .map(|(why, rules)| {
+                format!(
+                    "opencode can't be held to what the profile says of {}: {why}",
+                    rules.join(", ")
+                )
+            })
+            .collect()
     }
 
     /// Named rather than applied.

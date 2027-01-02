@@ -6,7 +6,7 @@ pub use crate::contract::{
 };
 pub use crate::fake::FakeLine;
 pub use crate::own_files::OwnFiles;
-pub use crate::policy::{Approval, HookAnswer, Policy, PolicyHook};
+pub use crate::policy::{Approval, HookAnswer, OpenCodeRule, Policy, PolicyHook};
 /// What stands in for a person's `~/.gemini` while `agy` runs in a chat.
 pub use crate::tui::agy as agy_tui;
 /// What goes between Codex's TUI and its server.
