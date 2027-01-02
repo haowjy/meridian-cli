@@ -12,8 +12,8 @@ use super::state::{
 use crate::platform::create_private;
 use crate::transport::{error, hash, replace_private};
 use crate::wire::{
-    Awaited, Cursor, LastMessage, LogEvent, LogLine, Permission, Status, TerminalInfo, ThreadState,
-    now_ms, utc,
+    Awaited, Cursor, KeptOpen, LastMessage, LogEvent, LogLine, Permission, Status, TerminalInfo,
+    ThreadState, now_ms, utc,
 };
 use meridian_engine::adapter::HarnessKind;
 use meridian_engine::events::HarnessEvent;
@@ -1023,6 +1023,13 @@ impl Thread {
             } else {
                 Debt::spawns(holds)
             },
+            kept_open: found
+                .filter(|it| it.outcome.is_none())
+                .and_then(|it| it.rearm.as_ref())
+                .map(|it| KeptOpen {
+                    reason: it.reason.clone(),
+                    asked_after_seconds: it.idle_seconds,
+                }),
             last_message: found
                 .and_then(|it| it.messages.iter().rfind(|it| it.is_from_someone()))
                 .map(|it| LastMessage {

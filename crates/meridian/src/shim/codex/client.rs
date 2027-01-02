@@ -225,6 +225,7 @@ fn gift(given: &Given) -> Gift<'_> {
         native_id: &given.native_id,
         text: &given.text,
         shown: given.shown.as_deref(),
+        begins: given.begins,
     }
 }
 

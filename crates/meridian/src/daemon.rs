@@ -12,6 +12,7 @@ mod converse;
 mod courier;
 mod deliver;
 mod describe;
+mod dry_run;
 mod environment;
 mod follow;
 mod fork;
@@ -66,7 +67,7 @@ use crate::transport::{
     check_version, error, names_in, replace_private,
 };
 use crate::version;
-use crate::wire::{ClientRequest, ClientResponse, Opening, Refusal};
+use crate::wire::{ClientRequest, ClientResponse, Opening, Refusal, now_ms};
 use chats::Chats;
 use forward::Route;
 use guests::{Guests, MOST_STARTING_FOR_ALL};
@@ -115,6 +116,8 @@ struct Daemon {
     reading: Mutex<()>,
     /// Something [`follow_up`](Self::follow_up) should have written couldn't be.
     unwritten: Cell<bool>,
+    /// When the next agent is asked about its rearm. Each `follow_up` finds it again.
+    rearm_due_ms: Cell<u64>,
     waits: Waits,
     chats: Chats,
     stop: Notify,
@@ -239,6 +242,7 @@ fn hold(home: Home, lock: ShimLock, supervised: bool) -> io::Result<Left> {
         last_told: Cell::default(),
         reading: Mutex::default(),
         unwritten: Cell::new(false),
+        rearm_due_ms: Cell::new(u64::MAX),
         waits: Waits::default(),
         chats: Chats::default(),
         stop: Notify::new(),
@@ -299,7 +303,7 @@ impl Daemon {
                         break Left::ForTheNext;
                     }
                     self.refresh_configuration();
-                    if self.unwritten.get() {
+                    if self.unwritten.get() || self.rearm_due_ms.get() <= now_ms() {
                         self.follow_up();
                         self.forget_closed();
                     }
@@ -393,6 +397,11 @@ impl Daemon {
     fn next_thread(&self, project: &str, prefix: char) -> io::Result<Thread> {
         let handle = Ids::new(&self.home.root).next(prefix, project)?;
         Ok(unread_thread(&self.home, &self.index, project, handle))
+    }
+
+    /// A placeholder for `--dry-run`, which takes no ID.
+    fn dry_thread(&self, project: &str) -> Thread {
+        unread_thread(&self.home, &self.index, project, "<dry-run>".to_owned())
     }
 
     fn load(&self, found: &Found) -> io::Result<Option<Shared>> {

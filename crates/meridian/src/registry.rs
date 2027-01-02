@@ -142,7 +142,7 @@ pub static OPERATIONS: &[OperationSpec] = &[
     asked_for_by(
         "spawn",
         op::Spawn,
-        &["accepted", "unconfirmed"],
+        &["accepted", "would_start", "unconfirmed"],
     )
     .by(CallerPolicy::MaySpawn)
     .by_the_log(),
@@ -164,6 +164,10 @@ pub static OPERATIONS: &[OperationSpec] = &[
         .remotely(RemoteScope::Control)
         .repeatable(),
     asked_for_by("spawn done", op::Done, &["done"])
+        .by(CallerPolicy::OwnSpawnsOrSelf)
+        .remotely(RemoteScope::Control)
+        .by_the_log(),
+    asked_for_by("spawn rearm", op::Rearm, &["done"])
         .by(CallerPolicy::OwnSpawnsOrSelf)
         .remotely(RemoteScope::Control)
         .by_the_log(),
@@ -198,7 +202,7 @@ pub static OPERATIONS: &[OperationSpec] = &[
     asked_for_by(
         "chat",
         op::ChatStart,
-        &["chat_launch", "unconfirmed"],
+        &["chat_launch", "would_start", "unconfirmed"],
     )
     .by(PERSON_STARTS_CHATS),
     internal(op::ChatStarted, &["done"])
@@ -555,6 +559,7 @@ mod tests {
             {"op": "thread.interrupt", "handle": "p1"},
             {"op": "spawn.cancel", "handle": "p1"},
             {"op": "spawn.done", "handle": "p1"},
+            {"op": "spawn.rearm", "handle": "p1", "reason": "x"},
             {"op": "daemon.stop"},
             {"op": "import.run", "python_home": "/x"},
             {"op": "thread.live", "machine": "x", "refresh": true},

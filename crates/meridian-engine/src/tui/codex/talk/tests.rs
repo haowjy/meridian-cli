@@ -187,6 +187,7 @@ fn gift(offer: &str) -> Gift<'_> {
         native_id: HERE,
         text: "a report",
         shown: Some("The report of **p1** is in."),
+        begins: false,
     }
 }
 

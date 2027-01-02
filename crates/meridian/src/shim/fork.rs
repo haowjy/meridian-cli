@@ -38,7 +38,7 @@ impl Forking {
         launch: &ShimLaunch,
         tell: impl FnOnce(Result<String, String>) + Send + 'static,
     ) -> io::Result<Self> {
-        let (request, plan) = plan(launch)?;
+        let (request, plan) = plan(launch, crate::files::read)?;
         let (run, input, lines) = start(launch, plan)?;
         let stop = Arc::new(AtomicBool::new(false));
         let maker = Maker {

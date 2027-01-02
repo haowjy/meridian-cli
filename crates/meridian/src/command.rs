@@ -11,24 +11,23 @@ mod schema;
 mod session;
 mod show;
 mod spawn;
+mod start;
 mod thread;
 mod wait;
 mod work;
 
 use crate::client::{Client, Preferences, program, unexpected};
-pub use args::{
-    Args, absolute, asks_for_help, asks_for_json, parse_approval, parse_effort, parse_harness,
-    parse_program,
-};
+pub use args::{Args, absolute, asks_for_help, asks_for_json, take_directory};
 use meridian::plain::{aside, plain};
 use meridian::transport::{ClientStream, Connection};
 use meridian::wire::{ClientRequest, ClientResponse, Printed};
 use meridian_engine::adapter::agy_tui;
 use serde_json::json;
+pub use start::{How, Reading, Start};
 use std::io;
 use std::pin::Pin;
 use std::time::Duration;
-pub use thread::{describe, how_to_continue};
+pub use thread::{describe, how_to_continue, would_start};
 
 /// What one module here has: its commands and their part of the usage.
 pub struct Commands {

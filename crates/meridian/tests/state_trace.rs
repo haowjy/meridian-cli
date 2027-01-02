@@ -9,8 +9,8 @@ use meridian::daemon::held::HeldMessage;
 use meridian::daemon::offers::ChatOffer;
 use meridian::daemon::receipts::Receipts;
 use meridian::daemon::state::{
-    Debt, Entry, Fact, Message, MessageState, Outcome, Position, ProcessEnd, Purpose, Recipe,
-    State, first_message_id,
+    Debt, Entry, Fact, Message, MessageState, Outcome, Position, ProcessEnd, Purpose, Rearm,
+    Recipe, State, first_message_id,
 };
 use meridian::limits::Limits;
 use meridian::places::Places;
@@ -44,6 +44,10 @@ enum Op {
         allow: bool,
     },
     Waive,
+    /// Its agent keeps it open, or is asked about that.
+    Rearm {
+        asked: bool,
+    },
     /// What it is owed and isn't on its way: one report, or both.
     Report {
         both: bool,
@@ -92,6 +96,7 @@ fn life() -> impl Strategy<Value = Vec<Op>> {
         2 => Just(Op::Interrupt),
         2 => any::<bool>().prop_map(|allow| Op::Answer { allow }),
         1 => Just(Op::Waive),
+        1 => any::<bool>().prop_map(|asked| Op::Rearm { asked }),
         3 => any::<bool>().prop_map(|both| Op::Report { both }),
         1 => any::<bool>().prop_map(|both| Op::Wait { both }),
         2 => any::<bool>().prop_map(|confirmed| Op::Printed { confirmed }),
@@ -280,6 +285,13 @@ impl World {
                     let debts = vec![debt()];
                     self.record(vec![Fact::AssignmentWaived { debts }]);
                 }
+            }
+            Op::Rearm { asked } => {
+                let rearm = (!asked).then(|| Rearm {
+                    reason: "CI".to_owned(),
+                    idle_seconds: 270,
+                });
+                self.record(vec![Fact::AssignmentKeptOpen { rearm }]);
             }
             Op::Report { both } => {
                 let is_due = |receipts: &Receipts, debt: &Debt| {
@@ -656,7 +668,7 @@ impl World {
             if let Some((outcome, _)) = ending {
                 prop_assert!(process.execution.is_none() && !unsettled);
                 let background = process.background && !assignment.waived;
-                let held = background || !holding.is_empty();
+                let held = background || !holding.is_empty() || assignment.rearm.is_some();
                 // An interrupt ends one that still waits, even when all it interrupted was a note.
                 let interrupted = assignment.messages.iter();
                 let interrupted = interrupted.filter(|it| it.state == MessageState::Interrupted);
@@ -816,7 +828,12 @@ fn view(state: &State, sent: u64) -> String {
             state.status(assignment),
             messages.collect::<Vec<_>>(),
             State::undelivered(assignment),
-            (&assignment.refusals, &assignment.outcome, assignment.waived),
+            (
+                &assignment.refusals,
+                &assignment.outcome,
+                assignment.waived,
+                &assignment.rearm,
+            ),
         )
     });
     let held = state.held.listed();

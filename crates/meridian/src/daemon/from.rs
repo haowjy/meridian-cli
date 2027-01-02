@@ -9,6 +9,7 @@
 
 use super::Daemon;
 use super::converse::only_showed;
+use super::deliver::MOST_IN_CHAT;
 use super::describe::Reader;
 use super::held::HeldMessage;
 use super::launch::{Profile, Wanted};
@@ -30,7 +31,7 @@ use std::path::Path;
 /// Of a start that says nothing of what to run.
 pub const NOTHING_TO_RUN: &str = "name an --agent, a --harness or --skills";
 const MOST_SOURCES: usize = 8;
-/// Of all accounts together: they go into one offer to a chat (`deliver::MOST_IN_CHAT`), with something beside them.
+/// Of all accounts together: they go into one offer to a chat ([`MOST_IN_CHAT`]), with something beside them.
 const LONGEST: usize = 56 << 10;
 /// Of a field that is one line.
 const LONGEST_LINE: usize = 1 << 10;
@@ -263,20 +264,20 @@ impl Handoff {
         })
     }
 
-    fn accounts(&self) -> impl Iterator<Item = (&Source, String)> {
-        let room = LONGEST / self.sources.len().max(1);
+    fn accounts(&self, most: usize) -> impl Iterator<Item = (&Source, String)> {
+        let room = most / self.sources.len().max(1);
         self.sources.iter().map(move |it| (it, it.account(room)))
     }
 
     /// What a spawn is told before its task.
     pub fn introduction(&self) -> Option<String> {
-        let all: Vec<_> = self.accounts().map(|(_, it)| it).collect();
+        let all: Vec<_> = self.accounts(LONGEST).map(|(_, it)| it).collect();
         (!all.is_empty()).then(|| all.join("\n\n"))
     }
 
-    /// The same for a chat, which has it with its person's first prompt.
-    pub fn held(&self, ids: impl Iterator<Item = String>) -> Vec<HeldMessage> {
-        let all = self.accounts().zip(ids);
+    /// The same for a chat, which has it with its person's first prompt. `beside`: how long that is, if it is known already.
+    pub fn held(&self, beside: usize, ids: impl Iterator<Item = String>) -> Vec<HeldMessage> {
+        let all = self.accounts(LONGEST.min(MOST_IN_CHAT - beside)).zip(ids);
         let all = all.map(|((source, text), id)| HeldMessage::handoff(id, source.id.clone(), text));
         all.collect()
     }

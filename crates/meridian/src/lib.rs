@@ -10,7 +10,7 @@ mod ids;
 pub mod image;
 pub mod limits;
 pub mod machine;
-mod mars;
+pub mod mars;
 pub mod places;
 pub mod plain;
 pub mod policy_file;

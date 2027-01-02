@@ -18,7 +18,7 @@ use crate::registry::OperationSpec;
 use crate::transport::{Connection, error, hash, is_random_id};
 use crate::wire::{
     Awaited, BUILD, ChatStartRequest, ClientHello, ClientRequest, ClientResponse, OperationSchemas,
-    RemoteScope, SpawnFrom, SpawnRequest, Task, ThreadRef,
+    RemoteScope, SpawnFrom, SpawnRequest, Task, ThreadRef, op,
 };
 use serde::de::IgnoredAny;
 use serde_json::Value;
@@ -160,7 +160,10 @@ impl Daemon {
             input_hash,
         };
         if let Some(target) = hello.request.target_mut() {
-            if let Some(handle) = self.resolve(&asked, target)? {
+            let may_be_own = [op::Show, op::Done, op::Rearm].contains(&operation.name);
+            if target.is_empty() && may_be_own {
+                *target = own_handle(&asked.caller, "spawn", "spawn show")?;
+            } else if let Some(handle) = self.resolve(&asked, target)? {
                 *target = handle;
             }
             asked.target = Some(target.clone());
@@ -442,6 +445,20 @@ impl Daemon {
                 code,
                 signal,
             } => self.chat_exited(&handle, proc_num, code, signal).await,
+            ClientRequest::Spawn(SpawnRequest { task, from, .. })
+                if task.dry_run
+                    && (asked.runs_on.is_some() || matches!(from, SpawnFrom::Continued(_))) =>
+            {
+                let why = match from {
+                    SpawnFrom::Continued(_) => {
+                        "an ended spawn goes on by what it has, which `spawn show` names"
+                    }
+                    _ => "another machine settles a start by its own files. Give the command there",
+                };
+                Err(invalid(format!(
+                    "--dry-run shows a new spawn or a fork on this machine: {why}. Nothing was started"
+                )))
+            }
             ClientRequest::Spawn(SpawnRequest { task, from, env }) => {
                 let env = Environment::of(&asked.caller, env);
                 match (from, &asked.runs_on) {
@@ -539,6 +556,11 @@ impl Daemon {
                 Ok(ClientResponse::Done)
             }
             ClientRequest::Done { handle } => self.waive(asked, &handle),
+            ClientRequest::Rearm {
+                handle,
+                reason,
+                long,
+            } => self.rearm(asked, &handle, &reason, long),
             ClientRequest::Ping => Ok(ClientResponse::Pong {
                 build: BUILD.to_owned(),
                 pid: std::process::id(),
