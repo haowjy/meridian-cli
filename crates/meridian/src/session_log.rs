@@ -389,9 +389,14 @@ impl<F: Fn(usize) -> String> Rendered<F> {
         text.len() + self.gap
     }
 
-    fn page(&mut self, places: &[Place], window: &Window, usual: Option<usize>) -> Page {
-        // The instructions aren't what somebody wants who asks for the newest.
-        select(places, window, usual, (1, 0), |at| self.size(at))
+    fn page(
+        &mut self,
+        places: &[Place],
+        window: &Window,
+        usual: Option<usize>,
+        not_before: Place,
+    ) -> Page {
+        select(places, window, usual, not_before, |at| self.size(at))
     }
 
     fn texts(mut self, page: &Page) -> Vec<String> {
@@ -531,7 +536,8 @@ impl Log<'_> {
             gap: "\n\n".len(),
             is_limited: !asked.is_whole,
         };
-        let page = rendered.page(&places, &held, Some(USUAL));
+        // The instructions aren't what somebody wants who asks for the newest.
+        let page = rendered.page(&places, &held, Some(USUAL), (1, 0));
         let focus = page.focus.map(|it| places[it].0);
         if note.is_none()
             && is_users
@@ -603,7 +609,7 @@ impl Log<'_> {
             gap: "\n".len(),
             is_limited: !asked.is_whole,
         };
-        let page = rendered.page(&places, &window, None);
+        let page = rendered.page(&places, &window, None, (0, 0));
         let (earlier, later) = self.around(&window, &page, &places, name, None);
         let shown = &all[page.start..page.end];
         let showing = range(&places[page.start..page.end], name);
@@ -720,7 +726,7 @@ impl Log<'_> {
             gap: "\n\n".len(),
             is_limited: !asked.is_whole,
         };
-        let page = rendered.page(&places, &held, None);
+        let page = rendered.page(&places, &held, None, (0, 0));
         let item_name = |(_, item): Place| item.to_string();
         let (earlier, later) = self.around(&held, &page, &places, item_name, None);
         let shown = &places[page.start..page.end];
