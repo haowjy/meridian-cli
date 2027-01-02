@@ -111,7 +111,31 @@ pub fn run(paths: &[PathBuf], checks: &[Check]) -> io::Result<Report> {
 }
 
 fn named(path: &Path, why: &io::Error) -> io::Error {
-    io::Error::new(why.kind(), format!("{}: {why}", path.display()))
+    let hint = (why.kind() == io::ErrorKind::NotFound)
+        .then(|| context_variable(path))
+        .flatten()
+        .map_or(String::new(), |var| {
+            format!(" (if this is a context name, pass \"${var}\")")
+        });
+    io::Error::new(why.kind(), format!("{}: {why}{hint}", path.display()))
+}
+
+fn context_variable(path: &Path) -> Option<String> {
+    let raw = path.to_str()?;
+    let mut parts = path.components();
+    let (Some(Component::Normal(_)), None) = (parts.next(), parts.next()) else {
+        return None;
+    };
+    if raw.contains(std::path::is_separator) {
+        return None;
+    }
+    let upper = |it: char| match it.is_ascii_alphanumeric() {
+        true => it.to_ascii_uppercase(),
+        false => '_',
+    };
+    let name: String = raw.chars().map(upper).collect();
+    let name = name.trim_matches('_');
+    (!name.is_empty()).then(|| format!("MERIDIAN_CONTEXT_{name}_DIR"))
 }
 
 struct Run<'a> {

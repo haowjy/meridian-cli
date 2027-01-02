@@ -5,6 +5,7 @@ use super::{Action, Common, DONE, Entry, FAILED, Reply, action, say_warnings};
 use crate::check::{Check, Severity, run};
 use crate::client::program;
 use crate::listing;
+use meridian_engine::plain_path;
 use serde_json::json;
 use std::io;
 use std::path::PathBuf;
@@ -69,7 +70,8 @@ fn parse(mut args: Args, common: &mut Common, only: Option<Check>) -> Result<Act
     }
     let is_strict = args.flag("--strict");
     let mut paths: Vec<_> = args.words()?.into_iter().map(PathBuf::from).collect();
-    if paths.is_empty() {
+    let is_default = paths.is_empty();
+    if is_default {
         paths.push(".".into());
     }
     Ok(action(async move |client, json| {
@@ -86,6 +88,10 @@ fn parse(mut args: Args, common: &mut Common, only: Option<Check>) -> Result<Act
         // Other calls of the tool go on meanwhile.
         let report = tokio::task::spawn_blocking(move || run(&paths, &asked)).await;
         let mut report = report.map_err(io::Error::other)??;
+        let in_dir = is_default
+            .then(|| std::env::current_dir().ok())
+            .flatten()
+            .map(|it| plain_path(&it));
         if is_strict {
             for finding in &mut report.findings {
                 finding.severity = Severity::Error;
@@ -102,7 +108,7 @@ fn parse(mut args: Args, common: &mut Common, only: Option<Check>) -> Result<Act
                 answer["warnings"] = json!(replaced);
                 answer.to_string()
             }
-            false => warnings + &listing::findings(&report, &checks),
+            false => warnings + &listing::findings(&report, &checks, in_dir.as_deref()),
         };
         Ok(Reply::new(text, json, code))
     }))

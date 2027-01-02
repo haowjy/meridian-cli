@@ -58,6 +58,8 @@ fn every_mistake_is_found_on_its_line() {
     let output = home.command(&["check"]).output().unwrap();
     let said = text(&output.stdout).replace('\\', "/");
     let found: Vec<_> = said.lines().map(str::trim).collect();
+    let dir = home.work.path().display().to_string().replace('\\', "/");
+    let summary = format!("6 errors, 5 warnings in {dir} (");
     let expected = [
         "error: AGENTS.md:1 [guides] Broken link: gone.md",
         "warning: alone/.context/CONTEXT.md [guides] there is no AGENTS.md",
@@ -70,7 +72,7 @@ fn every_mistake_is_found_on_its_line() {
         "error: page.md:22 [links] Git conflict",
         "error: page.md:23 [links] Git conflict",
         "error: page.md:24 [links] Git conflict",
-        "6 errors, 5 warnings (",
+        summary.as_str(),
     ];
     assert_eq!(found.len(), expected.len(), "{said}");
     for (found, expected) in found.iter().zip(expected) {

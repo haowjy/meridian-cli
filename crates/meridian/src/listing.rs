@@ -506,7 +506,8 @@ pub fn operations(schemas: &OperationSchemas) -> String {
 }
 
 /// The sum is the last line, which is what agents read of a long answer. `checks` are those that were asked for.
-pub fn findings(report: &Report, checks: &[Check]) -> String {
+/// `in_dir` names the folder when the caller gave no path.
+pub fn findings(report: &Report, checks: &[Check], in_dir: Option<&Path>) -> String {
     let all = &report.findings;
     let lines = all.iter().map(|it| {
         let severity = match it.severity {
@@ -540,8 +541,11 @@ pub fn findings(report: &Report, checks: &[Check]) -> String {
             count(all.len() - errors, "warning")
         ),
     };
+    let place = in_dir.map_or(String::new(), |it| {
+        format!(" in {}", plain_line(&it.display().to_string()))
+    });
     format!(
-        "{}{sum} ({})",
+        "{}{sum}{place} ({})",
         lines.collect::<String>(),
         looked_at.join(", ")
     )
