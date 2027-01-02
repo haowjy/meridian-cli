@@ -43,7 +43,8 @@ goes there.
 those numbers and Python Meridian counts the same, so a change to what is passed on, or to the turn that it falls in, moves every number after
 it: compare turns, items and texts with `meridian session log --json` on real conversations of that CLI before and after. A reader passes over
 what it doesn't know, never writes, and expects half a last line, as the CLI may be writing. It keeps nothing of what it has passed on: a
-file can have hundreds of megabytes. For one that is in a database the host opens it (`Database`), so that this crate stays without SQLite.
+file can have hundreds of megabytes. What it couldn't tell is of two kinds (`Missing`): a gap in the file itself, after which an index of it isn't whole,
+and an entry that Meridian has no words for. `Kept::id_of` is the one rule for which file has which ID: also a TUI's resume goes by it (`is_session_saved`). For one that is in a database the host opens it (`Database`), so that this crate stays without SQLite.
 
 **To add a CLI**, write its module and implement both traits in it, building the launch with `LaunchPlan::new`.
 Then name it in `HarnessKind`, in `register!` in `adapter.rs`, as a `mod` in `lib.rs`, and in
