@@ -64,6 +64,7 @@ impl fmt::Display for Approval {
 #[serde(default)]
 pub struct Policy {
     pub approval: Approval,
+    pub allow_native_subagents: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     /// How many tokens a conversation may have before it is summarized.

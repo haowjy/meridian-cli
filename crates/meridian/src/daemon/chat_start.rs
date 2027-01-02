@@ -1,7 +1,9 @@
 //! How a person's chat begins and ends. The client starts its TUI, as only that has the terminal, and this daemon the
 //! server behind it, if it has one. `process.rs` watches both.
 
+use super::briefing::give;
 use super::clearance::{Before, Cleared, Launching, Seen};
+use super::context::{instead_of, synced_clone};
 use super::converse::{conversation, only_showed};
 use super::dry_run::{length_of_instructions, would_start};
 use super::from::{Chosen, Handoff};
@@ -269,9 +271,9 @@ impl Daemon {
         let mut recipe = Recipe::new(harness, LaunchMode::NativeTui, places, limits);
         recipe.harness_chosen = request.harness.is_some();
         let mut texts = Texts::default();
-        change_by(&mut recipe, request, profile, &mut texts);
+        change_by(&mut recipe, request, profile, &mut texts, project);
         if profile.is_none() {
-            give_instructions(&mut recipe, &mut texts, None);
+            give_instructions(&mut recipe, &mut texts, None, project, None);
         }
         let native_id = takes_new_session_id(harness)
             .then(random_uuid)
@@ -308,6 +310,10 @@ impl Daemon {
         let recipe = cleared.recipe();
         let (instructions_changed, at_birth) = (cleared.instructions_changed, cleared.at_birth);
         warnings.extend(where_a_chat_works(recipe));
+        let clone = synced_clone(&self.home.root, &recipe.places.task_dir);
+        warnings.extend(
+            clone.map(|it| format!("no spawn of this chat starts there: {}", instead_of(&it))),
+        );
         let before = continued.as_ref().unwrap_or(&thread);
         let work_dir_name = match &continued {
             Some(thread) => thread.borrow().state.work_dir_name.clone(),
@@ -388,6 +394,9 @@ impl Daemon {
             Runs::Here(Box::new(recipe.clone())),
         );
         let has_server = process.has_server();
+        let given = give(project, &handle, work_dir_name.as_deref(), recipe)?;
+        given.work.publish()?;
+        let given = given.variables;
         let (tui_attempt_id, record_path) = tui_attempt(&thread.borrow(), &process);
         let answer = ChatLaunch {
             handle: handle.clone(),
@@ -402,7 +411,7 @@ impl Daemon {
             args: plan.args,
             env_remove: plan.env_remove,
             cwd: recipe.places.cwd.clone(),
-            project_root: project.root.clone(),
+            given: given.clone(),
             warnings,
             follow,
         };
@@ -410,7 +419,8 @@ impl Daemon {
         let (server, recipe) = match has_server {
             true => {
                 let thread = &thread.borrow();
-                let (server, recipe) = self.shim_launch(thread, proc_num, &attempt_id, cleared)?;
+                let (server, recipe) =
+                    self.shim_launch(thread, proc_num, &attempt_id, cleared, given)?;
                 (Some(server), recipe)
             }
             false => (None, cleared.into_parts(&thread.borrow())?.0),
@@ -531,6 +541,7 @@ impl Daemon {
             plugin: plugin.as_deref(),
             own_dir,
             instructions: instructions.as_deref(),
+            agent: recipe.agent.as_deref(),
             instructions_changed,
             policy,
             policy_hook: hook.as_ref(),
@@ -680,7 +691,7 @@ impl Daemon {
         };
         recipe.resume = native_id.clone().filter(|_| is_saved);
         let mut texts = Texts::default();
-        change_by(&mut recipe, request, profile, &mut texts);
+        change_by(&mut recipe, request, profile, &mut texts, project);
         Ok((native_id, (recipe, texts)))
     }
 
@@ -737,6 +748,7 @@ fn change_by(
     request: &ChatStartRequest,
     profile: Option<&Profile>,
     texts: &mut Texts,
+    project: &Project,
 ) {
     recipe.program = request.program.clone().or(recipe.program.take());
     if !request.args.is_empty() {
@@ -744,6 +756,6 @@ fn change_by(
     }
     recipe.terminal = Some(request.terminal.clone());
     let asked = (request.model.as_deref(), request.effort.as_deref());
-    change_model(recipe, asked, profile, texts);
+    change_model(recipe, asked, profile, texts, project);
     recipe.approval_override = request.approval.or(recipe.approval_override);
 }

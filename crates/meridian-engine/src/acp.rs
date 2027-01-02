@@ -58,7 +58,6 @@ impl Harness for Acp {
             // One agent answers the first prompt as finished once it gets a second, and works on.
             can_join_mid_execution: false,
             supports_permissions: true,
-            reports_background: false,
             takes_skills: false,
             takes_extensions: false,
             needs_program: true,

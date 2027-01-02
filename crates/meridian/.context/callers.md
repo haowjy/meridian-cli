@@ -19,7 +19,7 @@ Who asks is settled in `callers.rs`. This is what they may do then, and what an 
   to nothing. `identify` in `callers.rs` refuses it everything whose row in `registry.rs` doesn't say `looks()`: say that only of what
   changes nothing.
 - **A profile that asks for a sandbox starts without one, and the start says so** (`Rules::ignored` in `daemon/policy.rs`).
-- **An agent starts spawns only where its profile or its skills say so** (`mars::gives_spawns`, the rule of the released Meridian). What they
+- **An agent starts spawns only where its profile or its skills say so** (`mars::for_meridian`, the rule of the released Meridian). What they
   say is in `Recipe::limits`. A thread with no profile may spawn, unlike in the
   released Meridian.
 - **Whoever starts an agent says how deep its spawns go, and its profile whether it may start any** (`Recipe::limits`). Neither touches the
@@ -39,6 +39,6 @@ Who asks is settled in `callers.rs`. This is what they may do then, and what an 
 - **What an agent can write decides nothing about what it may ask.** Its project is the one its thread was started in
   (`Daemon::base`), never what the files around its directory say. What only narrows (`[spawn]`) counts from
   the project's files for everyone, and so do `[timeouts]`; the `[context]` of an agent on another machine comes from the user's
-  alone. A folder of `[workspace]` in `meridian.toml` counts only once its owner has said yes to it, as `[env]` does, since a clone brings
-  that: an agent in `auto` or `confirm` works in it without a question.
+  alone. A folder of `[workspace]` in `meridian.toml`, and a context of it that is in a clone, counts only once its owner has said yes to it, as
+  `[env]` does, since a clone brings that. `Contexts::of` checks this before a context becomes a folder, a link, a variable or a source of standing orders.
   A new key that a project may set is judged in `JUDGED` in `tests/config.rs`, which fails for one that nobody has judged.

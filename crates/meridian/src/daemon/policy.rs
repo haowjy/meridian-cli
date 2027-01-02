@@ -7,6 +7,7 @@
 //!
 //! **What a CLI can't be held to is said**, as is what of a profile isn't applied: nothing that it denies is open without a word.
 
+use super::briefing::links_of;
 use super::launch::Texts;
 use super::requests::invalid;
 use super::settings::Project;
@@ -194,6 +195,10 @@ pub fn hold(
     recipe.limits.approval = approval;
     let mut policy = Policy {
         approval,
+        allow_native_subagents: config
+            .harness
+            .get(name)
+            .is_some_and(|it| it.allow_native_subagents),
         ..Policy::default()
     };
     if !holds(cli, approval) {
@@ -254,6 +259,12 @@ fn add_folders(policy: &mut Policy, recipe: &Recipe, project: &Project, notes: &
             )),
         }
     }
+    // A session names files in its work item's directory by a link in the first, and the directory is in one of the others.
+    policy.folders.push(plain_path(&links_of(project)));
+    let (contexts, missing) = project.contexts();
+    let open = contexts.into_iter().filter(|it| it.is_open);
+    policy.folders.extend(open.map(|it| it.path));
+    notes.extend(missing);
     if !policy.approval.is_open() {
         let all = [&places.cwd].into_iter().chain(&policy.folders);
         let mut repositories: Vec<_> = all

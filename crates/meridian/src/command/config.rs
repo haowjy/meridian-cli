@@ -12,8 +12,8 @@ pub const COMMANDS: Commands = Commands {
       Every setting here: its value, where that comes from, and when a change of it applies.
   meridian-next config get <key>
   meridian-next config confirm
-      Look at the variables in `[env]` of this project's meridian.toml, which count only once its user has agreed. It
-      shows them and asks, so it needs a terminal. For a person only.
+      Look at the variables and folders that this project's meridian.toml gives its agents, which count only once its
+      user has agreed. It shows them and asks, so it needs a terminal. For a person only.
   meridian-next config reload [--dry-run] [--force]
       Read the files again, which otherwise happens within seconds. With a mistake in them the settings
       stay as they were. It confirms nothing. --dry-run only checks. --force has spawns whose prompt cache is

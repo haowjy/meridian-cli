@@ -859,7 +859,8 @@ pub struct Merged {
     pub warnings: Vec<ConfigWarning>,
     /// `[env]` of the project's `meridian.toml`, which is in none of the others.
     pub project_env: BTreeMap<String, String>,
-    /// The same of its `[workspace]`: each folder's path.
+    /// The same of the folders that it names, `workspace.<name>` and `context.<name>`: each one's path. A context is here only where it is
+    /// in a clone, which is outside of the project. It stays in `config` too, for display.
     pub project_folders: BTreeMap<String, String>,
 }
 
@@ -889,11 +890,10 @@ pub fn merge(layers: &[LayerInput], places: &Places) -> Result<Merged, Vec<Confi
         for (path, (meta, value)) in values {
             if meta.scope == Agreed && source.layer == Layer::Project {
                 let text = value.as_str().expect("a variable is text, as a path is");
-                let aside = match path[0].as_str() {
-                    "env" => &mut project_env,
-                    _ => &mut project_folders,
+                match path[0].as_str() {
+                    "env" => project_env.insert(path[1].clone(), text.to_owned()),
+                    _ => project_folders.insert(format!("workspace.{}", path[1]), text.to_owned()),
                 };
-                aside.insert(path[1].clone(), text.to_owned());
                 continue;
             }
             if source.layer != Layer::User && leads_outside(path, value, &read, places) {
@@ -937,6 +937,22 @@ pub fn merge(layers: &[LayerInput], places: &Places) -> Result<Merged, Vec<Confi
         let source = settings[&path[..]].sources[0].clone();
         let message = format!("no account `{account}` in your config's [accounts]");
         reader.warn("unknown_account", &path, &source, message);
+    }
+
+    for (name, context) in &config.context {
+        let is_projects = ["source", "path", "archive", "remote"].iter().any(|field| {
+            let key = ["context", name, field].map(str::to_owned);
+            let source = settings.get(&key[..]).and_then(|it| it.sources.last());
+            source.is_some_and(|it| it.layer == Layer::Project)
+        });
+        if let Some(remote) = context.clone_remote().filter(|_| is_projects) {
+            // Without a path it is the whole clone.
+            let path = context.path.as_deref().unwrap_or(".");
+            let places = [path].into_iter().chain(context.archive.as_deref());
+            let places: Vec<_> = places.collect();
+            let folder = format!("{} in {remote}", places.join(" and "));
+            project_folders.insert(format!("context.{name}"), folder);
+        }
     }
 
     let mut values = BTreeMap::new();

@@ -10,6 +10,7 @@
 //! as `ok`. It may say so after the process has ended (`chat_exited`). The wait has a thread of its own: chats last
 //! for days, and would use up the runtime's few blocking ones.
 
+use super::briefing::Given;
 use super::clearance::Cleared;
 use super::courier::until;
 use super::state::{
@@ -98,6 +99,7 @@ pub struct Start {
     /// Journaled in the same entry, before the start.
     pub facts: Vec<Fact>,
     pub cleared: Cleared,
+    pub given: Given,
     pub message: Message,
     pub request: Option<RequestRecord>,
 }
@@ -120,8 +122,13 @@ impl Daemon {
         start: Start,
     ) -> io::Result<()> {
         let instructions_changed = start.cleared.instructions_changed;
-        let (launch, mut recipe) =
-            self.shim_launch(&thread.borrow(), proc_num, &attempt_id, start.cleared)?;
+        let (launch, mut recipe) = self.shim_launch(
+            &thread.borrow(),
+            proc_num,
+            &attempt_id,
+            start.cleared,
+            start.given.variables,
+        )?;
         recipe.cache_ttl_seconds = cache_lifetime(recipe.harness, &launch.env);
         let launch = ShimLaunch {
             instructions_changed,
@@ -135,9 +142,21 @@ impl Daemon {
             instructions_changed,
         });
         facts.push(Fact::Message(start.message));
+        let work = start.given.work;
+        work.retire_if_changed()?;
         thread.borrow_mut().record_request(facts, start.request)?;
-        self.starting.update(|count| count + 1);
-        spawn_local(self.clone().supervise(thread, proc_num, Some(launch)));
+        let launch = match work.publish() {
+            Ok(()) => {
+                self.starting.update(|count| count + 1);
+                Some(launch)
+            }
+            Err(error) => {
+                let why = format!("couldn't link the work directory: {error}");
+                thread.borrow_mut().given_up.insert(proc_num, Some(why));
+                None
+            }
+        };
+        spawn_local(self.clone().supervise(thread, proc_num, launch));
         Ok(())
     }
 
@@ -148,10 +167,10 @@ impl Daemon {
         proc_num: u32,
         attempt_id: &str,
         cleared: Cleared,
+        given: Vec<(String, String)>,
     ) -> io::Result<(ShimLaunch, Recipe)> {
-        let root = cleared.root.clone();
         let (recipe, env) = cleared.into_parts(thread)?;
-        let launch = self.launch_by(thread, proc_num, attempt_id, &recipe, env, root.as_deref())?;
+        let launch = self.launch_by(thread, proc_num, attempt_id, &recipe, env, given)?;
         Ok((launch, recipe))
     }
 
@@ -163,7 +182,7 @@ impl Daemon {
         attempt_id: &str,
         recipe: &Recipe,
         env: Vec<(String, String)>,
-        root: Option<&Path>,
+        given: Vec<(String, String)>,
     ) -> io::Result<ShimLaunch> {
         let token = self.key.token(&thread.handle, proc_num);
         let tui_server = recipe.mode == LaunchMode::NativeTui;
@@ -188,9 +207,10 @@ impl Daemon {
             fork: recipe.fork.clone(),
             system_prompt_file: prompt.map(|hash| thread.input_path(hash)),
             policy_file: policy.map(|hash| thread.input_path(hash)),
+            agent: recipe.agent.clone(),
             instructions_name: recipe.instructions().to_owned(),
             instructions_changed: false,
-            env: child_environment(env, &self.home.root, &self.home.launchers(), root, token)?,
+            env: child_environment(env, &self.home.root, &self.home.launchers(), given, token)?,
             shim_key: self.key.shim_key(&thread.handle, proc_num),
             home: self.home.root.clone(),
             daemon_image: self.image.path.clone(),

@@ -36,6 +36,8 @@ pub struct Project {
     /// Absent outside of any project.
     pub root: Option<PathBuf>,
     pub config: Arc<CompiledConfig>,
+    /// Meridian's.
+    pub home: PathBuf,
 }
 
 impl Project {
@@ -105,7 +107,7 @@ fn env_notice(root: Option<&Path>, config: &CompiledConfig) -> Option<ConfigNoti
     };
     let (code, message) = match is_declined {
         true => ("declined_env", declined()),
-        false => ("unconfirmed_env", unconfirmed(root, config, true)?),
+        false => ("unconfirmed_env", unconfirmed(root, config)?),
     };
     Some(ConfigNotice {
         code: code.to_owned(),
@@ -168,6 +170,7 @@ impl Daemon {
             shared: identity.shared,
             root,
             config,
+            home: self.home.root.clone(),
         })
     }
 
@@ -180,6 +183,7 @@ impl Daemon {
             shared: state.project_shared,
             root: state.project_root.clone(),
             config: self.configuration(state.project_root.as_deref())?,
+            home: self.home.root.clone(),
         })
     }
 
