@@ -928,8 +928,8 @@ impl Index {
             )
             SELECT t.handle, t.project, i.hash IS NOT NULL,
                    (t.handle = ?1
-                    OR (t.kind = 'chat' AND i.chat = ?1)
-                    OR (t.kind = 'spawn' AND i.spawn = ?1)) AS is_own
+                    OR (t.kind = 'chat' AND i.chat IS ?1)
+                    OR (t.kind = 'spawn' AND i.spawn IS ?1)) AS is_own
             FROM named
             CROSS JOIN threads t USING (handle)
             LEFT JOIN imports i USING (handle)
