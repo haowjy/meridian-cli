@@ -46,7 +46,7 @@ usage:
       --effort <level>             none, minimal, low, medium, high, xhigh, max, or auto for the harness's own (default: agent's own,
                                    else primary.effort)
       --approval <mode>            open (asks nothing), auto (CLI's model decides), or confirm (you decide). Default: agent's own, else
-                                   primary.approval, else open. An agent's spawns are never more open than it is
+                                   primary.approval, else open
       --yolo                       same as --approval open
       --program <path>             override the harness binary
       --arg <argument>             extra argument for the CLI (repeatable)
@@ -58,8 +58,7 @@ usage:
       --from <handle>              start a new chat briefed on a session's status and report (repeatable; expires after 7 days;
                                    does not copy the conversation). In the same project here, the first source's directory and
                                    explicit agent, harness, model and effort carry over unless overridden; naming another -a puts
-                                   its profile above what the source had. Its --approval carries over only if stricter and you
-                                   set none
+                                   its profile above what the source had
       A chat exits with its program's code, or 128 and the number of the signal that ended it.";
 
 const ATTACH_USAGE: &str = "\

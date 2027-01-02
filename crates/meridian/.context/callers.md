@@ -8,7 +8,7 @@ Who asks is settled in `callers.rs`. This is what they may do then, and what an 
   isn't its user speaking.
 - **An agent runs with all that its user can do, less what its profile denies.** What it may do unasked is its CLI's to hold it to
   (`daemon/policy.rs`); no sandbox of Meridian's does, so a check of where it reads or writes would only be in its way. What it may *ask of
-  Meridian* is limited: whether it starts spawns, how deep, and how open they are. The two exceptions are held (`Caller::is_held`): an agent on
+  Meridian* is limited: whether it starts spawns, and how deep. The two exceptions are held (`Caller::is_held`): an agent on
   another machine, and a session that Python Meridian holds to a sandbox.
 - **A session in a sandbox of Python Meridian's can only look** (`Authority::Onlooker`), since what it starts or wakes here would be held
   to nothing. `identify` in `callers.rs` refuses it everything whose row in `registry.rs` doesn't say `looks()`: say that only of what
@@ -20,12 +20,9 @@ Who asks is settled in `callers.rs`. This is what they may do then, and what an 
 - **Whoever starts an agent says how deep its spawns go, and its profile whether it may start any** (`Recipe::limits`). Neither touches the
   other's. The depth never grows past what the thread had at its birth (`State::at_birth`). A profile that is read anew
   (`config reload --force`, which is the owner's alone) can allow what the one before didn't, as a new session would get.
-- **No agent starts, wakes or forks one that is more open than itself** (`Approval`: `confirm`, `auto`, open, from strict to open). This goes
-  wherever the depth goes, as a part of the same `Limits`: `Caller::child` and `Caller::waking` say the most that a process gets, a thread
-  keeps the most of its birth, and `RemoteStart` takes it to another machine. `policy::hold` alone makes of that what the process gets, which is
-  the stricter of it and what was asked for. A note wakes an ended agent no more open than its sender is, though it asks for no work and
-  leaves the depth alone. **Only the person's own `--approval` goes past it**, and for that one start. A session of Python Meridian's says nothing
-  of its approval, and counts as open.
+- **How open an agent runs follows from nobody but itself** (`Approval`: `confirm`, `auto` or open): `--approval`, else its profile's mode, else
+  a chat's setting, else open, at each start and in `policy::hold` alone. What starts it has no say in that, so an agent may pass
+  `--approval` for its own spawns. A CLI that can't be held to a mode runs open and says so.
 - **An agent on another machine says what is to be done and never how it is run.** It names no program, no argument and no directory
   (`Caller::may_say_how`, `Daemon::begin_there`), and nothing that it starts here gets an environment of its: take that from
   `Environment`, never from the request. Each would run what it likes here. A new field

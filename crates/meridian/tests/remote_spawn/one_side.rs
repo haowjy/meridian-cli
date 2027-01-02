@@ -14,7 +14,7 @@ use meridian::wire::{
     Accepted, ClientHello, ClientRequest, ClientResponse, NEVER_STARTED, NewSpawn, Opening,
     RemoteStart, Status, Task, ThreadList, ThreadState,
 };
-use meridian_engine::adapter::{Approval, HarnessKind};
+use meridian_engine::adapter::HarnessKind;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -362,7 +362,7 @@ pub fn asks_for(agent: &[&str]) -> RemoteStart {
         },
         project: Some("both".to_owned()),
         remaining_depth: None,
-        approval: Approval::Open,
+        approval: Default::default(),
         asked_in: None,
     }
 }

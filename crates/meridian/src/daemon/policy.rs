@@ -1,9 +1,5 @@
-//! What an agent is held to, worked out here alone and at each start of its CLI: by its profile, the settings, what was chosen by
-//! hand, and how much whoever starts it may do itself. The engine turns that into each CLI's own arguments.
-//!
-//! **An agent never starts one that is more open than itself.** [`Limits::approval`](crate::limits::Limits) comes here as the most that
-//! the agent may do unasked, and goes on as what it does. So it goes wherever the depth of spawns goes, and only the person's own
-//! `--approval` lifts it.
+//! What an agent is held to, worked out here alone and at each start of its CLI: by what was chosen by hand, its profile and the settings.
+//! The engine turns that into each CLI's own arguments. What whoever starts it is held to doesn't matter.
 //!
 //! **What a CLI can't be held to is said**, as is what of a profile isn't applied: nothing that it denies is open without a word.
 
@@ -14,7 +10,6 @@ use super::settings::Project;
 use super::state::Recipe;
 use crate::config::schema::Access;
 use crate::git::repository_of;
-use crate::limits::refused;
 use mars_schema::launch_bundle::{ExecutionPolicy, NativeStatus, ToolRuleSpec, ToolsSpec};
 use mars_schema::tool_policy::ToolAction;
 use meridian_engine::LaunchMode;
@@ -45,7 +40,7 @@ pub fn chosen(name: &str) -> Option<&str> {
 }
 
 impl Rules {
-    pub fn approval(&self) -> io::Result<Option<Approval>> {
+    fn approval(&self) -> io::Result<Option<Approval>> {
         let name = self.execution.approval.as_deref();
         let name = name.filter(|it| *it != "default");
         name.map(|it| {
@@ -157,16 +152,7 @@ fn tools_of(rule: &ToolRuleSpec, harness: HarnessKind) -> Option<&[String]> {
     }
 }
 
-/// What approval mode a start gets from what was chosen or its profile (`named`), else a chat's settings, else open.
-pub fn default_approval(named: Option<Approval>, mode: LaunchMode, project: &Project) -> Approval {
-    let settings = (mode == LaunchMode::NativeTui)
-        .then_some(project.config.effective_config.primary.approval)
-        .flatten();
-    named.or(settings).unwrap_or_default()
-}
-
-/// Into the recipe goes what it comes to: its limits, for all that it starts, and the policy, whose text goes with the others. `rules`
-/// are those of its profile.
+/// What it comes to goes into the recipe and into the texts. `rules` are those of its profile.
 pub fn hold(
     recipe: &mut Recipe,
     texts: &mut Texts,
@@ -180,26 +166,12 @@ pub fn hold(
     let primary = is_chat.then_some(&config.primary);
     let mut notes = Vec::new();
 
-    let most = recipe.limits.approval;
-    if !holds(cli, most) {
-        return Err(refused(format!(
-            "{name} can't be held to `{most}`, and this may not be more open than that, as whoever started it isn't. Choose claude, \
-             codex or agy, or have a person start it with --approval open"
-        )));
-    }
     let named = match (recipe.approval_override, rules) {
         (None, Some(rules)) => rules.approval()?,
         (named, _) => named,
     };
-    let wanted = default_approval(named, recipe.mode, project);
-    let approval = wanted.min(most);
-    if approval < wanted && named.is_some() {
-        notes.push(format!(
-            "it runs in `{approval}` and not `{wanted}`: nothing gets more open than what started it. A person goes past that with \
-             --approval"
-        ));
-    }
-    recipe.limits.approval = approval;
+    let approval = named.or(primary.and_then(|it| it.approval));
+    let approval = approval.unwrap_or_default();
     let mut policy = Policy {
         approval,
         allow_native_subagents: config
@@ -211,7 +183,7 @@ pub fn hold(
     if !holds(cli, approval) {
         policy.approval = Approval::Open;
         notes.push(format!(
-            "{name} can't be held to `{approval}`, so it runs open. What it starts is held to that"
+            "{name} can't be held to `{approval}`, so it runs open"
         ));
     }
 

@@ -188,7 +188,7 @@ impl Daemon {
             spawn: new,
             project: project_id,
             remaining_depth: (!is_owner).then_some(limits.remaining_depth),
-            approval: limits.approval,
+            approval: Default::default(),
             asked_in,
         };
         if serde_json::to_vec(&start)?.len() > LONGEST_START {

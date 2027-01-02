@@ -135,7 +135,6 @@ impl Daemon {
                     harness: request.harness,
                     model: request.model.take(),
                     effort: request.effort.take(),
-                    approval: request.approval,
                 };
                 let skills = std::mem::take(&mut request.skills);
                 let choice = handoff.choose(asked, skills, Some(DEFAULT_HARNESS));
@@ -150,7 +149,7 @@ impl Daemon {
                     )
                     .await?;
                 (request.harness, request.model) = (chosen.harness, chosen.model);
-                (request.effort, request.approval) = (chosen.effort, chosen.approval);
+                request.effort = chosen.effort;
                 warnings.extend(settled_warnings);
                 profile
             }
@@ -380,9 +379,7 @@ impl Daemon {
                 conversation_of: continued.as_ref().map(|it| it.borrow().handle.clone()),
                 prompt: Some(prompt).filter(|it| !it.is_empty()),
                 warnings,
-                effort: policy.effort,
-                approval: policy.approval,
-                ..would_start(recipe, plan, project.root.clone(), length)
+                ..would_start(recipe, policy, plan, project.root.clone(), length)
             })));
         }
         let process = ProcessState::new(

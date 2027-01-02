@@ -77,7 +77,6 @@ impl Daemon {
             harness: new.harness,
             model: new.model.take(),
             effort: new.effort.take(),
-            approval: new.approval,
         };
         let choice = handoff.choose(asked, std::mem::take(&mut new.skills), None);
         if !choice.asks_mars() && choice.chosen.harness.is_none() {
@@ -114,7 +113,7 @@ impl Daemon {
             )
             .await?;
         new.model = chosen.model;
-        (new.effort, new.approval) = (chosen.effort, chosen.approval);
+        new.effort = chosen.effort;
         Ok(Prepared {
             env,
             warnings,

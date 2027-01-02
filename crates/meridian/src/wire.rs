@@ -15,6 +15,7 @@ use crate::limits::Origin;
 use meridian_engine::adapter::{Approval, HarnessKind, HookedInstructions};
 use meridian_engine::events::HarnessEvent;
 use schemars::JsonSchema;
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
@@ -668,10 +669,10 @@ pub struct RemoteStart {
     /// How many more levels of spawns fit below it, if an agent asks. For a person this machine decides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remaining_depth: Option<u32>,
-    /// How much it may do unasked, at the most, as whoever asks does.
-    #[schemars(with = "Option<String>")]
-    #[serde(default, skip_serializing_if = "Approval::is_open")]
-    pub approval: Approval,
+    /// What an older build held it to. It counts no more, and a start that has it is still one that can be read.
+    #[schemars(skip)]
+    #[serde(default, skip_serializing)]
+    pub approval: IgnoredAny,
     /// The ID of the project that it was asked for in, when its directory was named instead of that. Only to say so if
     /// that directory is in another.
     #[serde(default, skip_serializing_if = "Option::is_none")]
