@@ -45,3 +45,6 @@ The task directory, the start directory and the project, and who tells an agent 
   has mostly loaded the same file from the main checkout, and a quote would leave out imports and rules.
 - **Each thread has a directory for a CLI that reads its instructions only from files**, `threads/<handle>/instructions`
   (`LaunchRequest::own_dir`, given by the shim). The engine replaces what is in it at every launch, so keep nothing there.
+- **A relative path of `-f` / `--file` is taken from the directory the command runs in** (`Reading::reference` in `command/start.rs`),
+  like `--prompt-file` and `--system-prompt-file`, and never from `--task-dir` or the directory the daemon chooses. Python Meridian
+  takes `-f` from the task directory instead.

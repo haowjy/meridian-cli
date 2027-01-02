@@ -41,7 +41,8 @@ pub const COMMANDS: Commands = Commands {
       -p, --prompt <text>          what it is to do
       --prompt-file <path>         read that from a file, or from stdin with -
       -f, --file <path>            a file that goes with the prompt: a text of at most 100 KiB as it is, anything else by its
-                                   name, for the agent to read. Repeatable. It is looked for in --task-dir
+                                   name, for the agent to read. Repeatable. A relative path is from the directory you run this in,
+                                   not --task-dir
       --system-prompt-file <path>  give the agent these instructions. Not with --agent or --skills, which bring their own
       -m, --model <name>           which of the harness's models
       --effort <level>             how hard it thinks: none, minimal, low, medium, high, xhigh or max, where supported.
@@ -197,12 +198,6 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
         Some(it) if is_elsewhere && is_absolute_anywhere(&it) => (None, Some(it)),
         it => (it.map(absolute).transpose()?, None),
     };
-    let reading = Reading {
-        anchor: task_dir.clone().map_or_else(|| absolute("."), Ok)?,
-        for_tool: false,
-        is_elsewhere,
-        most: MOST_WITH_FILES,
-    };
     let from = match (fork, resume) {
         (Some(parent), _) => SpawnFrom::Fork(parent.map_or(ThreadRef::Caller, ThreadRef::Thread)),
         (None, Some(handle)) => SpawnFrom::Continued(Continued {
@@ -263,7 +258,8 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
         }
         request.task.prompt = prompt.text(&Reading {
             for_tool,
-            ..reading
+            is_elsewhere,
+            most: MOST_WITH_FILES,
         })?;
         let mut accepted = match client.ask(ClientRequest::Spawn(request)).await? {
             ClientResponse::Accepted(accepted) => accepted,

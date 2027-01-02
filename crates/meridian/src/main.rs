@@ -43,7 +43,7 @@ usage:
       -p, --prompt <text>          what it is told first, without your typing it
       --prompt-file <path>         the same from a file, or from stdin with -
       -f, --file <path>            a file that goes with the prompt: a short text as it is, anything else by its name.
-                                   Repeatable. It is looked for where the chat works
+                                   Repeatable. A relative path is from the directory you run this in, not --task-dir
       -m, --model <name>           which of the harness's models
       --effort <level>             how hard it thinks: none, minimal, low, medium, high, xhigh or max, where supported.
                                    auto leaves it to the harness. By default the agent's own, else `primary.effort`
@@ -310,9 +310,7 @@ fn parse_chat(mut args: Args) -> Result<Program, String> {
     let mut request = chat_request(start.how)?;
     request.task_dir = start.task_dir.map(absolute).transpose()?;
     if start.prompt.is_given() || start.prompt.has_files() {
-        let anchor = request.task_dir.clone();
         let text = start.prompt.text(&Reading {
-            anchor: anchor.map_or_else(|| absolute("."), Ok)?,
             for_tool: false,
             is_elsewhere: false,
             most: LONGEST_FIRST_PROMPT,

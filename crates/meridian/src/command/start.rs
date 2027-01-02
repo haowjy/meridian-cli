@@ -139,8 +139,6 @@ const BETWEEN: &str = "\n\n";
 
 /// Who reads a prompt's files, and for whom.
 pub struct Reading {
-    /// Where the agent works, and its files are looked for.
-    pub anchor: PathBuf,
     pub for_tool: bool,
     /// The agent is to run on another machine, which doesn't have them.
     pub is_elsewhere: bool,
@@ -151,7 +149,7 @@ pub struct Reading {
 impl Reading {
     /// Its text, or that the agent is to read it itself.
     fn reference(&self, file: &str, room: usize) -> io::Result<String> {
-        let path = self.anchor.join(file);
+        let path = std::path::absolute(file)?;
         let failed = |kind, why: &str| io::Error::new(kind, format!("{}: {why}", path.display()));
         let about = fs::metadata(&path).map_err(|why| failed(why.kind(), &why.to_string()))?;
         let heading = format!("# Reference: {}", path.display());
