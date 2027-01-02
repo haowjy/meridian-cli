@@ -17,11 +17,10 @@ use crate::machine::is_machine_id;
 use crate::platform::ServerStream;
 use crate::transport::Connection;
 use crate::wire::{
-    ChatStartRequest, ClientHello, ClientRequest, ClientResponse, Continued, Opening, RemoteScope,
-    SpawnFrom, SpawnRequest, ThreadState, ThreadSummary, refused_as, unix,
+    ChatStartRequest, ClientHello, ClientRequest, ClientResponse, Opening, RemoteScope, SpawnFrom,
+    SpawnRequest, ThreadState, ThreadSummary, refused_as, unix,
 };
 use serde::de::IgnoredAny;
-use std::error::Error;
 use std::io;
 use std::rc::Rc;
 use std::time::Duration;
@@ -162,7 +161,7 @@ impl Daemon {
             let id = &machine.machine_id;
             if let ClientRequest::Spawn(SpawnRequest { from, .. }) = &hello.request {
                 match from {
-                    SpawnFrom::New(new) if !new.from.is_empty() => {
+                    SpawnFrom::New { from, .. } if !from.is_empty() => {
                         return Err(invalid(format!(
                             "a spawn on another machine can't be started --from a session yet. Say in its prompt what it has to know, or \
                              run it on {name}, where a session of this machine is {own}/<handle>: {person} spawn --from {own}/<handle> \
@@ -172,7 +171,7 @@ impl Daemon {
                             person = Audience::Person.program(),
                         )));
                     }
-                    SpawnFrom::New(_) => return Ok(Route::StartOn(id.clone())),
+                    SpawnFrom::New { .. } => return Ok(Route::StartOn(id.clone())),
                     SpawnFrom::Continued(_) => {}
                     SpawnFrom::Fork(_) => {
                         return Err(invalid(
@@ -193,13 +192,14 @@ impl Daemon {
             };
             *target = own;
         } else if let ClientRequest::Spawn(SpawnRequest {
-            from: SpawnFrom::New(new),
+            from: SpawnFrom::New { task_dir_there, .. },
+            options,
             ..
         }) = &mut hello.request
             // `--machine` with the name of this one.
-            && let Some(directory) = new.task_dir_there.take()
+            && let Some(directory) = task_dir_there.take()
         {
-            new.task_dir = Some(directory.into());
+            options.task_dir = Some(directory.into());
         }
         if !goes_to_runner(&hello.request) {
             return Ok(Route::Here);
@@ -393,7 +393,7 @@ impl Daemon {
         let operation = hello.request.operation();
         if operation.remote_scope == RemoteScope::None {
             if let ClientRequest::Spawn(SpawnRequest {
-                from: SpawnFrom::Continued(Continued { handle: there, .. }),
+                from: SpawnFrom::Continued(there),
                 ..
             }) = &hello.request
             {
@@ -752,10 +752,6 @@ impl Daemon {
         let name = &peer.name;
         if !self.link.is_connected() {
             return self.not_connected();
-        }
-        // The person gets no reason that a hub could have made up. It may still help whoever looks for the fault.
-        if let Some(source) = why.source() {
-            super::daemon_log!("no connection with {name}: {source}");
         }
         let code = match why {
             Failed::Circuit(CircuitEnd::Offline | CircuitEnd::MachineGone) => "machine_offline",

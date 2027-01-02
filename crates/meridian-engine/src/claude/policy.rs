@@ -12,9 +12,10 @@ const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 pub(crate) fn args(policy: &Policy) -> Vec<String> {
     let mut args: Vec<String> = match policy.approval {
-        Approval::Open => vec!["--dangerously-skip-permissions".into()],
-        Approval::Auto => vec!["--permission-mode".into(), "auto".into()],
-        Approval::Confirm => vec!["--permission-mode".into(), "manual".into()],
+        None => Vec::new(),
+        Some(Approval::Open) => vec!["--dangerously-skip-permissions".into()],
+        Some(Approval::Auto) => vec!["--permission-mode".into(), "auto".into()],
+        Some(Approval::Confirm) => vec!["--permission-mode".into(), "manual".into()],
     };
     let mut denied: Vec<_> = policy.denied_tools.iter().map(String::as_str).collect();
     if !policy.allow_native_subagents {

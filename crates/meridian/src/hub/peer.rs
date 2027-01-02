@@ -48,7 +48,8 @@
 //! as well and come from the hub.
 //!
 //! **Every failed proof is one failure, `Failed::Unproven`, and its text advises nothing.** A machine with a new key
-//! looks the same as a hub that interferes, and a person who trusts the new key then trusts the attacker.
+//! looks the same as a hub that interferes, and a person who trusts the new key then trusts the attacker. What went wrong is
+//! added as what came through the hub.
 
 use super::frame::CircuitEnd;
 use super::keys::{Device, Fingerprint, Kind, SigningKey, VerifyKey};
@@ -99,7 +100,6 @@ pub enum Failed {
     Itself,
     /// The other side didn't prove that it is the trusted machine, or doesn't take this one for the one that it trusts.
     /// An honest machine with a new key does the same as a hub that interferes, so this never says which it was.
-    /// What it holds is for a log.
     Unproven(io::Error),
     Late,
 }
@@ -116,26 +116,21 @@ impl Failed {
 
 impl fmt::Display for Failed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Circuit(end) => return end.fmt(f),
-            Self::Itself => "a machine doesn't connect to itself",
-            Self::Unproven(_) => {
-                "it couldn't be proved that this is the trusted machine. Its key or its version may have changed, or the \
-                 hub or something else on the way may be interfering"
-            }
-            Self::Late => "the other machine doesn't answer",
-        })
-    }
-}
-
-impl std::error::Error for Failed {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Unproven(problem) => Some(problem),
-            _ => None,
+            Self::Circuit(end) => end.fmt(f),
+            Self::Itself => f.write_str("a machine doesn't connect to itself"),
+            Self::Unproven(problem) => write!(
+                f,
+                "it couldn't be proved that this is the trusted machine. Its key or its version may have changed, or the \
+                 hub or something else on the way may be interfering. What came through the hub, which can make it up: \
+                 {problem}"
+            ),
+            Self::Late => f.write_str("the other machine doesn't answer"),
         }
     }
 }
+
+impl std::error::Error for Failed {}
 
 /// How a [`Peer`] ends when the other side didn't say that it is the end: in an [`io::Error`] of the kind
 /// `ConnectionReset`.

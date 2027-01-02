@@ -35,8 +35,9 @@ the wire, or a CLI. A build may be older or newer than whoever wrote what it rea
   - **An item's own links are `projects/<project>/work-items/<folder>/work` and `task`**, and a session's link leads to the first. So
     when Python moves the folder, it sets that one link right, and the sessions of both go on. Python makes the item's links anew under the new name when it
     renames one: then a session of this program has no work link until its next start.
-  - **The link to what a session works on is `projects/<project>/sessions/<ID>/work`** (`WorkLink` in `briefing.rs`). An ID is given out
-    once, so no directory there is both programs', and Python passes over one that has none of its own files.
+  - **The link to what a session works on is `projects/<project>/sessions/<ID>/work`** (`Links` in `briefing.rs`). An ID is given out
+    once, so no directory there is both programs', and Python passes over one that has none of its own files. The exception is a chat of Python's
+    that was imported and is gone on with here: its `work` and `task` are set as Python sets them.
 
   Python's own are the rest of `projects/` and everything else: write nothing there, and take no lock there. `context/` is the home of the
   contexts that no setting places (`Contexts::default`), and a start makes what is missing of it. An import reads `projects/` (`python.rs`). This program's own are `state/`, `run/`, `secrets/`, `hub/`, `clients/`
@@ -55,8 +56,8 @@ the wire, or a CLI. A build may be older or newer than whoever wrote what it rea
   see [which payloads can be cut](../../meridian-engine/.context/clis.md#tool-calls-in-the-feed).
   The journal keeps none of these fields. The state reader skips payloads before the tagged event is decoded,
   including after restart; forwarding still reads the original line.
-- **A build refuses a start that it can't read all of**, from a program on its own machine and from another one: `NewSpawn`,
-  `ChatStartRequest` and what else a start is made of have `deny_unknown_fields`, and so has every type inside them, as it doesn't reach into those. Leave out a new field there where it has no value
+- **A build refuses a start that it can't read all of**, from a program on its own machine and from another one: `LaunchOptions`,
+  `SpawnRequest`, `ChatStartRequest` and what else a start is made of have `deny_unknown_fields`, and so has every type inside them, as it doesn't reach into those. Leave out a new field there where it has no value
   (`skip_serializing_if`), or an older build refuses every start. One for another machine is journaled as it was asked for (`There::start`): a build that
   doesn't know all of it still shows the thread, and doesn't send it. Everywhere else on the wire an unknown field is skipped: what an older
   build must not overlook there needs a new operation.

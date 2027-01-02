@@ -1,7 +1,7 @@
 //! Where what a session starts is to work, and the two things of its own that a session changes while it runs: its work item and the
 //! task directory of what it starts.
 
-use super::briefing::WorkLink;
+use super::briefing::Links;
 use super::context::ContextFolder;
 use super::requests::{Asked, invalid};
 use super::settings::Project;
@@ -137,15 +137,15 @@ impl Daemon {
         handles.dedup();
         let links = handles.iter();
         let links: Vec<_> = links
-            .map(|it| WorkLink::new(project, it, Some(&item.folder)))
+            .map(|it| Links::new(project, it, None, None, Some(&item.folder)))
             .collect();
-        links.iter().try_for_each(WorkLink::retire_if_changed)?;
+        links.iter().try_for_each(Links::retire_if_changed)?;
         let work_dir_name = Some(item.folder.clone());
         if thread.borrow().state.work_dir_name != work_dir_name {
             let change = Fact::WorkChanged { work_dir_name };
             thread.borrow_mut().record(vec![change])?;
         }
-        links.iter().try_for_each(WorkLink::publish)
+        links.iter().try_for_each(Links::publish)
     }
 
     /// The folder of the work item that something is to be for, by the word it is asked for with, and what to tell whoever asked. **One

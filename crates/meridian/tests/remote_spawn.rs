@@ -628,7 +628,8 @@ fn why_nothing_comes_from_a_machine_is_said_with_what_to_do() {
     let waited = laptop.output(&["spawn", "wait", &handle]);
     assert_eq!(waited.status.code(), Some(3), "{waited:?}");
     let waited = text(&waited.stdout);
-    let refuses = "desk is there and refuses this machine. Most likely it doesn't trust it";
+    let refuses =
+        "the hub says that desk is there and refuses this machine. Most likely it doesn't trust it";
     assert!(waited.contains(refuses), "{waited}");
     assert!(waited.contains("hub trust laptop"), "{waited}");
     says(refuses);

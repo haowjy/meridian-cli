@@ -131,14 +131,15 @@ What `clients/claude/register.ts` rests on, 2.1.358:
 - **A Codex fork reads only the instructions and tools from the cache**, as any new thread does: Codex's cache key is the
   thread's ID (0.180.0: 8,832 of 15,150 tokens, both for a fork of a spawn and for one of a chat).
 - **`codex app-server` takes few of the TUI's arguments** and exits with an error at any other, also at a first prompt.
-  `headless_args` in `tui/codex.rs` keeps the settings for a fork of a chat and leaves out what is for the screen.
+  `headless_args` in `tui/codex.rs` keeps the settings for a headless run and leaves out what is for the screen.
 - **A Codex TUI's conversations are read from its requests and their answers** (`TuiLink` in `tui/codex.rs`). A side
   conversation (`ephemeral`) and a subagent's (`parentThreadId`) aren't the person's and are left out; one
   whose request ID begins with `tui-dynamic-` is held but not shown. `thread/unsubscribe` ends nothing: an
   execution goes on in a conversation the TUI has left.
-- **A Codex chat doesn't start with the person's own sandbox and approval arguments** (`restricts` in `tui/codex.rs`).
-  Meridian's tool runs outside Codex's sandbox and needs no approval, so the agents it starts wouldn't be narrowed by
-  them.
+- **What the person's own arguments say of the sandbox and of approvals, Meridian takes out of the TUI's** and names in each request that
+  opens a conversation (`read_passed` in `tui/codex.rs`). A TUI with `--remote` refuses them when it resumes (0.180.0: "Permission overrides
+  are not supported when resuming a remote task"), also as `-c`, and the server's arguments don't change a conversation that was saved. `--profile` the
+  TUI drops without a word with `--remote`, and `codex app-server` takes none, so a chat refuses that one.
 - **`turn/start` without a prompt begins a turn only if none runs** (0.180.0): Codex compares and starts in one step and otherwise
   answers `EmptyInput`, or `ActiveTurnNotSteerable` beside a compaction. So nothing of Meridian's gets into another turn. The text goes in
   as `additionalContext`, which the model gets as another tool's output, and the TUI shows only the entry `automation_run`, in the form
@@ -234,6 +235,7 @@ What `clients/pi/meridian-next.ts` rests on, 1.12.0:
   What a deny rule of the settings refuses is in no such list, and the agent goes on: only the text of the tool's error, `permission
   check failed`, tells it (1.6.7).
 
+- **`agy --sandbox` does not hold with `--dangerously-skip-permissions`**: passing both lets commands write outside the workspace and reach the network. So `--sandbox` counts as a permission argument in `tui/agy.rs`.
 - **`agy` forks only as `agy acp`** (`session/fork`), which saves the fork without a message or a model call. A plain
   `agy --conversation` then resumes it. Nothing of the conversation is cached.
 - **`agy acp` runs without our `--settings` while it makes a fork**: it takes none. As traced on Linux
@@ -349,6 +351,9 @@ is gone or crashes. A hook that takes too long is worse: each CLI then lets the 
 - **Claude**: exit code 2 refuses, any other failure lets the call run. Our hook is in the one `--settings` that counts, beside the
   person's hooks, which stay. `--disallowedTools` holds with `--dangerously-skip-permissions` too.
   Unless `[harness.claude] allow_native_subagents` is true, it also denies Claude's own Explore, Plan and general-purpose agents.
+- **Where the CLI's own arguments say what it may do unasked, `Policy::approval` is none**, and ours name no mode, no sandbox and no permissions
+  (`adapter::own_permissions`). Each of those would take the place of what the person gave. For Codex, each request that opens a conversation names
+  the person's (`Policy::own_permissions`). What a profile denies holds all the same.
 - **Codex leaves out a hook that it doesn't trust, without a word.** It trusts one whose hash it was given, which we compute as it does. A
   new version may do that in another way, so the launch asks `hooks/list` and doesn't start unless ours is there and runs.
   - The hook sees no tool that runs at the provider, and not `update_plan`. A setting takes those away (`SWITCHES`).
@@ -356,7 +361,7 @@ is gone or crashes. A hook that takes too long is worse: each CLI then lets the 
     `.git`. With a rule for the repository it can. Its hooks and `config` stay closed, since they name programs that git runs outside of
     the sandbox later.
   - **A conversation that is resumed or copied keeps the permissions it was saved with**, whatever the server's arguments say. So each request that
-    opens one names ours (`add_to`), also those of a chat's TUI, which names none itself.
+    opens one names ours (`add_to`), also those of a chat's TUI.
 - **`agy --mode auto` works headless.** It runs a command in its sandbox, and a model decides on one that is to leave that. A refusal ends the
   turn, and so does each command that asks in a spawn in `confirm`, as nobody can answer there.
   - Rules for `write_file(<directory>)` open and close directories for the sandbox too. So it can commit there, with the repository's hooks and
@@ -367,15 +372,18 @@ is gone or crashes. A hook that takes too long is worse: each CLI then lets the 
   - Our hook is in the directory with its instructions, which counts as a workspace: its sandbox would let the agent change the hook. A deny rule
     for `write_file(<directory>)` closes it, for the shell too. `agy` runs it beside the person's hooks, and only it can refuse
     `run_workflow` and `invoke_subagent`: `permissions.deny` doesn't know them.
-- **OpenCode** has ordered rules (`permissions`, each with an action, a resource and an effect), and the last that matches counts (`opencode::rules`,
-  from Mars's `tools.opencode_permission`; Mars 0.57 still emits OpenCode 1 names like `bash` and `task`, which OpenCode 2's session API doesn't
-  alias, so `opencode::rules` maps them to OpenCode 2's `shell`, `edit` and `subagent`). Both spawns and chats put them in the session, where they
+- **OpenCode** has ordered rules (`permissions`, each with an action, a resource and an effect), and the last that matches counts. Ours are Mars's
+  `tools.opencode_permission`, which the daemon puts into `Policy::opencode_rules` under OpenCode 2's names: Mars 0.57 still says `bash` and `task`, and the
+  session API takes those with 204 and then holds nobody to them. Both spawns and chats put them in the session, where they
   come after all others — including any `agents.<name>.permissions` in `opencode.json` — and hold for subagents too. The session keeps them and a
-  fork takes them along, so each opening compares them and puts ours there.
+  fork takes them along, so each opening compares them and puts ours there (`opencode::set_rules`).
+  - **They are the conversation's, whichever chat shows it**: one chat has those of several agents (`Telling::policy`), and what it puts
+    there stays after it, for a bare OpenCode too. A subagent takes those that its parent had when it began, and keeps them.
   - Its rules see a command only after the person's plugins: `git stash *` didn't match once their plugin had made it `rtk git stash list`. A rule
     covering the whole shell (`*`) still matches; for specific command patterns, `leaves_open` says so.
-  - Ours come after the person's own, so what they deny and a profile has it ask before is asked. Nothing of ours allows anything unless the profile's
-    Mars rules do.
+  - Ours come after the person's own, so what they deny and a profile allows is allowed, and what it asks before is asked. OpenCode's own agent files do
+    the same. `leaves_open` says so.
+  - A profile that denies all it doesn't name (`*`) would take Meridian's tool from a chat as well, so `set_rules` lets that through right behind that rule.
 
 **A profile's `ask` stays a question where the CLI can be held to it in an open agent** (`Harness::asks`), and is a denial anywhere else, which the start says.
 
@@ -590,7 +598,7 @@ What each CLI does with another text for a conversation that is there, by `crate
   replaces theirs. The variable may mix OpenCode's old and new forms, so ours goes under `mcp.servers` whatever else is in it. What
   the agent's shell runs gets the variable too.
 - **OpenCode's rules can't say "allow, unless the person denies it"**: the last one that matches counts, an agent's own come after all others, and a `policy` can
-  only forbid. So there is no rule for our tool, and the shim answers `permission.asked` for it. The TUI was never
+  only forbid. So there is no rule for our tool unless a profile closes all that it doesn't name, and the shim answers `permission.asked` for it. The TUI was never
   seen to show the question. A tool that is denied isn't offered to the model at all.
 - **OpenCode gives a tool call twelve hours**, and `mcp.*.timeout.execution` changes that. A server that isn't there within two seconds of the first prompt is
   left out of that turn. One that dies in a call gives the model the reason, and is started again for the next.

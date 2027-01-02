@@ -26,7 +26,7 @@ Who asks is settled in `callers.rs`. This is what they may do then, and what an 
 - **An agent on another machine says what is to be done and never how it is run.** It names no program, no argument and no directory
   (`Caller::may_say_how`, `Daemon::begin_there`), and nothing that it starts here gets an environment of its: take that from
   `Environment`, never from the request. Each would run what it likes here. A new field
-  that decides how something runs goes into `NewSpawn::how`, or `ClientRequest::how` for what isn't a new spawn: this
+  that decides how something runs goes into `LaunchOptions::how` (which `ClientRequest::how` reads): this
   machine's requests and another one's (`Daemon::starter`) are both held to these.
 - **What an agent can write decides nothing about what it may ask.** Its project is the one its thread was started in
   (`Daemon::base`), never what the files around its directory say. What only narrows (`[spawn]`) counts from

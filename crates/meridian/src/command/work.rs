@@ -169,7 +169,10 @@ const NOT_HERE: &[(&str, &str)] = &[
         "a session keeps its work item until `work switch <item>` or `work start <name>` puts it into another",
     ),
     ("current", "`work show` shows the one that you are in"),
-    ("root", "`context` names the folder that work items are in"),
+    (
+        "root",
+        "`context work.root` prints the folder that work items are in",
+    ),
 ];
 
 fn parse_bare(args: Args, _: &mut Common) -> Result<Action, String> {

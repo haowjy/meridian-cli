@@ -20,7 +20,9 @@ use crate::wire::{
     ShimCommand, Status, TerminalInfo, Undelivered,
 };
 use meridian_engine::LaunchMode;
-use meridian_engine::adapter::{Approval, ChatClient, HarnessKind, capabilities};
+use meridian_engine::adapter::{
+    Approval, ChatClient, HarnessKind, capabilities, split_permissions,
+};
 use meridian_engine::core::ExecutionText;
 use meridian_engine::events::HarnessEvent;
 use serde::{Deserialize, Serialize};
@@ -74,6 +76,10 @@ pub struct Recipe {
     pub harness: HarnessKind,
     pub program: Option<PathBuf>,
     pub args: Vec<String>,
+    /// The CLI's own permission arguments, kept apart from `args` so another `--arg` doesn't drop them.
+    /// At most one of `permission_args` and `approval_override` is set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub permission_args: Vec<String>,
     /// By the name that is the same in every harness.
     pub model: Option<String>,
     /// What the harness itself calls it, where that is another name.
@@ -94,6 +100,9 @@ pub struct Recipe {
     pub native_store: Option<String>,
     /// The name of a file in `inputs/`, which is the hash of what it holds.
     pub system_prompt_hash: Option<String>,
+    /// What of that was given by hand (`--system-prompt-file`), for when the rest is made anew.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_hand_hash: Option<String>,
     pub resume: Option<String>,
     /// Without one to resume: the native session that the thread begins as a copy of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -117,6 +126,10 @@ pub struct Recipe {
     /// As they were asked for, without what they bring along: that may be something else the next time that Mars is asked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<String>,
+    /// Agents that this session may start, as resolved from its profile and skills at launch.
+    /// Empty means all model-invocable ones; `None` only for sessions from before this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagents: Option<Vec<String>>,
     /// What it came to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
@@ -134,7 +147,7 @@ impl Recipe {
     }
 
     /// Whether its conversation was there before it.
-    fn goes_on(&self) -> bool {
+    pub fn goes_on(&self) -> bool {
         self.resume.is_some() || self.fork.is_some()
     }
 
@@ -148,12 +161,41 @@ impl Recipe {
         self.goes_on() && held != Some(self.instructions())
     }
 
+    /// Splits any permission arguments left in `args` by an older build into `permission_args`, and enforces that at most one of
+    /// `permission_args` and `approval_override` is set (keeping `permission_args` when an older build had both).
+    pub fn normalize_permissions(&mut self) {
+        let (other, perms) = split_permissions(self.harness, &self.args);
+        if !perms.is_empty() {
+            self.args = other;
+            self.permission_args.extend(perms);
+        }
+        if !self.permission_args.is_empty() {
+            self.approval_override = None;
+        }
+    }
+
+    /// All CLI arguments for a launch, with permission arguments ahead of `args` (so never after `--`).
+    pub fn all_args(&self) -> Vec<String> {
+        let mut all = self.permission_args.clone();
+        all.extend(self.args.iter().cloned());
+        all
+    }
+
     /// For the copy of a conversation that a TUI with this recipe made. Its agent knows what `parent`'s was told, so it goes on
     /// as that would. The CLI and its screen are those of the TUI.
-    pub fn of_copy(&self, parent: Self) -> Self {
+    pub fn of_copy(&self, mut parent: Self) -> Self {
+        parent.normalize_permissions();
+        let (permission_args, approval_override) =
+            if self.permission_args.is_empty() && self.approval_override.is_none() {
+                (parent.permission_args, parent.approval_override)
+            } else {
+                (self.permission_args.clone(), self.approval_override)
+            };
         Self {
             program: self.program.clone(),
             args: self.args.clone(),
+            permission_args,
+            approval_override,
             mode: self.mode,
             terminal: self.terminal.clone(),
             native_store: self.native_store.clone(),
@@ -168,6 +210,7 @@ impl Recipe {
             harness,
             program: None,
             args: Vec::new(),
+            permission_args: Vec::new(),
             model: None,
             harness_model: None,
             model_override: None,
@@ -176,6 +219,7 @@ impl Recipe {
             limits,
             native_store: None,
             system_prompt_hash: None,
+            by_hand_hash: None,
             resume: None,
             fork: None,
             mode,
@@ -186,6 +230,7 @@ impl Recipe {
             cache_ttl_seconds: None,
             agent: None,
             skills: Vec::new(),
+            subagents: Some(Vec::new()),
             effort: None,
             effort_override: None,
             approval_override: None,
@@ -269,6 +314,26 @@ impl There {
     /// An error when this build doesn't know all of it.
     pub fn start(&self, prompt: &str) -> serde_json::Result<RemoteStart> {
         let mut start = self.start.clone();
+        if let Some(root) = start.as_object_mut()
+            && !root.contains_key("options")
+            && let Some(mut spawn) = root.remove("spawn")
+        {
+            if let Some(fields) = spawn.as_object_mut() {
+                for name in ["caller_dir", "task_dir_there"] {
+                    if fields.get(name).is_some_and(Value::is_null) {
+                        fields.remove(name);
+                    }
+                }
+                if fields
+                    .get("from")
+                    .and_then(Value::as_array)
+                    .is_some_and(Vec::is_empty)
+                {
+                    fields.remove("from");
+                }
+            }
+            root.insert("options".into(), spawn);
+        }
         if let Some(task) = start.get_mut("task").and_then(Value::as_object_mut) {
             task.insert("prompt".into(), Value::from(prompt));
         }
@@ -276,11 +341,17 @@ impl There {
     }
 
     pub fn chosen(&self) -> Chosen {
-        let spawn = &self.start["spawn"];
-        let text = |name: &str| spawn[name].as_str().map(str::to_owned);
+        let Some(options) = self
+            .start
+            .get("options")
+            .or_else(|| self.start.get("spawn"))
+        else {
+            return Chosen::default();
+        };
+        let text = |name: &str| options[name].as_str().map(str::to_owned);
         Chosen {
             agent: text("agent"),
-            harness: HarnessKind::deserialize(&spawn["harness"]).ok(),
+            harness: HarnessKind::deserialize(&options["harness"]).ok(),
             model: text("model"),
             effort: text("effort"),
         }
@@ -311,7 +382,7 @@ pub struct Created {
     pub project_shared: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_root: Option<PathBuf>,
-    /// This and the next five are for a thread without a recipe. Every other's says them.
+    /// This and the next five count only without a recipe, which says them too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_dir: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1105,6 +1176,13 @@ impl State {
         })
     }
 
+    pub fn subagents(&self) -> Option<&[String]> {
+        match self.process.runs.as_ref()? {
+            Runs::Here(recipe) => recipe.subagents.as_deref(),
+            Runs::There(_) => None,
+        }
+    }
+
     pub fn apply(&mut self, entry: Entry) {
         self.lines += 1;
         // One may be the effect of a request and have no fact.
@@ -1501,11 +1579,30 @@ impl State {
         self.context_tokens
     }
 
+    /// That, and whether its profile is to be made anew.
+    pub fn recipe_to_renew(&self) -> io::Result<(Recipe, bool)> {
+        let recipe = self.recipe_to_go_on()?.clone();
+        let is_due = self.rebuild_recipe_on_next_start || recipe.policy_hash.is_none();
+        Ok((recipe, is_due))
+    }
+
     /// How its next process, or a copy's, is started. Why there can't be one says what is known of the conversation: whoever wants to can go on
     /// with it in its harness.
     pub fn recipe_to_go_on(&self) -> io::Result<&Recipe> {
-        self.must_be_ours()?;
         let handle = &self.handle;
+        if let Some(Gone { native_id, store }) =
+            self.imported.as_ref().and_then(|it| it.gone.as_ref())
+        {
+            let cli = self.harness.map_or("its CLI", HarnessKind::name);
+            let store = store
+                .as_ref()
+                .map_or(String::new(), |it| format!(" in {it}"));
+            let why = format!(
+                "{cli} has the conversation of {handle} no more: it was {native_id}{store}. Start a new session from what is known of it: \
+                 `--from {handle}`"
+            );
+            return Err(error(io::ErrorKind::InvalidInput, why));
+        }
         let unknown = self.harness.filter(|it| !it.is_known());
         let mut why = match (unknown, self.process.recipe()) {
             (None, Some(recipe)) => return Ok(recipe),
@@ -1514,7 +1611,10 @@ impl State {
                 cli.name()
             ),
             (None, None) => {
-                format!("nothing here says how {handle} was started, so Meridian can't continue it")
+                format!(
+                    "nothing here says how {handle} was started, so Meridian can't continue it. `--from {handle}` starts a new session from \
+                     what is known of it"
+                )
             }
         };
         if let Some(where_it_is) = self.resume_it_there() {
@@ -1534,28 +1634,9 @@ impl State {
         ))
     }
 
-    /// **The one place that refuses to go on with a session of Python Meridian's**, continued, forked or for `--from`: what it was started
-    /// by is only recorded so far ([`Imported`]).
-    pub fn must_be_ours(&self) -> io::Result<()> {
-        let Some(imported) = &self.imported else {
-            return Ok(());
-        };
-        let handle = &self.handle;
-        let cli = self.harness.map_or("its CLI", HarnessKind::name);
-        let was = format!("{handle} was a session of Python Meridian's");
-        let why = match &imported.gone {
-            Some(Gone { native_id, store }) => format!(
-                "{was}, and {cli} has its conversation no more: it was {native_id}{}",
-                store
-                    .as_ref()
-                    .map_or(String::new(), |it| format!(" in {it}")),
-            ),
-            None => match self.resume_it_there() {
-                Some(there) => format!("{was}, and this build can't go on with one yet{there}"),
-                None => format!("{was}, and never got as far as a conversation"),
-            },
-        };
-        Err(error(io::ErrorKind::InvalidInput, why))
+    /// What Python Meridian called it, whose directory has the links that its transcript names.
+    pub fn old_chat(&self) -> Option<String> {
+        self.imported.as_ref()?.chat.clone()
     }
 
     /// Its conversation in its harness, unless it ended before there was one to go on with. Of a chat only the harness

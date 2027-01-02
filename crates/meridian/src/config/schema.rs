@@ -485,6 +485,13 @@ pub struct SpawnConfig {
     pub deny_headless: Vec<String>,
 }
 
+impl SpawnConfig {
+    pub fn denies_headless(&self, harness: &str) -> bool {
+        let mut denied = self.deny_headless.iter();
+        denied.any(|it| it.eq_ignore_ascii_case(harness))
+    }
+}
+
 /// Defaults of interactive chats only.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]

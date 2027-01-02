@@ -3,7 +3,7 @@
 
 use super::Known;
 use crate::ids::Ids;
-use crate::python::{Chat, Project, Spawn, stores_of};
+use crate::python::{Chat, PolicyRef, Project, Spawn, stores_of};
 use crate::{stores, transcripts};
 use meridian_engine::adapter::HarnessKind;
 use std::cmp::Reverse;
@@ -147,6 +147,24 @@ impl<'a> Record<'a> {
         let name = name.or_else(|| self.spawn?.cli.as_deref())?;
         let of = |it: &str| serde::Deserialize::deserialize(serde_json::Value::from(it)).ok();
         of(name)
+    }
+
+    /// What its two records say of it. A person's chat may have changed since the record that Python has of its program.
+    pub fn said<T>(
+        &self,
+        of_spawn: fn(&Spawn) -> &Option<T>,
+        of_chat: fn(&Chat) -> &Option<T>,
+    ) -> Option<&'a T> {
+        let of_spawn = self.spawn.and_then(|it| of_spawn(it).as_ref());
+        let of_chat = self.chat.and_then(|it| of_chat(it).as_ref());
+        match self.is_chat() {
+            true => of_chat.or(of_spawn),
+            false => of_spawn.or(of_chat),
+        }
+    }
+
+    pub fn policy(&self) -> Option<&'a PolicyRef> {
+        self.said(|it| &it.policy, |it| &it.policy)
     }
 
     /// Whether a person had it in their terminal.

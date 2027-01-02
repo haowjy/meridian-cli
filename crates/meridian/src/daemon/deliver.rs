@@ -288,7 +288,7 @@ fn rearm_text(rearm: &Rearm) -> String {
     let (reason, idle) = (&rearm.reason, duration(rearm.idle_seconds));
     let program = Audience::Agent.program();
     format!(
-        "[Meridian] You kept this spawn open with this reason: {reason}\n\nYou have had nothing to do for {idle}. See how it \
+        "[Meridian] You kept this spawn open for: {reason}\n\nYou have had nothing to do for {idle}. See how it \
          stands. If you are done, answer with your whole report and end your turn: that answer replaces what you wrote \
          before, and the spawn ends. To stay open for longer, run `{program} spawn rearm --reason \"...\"` again before you \
          end your turn, with --long for something that takes more than a few minutes."
@@ -455,7 +455,10 @@ impl Daemon {
         let state = &it.state;
         let opening = match state.open_assignment() {
             Some(_) => Opening::of_spawn(state),
-            None => match self.chats.opening(&it.handle, state.held.begins()) {
+            None => match self
+                .chats
+                .opening(&it.handle, state.held.begins_with().is_some())
+            {
                 None => return Ok(None),
                 opening => opening,
             },

@@ -9,6 +9,7 @@
 //! for [`ASK_LIMIT`] at most, and as long for the CLI to take new ones. One that they don't reach isn't opened.
 
 use crate::limits::{Claim, Origin};
+use crate::policy_file::read_policy;
 use crate::transport::{Home, error};
 use crate::wire::{ClientRequest, ClientResponse, Opening, refusal};
 use meridian_engine::adapter::Telling;
@@ -59,12 +60,18 @@ impl Asker {
                 name,
                 told_by,
                 is_changed,
+                policy,
             }) => Ok(Telling {
                 instructions: file.map(fs::read_to_string).transpose()?,
                 agent,
                 name,
                 told_by,
                 is_changed,
+                policy: policy
+                    .as_deref()
+                    .map(read_policy)
+                    .transpose()?
+                    .unwrap_or_default(),
             }),
             Some(ClientResponse::Error { message, code, .. }) => Err(refusal(message, code)),
             _ => Err(io::Error::other("the daemon went away before it answered")),

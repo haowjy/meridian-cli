@@ -60,6 +60,8 @@ enum Status {
     Unknown(String),
 }
 
+const MERIDIAN: &str = "meridian";
+
 const HELD_MS: u64 = HELD_DAYS * 24 * 60 * 60 * 1000;
 
 impl HeldMessage {
@@ -90,6 +92,16 @@ impl HeldMessage {
         Self::new(id, from, String::new(), text, true)
     }
 
+    /// What Meridian itself says to an agent that goes on in a chat. It takes the place of one that still waits.
+    pub fn notice(held: &HeldMessages, text: String) -> Self {
+        let waits = held.notice_that_waits().map(|it| it.id.clone());
+        let id = held.next_id();
+        Self {
+            instead_of: waits,
+            ..Self::new(id, MERIDIAN.to_owned(), String::new(), text, true)
+        }
+    }
+
     /// The agent reads it as what its person typed.
     pub fn first(id: String, from: String, text: String) -> Self {
         Self {
@@ -103,6 +115,7 @@ impl HeldMessage {
         match (self.introduction.as_str(), self.from.as_str()) {
             // Codex puts this line in the model's context too.
             _ if self.first => "Your first prompt.".to_owned(),
+            ("", MERIDIAN) => "A note of Meridian's on where this session works.".to_owned(),
             ("", from) => format!("Where **{from}** stands, which this chat was started from."),
             (_, "owner") => "Your message.".to_owned(),
             (_, from) => format!("Message from **{from}**."),
@@ -238,6 +251,11 @@ impl HeldMessages {
         self.waiting().any(|it| it.id == id)
     }
 
+    pub fn notice_that_waits(&self) -> Option<&HeldMessage> {
+        let mut all = self.all.iter();
+        all.find(|it| it.from == MERIDIAN && matches!(it.status, Status::Kept))
+    }
+
     /// Those that go by themselves.
     fn waiting(&self) -> impl Iterator<Item = &HeldMessage> {
         let all = self.all.iter();
@@ -256,9 +274,9 @@ impl HeldMessages {
         texts.filter(|(_, it)| it.len() <= MOST_IN_CHAT).unzip()
     }
 
-    /// Whether its person's first prompt is among those that wait.
-    pub fn begins(&self) -> bool {
-        self.waiting().any(|it| it.first)
+    /// Its person's first prompt, where that is among those that wait.
+    pub fn begins_with(&self) -> Option<&HeldMessage> {
+        self.waiting().find(|it| it.first)
     }
 
     fn any_at_once(&self) -> bool {

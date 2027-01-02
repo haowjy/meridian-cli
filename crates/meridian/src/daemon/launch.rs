@@ -8,25 +8,25 @@
 //!
 //! **A profile narrows what the caller gives**: `policy.rs` works out what of it holds, and says what doesn't.
 
+use super::Daemon;
 use super::briefing;
 use super::policy::{Rules, chosen};
 use super::requests::{Asked, invalid};
 use super::settings::{Project, cache_ttl_ms};
 use super::state::{CallerRecord, Recipe, State};
 use super::thread::Thread;
-use super::{Daemon, Shared};
 use crate::config::load::place_in_project;
 use crate::config::schema::MeridianConfig;
 use crate::limits::{Caller, Claim, Limits, as_it_was, is_meridians, refused};
 use crate::mars::{
-    self, ForMeridian, LaunchBundle, LaunchBundleArgs, MarsError, for_meridian, harnesses_that,
-    models_equivalent, run_launch_bundle,
+    self, ForMeridian, Inherited, LaunchBundle, LaunchBundleArgs, MarsError, for_meridian,
+    harnesses_that, models_equivalent, run_launch_bundle,
 };
-use crate::places::Places;
 use crate::transport::{error, hash};
-use crate::wire::{ChatStartRequest, Continued, NewSpawn, now_ms};
+use crate::wire::{LaunchOptions, now_ms};
 use meridian_engine::adapter::{
-    Approval, HarnessKind, NewInstructions, capabilities, refuses_message, tui_takes_instructions,
+    HarnessKind, NewInstructions, capabilities, forks_cold, headless_args, refuses_message,
+    split_permissions, tui_takes_instructions,
 };
 use meridian_engine::{LaunchMode, plain_path};
 use std::collections::BTreeMap;
@@ -53,24 +53,39 @@ pub struct Profile {
 
 /// The large texts that a recipe names by their hash. They go to `inputs/` once a launch by it is let through.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Texts(BTreeMap<String, String>);
+pub struct Texts {
+    new: BTreeMap<String, String>,
+    /// Where those of its conversation's earlier launches are, if it has any.
+    kept: Option<PathBuf>,
+}
 
 impl Texts {
+    /// For a launch that goes on with this thread's conversation, or with a copy.
+    pub fn of(thread: &Thread) -> Self {
+        Self {
+            new: BTreeMap::new(),
+            kept: Some(thread.inputs().to_owned()),
+        }
+    }
+
     pub fn add(&mut self, text: String) -> String {
         let name = hash(&text);
-        self.0.entry(name.clone()).or_insert(text);
+        self.new.entry(name.clone()).or_insert(text);
         name
     }
 
-    /// The rules of a profile by this name: of one that comes with this launch, or that was kept in `inputs`. **Without those that it
-    /// is to be held to nothing starts.**
-    pub fn rules(&self, name: &str, inputs: Option<&Path>) -> io::Result<Rules> {
-        let new = self.named(name).cloned();
-        let kept = || {
-            let inputs = inputs.ok_or(io::ErrorKind::NotFound)?;
-            fs::read_to_string(inputs.join(name))
-        };
-        let rules = new.map_or_else(kept, Ok);
+    /// Of this launch or an earlier one.
+    pub fn read(&self, name: &str) -> io::Result<String> {
+        if let Some(text) = self.named(name) {
+            return Ok(text.clone());
+        }
+        let kept = self.kept.as_ref().ok_or(io::ErrorKind::NotFound)?;
+        fs::read_to_string(kept.join(name))
+    }
+
+    /// The rules of a profile by this name. **Without those that it is to be held to nothing starts.**
+    pub fn rules(&self, name: &str) -> io::Result<Rules> {
+        let rules = self.read(name);
         let rules = rules.and_then(|it| Ok(serde_json::from_str(&it)?));
         rules.map_err(|why| {
             let problem = format!(
@@ -83,11 +98,11 @@ impl Texts {
 
     /// Of one that isn't kept yet.
     pub fn named(&self, name: &str) -> Option<&String> {
-        self.0.get(name)
+        self.new.get(name)
     }
 
     pub fn keep(&self, thread: &Thread) -> io::Result<()> {
-        self.0
+        self.new
             .iter()
             .try_for_each(|(name, text)| thread.keep_input(name, text))
     }
@@ -107,11 +122,6 @@ impl Profile {
         self.says.has_standing_context
     }
 
-    /// Those that it may start, as far as somebody has named any.
-    pub fn subagents(&self) -> &[String] {
-        &self.bundle.subagents
-    }
-
     /// Where the directories of the skills are that are in its instructions.
     pub fn skill_directories(&self) -> Vec<&Path> {
         let loaded = self.bundle.skills.loaded.iter();
@@ -124,8 +134,9 @@ impl Profile {
     }
 
     /// Into the recipe, and with it whether the agent may start spawns.
-    pub fn apply(&self, recipe: &mut Recipe, texts: &mut Texts, project: &Project) {
+    fn apply(&self, recipe: &mut Recipe, texts: &mut Texts, project: &Project) -> io::Result<()> {
         recipe.limits.may_spawn = self.says.may_spawn;
+        recipe.subagents = Some(self.bundle.subagents.clone());
         let bundle = &self.bundle;
         let name = |text: &String| Some(text.clone()).filter(|it| !it.is_empty());
         let rules = serde_json::to_string(&self.rules()).expect("Mars wrote it as JSON");
@@ -133,13 +144,14 @@ impl Profile {
         // What is appended and the skills' texts are in there, though the bundle has them by themselves too.
         let told = without_report(&bundle.prompt_surface.system_instruction);
         recipe.agent = self.agent.clone();
-        give_instructions(recipe, texts, name(&told.to_owned()), project, Some(self));
+        give_instructions(recipe, texts, name(&told.to_owned()), project, Some(self))?;
         recipe.skills = self.skills.clone();
         recipe.model = name(&bundle.routing.model);
         recipe.harness_model = name(&bundle.routing.harness_model);
         recipe.model_override = self.model_override.clone();
         recipe.harness_chosen = self.harness_chosen;
         recipe.effort_override = self.effort_override.clone();
+        Ok(())
     }
 
     fn rules(&self) -> Rules {
@@ -147,6 +159,14 @@ impl Profile {
             execution: self.bundle.execution_policy.clone(),
             tools: self.bundle.tools.clone(),
         }
+    }
+
+    fn names_approval(&self) -> bool {
+        self.bundle
+            .execution_policy
+            .approval
+            .as_deref()
+            .is_some_and(|it| it != "default")
     }
 
     /// What Mars had to say.
@@ -189,7 +209,7 @@ pub fn check_description(text: &str) -> io::Result<()> {
 
 /// `spawn.deny_headless`: a harness that a person wants to be used in a terminal only.
 pub fn check_headless(config: &MeridianConfig, harness: HarnessKind) -> io::Result<()> {
-    match denies_headless(config, harness.name()) {
+    match config.spawn.denies_headless(harness.name()) {
         false => Ok(()),
         true => Err(refused(format!(
             "`spawn.deny_headless` rules out spawns with {}",
@@ -203,11 +223,6 @@ pub fn must_be_takeable(harness: HarnessKind, message: &str) -> io::Result<()> {
     refuses_message(harness, message).map_or(Ok(()), |why| Err(invalid(why)))
 }
 
-fn denies_headless(config: &MeridianConfig, harness: &str) -> bool {
-    let mut denied = config.spawn.deny_headless.iter();
-    denied.any(|it| it.eq_ignore_ascii_case(harness))
-}
-
 /// Mars ends every agent's text with how to report, which is false in a chat. A spawn is told that in its first message.
 fn without_report(told: &str) -> &str {
     const REPORT: &str =
@@ -219,21 +234,24 @@ fn without_report(told: &str) -> &str {
     }
 }
 
-/// What the agent is told ahead of everything: its own instructions, and then Meridian's. It stays in `inputs/`, so that a
-/// process that goes on and a fork get the same bytes.
-pub fn give_instructions(
+/// What the agent is told ahead of everything: its profile's instructions, those that were given by hand, and then Meridian's. It stays
+/// in `inputs/`, so that a process that goes on and a fork get the same bytes.
+fn give_instructions(
     recipe: &mut Recipe,
     texts: &mut Texts,
-    own: Option<String>,
+    of_profile: Option<String>,
     project: &Project,
     profile: Option<&Profile>,
-) {
+) -> io::Result<()> {
     let is_tui = recipe.mode == LaunchMode::NativeTui;
     let takes_them = !is_tui || tui_takes_instructions(recipe.harness);
     let ours = takes_them.then(|| briefing::instructions(recipe, project, profile));
-    let all: Vec<_> = own.into_iter().chain(ours).collect();
+    let by_hand = recipe.by_hand_hash.as_ref();
+    let by_hand = by_hand.map(|it| texts.read(it)).transpose()?;
+    let all: Vec<_> = of_profile.into_iter().chain(by_hand).chain(ours).collect();
     let all = Some(all.join("\n\n")).filter(|it| !it.is_empty());
     recipe.system_prompt_hash = all.map(|it| texts.add(it));
+    Ok(())
 }
 
 /// How an ended thread is started again.
@@ -246,86 +264,115 @@ pub enum ResumeAs {
     },
 }
 
-/// What a launch overrides on a recipe, new or continued: program, arguments, model, effort and approval.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Overrides<'a> {
-    pub program: Option<&'a Path>,
-    pub args: &'a [String],
-    pub model: Option<&'a str>,
-    pub effort: Option<&'a str>,
-    pub approval: Option<Approval>,
-}
-
-impl<'a> From<&'a ChatStartRequest> for Overrides<'a> {
-    fn from(request: &'a ChatStartRequest) -> Self {
-        Self {
-            program: request.program.as_deref(),
-            args: &request.args,
-            model: request.model.as_deref(),
-            effort: request.effort.as_deref(),
-            approval: request.approval,
+/// Put these options, and any resolved profile, over a recipe. A model by another of its names changes nothing.
+pub fn apply(
+    options: &LaunchOptions,
+    recipe: &mut Recipe,
+    profile: Option<&Profile>,
+    texts: &mut Texts,
+    project: &Project,
+) -> io::Result<()> {
+    recipe.normalize_permissions();
+    let (other_args, perm_args) = split_permissions(recipe.harness, &options.args);
+    if options.approval.is_some() && !perm_args.is_empty() {
+        return Err(invalid(format!(
+            "give either --approval or {}'s own permission arguments, not both",
+            recipe.harness.name()
+        )));
+    }
+    if recipe.mode == LaunchMode::Contained {
+        let (_, dropped) = headless_args(recipe.harness, &options.args);
+        if !dropped.is_empty() {
+            return Err(invalid(format!(
+                "{} can't take {} in a headless spawn",
+                recipe.harness.name(),
+                dropped.join(", ")
+            )));
         }
     }
-}
-
-impl<'a> From<&'a Continued> for Overrides<'a> {
-    fn from(continued: &'a Continued) -> Self {
-        Self {
-            program: continued.program.as_deref(),
-            args: &continued.args,
-            model: continued.model.as_deref(),
-            effort: continued.effort.as_deref(),
-            approval: continued.approval,
-        }
+    let (_, is_other_agent) = agent_of(options, recipe);
+    let old_policy = is_other_agent.then(|| recipe.policy_hash.clone()).flatten();
+    if let Some(program) = &options.program {
+        recipe.program = Some(program.clone());
     }
-}
-
-impl<'a> From<&'a NewSpawn> for Overrides<'a> {
-    fn from(new: &'a NewSpawn) -> Self {
-        Self {
-            program: new.program.as_deref(),
-            args: &new.args,
-            model: new.model.as_deref(),
-            effort: new.effort.as_deref(),
-            approval: new.approval,
-        }
+    if !other_args.is_empty() {
+        recipe.args = other_args;
     }
-}
-
-impl Overrides<'_> {
-    /// Put these overrides, and any resolved profile, over a recipe. A model by another of its names changes nothing.
-    pub fn apply(
-        &self,
-        recipe: &mut Recipe,
-        profile: Option<&Profile>,
-        texts: &mut Texts,
-        project: &Project,
-    ) {
-        if let Some(program) = self.program {
-            recipe.program = Some(program.to_owned());
-        }
-        if !self.args.is_empty() {
-            recipe.args = self.args.to_vec();
-        }
-        if let Some(effort) = self.effort {
-            recipe.effort_override = Some(effort.to_owned());
-        }
-        if let Some(profile) = profile {
-            profile.apply(recipe, texts, project);
-        } else if let Some(model) = self.model {
+    if let Some(effort) = &options.effort {
+        recipe.effort_override = Some(effort.clone());
+    }
+    if let Some(text) = &options.system_prompt {
+        recipe.by_hand_hash = Some(texts.add(text.clone()));
+    }
+    if let Some(profile) = profile {
+        profile.apply(recipe, texts, project)?;
+    } else {
+        if let Some(model) = &options.model {
             if !is_model_of(recipe, model) {
-                recipe.model = Some(model.to_owned());
+                recipe.model = Some(model.clone());
                 recipe.harness_model = None;
             }
-            recipe.model_override = Some(model.to_owned());
+            recipe.model_override = Some(model.clone());
         }
-        recipe.approval_override = self.approval.or(recipe.approval_override);
+        if options.agent.as_deref().is_some_and(str::is_empty) && recipe.agent.take().is_some() {
+            (recipe.policy_hash, recipe.system_prompt_hash) = (None, None);
+            recipe.limits.may_spawn = true;
+            recipe.subagents = Some(Vec::new());
+        }
+        if recipe.system_prompt_hash.is_none() || options.system_prompt.is_some() {
+            give_instructions(recipe, texts, None, project, None)?;
+        }
     }
+    if let Some(approval) = options.approval {
+        recipe.approval_override = Some(approval);
+        recipe.permission_args.clear();
+    } else if !perm_args.is_empty() {
+        recipe.permission_args = perm_args;
+        recipe.approval_override = None;
+    } else if is_other_agent {
+        if profile.is_some_and(Profile::names_approval) {
+            recipe.approval_override = None;
+            recipe.permission_args.clear();
+        } else if recipe.approval_override.is_none()
+            && recipe.permission_args.is_empty()
+            && let Some(hash) = old_policy.as_deref()
+            && let Some(mode) = texts
+                .rules(hash)
+                .ok()
+                .and_then(|it| it.approval().ok().flatten())
+        {
+            recipe.approval_override = Some(mode);
+        }
+    }
+    Ok(())
+}
+
+/// Of this recipe's, and whether that is another one.
+fn agent_of(options: &LaunchOptions, recipe: &Recipe) -> (Option<String>, bool) {
+    let named = options
+        .agent
+        .as_deref()
+        .map(|it| Some(it.to_owned()).filter(|it| !it.is_empty()));
+    let agent = named.unwrap_or_else(|| recipe.agent.clone());
+    let is_other = agent != recipe.agent;
+    (agent, is_other)
+}
+
+pub fn works_elsewhere(recipe: &Recipe) -> Option<String> {
+    let places = &recipe.places;
+    places.task_dir_gone.then(|| {
+        let (gone, cwd) = (plain_path(&places.task_dir), plain_path(&places.cwd));
+        format!(
+            "its task directory {} can't be found, so it works in {}, and its agent is told so",
+            gone.display(),
+            cwd.display()
+        )
+    })
 }
 
 /// For a chat's person, before it starts, when its CLI starts elsewhere than it works.
 pub fn where_a_chat_works(recipe: &Recipe) -> Option<String> {
-    let Places { task_dir, cwd } = &recipe.places;
+    let (task_dir, cwd) = (recipe.places.works_in(), &*recipe.places.cwd);
     if task_dir == cwd {
         return None;
     }
@@ -388,7 +435,8 @@ impl Daemon {
         let mut named = named.chain(args.skills.iter().map(|it| ("a skill", it)));
         named.try_for_each(|(what, it)| check_name(what, it))?;
         let is_here = |name: &str| HarnessKind::named(name).is_some();
-        let is_denied = |name: &str| mode == LaunchMode::Contained && denies_headless(config, name);
+        let is_denied =
+            |name: &str| mode == LaunchMode::Contained && config.spawn.denies_headless(name);
         args.config_effort = (mode == LaunchMode::NativeTui)
             .then_some(&config.primary)
             .and_then(|it| it.effort)
@@ -463,78 +511,100 @@ impl Daemon {
         })
     }
 
-    /// What an ended thread's next process starts by: its last recipe, held to the caller's limits, with `overrides` and any
+    /// What an ended thread's next process starts by: its last recipe, held to the caller's limits, with `options` and any
     /// renewed `profile` over it.
     pub fn resume_recipe(
         &self,
         caller: &Caller,
         thread: &Thread,
         how: ResumeAs,
-        overrides: Overrides<'_>,
+        options: &LaunchOptions,
         project: &Project,
         profile: Option<&Profile>,
     ) -> io::Result<(Recipe, Texts)> {
         self.must_be_free(&thread.handle)?;
         let state = &thread.state;
         let mut recipe = state.recipe_to_go_on()?.clone();
+        recipe.places.settle()?;
         let config = &project.config.effective_config;
         let (mode, note) = match how {
             ResumeAs::Chat => (LaunchMode::NativeTui, false),
             ResumeAs::Spawn { note } => {
                 check_headless(config, recipe.harness)?;
-                project.check_spawn_directory(&recipe.places.task_dir)?;
+                project.check_spawn_directory(recipe.places.works_in())?;
                 (LaunchMode::Contained, note)
             }
         };
         recipe.mode = mode;
-        let most = caller.waking(
-            state.at_birth(),
-            &recipe.places,
-            note,
-            config.spawn.max_depth,
-        )?;
+        let most = caller.waking(state.at_birth(), note, config.spawn.max_depth)?;
         recipe.limits = Limits {
             may_spawn: recipe.limits.may_spawn,
             ..most
         };
-        let mut texts = Texts::default();
-        overrides.apply(&mut recipe, profile, &mut texts, project);
+        let mut texts = Texts::of(thread);
+        apply(options, &mut recipe, profile, &mut texts, project)?;
         Ok((recipe, texts))
     }
 
-    /// The profile that an ended thread's next process needs anew: after `config reload --force`, or for
-    /// another model or effort. `mode` is that of the next process. Everything else about it stays, above all its harness and conversation.
+    /// The profile that the next process of a conversation with this recipe needs anew, also a copy's: where it `is_due` (after
+    /// `config reload --force`, or because Mars was never asked for this thread, as for a session of Python Meridian's), or for
+    /// other `options`. `mode` is that of the next process. Everything else stays, above all the harness.
     pub async fn profile_again(
         &self,
-        thread: &Shared,
+        handle: &str,
+        (recipe, is_due): &(Recipe, bool),
         project: &Project,
         mode: LaunchMode,
-        overrides: Overrides<'_>,
+        options: &LaunchOptions,
         env: &[(String, String)],
     ) -> io::Result<Option<Profile>> {
-        let (recipe, is_due) = {
-            let thread = thread.borrow();
-            let state = &thread.state;
-            let Some(recipe) = state.process.recipe().cloned() else {
-                return Ok(None);
-            };
-            let is_due = state.rebuild_recipe_on_next_start;
-            (recipe, is_due)
-        };
-        let model = overrides.model.filter(|it| !is_model_of(&recipe, it));
-        let effort = overrides.effort.filter(|it| !is_effort_of(&recipe, it));
-        let has_one = recipe.agent.is_some() || !recipe.skills.is_empty();
+        let (agent, is_other_agent) = agent_of(options, recipe);
+        let mut skills = recipe.skills.clone();
+        let more = options
+            .skills
+            .iter()
+            .filter(|it| !recipe.skills.contains(it));
+        skills.extend(more.cloned());
+        let is_due = *is_due
+            || is_other_agent
+            || skills.len() > recipe.skills.len()
+            || options.system_prompt.is_some();
+        let model = options
+            .model
+            .as_deref()
+            .filter(|it| !is_model_of(recipe, it));
+        let effort = options
+            .effort
+            .as_deref()
+            .filter(|it| !is_effort_of(recipe, it));
+        let has_one = agent.is_some() || !skills.is_empty();
         if !has_one || !(is_due || model.is_some() || effort.is_some()) {
             return Ok(None);
         }
-        let args = LaunchBundleArgs {
-            agent: recipe.agent.clone(),
-            skills: recipe.skills.clone(),
+        let chosen_model = recipe.model_override.clone();
+        let chosen_effort = recipe.effort_override.clone();
+        let mut args = LaunchBundleArgs {
+            agent,
+            skills,
             harness: Some(recipe.harness.name().to_owned()),
-            model: model.map(str::to_owned).or(recipe.model_override.clone()),
-            effort: effort.map(str::to_owned).or(recipe.effort_override.clone()),
             ..LaunchBundleArgs::default()
         };
+        match is_other_agent {
+            // What it names itself goes before what the conversation ran on.
+            true => {
+                args.inherited = Inherited {
+                    harness: None,
+                    model: chosen_model.or(recipe.model.clone()),
+                    effort: chosen_effort.or(recipe.effort.clone()),
+                    outranks_profile: false,
+                };
+                (args.model, args.effort) = (options.model.clone(), options.effort.clone());
+            }
+            false => {
+                args.model = model.map(str::to_owned).or(chosen_model);
+                args.effort = effort.map(str::to_owned).or(chosen_effort);
+            }
+        }
         let profile = self.profile(
             project,
             &recipe.places.cwd,
@@ -542,13 +612,23 @@ impl Daemon {
             (mode, recipe.harness_chosen),
             env,
         );
-        let profile = profile.await?;
+        let profile = profile.await.map_err(|why| match why.kind() {
+            // Mars's own refusal, of which most are an agent or a skill that isn't there any more.
+            io::ErrorKind::Other if !is_other_agent => error(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "{why}. {handle} goes on only as what it is: bring that back, or start a new session from it with an agent \
+                     that is there: `spawn --from {handle} --agent NAME`"
+                ),
+            ),
+            _ => why,
+        })?;
         let routing = &profile.bundle.routing;
         let says = profile.bundle.execution_policy.effort.as_deref();
         // Another name for the model and effort it has is no reason to give up its cache. Some models have the effort in the CLI's name for
         // them. What nobody asked to change is no reason either: a chat's effort may be from settings that a spawn doesn't go by.
         let is_same = !is_due
-            && is_model_of(&recipe, &routing.model)
+            && is_model_of(recipe, &routing.model)
             && recipe.harness_model.as_deref().unwrap_or_default() == routing.harness_model
             && (effort.is_none() || recipe.effort.as_deref() == says.and_then(chosen));
         Ok((!is_same).then_some(profile))
@@ -576,18 +656,30 @@ impl Daemon {
     }
 }
 
-/// What a thread's next process costs whoever starts it by this recipe, where that has other instructions.
+/// What it costs to go on by this recipe with the conversation that has this `state`, or with a copy of it, where the prompt cache of what
+/// came before is of no use for that. A conversation that is cold already costs the same with each recipe.
 pub fn price(state: &State, recipe: &Recipe, project: &Project) -> Option<String> {
     let last = state.process.recipe()?;
     let harness = recipe.harness;
-    let ttl_ms = cache_ttl_ms(Some(&project.config.effective_config), harness.name());
-    let reads_again = last.system_prompt_hash != recipe.system_prompt_hash
-        && capabilities(harness).new_instructions != NewInstructions::Added
-        && recipe.resume.is_some()
-        && state.cold_at(ttl_ms) > now_ms();
-    reads_again.then(|| {
-        "this session's instructions have changed, so its first turn reads the whole conversation again at full price".to_owned()
-    })
+    let name = harness.name();
+    let ttl_ms = cache_ttl_ms(Some(&project.config.effective_config), name);
+    if !recipe.goes_on() || state.cold_at(ttl_ms) <= now_ms() {
+        return None;
+    }
+    let is_told_anew = last.system_prompt_hash != recipe.system_prompt_hash
+        && capabilities(harness).new_instructions != NewInstructions::Added;
+    let why = if last.model_there() != recipe.model_there() {
+        "another model has no prompt cache of this conversation".to_owned()
+    } else if is_told_anew {
+        "this conversation's instructions have changed".to_owned()
+    } else if recipe.fork.is_some() && forks_cold(harness, recipe.model_there()) {
+        format!("a fork in {name} starts without its parent's prompt cache")
+    } else {
+        return None;
+    };
+    Some(format!(
+        "{why}, so the first turn reads all of it at full price"
+    ))
 }
 
 /// Whether going on with this model changes nothing, by any of the names that the thread's own has.

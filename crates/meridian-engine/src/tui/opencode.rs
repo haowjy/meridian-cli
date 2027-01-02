@@ -10,7 +10,7 @@ use super::{
 };
 use crate::contract::{Harness, HttpRequest, text};
 use crate::opencode::{
-    NESTED, OpenCode, PASSWORD_VARIABLE, encoded, instructions, provider_and_model,
+    NESTED, OpenCode, PASSWORD_VARIABLE, TOOL, encoded, instructions, provider_and_model,
 };
 use crate::policy::Policy;
 use serde_json::{Value, json};
@@ -65,8 +65,8 @@ impl Tui for OpenCode {
     }
 
     /// `opencode serve` takes none of them.
-    fn headless_args(&self, _passed: &[String]) -> Vec<String> {
-        Vec::new()
+    fn headless_args(&self, passed: &[String]) -> (Vec<String>, Vec<String>) {
+        (Vec::new(), passed.to_vec())
     }
 
     fn secret_variable(&self) -> Option<&'static str> {
@@ -228,14 +228,9 @@ pub fn read_session(reply: &Value) -> Option<Session> {
     })
 }
 
-/// The policy as rules of OpenCode's, for [`set_rules`].
-pub fn rules(policy: &Policy) -> Vec<Value> {
-    crate::opencode::rules(policy)
-}
-
-/// Put our rules into the session, unless it already has them.
-pub fn set_rules(native_id: &str, held: Option<&Value>, ours: &[Value]) -> Option<HttpRequest> {
-    crate::opencode::set_rules(native_id, held, ours, String::new())
+/// None if the session has those of the policy already.
+pub fn set_rules(native_id: &str, held: Option<&Value>, policy: &Policy) -> Option<HttpRequest> {
+    crate::opencode::set_rules(native_id, held, policy, String::new())
 }
 
 pub fn ask_for_session(native_id: &str) -> HttpRequest {

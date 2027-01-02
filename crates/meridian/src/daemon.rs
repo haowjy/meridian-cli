@@ -383,7 +383,12 @@ impl Daemon {
                 self.follow_chat(self.chat_of_shim(&shim), connection).await
             }
             Ok(None) => Ok(()),
-            // Perhaps an operation from a newer build.
+            // Perhaps a client from another build.
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                let mismatch =
+                    crate::wire::refused_as("unknown_operation", crate::wire::BUILD_MISMATCH);
+                connection.send(&refusal(&mismatch)).await
+            }
             Err(error) => connection.send(&refusal(&error)).await,
         }
     }

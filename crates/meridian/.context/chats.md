@@ -28,7 +28,7 @@ What holds for a chat in any CLI, and what is Codex's alone. OpenCode has [a pag
 
 - **`attach --tui p1` opens a chat that shows p1's conversation from its first journal entry on** (`Daemon::start_chat`: the thread, its process and
   `process.shown` in one). It is the same as `--continue p1`, and as a person's own `/resume` of p1 in a chat, so what is said here of a conversation on a screen
-  holds for it. p1's journal gets nothing: it stays a spawn, and is one again when the TUI ends, however that comes. Don't make the TUI p1's own process, or add
+  holds for it. p1's journal gets nothing of that but a first prompt (below): it stays a spawn, and is one again when the TUI ends, however that comes. Don't make the TUI p1's own process, or add
   a state for the time in between. The chat has no conversation of its own unless the person begins one there.
 - **A spawn whose assignment is open is never opened in a TUI**, also where it only waits for an answer or for its own spawns: closing its CLI would fail
   that. `Daemon::out_of_the_way` refuses it, waits for a CLI that is only closing, and is asked again right before the journal entry.
@@ -45,8 +45,9 @@ What holds for a chat in any CLI, and what is Codex's alone. OpenCode has [a pag
 ## The prompt that a chat is started with
 
 - **It is a held message, as the account of a `--from` is** (`HeldMessage::first`), so both come in one turn, and a chat that is killed before
-  that has it when it is opened again. A chat opened on a spawn takes no first prompt: it has no conversation of its own to receive one,
-  and the spawn has a separate journal. **Never make it an argument of the CLI**: others can read it in `ps`, and a `pkill -f` that finds its
+  that has it when it is opened again. Of a chat that is opened on a spawn it is held in the spawn's journal (`Thread::hold_first`), as a chat's
+  client is given only what is held for the conversation that it shows. That line comes before the chat's own, or a kill between the two
+  would lose the prompt. **Never make it an argument of the CLI**: others can read it in `ps`, and a `pkill -f` that finds its
   pattern in the prompt kills the chat.
 - **The client begins that turn once the conversation is on the screen**, and the turn then counts as the person's: without that
   no report would come after it. `agy` has no conversation before somebody writes, so `tui/agy.rs` starts it with `--prompt-interactive`

@@ -24,7 +24,7 @@ The task directory, the start directory and the project, and who tells an agent 
   own thread, whichever TUI shows it, as its history keeps what it was told first. Limits are always the process's, so a child
   may be refused where the agent works.
 - **Who tells such a conversation is decided once, before it opens** (`Daemon::chat_instructions`), from the ID that the
-  request goes on with: the thread that has it, or else the TUI's own. The places are checked as for `--continue`. The log
+  request goes on with: the thread that has it, or else the TUI's own. The places are settled as for `--continue`, and `Daemon::visit` has the agent told of a directory that is gone. The log
   says the decision with the conversation (`told_by`), and `Daemon::visit` records that thread's recipe. Decide nothing by
   what the CLI answers: by then the agent has its text. OpenCode opens one without a request, so there it is the first that has the
   agent do something, which waits (`shim/opencode.rs`).
@@ -41,7 +41,16 @@ The task directory, the start directory and the project, and who tells an agent 
 - **Limit: a Claude conversation that `/resume` opens in another chat's window has its own first text**, while its children
   go by the window's directory. A window that was started with changed instructions tells it the same as its own agent,
   and Claude's hook then tells the person how to open it with those of its own (`Daemon::goes_by_another`).
-- **`places.rs` alone looks at such a directory.** A saved one that is gone, or that now leads somewhere else, is refused:
+- **A thread whose task directory is gone goes on in `cwd`** (`Places::settle`), whoever starts it and by whatever way. Worktrees are removed once their work is merged,
+  and most of what is asked of such a session later is a question: of one person's 8,233 old sessions, 3,854 had only that directory missing. The CLI itself still finds
+  the conversation, as it goes by `cwd`.
+  - **The thread keeps its `task_dir`, and each start looks anew.** `Places::task_dir_gone` says only where that one process works. So a worktree that is made
+    again counts from the next start on. Where a process works is `Places::works_in()`; take `task_dir` only for what the thread keeps.
+  - **Its agent is told at each such start** (`briefing::place_notice`), and not that the directory is there again: a spawn ahead of its message, a chat by a held message with
+    its person's next prompt. Its instructions still name the thread's own directory, so they and the prompt cache stay the same.
+  - **Without `cwd` nothing goes on**, as most CLIs wouldn't find the conversation elsewhere. Nor does a new spawn start in `cwd` because its parent's directory
+    was removed meanwhile: that is refused, as nobody would tell its agent.
+- **`places.rs` alone looks at such a directory.** A saved one that is now a file, or leads somewhere else, is refused:
   never follow it, as the agent was told of the old one. So a path stays a `Place`, saved or named just now, until it is
   looked at for the last time. Don't take the bare path out before that, and don't look at one that the request doesn't use.
 - **A session's `MERIDIAN_PROJECT_DIR` is its `project_root`** (`briefing::give`), for a command that works without the daemon and

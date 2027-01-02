@@ -1,6 +1,7 @@
 //! What a turn and an item look like to a reader.
 
 use super::{Item, Turn};
+use crate::listing::count;
 use meridian_engine::transcript::{Content, Role, ToolCall, preview, squeezed};
 
 /// The most of a call that is on one line.
@@ -52,11 +53,6 @@ pub fn calls(items: &[&Item]) -> String {
         named.push(format!("+{} more", items.len() - NAMED));
     }
     named.join(" · ")
-}
-
-pub fn count(count: usize, one: &str) -> String {
-    let more = if count == 1 { "" } else { "s" };
-    format!("{count} {one}{more}")
 }
 
 /// `expand` is the command that shows all of it.

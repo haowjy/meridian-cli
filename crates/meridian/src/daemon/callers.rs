@@ -216,7 +216,8 @@ impl Daemon {
             return Ok((thread.clone(), own));
         };
         let other = self.thread(handle)?;
-        let recipe = goes_on_by(&own, &other.borrow());
+        let mut recipe = goes_on_by(&own, &other.borrow());
+        recipe.places.settle()?;
         Ok((other, recipe))
     }
 
@@ -243,7 +244,6 @@ impl Daemon {
         )?;
         let conversation = found.map(|it| it.handle);
         let (teller, recipe) = self.told_by(&thread, proc_num, conversation.as_deref())?;
-        recipe.places.must_be_there()?;
         let teller = teller.borrow();
         let held = conversation.as_ref();
         let held = held.and_then(|_| teller.state.instructions_held.as_deref());
@@ -251,6 +251,14 @@ impl Daemon {
         let is_changed = held != Some(&name);
         let file = recipe.system_prompt_hash.as_ref();
         let file = file.map(|name| teller.input_path(name));
+        // Nobody here knows what one that Python ran last is held to, so it goes by this TUI, as one that no thread has.
+        let policy = match &recipe.held_to_hash {
+            Some(name) => Some(teller.input_path(name)),
+            None => process
+                .held_to_hash
+                .as_ref()
+                .map(|it| thread.borrow().input_path(it)),
+        };
         let told_by = conversation.filter(|_| teller.handle != own);
         Ok(ClientResponse::ChatInstructions {
             file,
@@ -258,6 +266,7 @@ impl Daemon {
             name,
             told_by,
             is_changed,
+            policy,
         })
     }
 
@@ -276,7 +285,7 @@ impl Daemon {
                 let (teller, recipe) = self.told_by(&thread, proc_num, asked.caller.handle())?;
                 Base {
                     project: Some(self.project_of(&teller)?),
-                    place: Some(Place::Saved(recipe.places.task_dir)),
+                    place: Some(Place::Saved(recipe.places.works_in().to_owned())),
                     declared: None,
                 }
             }
@@ -484,7 +493,8 @@ impl Daemon {
         let gone = || error(io::ErrorKind::NotFound, "its process has ended");
         let process = thread.state.running_process(proc_num);
         let process = process.ok_or_else(gone)?;
-        let mut recipe = process.recipe().cloned().ok_or_else(gone)?;
+        let own_recipe = process.recipe().ok_or_else(gone)?;
+        let mut recipe = own_recipe.clone();
         let is_news = |name: &String| thread.state.instructions_held.as_ref() != Some(name);
         if !process.is_tui() {
             let held = match goes_by {
@@ -565,6 +575,15 @@ impl Daemon {
                 other.borrow_mut().hold_instructions(name)?;
             }
             None => {}
+        }
+        // One with a server is told for each conversation that it opens (`told_by`), and the start of this process said it of its own.
+        if shown && !is_shown && handle != thread.handle && process.has_server() {
+            let other = self.thread(&handle)?;
+            let mut places = goes_on_by(own_recipe, &other.borrow()).places;
+            // One that can't be gone on with was refused before it opened.
+            if places.settle().is_ok() {
+                other.borrow_mut().hold_place_notice(&places)?;
+            }
         }
         Ok(Visited { handle, facts })
     }

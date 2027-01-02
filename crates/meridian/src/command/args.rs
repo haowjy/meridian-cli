@@ -6,57 +6,8 @@ use meridian_engine::adapter::{Approval, HarnessKind};
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-/// The options that need a value. An option that is added has to be here too.
-const WITH_VALUE: &[&str] = &[
-    "--agent",
-    "--approval",
-    "--arg",
-    "--around",
-    "--assignment",
-    "--before",
-    "--ca-cert",
-    "--continue",
-    "--data-dir",
-    "--desc",
-    "--directory",
-    "--effort",
-    "--env",
-    "--expand",
-    "--file",
-    "--fingerprint",
-    "--format",
-    "--goal",
-    "--harness",
-    "--held",
-    "--kind",
-    "--limit",
-    "--listen",
-    "--machine",
-    "--may-join",
-    "--model",
-    "--name",
-    "--parent",
-    "--program",
-    "--prompt",
-    "--prompt-file",
-    "--python-home",
-    "--reason",
-    "--reason-file",
-    "--relpath",
-    "--retire-at",
-    "--skills",
-    "--status",
-    "--system-prompt-file",
-    "--task-dir",
-    "--timeout",
-    "--tls-cert",
-    "--tls-key",
-    "--token",
-    "--ttl",
-    "--uses",
-    "--view",
-    "--work",
-];
+/// The only option whose value may look like one of ours: it goes to the CLI as it is.
+const VERBATIM: &str = "--arg";
 
 /// What else an option of ours may be called.
 const ALSO: &[(&str, &str)] = &[
@@ -113,18 +64,14 @@ const NOT_HERE: &[(&str, &str)] = &[
     ("--verbose", "`attach <handle>` shows what a spawn does"),
 ];
 
-/// The same, unless another option follows. `--name=value` works for both.
-const MAY_HAVE_VALUE: &[&str] = &["--fork", "--from"];
-
 fn named(arg: String) -> String {
     let ours = ALSO.iter().find(|it| it.0 == arg);
     ours.map_or(arg, |it| it.1.to_owned())
 }
 
-// A missing value must not swallow the next option, in particular --dry-run.
-// --arg passes an option through to the CLI. Other literal options use --name=value.
-fn takes(name: &str, next: &str) -> bool {
-    name == "--arg" || !next.starts_with('-') || next == "-" || next.contains(char::is_whitespace)
+/// A missing value must not swallow the next option, in particular --dry-run. Another literal one is given as --name=value.
+fn is_value(next: &str) -> bool {
+    !next.starts_with('-') || next == "-" || next.contains(char::is_whitespace)
 }
 
 /// Takes out `-C`, wherever it is: the program goes there before it does anything. What follows `mars` is Mars's.
@@ -138,10 +85,8 @@ pub fn take_directory(args: &mut Vec<OsString>) -> Result<Option<OsString>, Stri
         }
         if arg == "--directory" {
             args.remove(at);
-            if !args
-                .get(at)
-                .is_some_and(|next| takes(&arg, &next.to_string_lossy()))
-            {
+            let next = args.get(at);
+            if !next.is_some_and(|it| is_value(&it.to_string_lossy())) {
                 return Err("-C needs a directory".to_owned());
             }
             directory = Some(args.remove(at));
@@ -149,11 +94,7 @@ pub fn take_directory(args: &mut Vec<OsString>) -> Result<Option<OsString>, Stri
             directory = Some(given.into());
             args.remove(at);
         } else {
-            let value = WITH_VALUE.contains(&&*arg)
-                && args
-                    .get(at + 1)
-                    .is_some_and(|next| takes(&arg, &next.to_string_lossy()));
-            at += 1 + usize::from(value);
+            at += 1 + usize::from(arg == VERBATIM);
         }
     }
     Ok(directory)
@@ -182,7 +123,7 @@ pub fn command_first(mut args: Vec<String>) -> Vec<String> {
 
 pub fn asks_for_help(args: &[String]) -> bool {
     let mut args = Args::new(args.to_vec());
-    args.flag("--help") || args.has_short_help()
+    args.flag("--help") || args.flag("-h")
 }
 
 /// Looked for before anything else is, so that a mistake in the rest is told as JSON too.
@@ -190,44 +131,33 @@ pub fn asks_for_json(args: &[String]) -> bool {
     Args::new(args.to_vec()).json() == Ok(true)
 }
 
-enum Arg {
-    Word(String),
-    Option { name: String, value: Option<String> },
-}
-
-/// Arguments, from which options are taken out one by one. What is left at the end is a mistake.
+/// Arguments, from which options are taken out one by one. What is left at the end is a mistake. **Nothing here knows which options take a
+/// value**: whoever asks for one as a [`value`](Self::value) takes what follows it too, so words are asked for last.
 pub struct Args {
-    args: Vec<Arg>,
+    /// What was taken out leaves a gap, so that an option without its value doesn't get the word after the gap.
+    args: Vec<Option<String>>,
     /// After a lone `--`.
     rest: Vec<String>,
 }
 
+/// Of `--name` and `--name=value`.
+fn name_of(arg: &str) -> &str {
+    arg.split_once('=').map_or(arg, |it| it.0)
+}
+
 impl Args {
     pub fn new(args: Vec<String>) -> Self {
-        let mut left = args.into_iter().peekable();
+        let mut left = args.into_iter();
         let mut args = Vec::new();
         while let Some(arg) = left.next() {
             if arg == "--" {
                 break;
             }
             let arg = named(arg);
-            args.push(match arg.split_once('=') {
-                _ if !arg.starts_with("--") => Arg::Word(arg),
-                Some((name, value)) => Arg::Option {
-                    name: name.to_owned(),
-                    value: Some(value.to_owned()),
-                },
-                None => Arg::Option {
-                    value: match arg.as_str() {
-                        name if WITH_VALUE.contains(&name) => left.next_if(|it| takes(name, it)),
-                        name if MAY_HAVE_VALUE.contains(&name) => {
-                            left.next_if(|it| !it.starts_with('-'))
-                        }
-                        _ => None,
-                    },
-                    name: arg,
-                },
-            });
+            let value = (arg == VERBATIM).then(|| left.next()).flatten();
+            args.push(Some(
+                value.map_or(arg, |value| format!("{VERBATIM}={value}")),
+            ));
         }
         Self {
             args,
@@ -235,13 +165,16 @@ impl Args {
         }
     }
 
-    fn take(&mut self, wanted: &str) -> Option<Option<String>> {
-        let is_it = |arg: &Arg| matches!(arg, Arg::Option { name, .. } if name == wanted);
+    /// The option, with its value if it has one that `takes` allows.
+    fn take(&mut self, wanted: &str, takes: fn(&str) -> bool) -> Option<Option<String>> {
+        let is_it = |arg: &Option<String>| arg.as_deref().map(name_of) == Some(wanted);
         let at = self.args.iter().position(is_it)?;
-        match self.args.remove(at) {
-            Arg::Option { value, .. } => Some(value),
-            Arg::Word(_) => None,
+        let arg = self.args[at].take()?;
+        if let Some((_, value)) = arg.split_once('=') {
+            return Some(Some(value.to_owned()));
         }
+        let next = self.args.get_mut(at + 1);
+        Some(next.and_then(|it| it.take_if(|it| takes(it))))
     }
 
     /// Whether the answer is to be JSON, by `--json` or Python Meridian's `--format json`.
@@ -257,21 +190,14 @@ impl Args {
         }
     }
 
-    fn has_short_help(&self) -> bool {
-        let mut args = self.args.iter();
-        args.any(|arg| matches!(arg, Arg::Word(word) if word == "-h"))
-    }
-
     /// One with a value is left, as a mistake.
     pub fn flag(&mut self, wanted: &str) -> bool {
-        let is_it = |arg: &Arg| matches!(arg, Arg::Option { name, value: None } if name == wanted);
-        let at = self.args.iter().position(is_it);
-        at.map(|at| self.args.remove(at)).is_some()
+        let mut args = self.args.iter_mut();
+        args.any(|it| it.take_if(|it| it == wanted).is_some())
     }
 
     pub fn value(&mut self, name: &str) -> Result<Option<String>, String> {
-        debug_assert!(WITH_VALUE.contains(&name), "{name}");
-        let taken = self.take(name);
+        let taken = self.take(name, is_value);
         let value = taken.map(|value| {
             value.ok_or_else(|| {
                 format!("{name} needs a value; use {name}=<value> for a value starting with -")
@@ -282,8 +208,19 @@ impl Args {
 
     /// Of one that means something without a value too.
     pub fn optional_value(&mut self, name: &str) -> Option<Option<String>> {
-        debug_assert!(MAY_HAVE_VALUE.contains(&name), "{name}");
-        self.take(name)
+        self.take(name, |next| !next.starts_with('-'))
+    }
+
+    /// Of `--env`: what goes above the environment of this command.
+    pub fn env(&mut self) -> Result<Vec<(String, String)>, String> {
+        let given = self.values("--env")?;
+        let pairs = given.iter().map(|it| {
+            let pair = it.split_once('=').filter(|(name, _)| !name.is_empty());
+            let pair = pair.map(|(name, value)| (name.to_owned(), value.to_owned()));
+            // Not what was given, which may be a secret alone.
+            pair.ok_or_else(|| "--env takes NAME=VALUE".to_owned())
+        });
+        pairs.collect()
     }
 
     /// The sessions that a new one is to start from.
@@ -306,18 +243,15 @@ impl Args {
     /// Whichever of these is there.
     pub fn any_of(&self, names: &[&'static str]) -> Option<&'static str> {
         let is_there = |wanted: &&&str| {
-            let mut args = self.args.iter();
-            args.any(|arg| matches!(arg, Arg::Option { name, .. } if name == **wanted))
+            let mut args = self.args.iter().flatten();
+            args.any(|it| name_of(it) == **wanted)
         };
         names.iter().find(is_there).copied()
     }
 
     /// Those that are no options, whatever else is there.
     pub fn words_alone(&self) -> Vec<String> {
-        let words = self.args.iter().filter_map(|arg| match arg {
-            Arg::Word(word) => Some(word),
-            Arg::Option { .. } => None,
-        });
+        let words = self.args.iter().flatten().filter(|it| !it.starts_with('-'));
         words.chain(&self.rest).cloned().collect()
     }
 
@@ -332,10 +266,14 @@ impl Args {
     }
 
     pub fn words(self) -> Result<Vec<String>, String> {
-        let words = self.args.into_iter().map(|arg| match arg {
-            Arg::Word(word) => Ok(word),
-            Arg::Option { name, .. } => Err(unknown(&name)),
-        });
+        let words = self
+            .args
+            .into_iter()
+            .flatten()
+            .map(|arg| match arg.starts_with("--") {
+                true => Err(unknown(name_of(&arg))),
+                false => Ok(arg),
+            });
         words.chain(self.rest.into_iter().map(Ok)).collect()
     }
 }

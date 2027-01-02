@@ -54,7 +54,13 @@ pub fn would_start(it: &WouldStart, json: bool) -> io::Result<String> {
         ("Agent", it.agent.clone()),
         ("Model", Some(it.model.clone().unwrap_or_else(by_harness))),
         ("Effort", Some(it.effort.clone().unwrap_or_else(by_harness))),
-        ("Approval", Some(it.approval.to_string())),
+        (
+            "Approval",
+            Some(it.approval.map_or_else(
+                || "as its own arguments say".to_owned(),
+                |it| it.to_string(),
+            )),
+        ),
         ("May start spawns", (!it.may_spawn).then(|| "no".to_owned())),
         ("Conversation of", it.conversation_of.clone()),
         ("Work item", it.work.clone()),
@@ -214,7 +220,10 @@ pub fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> 
         let path = |it: &Option<PathBuf>| it.as_deref().map(listing::shown_path);
         let project = path(&state.project_root).map(|it| format!("{it} (ID {})", state.project));
         // Said only where it is another than what is said already.
+        let is_here = state.machine.is_none() && state.runs_on.is_none();
+        let is_gone = is_here && state.task_dir.as_ref().is_some_and(|it| !it.exists());
         let task_dir = path(&state.task_dir).filter(|_| state.task_dir != state.project_root);
+        let task_dir = task_dir.map(|it| it + if is_gone { ", which is gone" } else { "" });
         let cwd = path(&state.cwd).filter(|_| state.cwd != state.task_dir);
         let last_message = state.last_message.as_ref();
         let last_message =

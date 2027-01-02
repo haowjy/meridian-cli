@@ -3,28 +3,33 @@
 
 mod args;
 mod cancel;
+mod check;
 mod config;
 mod context;
 mod import;
 mod lists;
 mod message;
+mod old;
 mod schema;
 mod session;
 mod show;
+mod skills;
 mod spawn;
 mod start;
+mod subagents;
 mod thread;
 mod wait;
 mod work;
 
 use crate::client::{Client, Preferences, program, unexpected};
 pub use args::{Args, absolute, asks_for_help, asks_for_json, command_first, take_directory};
+use meridian::limits::is_variable;
 use meridian::plain::{aside, plain};
 use meridian::transport::{ClientStream, Connection};
 use meridian::wire::{ClientRequest, ClientResponse, Printed};
 use meridian_engine::adapter::agy_tui;
 use serde_json::json;
-pub use start::{How, Reading, Start};
+pub use start::{Reading, Start, read_how};
 use std::io;
 use std::pin::Pin;
 use std::time::Duration;
@@ -35,6 +40,14 @@ pub struct Entry {
     pub name: &'static str,
     pub summary: &'static str,
     pub usage: &'static str,
+    pub parse: Parse,
+}
+
+/// What a command was called in Python Meridian. It works for one release, no list has it, and after its answer it says what replaces it.
+pub struct OldName {
+    pub name: &'static str,
+    /// The new command, or why there is none.
+    pub instead: &'static str,
     pub parse: Parse,
 }
 
@@ -49,6 +62,7 @@ type Doing<'a> = Pin<Box<dyn Future<Output = io::Result<Reply>> + 'a>>;
 const ALL: &[&[Entry]] = &[
     spawn::COMMANDS,
     lists::COMMANDS,
+    subagents::COMMANDS,
     show::COMMANDS,
     wait::COMMANDS,
     message::COMMANDS,
@@ -58,8 +72,12 @@ const ALL: &[&[Entry]] = &[
     config::COMMANDS,
     session::COMMANDS,
     import::COMMANDS,
+    check::COMMANDS,
     schema::COMMANDS,
+    skills::COMMANDS,
 ];
+
+const OLD: &[&[OldName]] = &[old::SPAWN, check::OLD];
 
 fn all_entries() -> impl Iterator<Item = &'static Entry> {
     ALL.iter().flat_map(|it| it.iter())
@@ -69,15 +87,36 @@ fn summary_line(entry: &Entry) -> String {
     format!("  meridian-next {:<18} {}\n", entry.name, entry.summary)
 }
 
+fn begins_with(args: &[String], name: &str) -> bool {
+    let length = name.split(' ').count();
+    args.len() >= length && name.split(' ').eq(&args[..length])
+}
+
 /// The command that these arguments begin with. `spawn show` is no spawn.
-pub fn named(args: &[String]) -> Option<&'static Entry> {
-    let is_it = |entry: &&Entry| {
-        let length = entry.name.split(' ').count();
-        args.len() >= length && entry.name.split(' ').eq(&args[..length])
-    };
+fn named(args: &[String]) -> Option<&'static Entry> {
     all_entries()
-        .filter(is_it)
-        .max_by_key(|entry| entry.name.len())
+        .filter(|it| begins_with(args, it.name))
+        .max_by_key(|it| it.name.len())
+}
+
+fn old_name(args: &[String]) -> Option<&'static OldName> {
+    OLD.iter()
+        .flat_map(|it| it.iter())
+        .filter(|it| begins_with(args, it.name))
+        .max_by_key(|it| it.name.len())
+}
+
+/// What that command is called.
+pub fn name_of(args: &[String]) -> Option<&'static str> {
+    let old = old_name(args).map(|it| it.name);
+    old.or_else(|| named(args).map(|it| it.name))
+}
+
+impl OldName {
+    fn note(&self) -> String {
+        let (name, instead) = (self.name, self.instead);
+        format!("`{name}` is an old name that goes with the next release. Instead: {instead}")
+    }
 }
 
 /// One line per command, for top-level `-h`.
@@ -94,6 +133,11 @@ pub fn help_for(args: &[String]) -> Option<String> {
         .collect();
     if words.is_empty() {
         return None;
+    }
+    if let Some(old) = old_name(args) {
+        let new: Vec<_> = old.instead.split(' ').map(str::to_owned).collect();
+        let usage = named(&new).map_or("", |it| it.usage.trim_end());
+        return Some(format!("{}\n\n{usage}", old.note()).trim_end().to_owned());
     }
     if let Some(entry) = named(args) {
         let mut text = entry.usage.trim_end().to_owned();
@@ -153,6 +197,8 @@ pub struct Command {
     action: Action,
     machine: Option<String>,
     pub json: bool,
+    /// Of an old name.
+    note: Option<String>,
 }
 
 /// What a command has to say, and its exit code.
@@ -161,6 +207,8 @@ pub struct Reply {
     pub code: u8,
     /// Whoever gave the reports in it is to hear that they were printed.
     givers: Vec<Connection<ClientStream>>,
+    /// For stderr, once the text is out: what reads the first lines of both gets the answer.
+    pub note: Option<String>,
 }
 
 impl Reply {
@@ -170,6 +218,7 @@ impl Reply {
             text,
             code,
             givers: Vec::new(),
+            note: None,
         }
     }
 
@@ -183,7 +232,10 @@ impl Reply {
 
 impl Command {
     pub fn parse(mut args: Vec<String>, preferences: &Preferences) -> Result<Self, String> {
-        let Some(entry) = named(&args) else {
+        let old = old_name(&args);
+        let found = old.map(|it| (it.name, it.parse));
+        let found = found.or_else(|| named(&args).map(|it| (it.name, it.parse)));
+        let Some((name, parse)) = found else {
             return Err(match args.first().map(String::as_str) {
                 Some("session") => "it is `session log`",
                 Some("config") => "it is `config show`, `get`, `confirm` or `reload`",
@@ -191,7 +243,6 @@ impl Command {
             }
             .to_owned());
         };
-        let (name, parse) = (entry.name, entry.parse);
         let mut args = Args::new(args.split_off(name.split(' ').count()));
         // It asks a person, so only who runs it says that a program reads it.
         let prefers_json = preferences.json && name != "config confirm";
@@ -205,12 +256,23 @@ impl Command {
             action,
             machine: common.machine,
             json,
+            note: old.map(OldName::note),
         })
     }
 
     pub async fn perform(self, mut client: Client) -> io::Result<Reply> {
         client.machine = self.machine;
-        (self.action)(&mut client, self.json).await
+        let from_mcp = client.origin.from_mcp;
+        let mut reply = (self.action)(&mut client, self.json).await?;
+        reply.note = self.note;
+        // An agent sees no stderr of its tool.
+        if from_mcp
+            && !self.json
+            && let Some(note) = reply.note.take()
+        {
+            reply.text = format!("{}\n\n{note}", reply.text).trim_start().to_owned();
+        }
+        Ok(reply)
     }
 }
 
@@ -272,6 +334,14 @@ pub fn environment() -> Vec<(String, String)> {
         Some((name, value))
     });
     env.collect()
+}
+
+/// The same with what was given by `--env` over it.
+pub fn environment_with(given: Vec<(String, String)>) -> Vec<(String, String)> {
+    let mut env = environment();
+    env.retain(|(name, _)| !given.iter().any(|it| is_variable(name, &it.0)));
+    env.extend(given);
+    env
 }
 
 async fn done(client: &Client, request: ClientRequest) -> io::Result<()> {

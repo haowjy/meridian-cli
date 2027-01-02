@@ -1,5 +1,6 @@
 //! One thread on disk: its journal, which is its record, its answers, and its process's log.
 
+use super::briefing::place_notice;
 use super::deliver::Owed;
 use super::held::HeldMessage;
 use super::index::{Found, ImportRow, Index, Summary};
@@ -9,6 +10,7 @@ use super::state::{
     Answer, Assignment, Debt, Entry, Fact, MessageState, Outcome, Position, ProcessEnd,
     ProcessState, RequestRecord, State,
 };
+use crate::places::Places;
 use crate::platform::create_private;
 use crate::transport::{error, replace_private};
 use crate::wire::{
@@ -252,6 +254,15 @@ impl Thread {
         self.append(None, None, None, facts)
     }
 
+    /// For its agent in a chat, which gets it with its person's next prompt.
+    pub fn hold_place_notice(&mut self, places: &Places) -> io::Result<()> {
+        let Some(text) = place_notice(places) else {
+            return Ok(());
+        };
+        let notice = HeldMessage::notice(&self.state.held, text);
+        self.record(vec![Fact::MessageHeld(notice)])
+    }
+
     /// The conversation is known to go by these instructions.
     pub fn hold_instructions(&mut self, name: String) -> io::Result<()> {
         match self.state.instructions_held.as_ref() == Some(&name) {
@@ -263,6 +274,20 @@ impl Thread {
     /// About a process that may not be the last one.
     pub fn record_of(&mut self, proc_num: u32, facts: Vec<Fact>) -> io::Result<()> {
         self.append(None, None, self.earlier(proc_num), facts)
+    }
+
+    /// The first prompt of a chat that is to open this conversation and isn't there yet. It stays with the conversation, as all that is
+    /// said there does. A start that was cut off in between has held it already.
+    pub fn hold_first(&mut self, from: String, text: String) -> io::Result<()> {
+        let held = &self.state.held;
+        if held
+            .begins_with()
+            .is_some_and(|it| it.from == from && it.text == text)
+        {
+            return Ok(());
+        }
+        let first = HeldMessage::first(held.next_id(), from, text);
+        self.record(vec![Fact::MessageHeld(first)])
     }
 
     /// What follows from a conversation that a process is in. It may be nothing new.
@@ -1060,6 +1085,8 @@ impl Thread {
             task_dir: state.task_dir.clone(),
             cwd: state.cwd.clone(),
             runs_on: None,
+            may_spawn: None,
+            subagents: None,
         })
     }
 }

@@ -11,10 +11,11 @@ use super::state::Recipe;
 use crate::config::schema::Access;
 use crate::git::repository_of;
 use mars_schema::launch_bundle::{ExecutionPolicy, NativeStatus, ToolRuleSpec, ToolsSpec};
+use mars_schema::tool_natives::opencode_v2_action;
 use mars_schema::tool_policy::ToolAction;
 use meridian_engine::LaunchMode;
 use meridian_engine::adapter::{
-    Approval, HarnessKind, OpenCodeRule, Policy, asks, holds, leaves_open,
+    Approval, HarnessKind, OpenCodeRule, Policy, asks, holds, leaves_open, own_permissions,
 };
 use meridian_engine::plain_path;
 use serde::{Deserialize, Serialize};
@@ -42,7 +43,7 @@ pub fn chosen(name: &str) -> Option<&str> {
 }
 
 impl Rules {
-    fn approval(&self) -> io::Result<Option<Approval>> {
+    pub(super) fn approval(&self) -> io::Result<Option<Approval>> {
         let name = self.execution.approval.as_deref();
         let name = name.filter(|it| *it != "default");
         name.map(|it| {
@@ -57,9 +58,9 @@ impl Rules {
     }
 
     /// Into the policy, what of the tools the CLI can be told, and what it can't.
-    fn restrict(&self, policy: &mut Policy, harness: HarnessKind) -> Vec<String> {
+    fn restrict(&self, policy: &mut Policy, harness: HarnessKind, is_chat: bool) -> Vec<String> {
         if harness == HarnessKind::OpenCode {
-            return self.restrict_opencode(policy);
+            return self.restrict_opencode(policy, is_chat);
         }
         let mut denied_instead = Vec::new();
         let mut open: BTreeMap<&str, Vec<String>> = BTreeMap::new();
@@ -136,7 +137,7 @@ impl Rules {
     }
 
     /// OpenCode takes Mars's finished rule list, which includes any author overrides.
-    fn restrict_opencode(&self, policy: &mut Policy) -> Vec<String> {
+    fn restrict_opencode(&self, policy: &mut Policy, is_chat: bool) -> Vec<String> {
         let Some(rules) = &self.tools.opencode_permission else {
             return vec![
                 "Mars didn't send OpenCode's permission rules, so the agent isn't held to the profile's tool rules"
@@ -146,9 +147,9 @@ impl Rules {
         policy.opencode_rules = rules
             .iter()
             .map(|rule| OpenCodeRule {
-                permission: rule.permission.clone(),
-                pattern: rule.pattern.clone(),
-                action: match rule.action {
+                action: opencode_v2_action(&rule.permission).to_owned(),
+                resource: rule.pattern.clone(),
+                effect: match rule.action {
                     ToolAction::Allow => "allow",
                     ToolAction::Ask => "ask",
                     ToolAction::Deny => "deny",
@@ -175,14 +176,28 @@ impl Rules {
                 .unwrap_or("nobody knows its name there");
             open.entry(why).or_default().push(written);
         }
-        open.into_iter()
+        let mut notes: Vec<_> = open
+            .into_iter()
             .map(|(why, rules)| {
                 format!(
                     "opencode can't be held to what the profile says of {}: {why}",
                     rules.join(", ")
                 )
             })
-            .collect()
+            .collect();
+        // A chat has a tool for that too, which stays.
+        let mut of_ours = policy.opencode_rules.iter().rev().filter(|it| {
+            matches!(&*it.action, "shell" | "*")
+                && (it.resource == "*" || it.resource.starts_with("meridian"))
+        });
+        let of_ours = of_ours.next();
+        if !is_chat && of_ours.is_some_and(|it| it.action == "*" && it.effect == "deny") {
+            notes.push(
+                "the profile allows only some tools, and `meridian` in the shell isn't among them: all that a spawn can do there is answer"
+                    .to_owned(),
+            );
+        }
+        notes
     }
 
     /// Named rather than applied.
@@ -231,24 +246,36 @@ pub fn hold(
     let primary = is_chat.then_some(&config.primary);
     let mut notes = Vec::new();
 
+    recipe.normalize_permissions();
     let named = match (recipe.approval_override, rules) {
         (None, Some(rules)) => rules.approval()?,
         (named, _) => named,
     };
     let approval = named.or(primary.and_then(|it| it.approval));
-    let approval = approval.unwrap_or_default();
+    let approval_mode = approval.unwrap_or_default();
+    let by_arguments = own_permissions(cli, &recipe.permission_args);
     let mut policy = Policy {
-        approval,
+        approval: by_arguments.is_none().then_some(approval_mode),
         allow_native_subagents: config
             .harness
             .get(name)
             .is_some_and(|it| it.allow_native_subagents),
         ..Policy::default()
     };
-    if !holds(cli, approval) {
-        policy.approval = Approval::Open;
+    if let Some(permissions) = by_arguments {
+        policy.own_permissions = permissions;
+        let replaced = match approval {
+            Some(mode) => format!(", instead of `{mode}`"),
+            None => String::new(),
+        };
         notes.push(format!(
-            "{name} can't be held to `{approval}`, so it runs open"
+            "{name}'s own arguments say what the agent may do without asking{replaced}, so Meridian sets nothing of that and \
+             doesn't know the approval mode"
+        ));
+    } else if !holds(cli, approval_mode) {
+        policy.approval = Some(Approval::Open);
+        notes.push(format!(
+            "{name} can't be held to `{approval_mode}`, so it runs open"
         ));
     }
 
@@ -273,17 +300,13 @@ pub fn hold(
     (policy.compact_tokens, policy.compact_percent) = compacts.unwrap_or_default();
 
     if let Some(rules) = rules {
-        notes.extend(rules.restrict(&mut policy, cli));
+        notes.extend(rules.restrict(&mut policy, cli, is_chat));
         notes.extend(rules.ignored());
     }
     add_folders(&mut policy, recipe, project, &mut notes);
     let open = leaves_open(cli, &policy, recipe.mode);
-    if !open.is_empty() {
-        notes.push(format!(
-            "in {name} the agent isn't held to {}",
-            open.join(", ")
-        ));
-    }
+    let open = open.iter();
+    notes.extend(open.map(|it| format!("in {name} the agent isn't held to {it}")));
     recipe.held_to_hash = Some(texts.add(serde_json::to_string(&policy)?));
     Ok(Held { policy, notes })
 }
@@ -291,8 +314,8 @@ pub fn hold(
 /// Where a CLI that asks lets it work without a question, and where it commits.
 fn add_folders(policy: &mut Policy, recipe: &Recipe, project: &Project, notes: &mut Vec<String>) {
     let places = &recipe.places;
-    if places.task_dir != places.cwd {
-        policy.folders.push(places.task_dir.clone());
+    if places.works_in() != places.cwd {
+        policy.folders.push(places.works_in().to_owned());
     }
     for (name, folder) in &project.config.effective_config.workspace {
         let Some(path) = folder.path.as_ref().filter(|_| folder.access == Access::Rw) else {
@@ -312,7 +335,7 @@ fn add_folders(policy: &mut Policy, recipe: &Recipe, project: &Project, notes: &
     let open = contexts.iter().filter(|it| it.is_open);
     policy.folders.extend(open.map(|it| it.path.clone()));
     notes.extend(missing.iter().cloned());
-    if !policy.approval.is_open() {
+    if policy.asks() {
         let all = [&places.cwd].into_iter().chain(&policy.folders);
         let mut repositories: Vec<_> = all
             .flat_map(|it| repository_of(it))

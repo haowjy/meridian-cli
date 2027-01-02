@@ -1,23 +1,23 @@
 //! A spawn that begins as a copy of a conversation: `spawn --fork`. It is started as any other is, by its parent's
 //! recipe, and differs in that and in what it is told first.
 //!
-//! **Its recipe is its parent's whole**, since all that a harness makes the beginning of its prompt from is in there, and
-//! the provider's cache is hit only while that stays the same. What is the fork's own goes into its first message.
+//! **Its recipe is its parent's in all that nobody names another for**: the provider's cache is hit only while what a harness makes the
+//! beginning of its prompt from stays the same. So what is the fork's own in any case goes into its first message.
 
 use super::Daemon;
 use super::clearance::Before;
 use super::environment::Environment;
 use super::from::Handoff;
+use super::launch::Profile;
 use super::requests::{Asked, invalid};
 use super::run_there::name_there;
 use super::settings::Project;
-use super::spawn_start::{Prepared, Source};
+use super::spawn_start::Prepared;
 use super::state::Recipe;
 use crate::limits::{Audience, Limits, refused};
 use crate::places::Place;
-use crate::wire::{ClientResponse, Task};
+use crate::wire::{ClientResponse, LaunchOptions, Task, ThreadRef};
 use meridian_engine::LaunchMode;
-use meridian_engine::adapter::{forks_cold, headless_args};
 use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -30,6 +30,7 @@ pub struct Copied {
     pub recipe: Recipe,
     pub before: Before,
     calling: Calling,
+    moves: bool,
 }
 
 /// Whether the parent was in a tool call. The harness ends that in the copy with a result of its own making, which says
@@ -50,17 +51,6 @@ impl Copied {
         recipe
     }
 
-    pub fn warning(&self) -> Option<String> {
-        let harness = self.recipe.harness;
-        forks_cold(harness, self.recipe.model_there()).then(|| {
-            format!(
-                "a fork in {} starts without its parent's prompt cache, so its first turn reads the whole conversation \
-                 at full price",
-                harness.name()
-            )
-        })
-    }
-
     /// What the fork is told before all else.
     pub fn introduction(&self, handle: &str) -> String {
         let parent = &self.parent;
@@ -68,6 +58,9 @@ impl Copied {
             "[Meridian] You are {handle}, a fork of {parent}: all of the conversation above is a copy of {parent}'s, \
              which goes on without you. What {parent} was working on stays its work. Yours is only the task below."
         );
+        if self.moves {
+            text += &format!(" You work in another directory than {parent}, which is named below.");
+        }
         let real = format!(
             "is not real: copying put it there. The call goes on in {parent}, which gets the real result. Don't wait \
              for it, and don't do it again."
@@ -95,25 +88,42 @@ impl Daemon {
         self: &Rc<Self>,
         asked: &mut Asked,
         task: Task,
-        parent: &str,
+        parent: ThreadRef,
+        options: LaunchOptions,
         env: Environment,
     ) -> io::Result<ClientResponse> {
         // First without an environment, which can take a login shell to read.
-        let (copied, project, place) = self.to_copy(asked, parent)?;
+        let (copied, project, place) = self.to_copy(asked, &parent, &options)?;
         let harness = Some(copied.recipe.harness);
         self.may_begin(&asked.caller, &project, &place, &task, harness)?;
         let env = env.read().await?;
+        let profile = {
+            let project = project.with_variables(&asked.caller, &env)?;
+            let is_due = copied.recipe.policy_hash.is_none();
+            let last = (copied.recipe, is_due);
+            self.profile_again(
+                &copied.parent,
+                &last,
+                &project,
+                LaunchMode::Contained,
+                &options,
+                &env,
+            )
+            .await?
+        };
         self.identify_again(asked)?;
         if let Some(answer) = self.repeated(asked)? {
             return Ok(answer);
         }
-        let (copied, project, place) = self.to_copy(asked, parent)?;
+        let (copied, project, place) = self.to_copy(asked, &parent, &options)?;
         let prepared = Prepared {
             project: project.with_variables(&asked.caller, &env)?,
-            warnings: copied.warning().into_iter().collect(),
+            warnings: profile.iter().flat_map(Profile::warnings).collect(),
             place,
-            is_named: false,
-            source: Source::Copy(Box::new(copied)),
+            is_named: options.task_dir.is_some(),
+            options,
+            profile: profile.map(Box::new),
+            copied: Some(Box::new(copied)),
             env,
             handoff: Handoff::default(),
         };
@@ -121,14 +131,22 @@ impl Daemon {
         self.begin_or_show(asked, &task, prepared, cleared).await
     }
 
-    fn to_copy(&self, asked: &Asked, parent: &str) -> io::Result<(Copied, Project, Place)> {
-        let copied = self.copied(asked, parent)?;
+    fn to_copy(
+        &self,
+        asked: &Asked,
+        parent: &ThreadRef,
+        options: &LaunchOptions,
+    ) -> io::Result<(Copied, Project, Place)> {
+        let ThreadRef::Thread(parent) = parent else {
+            unreachable!("`asked` names the caller's thread")
+        };
+        let copied = self.copied(asked, parent, options)?;
         let project = self.project_of(&self.thread(parent)?)?;
-        let place = Place::Saved(copied.recipe.places.task_dir.clone());
+        let place = Place::Saved(copied.recipe.places.works_in().to_owned());
         Ok((copied, project, place))
     }
 
-    fn copied(&self, asked: &Asked, parent: &str) -> io::Result<Copied> {
+    fn copied(&self, asked: &Asked, parent: &str, options: &LaunchOptions) -> io::Result<Copied> {
         // A copy knows all that was said there.
         if asked.caller.handle() != Some(parent) && !self.is_own(&asked.caller, parent)? {
             return Err(refused(format!(
@@ -153,7 +171,7 @@ impl Daemon {
                 ),
             }));
         }
-        state.must_be_ours()?;
+        let recipe = state.recipe_to_go_on()?.clone();
         let native_id = state.native_id.clone().ok_or_else(|| {
             invalid(format!(
                 "{handle} hasn't got as far as a conversation, so there is nothing to fork"
@@ -164,12 +182,25 @@ impl Daemon {
             terminal: None,
             resume: None,
             fork: Some(native_id),
-            ..state.recipe_to_go_on()?.clone()
+            ..recipe
         };
-        recipe.places.must_be_there()?;
-        if state.is_chat() {
-            recipe.args = headless_args(recipe.harness, &recipe.args);
+        let cli = recipe.harness;
+        if let Some(other) = options.harness.filter(|it| *it != cli) {
+            return Err(invalid(format!(
+                "{handle}'s conversation is {}'s, and {} can't read it. `spawn --from {handle} --harness {}` starts one there that is \
+                 told where the work stands",
+                cli.name(),
+                other.name(),
+                other.name()
+            )));
         }
+        let mut moves = false;
+        if let Some(named) = &options.task_dir {
+            let task_dir = Place::Named(named.clone()).look()?;
+            moves = task_dir != recipe.places.task_dir;
+            recipe.places.task_dir = task_dir;
+        }
+        recipe.places.settle()?;
         let execution = state.process.execution.as_ref();
         let calls = execution.is_some_and(|it| !it.tools.is_empty());
         let calling = match asked.caller.handle() == Some(handle) || calls {
@@ -184,6 +215,7 @@ impl Daemon {
             recipe,
             before: Before::of(&parent),
             calling,
+            moves,
         })
     }
 }

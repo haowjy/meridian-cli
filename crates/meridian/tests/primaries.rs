@@ -215,12 +215,15 @@ fn a_call_of_the_tool_is_known_by_what_the_hook_said_of_it() {
 fn a_wait_says_that_its_chat_moved_on() {
     let home = Home::new();
     let mut chat = Chat::start(&home, &CLAUDE);
-    let slow = [&SPAWN[..], &["--arg", "--hold-ms", "--arg", "1500"]].concat();
+    let gate = home.work.path().join("gate");
+    let until = ["--arg", "--hold-until", "--arg", gate.to_str().unwrap()];
+    let slow = [&SPAWN[..], &until].concat();
     assert_eq!(chat.tool("tool", &slow).0, "p1");
     let wait = json!({ "args": ["spawn", "wait", "p1"] });
     chat.enter(&format!("tool {wait}"));
     chat.go_to("session-b");
     home.kill_daemon();
+    std::fs::write(&gate, "").unwrap();
     let (report, done) = chat.tool_answer();
     assert!(done && report.contains("echo: hello"), "{report}");
     assert!(report.contains("the chat moved to another conversation"));

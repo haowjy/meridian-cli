@@ -4,6 +4,7 @@
 //!
 //! The records are of many builds, and some are damaged. What can't be read is named in [`Project::problems`] and passed over.
 
+mod policy;
 mod sessions;
 mod spawns;
 mod time;
@@ -11,10 +12,11 @@ mod time;
 use crate::transport::names_in;
 use meridian_engine::adapter::{HarnessKind, Surroundings, native_store};
 use meridian_engine::{HOME_VARIABLE, running_since};
+pub use policy::{Policies, Policy, PolicyRef};
 use serde::Deserialize;
 pub use sessions::Chat;
 pub use spawns::{Launch, Spawn, State};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -65,21 +67,41 @@ pub fn read(home: &Path, id: String) -> Project {
 impl Project {
     /// What needs more than one record: which still run.
     fn settle(&mut self, directory: &Path) {
-        for id in with_live_owner(directory) {
+        for id in open_chats(directory, &self.spawns) {
             if let Some(chat) = self.chats.get_mut(&id) {
                 chat.runs = true;
             }
         }
-        // The one that such a process has gone on with has no owner of its own.
-        for spawn in self.spawns.values().filter(|it| it.runs) {
-            let shown = [&spawn.chat_id, &spawn.current_chat_id];
-            for chat in shown.into_iter().flatten() {
-                if let Some(chat) = self.chats.get_mut(chat) {
-                    chat.runs = true;
-                }
-            }
-        }
     }
+}
+
+/// Whether one that was imported from this project runs there now, or another session with its conversation: that of a chat is in the
+/// records of the spawns that it ran in, which are far shorter than `sessions.jsonl`.
+pub fn runs_now(
+    directory: &Path,
+    chat: Option<&str>,
+    spawn: Option<&str>,
+    conversation: Option<(HarnessKind, &str)>,
+) -> bool {
+    // What can't be read says nothing, as for an import.
+    let spawns = spawns::read(&directory.join("spawns"), &mut Vec::new()).unwrap_or_default();
+    let open = open_chats(directory, &spawns);
+    let is_it = |it: &Spawn| {
+        let its = it.cli.as_deref().zip(it.native_id.as_deref());
+        spawn == Some(&it.id)
+            || its.is_some() && its == conversation.map(|(cli, id)| (cli.name(), id))
+    };
+    let is_open = |it: &Spawn| it.runs || it.chats().any(|chat| open.contains(chat));
+    chat.is_some_and(|it| open.contains(it)) || spawns.values().any(|it| is_it(it) && is_open(it))
+}
+
+fn open_chats(directory: &Path, spawns: &BTreeMap<String, Spawn>) -> BTreeSet<String> {
+    let mut open = BTreeSet::from_iter(with_live_owner(directory));
+    // The one that such a process has gone on with has no owner of its own.
+    for spawn in spawns.values().filter(|it| it.runs) {
+        open.extend(spawn.chats().cloned());
+    }
+    open
 }
 
 /// The chats that a program has open, by the leases that those wrote.
