@@ -1,9 +1,12 @@
 //! `spawn`: start an agent, wait for it and print its report.
 
-use super::args::{Args, absolute, parse_approval, parse_effort, parse_harness, parse_program};
+use super::args::{Args, absolute};
+use super::start::{How, Reading, Start, read_named};
+use super::thread::would_start;
 use super::wait::Waiting;
 use super::{Action, Commands, Common, DONE, Reply, action, environment, say_warnings};
 use crate::client::{Client, unexpected};
+use meridian::limits::is_variable;
 use meridian::plain::aside;
 use meridian::wire::{
     Accepted, ClientRequest, ClientResponse, Continued, NewSpawn, SpawnFrom, SpawnRequest, Task,
@@ -11,16 +14,15 @@ use meridian::wire::{
 };
 use serde_json::json;
 use std::io;
-use std::path::{Path, PathBuf};
 
 pub const COMMANDS: Commands = Commands {
     usage: "  meridian-next spawn --agent <name> | --skills <names> | --harness <name> | --fork [<handle>] | --from [<handle>]
-                      --prompt <text> [options]
-      Run an agent and print its report.
-      --agent <name>               one of the project's agents, as Mars knows it: its instructions, model and
+                      --prompt <text> | --prompt-file <path> [options]
+      Run an agent and print its report: `spawn --bg -a coder --prompt-file brief.md`
+      -a, --agent <name>           one of the project's agents, as Mars knows it: its instructions, model and
                                    harness. --harness and --model overrule the last two
-      --skills <name>[,<name>...]  give it these skills of the project's too, with those that they bring along, or start one
-                                   that has only them; repeatable, also -s: `spawn --skills testing --prompt \"...\"`
+      -s, --skills <name>[,...]    give it these skills of the project's too, with those that they bring along, or start one
+                                   that has only them; repeatable: `spawn -s testing -p \"...\"`
       --harness <name>             claude, codex, agy, pi or opencode
       --fork [<handle>]            a copy of this conversation, a spawn's or a chat's, or of your own: it knows all
                                    that was said there, and the original goes on undisturbed. It runs just as that
@@ -36,23 +38,33 @@ pub const COMMANDS: Commands = Commands {
                                    unless you name others; --agent \"\" is for none. Its --approval carries over only if
                                    stricter and you haven't set one here. From another project or machine come only
                                    the references
-      --prompt-file <path>         read the prompt from a file, or from stdin with -
+      -p, --prompt <text>          what it is to do
+      --prompt-file <path>         read that from a file, or from stdin with -
+      -f, --file <path>            a file that goes with the prompt: a text of at most 100 KiB as it is, anything else by its
+                                   name, for the agent to read. Repeatable. A relative path is from the directory you run this in,
+                                   not --task-dir
       --system-prompt-file <path>  give the agent these instructions. Not with --agent or --skills, which bring their own
-      --model <name>               which of the harness's models
+      -m, --model <name>           which of the harness's models
       --effort <level>             how hard it thinks: none, minimal, low, medium, high, xhigh or max, where supported.
                                    auto leaves it to the harness. By default the agent's own
       --approval <mode>            what it does unasked: open (everything), auto (a model of the harness's own decides) or
                                    confirm (a person does, in `attach`). By default the agent's own mode, or open. What an
                                    agent starts is never more open than the agent itself. pi and opencode only run open
+      --yolo                       the same as --approval open
       --program <path>             run this instead of the harness's own program
       --arg <argument>             pass this to it; repeatable
       --task-dir <path>            the directory it works in; by default yours if you are an agent, else the one you
                                    are in. It is told so: every CLI starts in the root of its project, which is
                                    yours if you are an agent, else that of the directory you are in, whatever
                                    --task-dir says. The root of a linked worktree is the main checkout
+      --env <name>=<value>         for its environment, above what this command has there. Repeatable. It isn't kept: started
+                                   again later, as by a message once it has ended, the spawn goes without
       --work <name>                the work item it is part of; by default yours
       --desc <text>                what it is for, in one line, for the lists
-      --bg                         return at once. A spawn gets the report by itself once its turn has ended,
+      --dry-run                    start nothing, and print what would start: harness, model, effort, approval, directories and the
+                                   CLI's command, and which rules of the agent's profile that CLI can't be held to. --json has
+                                   the whole first prompt too. For a new spawn or a fork on this machine
+      --bg                         return at once; --no-bg, which is the default, waits for the report. A spawn gets the report by itself once its turn has ended,
                                    and so does a chat, or with its person's next prompt. A person gets it with
                                    `spawn wait`
       --continue <handle>          go on with an ended spawn, which becomes yours. It keeps its harness,
@@ -68,6 +80,9 @@ pub const COMMANDS: Commands = Commands {
     parse: &[("spawn", parse)],
 };
 
+/// How long a prompt may get by the files that go with it. Of those that don't fit only the names go.
+const MOST_WITH_FILES: usize = 1 << 20;
+
 /// What a fork has from its parent, for good: it would miss the parent's prompt cache with anything else.
 const FIXED_IN_A_FORK: &[&str] = &[
     "--agent",
@@ -76,22 +91,12 @@ const FIXED_IN_A_FORK: &[&str] = &[
     "--model",
     "--effort",
     "--approval",
+    "--yolo",
     "--program",
     "--arg",
     "--task-dir",
     "--system-prompt-file",
 ];
-
-/// The tool reads for an agent, and a shell's own commands read as that shell can.
-fn read_named(path: String, for_tool: bool) -> io::Result<String> {
-    let text = match path.as_str() {
-        "-" if for_tool => Err(io::Error::other("there is no stdin to read here")),
-        "-" => io::read_to_string(io::stdin()),
-        path if for_tool => meridian::files::read(Path::new(path)),
-        path => std::fs::read_to_string(path),
-    };
-    text.map_err(|why| io::Error::new(why.kind(), format!("{path}: {why}")))
-}
 
 /// On whichever system the other machine has.
 fn is_absolute_anywhere(path: &str) -> bool {
@@ -102,17 +107,21 @@ fn is_absolute_anywhere(path: &str) -> bool {
     path.starts_with(['/', '\\']) || has_drive
 }
 
+/// What was given for the agent's environment, above what this command itself has.
+fn parse_env(args: &mut Args) -> Result<Vec<(String, String)>, String> {
+    let given = args.values("--env")?;
+    let pairs = given.iter().map(|it| {
+        let pair = it.split_once('=').filter(|(name, _)| !name.is_empty());
+        let pair = pair.map(|(name, value)| (name.to_owned(), value.to_owned()));
+        // Not what was given, which may be a secret alone.
+        pair.ok_or_else(|| "--env takes NAME=VALUE".to_owned())
+    });
+    pairs.collect()
+}
+
 fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
     // It is to run on another machine.
     let is_elsewhere = common.machine.is_some();
-    let sources = args.sources();
-    if !sources.is_empty()
-        && let Some(other) = args.any_of(&["--fork", "--continue"])
-    {
-        return Err(format!(
-            "--from can't be combined with {other}, which has the whole conversation already"
-        ));
-    }
     let fork = args.optional_value("--fork");
     if fork.is_some() {
         if is_elsewhere {
@@ -128,6 +137,12 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
                     .to_owned(),
             );
         }
+        if args.any_of(&["--from"]).is_some() {
+            return Err(
+                "--from can't be combined with --fork, which has the whole conversation already"
+                    .to_owned(),
+            );
+        }
         if let Some(fixed) = args.any_of(FIXED_IN_A_FORK) {
             return Err(format!(
                 "--fork can't take {fixed}: a fork runs just as its parent does. `spawn {fixed}` without --fork starts \
@@ -135,45 +150,54 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
             ));
         }
     }
-    let passed = args.values("--arg")?;
+    let start = Start::read(&mut args, "spawn", is_elsewhere)?;
     let background = args.flag("--bg");
-    let resume = args.value("--continue")?;
-    let harness = parse_harness(&mut args)?;
-    let agent = args.value("--agent")?;
-    let skills = args.skills()?;
-    let task_dir = args.value("--task-dir")?;
+    // Without either it is the same.
+    args.flag("--no-bg");
     let system_prompt_file = args.value("--system-prompt-file")?;
     let description = args.value("--desc")?;
-    let work = args.value("--work")?;
-    let keeps = [&agent, &task_dir, &system_prompt_file, &description];
-    let names_another = harness.is_some() || !skills.is_empty();
-    if resume.is_some() && (names_another || keeps.iter().any(|it| it.is_some())) {
-        let problem = "a continued spawn keeps its agent, skills, harness, directory, instructions and \
-                       description";
-        return Err(problem.to_owned());
+    let own_env = parse_env(&mut args)?;
+    let [] = args.positional("only options")?;
+    if !own_env.is_empty() && is_elsewhere {
+        return Err(
+            "--env can't be combined with --machine: the agent gets the environment of that user's login shell"
+                .to_owned(),
+        );
     }
-    if system_prompt_file.is_some() && (agent.is_some() || !skills.is_empty()) {
+    if start.resume.is_some() && (system_prompt_file.is_some() || description.is_some()) {
+        return Err("a continued spawn keeps its instructions and description".to_owned());
+    }
+    if system_prompt_file.is_some() && (start.agent.is_some() || !start.skills.is_empty()) {
         return Err("--agent and --skills bring their own instructions, so they can't be combined with --system-prompt-file".to_owned());
     }
-    let program = match is_elsewhere {
-        true => args.value("--program")?.map(PathBuf::from),
-        false => parse_program(&mut args)?,
-    };
+    if !start.prompt.is_given() {
+        return Err("--prompt or --prompt-file is required".to_owned());
+    }
+    let names_one = start.names_one();
+    let Start {
+        how,
+        resume,
+        from: sources,
+        harness,
+        agent,
+        skills,
+        task_dir,
+        work,
+        prompt,
+        dry_run,
+    } = start;
+    let How {
+        program,
+        args: passed,
+        model,
+        effort,
+        approval,
+    } = how;
     // One that is relative means this project's directory here, and that place in the project there.
     let (task_dir, task_dir_there) = match task_dir {
         Some(it) if is_elsewhere && is_absolute_anywhere(&it) => (None, Some(it)),
-        it => (it, None),
+        it => (it.map(absolute).transpose()?, None),
     };
-    let model = args.value("--model")?;
-    let effort = parse_effort(&mut args)?;
-    let approval = parse_approval(&mut args)?;
-    let (prompt, prompt_file) = match (args.value("--prompt")?, args.value("--prompt-file")?) {
-        (Some(prompt), None) => (prompt, None),
-        (None, Some(path)) => (String::new(), Some(path)),
-        (Some(_), Some(_)) => return Err("give --prompt or --prompt-file, not both".to_owned()),
-        (None, None) => return Err("--prompt or --prompt-file is required".to_owned()),
-    };
-    let [] = args.positional("only options")?;
     let from = match (fork, resume) {
         (Some(parent), _) => SpawnFrom::Fork(parent.map_or(ThreadRef::Caller, ThreadRef::Thread)),
         (None, Some(handle)) => SpawnFrom::Continued(Continued {
@@ -184,7 +208,7 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
             effort,
             approval,
         }),
-        (None, None) if !names_another && agent.is_none() && sources.is_empty() => {
+        (None, None) if !names_one && sources.is_empty() => {
             return Err("--agent, --skills, --harness, --fork or --from is required".to_owned());
         }
         (None, None) => SpawnFrom::New(NewSpawn {
@@ -196,21 +220,26 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
             approval,
             system_prompt: None,
             caller_dir: Some(absolute(".")?),
-            task_dir: task_dir.map(absolute).transpose()?,
+            task_dir,
             agent,
             skills,
             task_dir_there,
             from: sources,
         }),
     };
+    let mut env = environment();
+    env.retain(|(name, _)| !own_env.iter().any(|it| is_variable(name, &it.0)));
+    let only_now: Vec<_> = own_env.iter().map(|it| it.0.clone()).collect();
+    env.extend(own_env);
     let mut request = SpawnRequest {
         task: Task {
-            prompt,
+            prompt: String::new(),
             work,
             description,
+            dry_run,
         },
         from,
-        env: environment(),
+        env,
     };
     Ok(action(async move |client, json| {
         // It is there for a person and for tests. The agent's shell may be in a sandbox of its CLI's, and its tool isn't.
@@ -222,31 +251,41 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
         if client.origin.from_mcp && program.is_some() {
             return Err(io::Error::other("--program is not allowed over MCP"));
         }
-        let read = |path| read_named(path, client.origin.from_mcp);
+        let for_tool = client.origin.from_mcp;
         if let SpawnFrom::New(new) = &mut request.from {
+            let read = |path| read_named(path, for_tool);
             new.system_prompt = system_prompt_file.map(read).transpose()?;
         }
-        if let Some(path) = prompt_file {
-            request.task.prompt = read(path)?;
+        request.task.prompt = prompt.text(&Reading {
+            for_tool,
+            is_elsewhere,
+            most: MOST_WITH_FILES,
+        })?;
+        let mut accepted = match client.ask(ClientRequest::Spawn(request)).await? {
+            ClientResponse::Accepted(accepted) => accepted,
+            ClientResponse::WouldStart(it) => {
+                return Ok(Reply::new(would_start(&it, json)?, json, DONE));
+            }
+            other => return Err(unexpected(&other)),
+        };
+        if !only_now.is_empty() {
+            accepted.warnings.push(format!(
+                "--env isn't kept: {} has {} for now, and not if it is started again later, as by a message once it has ended",
+                accepted.handle,
+                only_now.join(", ")
+            ));
         }
-        spawn(client, request, background, json).await
+        follow(client, accepted, background, json).await
     }))
 }
 
-async fn accepted(client: &Client, request: ClientRequest) -> io::Result<Accepted> {
-    match client.ask(request).await? {
-        ClientResponse::Accepted(accepted) => Ok(accepted),
-        other => Err(unexpected(&other)),
-    }
-}
-
-async fn spawn(
+/// What is said of one that has started, and its report unless it runs in the background.
+async fn follow(
     client: &mut Client,
-    request: SpawnRequest,
+    accepted: Accepted,
     background: bool,
     json: bool,
 ) -> io::Result<Reply> {
-    let accepted = accepted(client, ClientRequest::Spawn(request)).await?;
     // Wherever it runs, it is a spawn of this machine's.
     client.machine = None;
     let handle = &accepted.handle;

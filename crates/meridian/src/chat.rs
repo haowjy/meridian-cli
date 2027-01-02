@@ -2,29 +2,24 @@
 //! here, so the CLI runs on when this program is killed.
 //!
 //! **A chat's CLI has the terminal to itself** (`chat.rs`). `meridian-next` starts it, waits beside it and relays
-//! nothing, so the CLI runs on when `meridian-next` is killed. Its environment is made there, and only that of a chat
-//! whose TUI has a server goes to the daemon, for the server's shim, and that of one with an agent or that goes on, for what
-//! the daemon asks Mars and the CLI. Of any other chat's, only the `MERIDIAN_*`
-//! variables that a launch reads go. A shell with job control takes the terminal back once `meridian-next` is dead,
-//! and Claude then exits: only a relay could prevent that.
+//! nothing, so the CLI runs on when `meridian-next` is killed. Its environment is made there, and goes to the daemon too
+//! (never written to disk) for Mars, CLI checks and any server's shim. A shell with job control takes the terminal back
+//! once `meridian-next` is dead, and Claude then exits: only a relay could prevent that.
 
 mod agy;
 
 use crate::client::{Client, unexpected};
-use crate::command::how_to_continue;
-use meridian::config::schema::{KEY_CATALOG, ReadBy};
+use crate::command::{how_to_continue, would_start};
 use meridian::ignore_interrupts;
 use meridian::image::Image;
-use meridian::limits::{PROXY_SECRET_VARIABLE, child_environment, is_variable, with_configured};
+use meridian::limits::{PROXY_SECRET_VARIABLE, child_environment, with_configured};
 use meridian::plain::{aside, plain};
 use meridian::transport::Home;
 use meridian::wire::{
     ChatLaunch, ChatStartRequest, ClientRequest, ClientResponse, ShimOf, TerminalInfo,
 };
-use meridian_engine::adapter::{
-    ChatClient, HarnessKind, Surroundings, agy_tui, capabilities, store_variables, tui_resumes_by,
-};
-use meridian_engine::{AttemptSpec, HOME_VARIABLE, LaunchMode, cleanup_attempt, start_cli};
+use meridian_engine::adapter::{Surroundings, agy_tui, tui_resumes_by};
+use meridian_engine::{AttemptSpec, LaunchMode, cleanup_attempt, start_cli};
 use serde_json::Value;
 use std::io::{self, IsTerminal};
 use std::process::{Command, ExitCode, Stdio};
@@ -38,29 +33,16 @@ pub async fn chat(
     client: &Client,
     mut request: ChatStartRequest,
     env: Vec<(String, String)>,
+    json: bool,
 ) -> io::Result<ExitCode> {
     let home = Home::from_environment()?;
-    let harness = match &request.resume {
-        Some(handle) => {
-            let state = client.show(handle, None).await?;
-            request.resume = Some(state.handle);
-            state.harness
-        }
-        None => request.harness,
-    };
-    let has_server =
-        harness.is_some_and(|harness| capabilities(harness).chat_client == ChatClient::ServersShim);
-    // Of one that goes on, an agent's profile may be worked out again and the CLI be asked for its version.
-    // So may one that starts from another session have all that this one had.
-    let asks_mars = request.agent.is_some() || !request.skills.is_empty();
-    if has_server || asks_mars || request.resume.is_some() || !request.from.is_empty() {
-        // What the agent runs is the server's, which the daemon starts, as it does those.
-        request.env = env.clone();
-    } else {
-        request.env = launch_variables(&env);
-    }
+    request.env = env.clone();
     let mut launch = match client.ask(ClientRequest::ChatStart(request)).await? {
         ClientResponse::ChatLaunch(launch) => launch,
+        ClientResponse::WouldStart(it) => {
+            println!("{}", plain(&would_start(&it, json)?));
+            return Ok(ExitCode::SUCCESS);
+        }
         other => return Err(unexpected(&other)),
     };
     for warning in &launch.warnings {
@@ -164,17 +146,6 @@ pub async fn chat(
     // Windows has codes that don't fit.
     let code = code.and_then(|code| u8::try_from(code).ok());
     Ok(code.unwrap_or(1).into())
-}
-
-/// Those that set something for a launch, which the daemon works out, or say where its CLI keeps its conversations.
-fn launch_variables(env: &[(String, String)]) -> Vec<(String, String)> {
-    let read = KEY_CATALOG.iter().filter(|it| it.read_by == ReadBy::Launch);
-    let stores = HarnessKind::ALL.into_iter().flat_map(store_variables);
-    let names = read.filter_map(|it| it.env_var).chain(stores.copied());
-    let names: Vec<_> = names.chain([HOME_VARIABLE]).collect();
-    let is_read = |name: &str| names.iter().any(|it| is_variable(name, it));
-    let found = env.iter().filter(|(name, _)| is_read(name));
-    found.cloned().collect()
 }
 
 fn spec(launch: ChatLaunch, env: Vec<(String, String)>, home: &Home) -> io::Result<AttemptSpec> {

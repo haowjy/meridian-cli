@@ -64,7 +64,7 @@ impl Daemon {
         };
         match self.clear(asked, look).await? {
             Seen::Answer(answer) => Ok(answer),
-            Seen::Launch(cleared, ()) => self.begin(asked, &task, prepared, cleared, None),
+            Seen::Launch(cleared, ()) => self.begin_or_show(asked, &task, prepared, cleared).await,
         }
     }
 
@@ -203,6 +203,20 @@ impl Daemon {
         Launching::new((recipe, texts), before, project, env)
     }
 
+    /// What was asked for of this machine: with `--dry-run` only what it comes to.
+    pub async fn begin_or_show(
+        self: &Rc<Self>,
+        asked: &Asked,
+        task: &Task,
+        prepared: Prepared,
+        cleared: Cleared,
+    ) -> io::Result<ClientResponse> {
+        match task.dry_run {
+            true => self.spawn_to_be(asked, task, prepared, cleared).await,
+            false => self.begin(asked, task, prepared, cleared, None),
+        }
+    }
+
     /// Have the spawn on disk before anything of it runs. `report_to` when it is another machine's, which gets its report.
     pub fn begin(
         self: &Rc<Self>,
@@ -257,20 +271,14 @@ impl Daemon {
             .and_then(|it| it.before.instructions_held.clone());
         facts.extend(held.map(|name| Fact::InstructionsHeld { name }));
         let recipe = cleared.recipe();
-        let given = self.give(&project, &handle, created_work.as_deref(), recipe)?;
+        let given = briefing::give(&project, &handle, created_work.as_deref(), recipe)?;
         let opening = briefing::opening(&handle, &asked.caller, &given, &recipe.places);
-        let introduction = match copied {
-            Some(copied) => Some(format!("{}\n\n{opening}", copied.introduction(&handle))),
-            None => [Some(opening), handoff.introduction()]
-                .into_iter()
-                .flatten()
-                .reduce(|a, b| format!("{a}\n\n{b}")),
-        };
+        let introduction = introduction(&handle, opening, copied.as_deref(), &handoff);
         let mut message = first_message(
             attempt.2.clone(),
             &asked.caller,
             task.prompt.clone(),
-            introduction,
+            Some(introduction),
         );
         message.report_to = report_to;
         let start = Start {
@@ -284,4 +292,19 @@ impl Daemon {
         self.threads.borrow_mut().insert(handle, thread);
         Ok(response)
     }
+}
+
+/// What a new spawn is told ahead of its task.
+pub fn introduction(
+    handle: &str,
+    opening: String,
+    copied: Option<&Copied>,
+    handoff: &Handoff,
+) -> String {
+    let (first, last) = match copied {
+        Some(copied) => (Some(copied.introduction(handle)), None),
+        None => (None, handoff.introduction()),
+    };
+    let parts = first.into_iter().chain([opening]).chain(last);
+    Vec::from_iter(parts).join("\n\n")
 }

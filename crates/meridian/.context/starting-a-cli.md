@@ -53,3 +53,9 @@ and `chat_start.rs` do this.
 - **How a CLI is given them is the adapter's** (`NewInstructions`). The daemon names no CLI for it, and sets
   `LaunchRequest::instructions_changed` only where they are lacking: a session that changed nothing starts as ever and keeps
   its cache. So a text that is made for a launch must be the same each time: no date, number or path that changes.
+- **`--dry-run` goes through all of a start but its first line on disk** (`daemon/dry_run.rs`), and the CLI is planned by what plans the real
+  one: the shim's `plan` for a spawn, `plan_tui` for a chat. So add what a start checks, warns of or passes before that line, and it
+  shows there too. The launch's own texts aren't on disk then, so the shim's `plan` is given how to read them. Its answer has no secret:
+  no variable's value, and for what `LaunchPlan::shown_args` leaves out of a CLI's settings, which have parts of the person's own.
+  The option is a field of the start, not of its own request, so that an older daemon refuses it instead of starting.
+- **Mars is the one beside Meridian's own program, else the one on the `PATH`** (`mars::beside`), for the daemon and for `meridian-next mars` alike.

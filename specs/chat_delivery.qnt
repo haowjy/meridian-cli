@@ -25,6 +25,8 @@ module chat_delivery {
   type Cli = Claude | Pi | Codex | OpenCode | Agy
 
   // Of one offer, or of the answer to a `spawn wait`. `marked`: those that it says may have arrived before.
+  // `along`: it goes with a prompt of the person's. The one that a chat is started with is such a prompt too: it comes as an
+  // offer, and what else there is for the chat goes along with it.
   type Text = { n: int, reports: Set[int], marked: Set[int], along: bool, proc: int }
   type Made = { text: Text, isOpen: bool } // no longer open: nobody could tell, and the next client is asked once more
   type Journal = { debts: Debts, made: Set[Made] }

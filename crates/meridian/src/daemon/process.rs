@@ -170,11 +170,25 @@ impl Daemon {
         given: Vec<(String, String)>,
     ) -> io::Result<(ShimLaunch, Recipe)> {
         let (recipe, env) = cleared.into_parts(thread)?;
+        let launch = self.launch_by(thread, proc_num, attempt_id, &recipe, env, given)?;
+        Ok((launch, recipe))
+    }
+
+    /// What the shim is told. The files that it names are there only for one that starts.
+    pub fn launch_by(
+        &self,
+        thread: &Thread,
+        proc_num: u32,
+        attempt_id: &str,
+        recipe: &Recipe,
+        env: Vec<(String, String)>,
+        given: Vec<(String, String)>,
+    ) -> io::Result<ShimLaunch> {
         let token = self.key.token(&thread.handle, proc_num);
         let tui_server = recipe.mode == LaunchMode::NativeTui;
         let prompt = recipe.system_prompt_hash.as_ref();
         let policy = recipe.held_to_hash.as_ref();
-        let launch = ShimLaunch {
+        Ok(ShimLaunch {
             attempt_id: attempt_id.to_owned(),
             thread_handle: thread.handle.clone(),
             proc_num,
@@ -202,8 +216,7 @@ impl Daemon {
             daemon_image: self.image.path.clone(),
             tui_server,
             proxy_secret: tui_server.then(|| self.key.proxy_secret(&thread.handle, proc_num)),
-        };
-        Ok((launch, recipe))
+        })
     }
 
     pub async fn serve_shim(

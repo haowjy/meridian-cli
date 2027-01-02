@@ -1751,3 +1751,56 @@ fn the_users_own_contexts_may_be_anywhere() {
         assert!(seen.contains("be kind"), "{path}: {seen}");
     }
 }
+
+/// It fails where a way to start something forgets `--dry-run`, which nobody would see before it runs, or where the answer
+/// has a variable's value.
+#[test]
+fn a_dry_run_starts_nothing_keeps_nothing_and_shows_no_variable() {
+    let home = Home::new();
+    let first = home.start("one", &[]);
+    home.wait_until(&first, |it| it.status.is_over());
+    let threads = || {
+        let project = std::fs::read_dir(home.state().join("projects")).unwrap();
+        let project = project.map(|it| it.unwrap().path().join("threads"));
+        let found = project.flat_map(|it| std::fs::read_dir(it).unwrap());
+        found.count()
+    };
+    let before = threads();
+    let missing = [
+        "spawn",
+        "--harness",
+        "fake",
+        "--program",
+        AGENT,
+        "-p",
+        "--dry-run",
+    ];
+    assert_eq!(home.output(&missing).status.code(), Some(2));
+    let new = spawn("two", &[]);
+    for start in [&new[..], &["spawn", "--fork", &first, "--prompt", "two"]] {
+        let asked = [
+            start,
+            &["--env", "PROBE=hidden-value", "--dry-run", "--json"],
+        ]
+        .concat();
+        let said = home.run(&asked);
+        let said: serde_json::Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(said["program"], AGENT);
+        assert!(said["prompt"].as_str().unwrap().ends_with("two"));
+        assert!(!said.to_string().contains("hidden-value"));
+    }
+    assert_eq!(threads(), before);
+}
+
+/// It fails where the question doesn't end the rearm: then the agent is asked again and again, at a price, and its spawn never ends.
+#[test]
+fn a_spawn_that_keeps_itself_open_is_asked_once_and_then_ends() {
+    let home = Home::new();
+    let config = "[timeouts]\nchild_idle_seconds = 1\n";
+    std::fs::write(home.work.path().join("meridian.toml"), config).unwrap();
+    let (handle, _) = home.start_execution("one", "1500", &[]);
+    home.run(&["spawn", "rearm", &handle, "--reason", "waiting for CI"]);
+    let ended = home.wait_until(&handle, |it| it.status.is_over());
+    assert_eq!(ended.status, Status::Ok);
+    assert!(ended.report.contains("waiting for CI"), "{}", ended.report);
+}

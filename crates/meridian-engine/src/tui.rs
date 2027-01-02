@@ -288,6 +288,8 @@ pub struct TuiRequest<'a> {
     pub policy_hook: Option<&'a PolicyHook>,
     /// The person's own arguments.
     pub passed: &'a [String],
+    /// The person's first prompt is there already, and the host's client gives it to the conversation.
+    pub has_prompt: bool,
 }
 
 /// The error is for the person.

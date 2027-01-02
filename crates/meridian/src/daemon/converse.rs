@@ -298,7 +298,7 @@ impl Daemon {
                  stays as it is"
             )));
         }
-        let opening = self.chats.opening(handle).map(|it| it.kind);
+        let opening = self.chats.opening(handle, false).map(|it| it.kind);
         // Its person's next prompt opens it, and nothing works there either.
         let rests = opening.or(waits_for_person.then_some(OpeningKind::Idle { since_ms: 0 }));
         let holds_back = match rests.filter(|_| !delivery.wake) {
@@ -404,7 +404,10 @@ impl Daemon {
                 let state = &thread.borrow().state;
                 let kept = kept_for(&asked.caller, state, held)?;
                 let (from, introduction) = (kept.from.clone(), kept.introduction.clone());
-                HeldMessage::new(id, from, introduction, kept.text.clone(), !refused)
+                let text = kept.text.clone();
+                let mut message = HeldMessage::new(id, from, introduction, text, !refused);
+                message.first = kept.first;
+                message
             }
             None => {
                 let introduction = self.introduction(asked, thread)?;
@@ -638,7 +641,7 @@ impl Daemon {
             successors,
         });
         let recipe = cleared.recipe();
-        let given = self.give(&ready.project, handle, work.as_deref(), recipe)?;
+        let given = briefing::give(&ready.project, handle, work.as_deref(), recipe)?;
         let mut notice = thread.borrow().notice(&ready.leftovers)?;
         if changed {
             let mut opening = briefing::opening(handle, caller, &given, &recipe.places);

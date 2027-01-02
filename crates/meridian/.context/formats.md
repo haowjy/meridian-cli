@@ -25,7 +25,7 @@ the wire, or a CLI. A build may be older or newer than whoever wrote what it rea
     project.
   - **`config.toml` is changed under `locks/user-config.lock`** (`config/edit.rs`).
 
-  - **The links to what a session works on are `projects/<project>/sessions/<ID>/work` and `task`** (`Daemon::give` in `briefing.rs`). An ID is given out
+  - **The link to what a session works on is `projects/<project>/sessions/<ID>/work`** (`WorkLink` in `briefing.rs`). An ID is given out
     once, so no directory there is both programs', and Python passes over one that has none of its own files.
 
   Python's own are the rest of `projects/`, `context/` and everything else: write nothing there. This program's own are `state/`, `run/`, `secrets/`, `hub/`, `clients/`

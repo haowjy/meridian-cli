@@ -42,6 +42,18 @@ What holds for a chat in any CLI, and what is Codex's alone. OpenCode has [a pag
 - **Whether a chat is open is asked of all running TUIs** (`Daemon::open_in`), never of its own process, which may be
   elsewhere. A chat that began in another chat's TUI has none: its `thread.created` carries the recipe.
 
+## The prompt that a chat is started with
+
+- **It is a held message, as the account of a `--from` is** (`HeldMessage::first`), so both come in one turn, and a chat that is killed before
+  that has it when it is opened again. A chat opened on a spawn takes no first prompt: it has no conversation of its own to receive one,
+  and the spawn has a separate journal. **Never make it an argument of the CLI**: others can read it in `ps`, and a `pkill -f` that finds its
+  pattern in the prompt kills the chat.
+- **The client begins that turn once the conversation is on the screen**, and the turn then counts as the person's: without that
+  no report would come after it. `agy` has no conversation before somebody writes, so `tui/agy.rs` starts it with `--prompt-interactive`
+  and a line of ours that the prompt goes along with. OpenCode has none either, so the prompt waits for what its person types.
+- **A plugin that can't submit it yet, as the box isn't empty, keeps it and looks again** (`begin` in `chat.ts`), and tells the daemon nothing: to
+  be offered it anew each time would fill the journal.
+
 ## A chat's client
 
 - **The client's rules are written twice, and one list of cases holds both to them**: `chat.ts` in the engine's `clients/`, as a plugin

@@ -43,6 +43,8 @@ pub struct Given {
     pub text: String,
     /// The line about it for the person.
     pub shown: Option<String>,
+    /// The person's own first prompt is in it, and opens a conversation that waits for them.
+    pub begins: bool,
 }
 
 /// When a turn ended, and in which conversation.
@@ -57,7 +59,8 @@ struct Rest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Turn {
     /// Only a prompt of the person's opens it, once the CLI has taken it in: there was none since the conversation came on the
-    /// screen, or the last turn was stopped, failed or was refused something.
+    /// screen, or the last turn was stopped, failed or was refused something. The daemon may have such a prompt, by which the chat was
+    /// started.
     Waits {
         rest: Option<Rest>,
         word: Option<String>,
@@ -74,6 +77,7 @@ enum Offer {
     /// there.
     Inserted {
         native_id: String,
+        begins: bool,
     },
     /// What became of it, said until the daemon has it on disk.
     Settling(Fate),
@@ -184,8 +188,13 @@ impl Chat {
         if !self.is_shown(native_id) {
             return;
         }
+        let mut offers = self.offers.values();
+        let begins = offers.any(
+            |it| matches!(it, Offer::Inserted { native_id: to, begins: true } if to == native_id),
+        );
         self.turn = match self.turn {
             Turn::Resting { .. } => Turn::Busy,
+            Turn::Waits { .. } if begins => Turn::Busy,
             // Nobody may hear of its end, so the one before no longer says what goes on.
             Turn::Waits { rest: Some(_), .. } if self.takes_nothing() => Turn::Waits {
                 rest: None,
@@ -419,16 +428,17 @@ impl Chat {
     fn take(&mut self, to: &str, offer: String, text: String, shown: Option<String>) {
         let waited = self.waiting.as_ref().filter(|it| it.id == to);
         let along = waited.map(|it| it.native_id.clone());
-        let native_id = match (&along, &self.turn) {
+        let is_answer = self.turn.word().is_some_and(|it| it == to);
+        let begins = along.is_none() && matches!(self.turn, Turn::Waits { .. });
+        let native_id = match (&along, &self.shown) {
             (Some(native_id), _) => native_id.clone(),
-            (None, Turn::Resting { rest, .. }) if self.turn.word().is_some_and(|it| it == to) => {
-                rest.native_id.clone()
-            }
+            (None, Some(shown)) if is_answer => shown.clone(),
             // What it was for has gone without it.
             _ => return self.settle(offer, Fate::NotArrived),
         };
         let inserted = Offer::Inserted {
             native_id: native_id.clone(),
+            begins,
         };
         self.offers.insert(offer.clone(), inserted);
         let given = Given {
@@ -436,11 +446,14 @@ impl Chat {
             native_id,
             text,
             shown,
+            begins,
         };
         if along.is_some() {
             return self.let_go(Some(given));
         }
-        self.unsay();
+        if !begins {
+            self.unsay();
+        }
         self.acts.push(Act::Start(given));
     }
 
@@ -504,7 +517,7 @@ impl Chat {
         };
         let native_id = native_id.clone();
         let is_open =
-            |it: &Offer| matches!(it, Offer::Inserted { native_id: to } if *to == native_id);
+            |it: &Offer| matches!(it, Offer::Inserted { native_id: to, .. } if *to == native_id);
         if may_start && self.offers.values().any(is_open) {
             return self.look_soon(LOOK_AGAIN);
         }

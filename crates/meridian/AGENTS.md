@@ -37,7 +37,9 @@ that asks a question and says the answer is its arguments and `question!` (`comm
 
 1. `command/<name>.rs`, and for a new file its `mod` and its line in `ALL`, both in `command.rs`. For a new `work` or `config` command,
    update the hint for an unknown subcommand in `Command::parse` too.
-2. `WITH_VALUE` in `command/args.rs` for a new option that takes a value, or `MAY_HAVE_VALUE` if the value is optional.
+2. `WITH_VALUE` in `command/args.rs` for a new option that takes a value, or `MAY_HAVE_VALUE` if the value is optional. A short form or another name
+   for one goes into `ALSO` there. An option that both a chat and a spawn take is read in `command/start.rs`. One of Python Meridian's that isn't
+   built is in `NOT_HERE`, with what to use instead: an agent that learned it there can't ask.
 3. `listing.rs`, for what a new kind of answer looks like to a person.
 4. `daemon/briefing.rs`, if agents should know of it without looking: that text is all that they are told of Meridian's commands.
 

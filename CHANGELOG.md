@@ -6,6 +6,38 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.46.12] - 2027-01-02
+
+### Added
+- `meridian-next` takes the short options of today's `meridian`, and a chat's first prompt: `-a`, `-m`, `-p`, `-s`, `-f`, `-C`, `--prompt-file`, `--work`, `--yolo`, and `--env` for spawns. A chat no longer needs the word `chat`.
+- `--dry-run` for `meridian-next` chats and spawns prints what would start and which rules of the profile the CLI can't be held to, and starts nothing.
+- `meridian-next spawn rearm --reason "..." [--long]` keeps a spawn open while it waits for something that Meridian can't see, such as a CI run.
+
+### Changed
+- `meridian-next spawn done` needs no ID inside a spawn, and says that it took the request. Ctrl-C while waiting for a spawn says that the spawn runs on, and how to wait again or cancel.
+- `meridian-next` uses the Mars beside its own program before the one on `PATH`.
+- Antigravity (`agy`): when the model chooses `compact-now`, Meridian clears the input box, types `/compact` and presses Enter without reading the screen first, so a change in `agy`'s wording can't stop it.
+
+## [0.46.11] - 2027-01-02
+
+### Added
+- `meridian-next` tells an agent why a permission was refused, and `spawn show`, `spawn wait` and `attach` show a person what was refused, by whom and why, including what Claude, Codex or Antigravity refused by itself.
+- `meridian-next` holds an agent to its profile in Claude, Codex and Antigravity: how much it may do without asking, its denied tools and shell commands, its effort and its compaction limit. What a CLI can't be held to is said at the start.
+- `--approval open|auto|confirm` and `--effort <level>` for `meridian-next` spawns, chats and `attach --tui`.
+
+### Changed
+- When a spawn of `meridian-next` asks for a permission, only the person who is attached to it is asked. It waits for them as long as they take. Once nobody has been attached for 5 seconds it is declined, and the agent goes on without it. Before, every request waited for 4 minutes.
+- `spawn wait` and a foreground `spawn` no longer return when the spawn asks for a permission. They go on to its end, and say how to attach.
+- A spawn's report names each tool that was refused and whether the person, nobody or the CLI refused it. It no longer has the person's note. An agent that attaches to a spawn no longer sees its permission requests.
+- `meridian-next` runs agents with open permissions unless the profile, a setting or `--approval` says `auto` or `confirm`. An agent can't start, wake or fork one that is more open than itself.
+- An agent of `meridian-next` that isn't open works in the project's `[workspace]` folders without being asked. A folder from a repository's `meridian.toml` counts only once you agreed, in the same question as its `[env]`.
+
+### Removed
+- `meridian-next spawn answer`. Answer in `meridian-next attach` with `/allow <id>` or `/deny <id>`.
+
+### Fixed
+- Antigravity (`agy`) 1.6.7: when the model answers the idle reminder with `compact-now`, Meridian compacts the conversation again. It typed `/compact` and left it in the input box without pressing Enter.
+
 ## [0.46.10] - 2027-01-01
 
 ### Added

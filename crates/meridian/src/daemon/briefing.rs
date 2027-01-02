@@ -7,7 +7,6 @@
 //! **What differs between two spawns of one agent goes in the first message** ([`opening`]), or they wouldn't share their prompt cache. The
 //! rest ([`instructions`]) is made once for a conversation and kept in `inputs/`.
 
-use super::Daemon;
 use super::context::ContextFolder;
 use super::launch::Profile;
 use super::settings::Project;
@@ -247,7 +246,7 @@ impl WorkLink {
     }
 
     pub fn publish(&self) -> io::Result<()> {
-        lead(&self.link, self.target.as_deref())
+        set_link(&self.link, self.target.as_deref())
     }
 
     pub fn retire_if_changed(&self) -> io::Result<()> {
@@ -268,66 +267,64 @@ pub fn links_of(project: &Project) -> PathBuf {
     of_project.join("sessions")
 }
 
-impl Daemon {
-    /// Make the links of a thread and say what its next process gets. `work_dir_name` is that of its work item.
-    ///
-    /// Python Meridian makes links of the same names, for threads with other IDs (`ids.rs`), and looks at no directory there that has none of
-    /// its own files.
-    pub fn give(
-        &self,
-        project: &Project,
-        handle: &str,
-        work_dir_name: Option<&str>,
-        recipe: &Recipe,
-    ) -> io::Result<Given> {
-        let links = links_of(project).join(handle);
-        fs::create_dir_all(&links)?;
-        let task_dir = plain_path(&recipe.places.task_dir);
-        lead(&links.join("task"), Some(&task_dir))?;
-        let work = WorkLink {
-            link: plain_path(&links.join("work")),
-            target: work_dir_name.and_then(|it| project.work_dir(it)),
-        };
-        let root = project.root.as_deref().map(plain_path);
-        let is_spawn = recipe.mode != LaunchMode::NativeTui;
-        let mut variables = vec![("MERIDIAN_CHAT_ID".to_owned(), handle.to_owned())];
-        // Python Meridian's plugin, which Mars lays into projects, then does nothing. It would write into that Meridian's home.
-        if recipe.harness == HarnessKind::Agy {
-            variables.push(("_MERIDIAN_AGY_RUNNER".to_owned(), "1".to_owned()));
-        }
-        if is_spawn {
-            variables.push(("MERIDIAN_SPAWN_ID".to_owned(), handle.to_owned()));
-        }
-        let paths = [
-            (PROJECT_VARIABLE.to_owned(), root),
-            (TASK_DIR_VARIABLE.to_owned(), Some(task_dir)),
-            (
-                WORK_DIR_VARIABLE.to_owned(),
-                work.path().map(Path::to_owned),
-            ),
-        ];
-        let contexts = project.contexts().0.into_iter();
-        let contexts = contexts.map(|it| (variable_of(&it.name), Some(it.path)));
-        for (name, path) in paths.into_iter().chain(contexts) {
-            let Some(path) = path else {
-                continue;
-            };
-            let path = path.into_os_string().into_string();
-            let path = path.map_err(|_| error(io::ErrorKind::InvalidData, "a path isn't UTF-8"))?;
-            variables.push((name, path));
-        }
-        Ok(Given { work, variables })
+/// What the next process of a thread gets. `work_dir_name` is that of its work item. Nothing is on disk before [`WorkLink::publish`].
+///
+/// Python Meridian makes links of the same name, for threads with other IDs (`ids.rs`), and looks at no directory there that has none of
+/// its own files.
+pub fn give(
+    project: &Project,
+    handle: &str,
+    work_dir_name: Option<&str>,
+    recipe: &Recipe,
+) -> io::Result<Given> {
+    let links = links_of(project).join(handle);
+    let task_dir = plain_path(&recipe.places.task_dir);
+    let work = WorkLink {
+        link: plain_path(&links.join("work")),
+        target: work_dir_name.and_then(|it| project.work_dir(it)),
+    };
+    let root = project.root.as_deref().map(plain_path);
+    let is_spawn = recipe.mode != LaunchMode::NativeTui;
+    let mut variables = vec![("MERIDIAN_CHAT_ID".to_owned(), handle.to_owned())];
+    // Python Meridian's plugin, which Mars lays into projects, then does nothing. It would write into that Meridian's home.
+    if recipe.harness == HarnessKind::Agy {
+        variables.push(("_MERIDIAN_AGY_RUNNER".to_owned(), "1".to_owned()));
     }
+    if is_spawn {
+        variables.push(("MERIDIAN_SPAWN_ID".to_owned(), handle.to_owned()));
+    }
+    let paths = [
+        (PROJECT_VARIABLE.to_owned(), root),
+        (TASK_DIR_VARIABLE.to_owned(), Some(task_dir)),
+        (
+            WORK_DIR_VARIABLE.to_owned(),
+            work.path().map(Path::to_owned),
+        ),
+    ];
+    let contexts = project.contexts().0.into_iter();
+    let contexts = contexts.map(|it| (variable_of(&it.name), Some(it.path)));
+    for (name, path) in paths.into_iter().chain(contexts) {
+        let Some(path) = path else {
+            continue;
+        };
+        let path = path.into_os_string().into_string();
+        let path = path.map_err(|_| error(io::ErrorKind::InvalidData, "a path isn't UTF-8"))?;
+        variables.push((name, path));
+    }
+    Ok(Given { work, variables })
 }
 
 /// Have the link lead there from now on, or be gone.
-fn lead(link: &Path, target: Option<&Path>) -> io::Result<()> {
+pub fn set_link(link: &Path, target: Option<&Path>) -> io::Result<()> {
     if target.is_some_and(|it| platform::is_link(it, link)) {
         return Ok(());
     }
     let Some(target) = target else {
         return remove(link);
     };
+    if let Some(directory) = link.parent() {
+        fs::create_dir_all(directory)?;
+    }
     let temporary = link.with_extension("tmp");
     remove(&temporary)?;
     platform::link(target, &temporary)?;

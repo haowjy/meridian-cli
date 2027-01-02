@@ -2,12 +2,17 @@
 //! own spawns.
 
 use super::requests::{Asked, invalid};
-use super::state::Fact;
+use super::state::{Fact, Rearm};
 use super::thread::Thread;
 use super::{Daemon, Shared};
 use crate::limits::{Authority, Caller};
 use crate::wire::ClientResponse;
 use std::io;
+
+/// Without `--long`: before a prompt cache of five minutes expires.
+const ASKED_AFTER: u64 = 270;
+/// Of why it stays open.
+const LONGEST_REASON: usize = 4 << 10;
 
 impl Daemon {
     pub fn is_own(&self, caller: &Caller, handle: &str) -> io::Result<bool> {
@@ -88,6 +93,47 @@ impl Daemon {
         thread
             .borrow_mut()
             .record_request(vec![Fact::AssignmentWaived { debts }], record)?;
+        self.follow_up();
+        Ok(done)
+    }
+
+    /// `spawn rearm`: its assignment stays open past the end of its turn, until the agent is asked about it, or says or is
+    /// told that it is over.
+    pub fn rearm(
+        &self,
+        asked: &Asked,
+        handle: &str,
+        reason: &str,
+        long: bool,
+    ) -> io::Result<ClientResponse> {
+        let reason = reason.trim();
+        if reason.is_empty() || reason.len() > LONGEST_REASON {
+            return Err(invalid(format!(
+                "say why it stays open, in {LONGEST_REASON} bytes at most"
+            )));
+        }
+        let thread = self.controlled(asked, handle)?;
+        let is_open = {
+            let state = &thread.borrow().state;
+            state.open_assignment().is_some() && !state.is_closing(&state.process)
+        };
+        if !is_open {
+            return Err(invalid(format!(
+                "{handle} has no open assignment. Only a spawn can stay open, and only before its turn has ended"
+            )));
+        }
+        let config = self.project_of(&thread)?.config;
+        let limit = config.effective_config.timeouts.child_idle_seconds;
+        let rearm = Rearm {
+            reason: reason.to_owned(),
+            idle_seconds: if long { limit } else { limit.min(ASKED_AFTER) },
+        };
+        let done = ClientResponse::Done;
+        let kept_open = Fact::AssignmentKeptOpen { rearm: Some(rearm) };
+        let record = asked.record(&done)?;
+        thread
+            .borrow_mut()
+            .record_request(vec![kept_open], record)?;
         self.follow_up();
         Ok(done)
     }

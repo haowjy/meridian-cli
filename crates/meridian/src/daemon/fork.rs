@@ -121,7 +121,9 @@ impl Daemon {
         };
         match self.clear(asked, look).await? {
             Seen::Answer(answer) => Ok(answer),
-            Seen::Launch(cleared, prepared) => self.begin(asked, task, prepared, cleared, None),
+            Seen::Launch(cleared, prepared) => {
+                self.begin_or_show(asked, task, prepared, cleared).await
+            }
         }
     }
 

@@ -53,7 +53,7 @@ interface Rest {
 type Turn =
 	/**
 	 * Only a prompt of the person's opens it: there was none since this copy began or the conversation came on the screen,
-	 * or the last turn was stopped, failed or was refused something.
+	 * or the last turn was stopped, failed or was refused something. The daemon may have such a prompt, by which the chat was started.
 	 */
 	| { is: "waits"; rest?: Rest; word?: string }
 	/** One runs or is about to. */
@@ -62,10 +62,13 @@ type Turn =
 	| { is: "resting"; rest: Rest; word?: string };
 
 type Offer =
-	/** The CLI hasn't got it yet, so it can be taken back. It starts a turn of its own, or goes along with a prompt. */
-	| { is: "held"; native_id: string; text: string; startsTurn: boolean }
+	/**
+	 * The CLI hasn't got it yet, so it can be taken back. It starts a turn of its own, or goes along with a prompt. `begins`: the
+	 * person's own prompt is in it, and opens a conversation that waits for them.
+	 */
+	| { is: "held"; native_id: string; text: string; startsTurn: boolean; begins: boolean }
 	/** The CLI has been given it. Whether it saved it nobody knows yet. */
-	| { is: "inserted"; native_id: string }
+	| { is: "inserted"; native_id: string; begins: boolean }
 	/** What became of it, said until the daemon has it on disk. */
 	| { is: "settling"; fate: Fate }
 	| { is: "settled"; fate: Fate };
@@ -160,7 +163,12 @@ export class Chat {
 
 	/** A turn has begun that isn't one of ours being ended. Whatever began it, that doesn't bring the person back. */
 	turnBegan(native_id: string): void {
-		if (this.here === native_id && this.turn.is !== "waits") this.turn = { is: "busy" };
+		if (this.here === native_id && (this.turn.is !== "waits" || this.begins(native_id))) this.turn = { is: "busy" };
+	}
+
+	/** The person's prompt that the daemon had is in the turn that begins. */
+	private begins(native_id: string): boolean {
+		return [...this.offers.values()].some((it) => it.is === "inserted" && it.begins && it.native_id === native_id);
 	}
 
 	/** A turn has a prompt of the person's: it begins with it, or takes it in while it runs. */
@@ -241,7 +249,7 @@ export class Chat {
 	insert(id: string, native_id: string): string | undefined {
 		const offer = this.offers.get(id);
 		if (offer?.is !== "held" || offer.native_id !== native_id) return undefined;
-		this.offers.set(id, { is: "inserted", native_id });
+		this.offers.set(id, { is: "inserted", native_id, begins: offer.begins });
 		return offer.text;
 	}
 
@@ -344,11 +352,12 @@ export class Chat {
 	private take(to: string, id: string, text: string): void {
 		const { waiting, turn } = this;
 		if (waiting?.id === to) {
-			this.offers.set(id, { is: "held", native_id: waiting.native_id, text, startsTurn: false });
+			this.offers.set(id, { is: "held", native_id: waiting.native_id, text, startsTurn: false, begins: false });
 			waiting.give(id);
-		} else if (turn.is === "resting" && turn.word === to) {
-			this.unsay();
-			this.offers.set(id, { is: "held", native_id: turn.rest.native_id, text, startsTurn: true });
+		} else if (turn.is !== "busy" && turn.word === to && this.here !== undefined) {
+			const begins = turn.is === "waits";
+			if (!begins) this.unsay();
+			this.offers.set(id, { is: "held", native_id: this.here, text, startsTurn: true, begins });
 			void this.begin(id);
 		} else {
 			// The prompt that it was for has gone out alone.
@@ -358,13 +367,15 @@ export class Chat {
 
 	private async begin(id: string): Promise<void> {
 		const { turn } = this;
+		const begins = turn.is === "waits";
 		const isWanted = () => this.offers.get(id)?.is === "held";
+		const isRested = () => begins || this.isRested();
 		let isAsked = false;
 		let isTaken = false;
 		try {
 			// Whoever asks synchronously gets both in one go, with nothing in between.
-			const free = this.isRested() && this.cli.isFree();
-			if ((typeof free === "boolean" ? free : (await free) && this.isRested()) && isWanted()) {
+			const free = isRested() && this.cli.isFree();
+			if ((typeof free === "boolean" ? free : (await free) && isRested()) && isWanted()) {
 				isAsked = true;
 				const taken = this.cli.submit(lineOf(id), id);
 				isTaken = typeof taken === "boolean" ? taken : await taken;
@@ -375,6 +386,8 @@ export class Chat {
 		// It would refuse the next one as well. The person's prompt takes it along.
 		if (isAsked && !isTaken && this.turn === turn && turn.is === "resting") this.turn = { is: "waits", rest: turn.rest };
 		if (isTaken) return;
+		// It hasn't begun yet, or the person is writing. What they send takes the prompt along.
+		if (begins && !isAsked && isWanted()) return this.cli.after(LOOK_AGAIN, () => void (isWanted() && this.begin(id)));
 		if (isWanted()) this.settle(id, "not_arrived");
 		this.sayRests();
 	}
