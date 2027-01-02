@@ -107,15 +107,19 @@ fn notice(warning: &ConfigWarning, caller: &Caller) -> ConfigNotice {
 }
 
 /// Why the project's own variables and folders don't count, where they don't.
-fn env_notice(root: Option<&Path>, config: &CompiledConfig) -> Option<ConfigNotice> {
-    let sets_some = !config.project_env.is_empty() || !config.project_folders.is_empty();
+fn env_notice(
+    root: Option<&Path>,
+    config: &CompiledConfig,
+    folders: &std::collections::BTreeMap<String, String>,
+) -> Option<ConfigNotice> {
+    let sets_some = !config.project_env.is_empty() || !folders.is_empty();
     let (code, message) = match sets_some && config.project_agreed == Some(false) {
         true => (
             "declined_env",
             "none of the project's own variables and folders counts, as the user has said. `meridian-next config confirm` asks again"
                 .to_owned(),
         ),
-        false => ("unconfirmed_env", unconfirmed(root, config)?),
+        false => ("unconfirmed_env", unconfirmed(root, config, folders)?),
     };
     Some(ConfigNotice {
         code: code.to_owned(),
@@ -373,7 +377,12 @@ impl Daemon {
             .last_reload_error(root.as_deref())
             .map(ToString::to_string);
         let notices = config.warnings.iter().map(|it| notice(it, caller));
-        let about_env = env_notice(root.as_deref(), &config);
+        let folders = root
+            .as_deref()
+            .and_then(|it| self.project_at(it).ok())
+            .map(|it| it.folders_to_confirm())
+            .unwrap_or_else(|| config.project_folders.clone());
+        let about_env = env_notice(root.as_deref(), &config, &folders);
         let mut above = root.iter().flat_map(|it| it.ancestors());
         Ok(ConfigShown {
             generation: config.generation,

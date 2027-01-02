@@ -11,9 +11,11 @@ use crate::config::schema::{
     place_context,
 };
 use crate::limits::{Audience, refused};
+use crate::transport::resolved;
 use crate::wire::CallerContext;
 use crate::works::{Item, Works};
 use meridian_engine::plain_path;
+use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -74,26 +76,44 @@ impl Contexts {
         }
     }
 
+    fn not_confirmed(&self, name: &str) -> String {
+        let place = self
+            .root
+            .as_deref()
+            .map(|it| format!(" in {}", plain_path(it).display()))
+            .unwrap_or_default();
+        let confirm = format!("`{} config confirm`{place}", Audience::Person.program());
+        match self.settings.project_agreed {
+            Some(false) => format!("[context.{name}] was declined ({confirm} asks again)"),
+            _ => format!(
+                "[context.{name}] waits for the user to confirm this project's settings ({confirm})"
+            ),
+        }
+    }
+
+    fn from_project(&self, field: &str) -> bool {
+        self.settings
+            .provenance
+            .get(field)
+            .and_then(|it| it.last())
+            .is_some_and(|it| it.layer == Layer::Project)
+    }
+
+    /// Real target of `path` if it leads outside the project root.
+    fn outside_project_path(&self, path: &Path) -> Option<PathBuf> {
+        let root = self.root.as_deref()?;
+        let real_root = root.canonicalize().unwrap_or_else(|_| root.to_owned());
+        let real = resolved(path).ok()?;
+        (!real.starts_with(&real_root)).then_some(real)
+    }
+
     /// `Err` where there is none, with what the user has to do about it if they can.
     fn get(&self, name: &str) -> Result<&ContextConfig, Option<String>> {
         let context = self.config().context.get(name).ok_or(None)?;
         if self.only_users || self.settings.lets_into(name) {
             return Ok(context);
         }
-        let place = self
-            .root
-            .as_deref()
-            .map(|it| format!(" in {}", plain_path(it).display()));
-        let place = place.unwrap_or_default();
-        let confirm = format!("`{} config confirm`{place}", Audience::Person.program());
-        Err(Some(match self.settings.project_agreed {
-            Some(false) => {
-                format!("[context.{name}] was declined ({confirm} asks again)")
-            }
-            _ => format!(
-                "[context.{name}] waits for the user to confirm this project's settings ({confirm})"
-            ),
-        }))
+        Err(Some(self.not_confirmed(name)))
     }
 
     /// Where a context's path leads, which needn't be there. `field` is the setting that says so.
@@ -155,7 +175,8 @@ impl Contexts {
             Err(None) => None,
             Err(Some(why)) => return Err(why),
         };
-        let each = ["path", "archive"].into_iter().filter_map(|field| {
+        let mut fields = Vec::new();
+        for field in ["path", "archive"] {
             let written = context.and_then(|it| match field {
                 "path" => it.path.as_deref(),
                 _ => it.archive.as_deref(),
@@ -165,7 +186,19 @@ impl Contexts {
             let whole = whole.filter(|_| field == "path");
             let key = format!("context.{name}.{field}");
             let found = match (context, written.or(whole)) {
-                (Some(context), Some(written)) => self.locate(context, &key, written),
+                (Some(context), Some(written)) => {
+                    let located = self.locate(context, &key, written);
+                    if let Ok(path) = &located
+                        && !self.only_users
+                        && context.clone_remote().is_none()
+                        && self.from_project(&key)
+                        && self.outside_project_path(path).is_some()
+                        && self.settings.project_agreed != Some(true)
+                    {
+                        return Err(self.not_confirmed(name));
+                    }
+                    located
+                }
                 _ => {
                     if self.only_users
                         && self
@@ -178,25 +211,50 @@ impl Contexts {
                                 _ => it.archive.is_some(),
                             })
                     {
-                        Err("is set by the project, which doesn't count for this caller".to_owned())
+                        Err(
+                            "is set by the project, which doesn't count for this caller; set it in your own config.toml"
+                                .to_owned(),
+                        )
                     } else if let Some(warning) =
                         self.settings.warnings.iter().find(|it| it.key == key)
                     {
                         Err(warning.message.clone())
+                    } else if let Some(default) = self.default(name, field) {
+                        Ok(default)
                     } else {
-                        Ok(self.default(name, field)?)
+                        continue;
                     }
                 }
             };
-            Some((field, found))
-        });
-        Ok(each.collect())
+            fields.push((field, found));
+        }
+        Ok(fields)
     }
 
-    /// The names of all.
+    /// The names of all, including those only mentioned by a warning or hidden from a held caller.
     fn names(&self) -> Vec<&str> {
         let own = self.config().context.keys().map(String::as_str);
-        let mut names: Vec<_> = own.chain(["kb", "work"]).collect();
+        let warned = self.settings.warnings.iter().filter_map(|it| {
+            it.key
+                .strip_prefix("context.")
+                .and_then(|rest| rest.split('.').next())
+        });
+        let hidden = self
+            .only_users
+            .then(|| {
+                self.settings
+                    .effective_config
+                    .context
+                    .keys()
+                    .map(String::as_str)
+            })
+            .into_iter()
+            .flatten();
+        let mut names: Vec<_> = own
+            .chain(["kb", "work"])
+            .chain(warned)
+            .chain(hidden)
+            .collect();
         names.sort_unstable();
         names.dedup();
         names
@@ -233,6 +291,35 @@ impl Project {
         }
     }
 
+    /// Every project folder that needs the owner's yes: `[workspace.*]` and remote `[context.*]`,
+    /// plus any local `[context.*]` whose resolved real path leads outside the project.
+    pub fn folders_to_confirm(&self) -> BTreeMap<String, String> {
+        let mut folders = self.config.project_folders.clone();
+        let contexts = Contexts::of(self);
+        for (name, context) in &self.config.effective_config.context {
+            if context.clone_remote().is_some() {
+                continue;
+            }
+            let outside: Vec<String> = [("path", &context.path), ("archive", &context.archive)]
+                .into_iter()
+                .filter_map(|(field, written)| {
+                    let written = written.as_deref()?;
+                    let key = format!("context.{name}.{field}");
+                    if !contexts.from_project(&key) {
+                        return None;
+                    }
+                    let path = contexts.locate(context, &key, written).ok()?;
+                    let real = contexts.outside_project_path(&path)?;
+                    Some(plain_path(&real).display().to_string())
+                })
+                .collect();
+            if !outside.is_empty() {
+                folders.insert(format!("context.{name}"), outside.join(" and "));
+            }
+        }
+        folders
+    }
+
     /// Every context of the project's that is on this machine, and why each other one isn't.
     pub fn contexts(&self) -> &(Vec<ContextFolder>, Vec<String>) {
         self.contexts
@@ -260,8 +347,12 @@ impl Contexts {
     fn on_this_machine(&self) -> (Vec<ContextFolder>, Vec<String>) {
         let (mut found, mut missing) = (Vec::new(), Vec::new());
         for name in self.names() {
-            let Ok(folders) = self.folders(name) else {
-                continue;
+            let folders = match self.folders(name) {
+                Ok(folders) => folders,
+                Err(why) => {
+                    missing.push(why);
+                    continue;
+                }
             };
             let context = self.config().context.get(name);
             for (field, path) in folders {
@@ -290,6 +381,16 @@ impl Contexts {
                 }
             }
         }
+        // Other warnings on context.* (such as a misspelled key like `context.work.pth`).
+        for warning in &self.settings.warnings {
+            if warning.key.starts_with("context.")
+                && !matches!(warning.key.rsplit('.').next(), Some("path" | "archive"))
+            {
+                missing.push(format!("{}: {}", warning.key, warning.message));
+            }
+        }
+        let mut seen = HashSet::new();
+        missing.retain(|it| seen.insert(it.clone()));
         (found, missing)
     }
 }

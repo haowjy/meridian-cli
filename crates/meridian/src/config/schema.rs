@@ -880,8 +880,7 @@ pub fn merge(layers: &[LayerInput], places: &Places) -> Result<Merged, Vec<Confi
                 continue;
             }
             if source.layer != Layer::User && leads_outside(path, value, &read, places) {
-                let message =
-                    "leads outside the project, which only your own config may do; ignored";
+                let message = "leads outside the project, which only your own config may do";
                 reader.warn("context_outside_project", path, source, message);
                 continue;
             }

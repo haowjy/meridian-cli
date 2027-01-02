@@ -118,7 +118,11 @@ impl Daemon {
         let rules = rules.map(|it| texts.rules(it, inputs)).transpose()?;
         let held = hold(&mut recipe, &mut texts, rules.as_ref(), project)?;
         let goes_by = before.and_then(|it| it.instructions_held.as_deref());
-        let open = unconfirmed(project.root.as_deref(), &project.config);
+        let open = unconfirmed(
+            project.root.as_deref(),
+            &project.config,
+            &project.folders_to_confirm(),
+        );
         if let (Some(why), Some(root)) = (&open, &project.root)
             && asked.has_person()
         {

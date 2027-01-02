@@ -235,8 +235,15 @@ fn parse_context(mut args: Args, _: &mut Common) -> Result<Action, String> {
             };
             return Ok(Reply::new(text, json, DONE));
         }
-        let item = here.own_item();
-        let item = item.as_ref().ok().and_then(Option::as_ref);
+        let mut problems = here.context.problems.clone();
+        let item = match here.own_item() {
+            Ok(item) => item,
+            Err(problem) => {
+                problems.push(problem.to_string());
+                None
+            }
+        };
+        let item = item.as_ref();
         let context = &here.context;
         if json {
             let mut told = json!(context);
@@ -250,6 +257,7 @@ fn parse_context(mut args: Args, _: &mut Common) -> Result<Action, String> {
             told["folders"] = serde_json::Value::Object(folders);
             told["work"] = json!(item.map(Item::name));
             told["active_work_dir"] = json!(active_dir);
+            told["problems"] = json!(problems);
             return Ok(Reply::new(told.to_string(), json, DONE));
         }
         let mut lines = vec![format!("project_id: {}", context.project_id)];
@@ -275,7 +283,7 @@ fn parse_context(mut args: Args, _: &mut Common) -> Result<Action, String> {
         lines.extend(
             folders.map(|(name, path)| format!("{}: {}", folder_label(name), shown_path(path))),
         );
-        let text = with_warnings(lines.join("\n") + "\n", &context.problems);
+        let text = with_warnings(lines.join("\n") + "\n", &problems);
         Ok(Reply::new(text, json, DONE))
     }))
 }

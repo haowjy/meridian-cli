@@ -478,7 +478,10 @@ pub fn resolved(path: &Path) -> io::Result<PathBuf> {
         .find_map(|parent| Some((parent, fs::canonicalize(parent).ok()?)))
         .ok_or_else(|| error(io::ErrorKind::NotFound, path.display().to_string()))?;
     let rest = path.strip_prefix(parent).expect("it is an ancestor");
-    Ok(real.join(rest))
+    Ok(match rest.as_os_str().is_empty() {
+        true => real,
+        false => real.join(rest),
+    })
 }
 
 /// None where there is no such directory. A name that isn't Unicode is left out, as Meridian makes none.

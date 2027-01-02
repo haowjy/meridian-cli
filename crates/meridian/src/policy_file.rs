@@ -51,8 +51,11 @@ mod tests {
         let mut policy = Policy::default();
         policy.denied_commands.push("git push *".to_owned());
         let hook = policy_hook(Path::new("/bin/meridian"), Path::new("/tmp/policy.json")).unwrap();
-        let mut request =
-            LaunchRequest::new(HarnessKind::Codex, SessionMode::Fresh, PathBuf::from("/tmp"));
+        let mut request = LaunchRequest::new(
+            HarnessKind::Codex,
+            SessionMode::Fresh,
+            PathBuf::from("/tmp"),
+        );
         request.policy = policy;
         request.policy_hook = Some(hook);
         let plan = plan_launch(&request).unwrap();
