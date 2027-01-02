@@ -1,9 +1,7 @@
 //! Claude Code, as `claude -p` with stream-json both ways.
 
 pub(crate) mod policy;
-mod task_dir;
 
-use crate::checkouts::UserFiles;
 use crate::contract::{
     AdapterStep, ChatClient, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan,
     LaunchRequest, NewInstructions, Owed, Phase, Readiness, SessionMode, Surroundings, Timer,
@@ -106,9 +104,7 @@ impl Harness for Claude {
             let cli = self.name();
             return Err(LaunchError::PolicyNotHeld { cli });
         }
-        let mut settings = policy::settings(&request.policy, request.policy_hook.as_ref());
-        let of_task_dir = request.task_dir_settings.clone();
-        policy::merge(&mut settings, of_task_dir.unwrap_or_default());
+        let settings = policy::settings(&request.policy, request.policy_hook.as_ref());
         if !settings.is_null() {
             args.extend(["--settings".into(), settings.to_string().into()]);
         }
@@ -133,17 +129,6 @@ impl Harness for Claude {
 
     fn leaves_open(&self, policy: &Policy) -> Vec<String> {
         policy::leaves_open(policy)
-    }
-
-    fn task_dir_settings(
-        &self,
-        request: &LaunchRequest,
-        files: &UserFiles,
-    ) -> Result<Option<Value>, String> {
-        let Some(task_dir) = &request.task_dir else {
-            return Ok(None);
-        };
-        task_dir::settings(request, files, task_dir).map(Some)
     }
 
     fn refuses_message(&self, text: &str) -> Option<&'static str> {

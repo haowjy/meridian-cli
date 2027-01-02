@@ -29,16 +29,12 @@ meanwhile. **Never end an OpenCode server another way while something runs**: Op
 ([.context/clis.md](.context/clis.md#opencode)). **Of a CLI that
 ended by itself the host says `Input::Ended`** before it ends what is left, or the engine goes on sending to it.
 
-**Name an agent's `task_dir` where it isn't `cwd`**, and give the launch what `setup::task_dir_settings` then finds
-(`LaunchRequest::task_dir_settings`): a CLI may have to be told that it may edit there
-([what each does](.context/clis.md#an-agent-that-works-elsewhere-than-its-cli-starts)). It reads the user's files, for which it needs the
-environment that the CLI will get. An error is no reason to stop: launch without, and the CLI asks before it edits there.
-
 **What an agent may do unasked is a `Policy`** (`policy.rs`), the same value for a spawn (`LaunchRequest::policy`) and a chat (`TuiRequest::policy`). One module of
 each CLI, `<cli>/policy.rs`, turns it into arguments and settings for both: put nothing of it anywhere else. Beside it the user's own settings
 stay in force, and only narrow it. What a CLI can't be held to it says in `leaves_open`: a rule that is neither applied nor said there is a bug.
 Give a launch the `policy_hook`, and last what `setup::policy_settings` finds; **an error there is a reason to stop**.
-[How each CLI is held](.context/clis.md#what-holds-an-agent-to-its-policy) says why no CLI's own rules for commands are used.
+[How each CLI is held](.context/clis.md#what-holds-an-agent-to-its-policy) says why no CLI's own rules for commands are used, and
+[what each does in another directory](.context/clis.md#an-agent-that-works-elsewhere-than-its-cli-starts) says how `Policy::folders` opens a linked worktree.
 
 **Before you change a CLI's module, read its section in [.context/clis.md](.context/clis.md).** What was found of a CLI
 goes there.

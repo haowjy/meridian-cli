@@ -1,6 +1,5 @@
 //! Which CLIs there are, and all that a host needs to drive one or to open its TUI.
 
-pub use crate::checkouts::System;
 pub use crate::contract::{
     AcpProgram, ChatClient, Connection, HarnessCapabilities, HarnessKind, HttpRequest, HttpServer,
     LaunchError, LaunchPlan, LaunchRequest, NewInstructions, Readiness, SessionMode,
@@ -115,11 +114,8 @@ pub(crate) fn adapter(request: &LaunchRequest) -> Box<dyn CliAdapter> {
 
 /// With directories that every CLI takes, whatever a host made them of.
 pub(crate) fn for_cli(request: &LaunchRequest) -> LaunchRequest {
-    let cwd = plain_path(&request.cwd);
-    let task_dir = request.task_dir.as_deref().map(plain_path);
     LaunchRequest {
-        task_dir: task_dir.filter(|it| !it.starts_with(&cwd)),
-        cwd,
+        cwd: plain_path(&request.cwd),
         account_dir: request.account_dir.as_deref().map(plain_path),
         own_dir: request.own_dir.as_deref().map(plain_path),
         ..request.clone()

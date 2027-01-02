@@ -360,48 +360,12 @@ worktree of it (Claude 2.1.358, Codex 0.180.0, `agy` 1.6.5, OpenCode 2.6.7, Pi 1
 - **A relative path means the start directory**, in a command and in a file tool, with every CLI. Only `agy`'s file tool
   refuses one. Each command begins there again, whatever the one before did with `cd`. With `cd <worktree> && …` and full
   paths, files and commits land in the worktree, also after a resume and in a fork.
-- **Claude asks before each edit outside its start directory, also in the mode `acceptEdits`.** So a launch names the
-  worktree in `permissions.additionalDirectories` (`LaunchRequest::task_dir`). In `acceptEdits` it then edits there unasked, except in
-  `.claude`, `.git` and `.mcp.json`, and in the default mode it still asks. An allow rule for `Edit` would have it ask in no mode. The
-  setting loads nothing of the worktree's: no `CLAUDE.md`, rules, skills, agents, hooks or servers. In `auto` and `confirm`, a chat's TUI gets the
-  worktree with the other folders of the policy (`claude/policy.rs`).
-- **The rule for all of this: a call may go through in the worktree only if it does in the main checkout, or if a call that does the
-  same there does.** It isn't kept for a worktree *inside* the start directory, such as `main/.worktrees/wt`: a CLI counts that as its
-  own place, so the launch names no `task_dir` and repeats nothing, and a project's `Read(/.env)` doesn't hold in there. Where it can't be told, nothing is given, and the CLI does in the worktree what it does by itself.
-  `live_a_worktree_lets_nothing_through_*` make the same calls in both and look at the files, not at what a CLI says.
-- **Claude's rules that begin with one `/`, and its sandbox's relative paths, count from the main checkout only**, and in the worktree
-  Claude would open what they close. So the launch repeats the project's and the managed ones for the worktree in the same
-  `--settings` (`settings` in `claude/task_dir.rs`). `sources` lists every file that Claude takes settings from, so a
-  new kind goes in there. Only what counts by its place is repeated, from `deny`, `ask`, and the sandbox's
-  `denyRead`, `denyWrite` and `credentials.files`. **A relative rule with a `/` in it, also `./x` and `**/x/y`, is repeated too**: Claude counts it from the start directory and from
-  `task_dir`, which may be `wt/crates` for a start in `main`. A name alone, such as `Read(.env)`, a variable and a host hold in both by themselves.
-- **In doubt the worktree isn't opened**, and Claude asks there as before. The shim writes why to `daemon.log`. It is doubt when
-  - a file can't be read, an entry isn't text, or the sandbox has an `ask` list;
-  - a path may name something in the main checkout, or above it. Only `**` right after a part that holds both checkouts is taken for
-    both, so `//**/.env` is doubt too. So is a path with `..`, `~user` or a leading `!`, and a `Bash` rule with the main checkout's path in its text;
-  - a file to be repeated has another mode than `deny`, such as `mask`;
-  - a `PreToolUse` or `PermissionRequest` hook has an `if` with a path that isn't whole. Claude counts that from the start directory only,
-    a name alone too: `"if": "Read(.env)"` doesn't fire in the worktree, though a `deny` of the same does;
-  - managed settings have `allowManagedPermissionRulesOnly`, by which ours wouldn't count, or a `policyHelper`;
-  - either checkout's own path has a character that rules take for a pattern.
-- **What isn't seen in Claude:** a rule in the *user's* settings with the main checkout's whole path. It doesn't count in the worktree, as
-  in a Claude that they start there by hand, but before this Claude asked there, and in `acceptEdits` it no longer does. Nor managed
-  settings that come from a server or, on macOS, from a profile. Nor a hook whose script compares paths by itself: one that refuses
-  the main checkout's `.env` by its whole path refuses nothing in the worktree. And where the person has Claude's own sandbox allow every command, that lets a
-  command read `.env` in a worktree that we didn't open, though the project's `denyRead: ["./.env"]` closes the main checkout's.
-- **`agy`'s own terminal sandbox hides the worktree**, if the person has turned it on (`enableTerminalSandbox`, or
-  `toolPermission: proceed-in-sandbox` with `--sandbox`) and the worktree is in their home: `No such file or directory`. In the main
-  checkout a command reads and can't write, on Linux and on macOS, unless their own allow list has a `write_file` rule for it. So a launch gives `read_file(<worktree>)`
-  and never a write rule, with `enableTerminalSandbox` and `toolPermission: proceed-in-sandbox`. The file tool then reads `.env` in the
-  worktree without asking, which it asks about in the main checkout, but there `cat .env` doesn't ask either. In another mode it does, so
-  nothing is given. **To see whether a command wrote, look for the file**: `Read-only file system` was once taken for a success.
-- **`agy` counts a relative path in `deny` and `ask` from the main checkout only**, and our rule would open the same in the worktree. So
-  nothing is given while there is an entry that isn't a whole plain path elsewhere, that has the main checkout in its text, or that covers all commands, as `command(*)` does: then `cat .env` isn't unasked in main either
-  (`check_closed` in `agy/task_dir.rs`). `agy` has such lists in three places: `~/.gemini/antigravity-cli/settings.json`,
-  `~/.gemini/config/config.json` and `~/.gemini/config/projects/*.json`. It also looks for an administrator's file in `/etc/antigravity` or
-  `/Library/Application Support/Antigravity`; nobody tried one, so nothing is given where one is.
-- **An allow list in `--settings` takes the place of the person's**, so theirs is in it; their `deny` stays. Never use `--add-dir` for
-  that, with Claude neither: it brings in the rules, hooks and skills of that directory.
+- **`Policy::folders` carries the worktree (and confirmed `[workspace]` folders) in every approval mode**, for both spawns and chats.
+  - **Claude** gets `Policy::folders` in `permissions.additionalDirectories` in every mode (`claude/policy.rs`). In `auto` and `confirm`, Claude otherwise asks before each edit outside its start directory; in `open` (`--dangerously-skip-permissions`), Claude's own `sandbox.enabled` still mounts directories outside the start directory read-only for shell commands unless they are in `additionalDirectories`. The setting loads nothing of the worktree's: no `CLAUDE.md`, rules, skills, agents, hooks or servers. Never use `--add-dir` for this: it brings in the rules, hooks and skills of that directory.
+  - **Codex** gets `Policy::folders` in its sandbox filesystem rules in `auto` and `confirm`; in `open`, `sandbox_mode="danger-full-access"` already lets it work anywhere.
+  - **`agy`** gets `read_file`/`write_file` allow rules for `Policy::folders` in `auto` and `confirm` (`agy/policy.rs`). In `open`, `--dangerously-skip-permissions` already lets `agy` read, edit and run commands in a linked worktree even when the person's settings have `toolPermission: proceed-in-sandbox` or `enableTerminalSandbox: true`.
+- **Accepted limit: a relative `deny` rule in a repository's settings is not repeated for a linked worktree.** Claude and `agy` resolve relative rules (such as `Read(/.env)` or `denyRead: ["./.env"]` in `.claude/settings.json`) against the start directory (the main checkout) only. Meridian does not parse or rewrite repository settings for a linked worktree, so a relative `deny` rule that closes a file in the main checkout does not close the matching file in a linked worktree.
+- **An allow list in `--settings` takes the place of the person's** in `agy`, so theirs is in it (`agy::policy_settings`); their `deny` stays.
 - **`developerInstructions` in a request that opens a Codex thread replace those of the person's configuration.** So
   `add_instructions` in `codex.rs` puts the two together, for a headless run and for a TUI (`TuiLink::open`), after
   `config/read` has said what the person's are. `-c developer_instructions` for `codex app-server` would replace them

@@ -52,11 +52,8 @@ pub const RULES: Rules = Rules {
         "crates/meridian-engine/src/agy.rs",
         "crates/meridian-engine/src/agy/policy.rs",
         "crates/meridian-engine/src/agy/rules.rs",
-        "crates/meridian-engine/src/agy/task_dir.rs",
-        "crates/meridian-engine/src/checkouts.rs",
         "crates/meridian-engine/src/claude.rs",
         "crates/meridian-engine/src/claude/policy.rs",
-        "crates/meridian-engine/src/claude/task_dir.rs",
         "crates/meridian-engine/src/codex.rs",
         "crates/meridian-engine/src/codex/approvals.rs",
         "crates/meridian-engine/src/codex/policy.rs",
@@ -135,10 +132,7 @@ pub const RULES: Rules = Rules {
                     "records and a CLI's own files",
                     &["own_files", "record", "windows_process"],
                 ),
-                (
-                    "where the agent works, and what it may do",
-                    &["checkouts", "policy"],
-                ),
+                ("what an agent may do", &["policy"]),
             ],
         ),
         (

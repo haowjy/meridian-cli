@@ -226,9 +226,7 @@ pub fn hold(
         notes.extend(rules.deny(&mut policy, cli));
         notes.extend(rules.ignored());
     }
-    if !policy.approval.is_open() {
-        add_folders(&mut policy, recipe, project, &mut notes);
-    }
+    add_folders(&mut policy, recipe, project, &mut notes);
     let open = match is_chat {
         true => tui_leaves_open(cli, &policy),
         false => leaves_open(cli, &policy),
@@ -261,12 +259,14 @@ fn add_folders(policy: &mut Policy, recipe: &Recipe, project: &Project, notes: &
             )),
         }
     }
-    let all = [&places.cwd].into_iter().chain(&policy.folders);
-    let mut repositories: Vec<_> = all
-        .flat_map(|it| repository_of(it))
-        .map(|it| plain_path(&it))
-        .collect();
-    repositories.sort();
-    repositories.dedup();
-    policy.repositories = repositories;
+    if !policy.approval.is_open() {
+        let all = [&places.cwd].into_iter().chain(&policy.folders);
+        let mut repositories: Vec<_> = all
+            .flat_map(|it| repository_of(it))
+            .map(|it| plain_path(&it))
+            .collect();
+        repositories.sort();
+        repositories.dedup();
+        policy.repositories = repositories;
+    }
 }
