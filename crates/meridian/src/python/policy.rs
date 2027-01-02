@@ -265,15 +265,16 @@ mod tests {
             let it = policy(json!({ "execution_policy": { "approval": named } }));
             assert_eq!(it.approval(), approval, "{named}");
         }
+        let path = &std::env::temp_dir().join("a.md");
         let agent = |profile: Value| policy(json!({ "agent": "a", "agent_profile": profile }));
         for (profile, is_chat, might) in [
-            (json!({ "path": "/a.md" }), false, false),
-            (json!({ "path": "/a.md" }), true, true),
-            (json!({ "path": "/a.md", "mode": "subagent" }), true, false),
-            (json!({ "path": "/a.md", "mode": "primary" }), false, true),
-            (json!({ "path": "/a.md", "subagents": ["b"] }), false, true),
+            (json!({ "path": path }), false, false),
+            (json!({ "path": path }), true, true),
+            (json!({ "path": path, "mode": "subagent" }), true, false),
+            (json!({ "path": path, "mode": "primary" }), false, true),
+            (json!({ "path": path, "subagents": ["b"] }), false, true),
             (
-                json!({ "path": "/a.md", "subagents": ["b"], "meridian_capabilities": { "spawn": false } }),
+                json!({ "path": path, "subagents": ["b"], "meridian_capabilities": { "spawn": false } }),
                 false,
                 false,
             ),
