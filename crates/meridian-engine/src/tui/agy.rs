@@ -139,23 +139,30 @@ impl Tui for Agy {
     }
 
     /// Not what opens another conversation or begins a turn, nor settings: a spawn has its own, which hold it to its limits.
-    fn headless_args(&self, passed: &[String]) -> Vec<String> {
+    fn headless_args(&self, passed: &[String]) -> (Vec<String>, Vec<String>) {
         let mut kept = Vec::new();
+        let mut dropped = Vec::new();
         let mut args = passed.iter();
         while let Some(arg) = args.next() {
+            if arg == "--" {
+                kept.push(arg.clone());
+                kept.extend(args.cloned());
+                break;
+            }
             let (name, value) = option(arg).unwrap_or_default();
             match name {
                 "i" | "prompt-interactive" | "settings" | "conversation" | "resume" | "r"
                     if value.is_none() =>
                 {
+                    dropped.push(arg.clone());
                     args.next();
                 }
                 "i" | "prompt-interactive" | "settings" | "conversation" | "resume" | "r" | "c"
-                | "continue" => {}
+                | "continue" => dropped.push(arg.clone()),
                 _ => kept.push(arg.clone()),
             }
         }
-        kept
+        (kept, dropped)
     }
 }
 

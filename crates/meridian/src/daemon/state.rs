@@ -179,12 +179,19 @@ impl Recipe {
 
     /// For the copy of a conversation that a TUI with this recipe made. Its agent knows what `parent`'s was told, so it goes on
     /// as that would. The CLI and its screen are those of the TUI.
-    pub fn of_copy(&self, parent: Self) -> Self {
+    pub fn of_copy(&self, mut parent: Self) -> Self {
+        parent.normalize_permissions();
+        let (permission_args, approval_override) =
+            if self.permission_args.is_empty() && self.approval_override.is_none() {
+                (parent.permission_args, parent.approval_override)
+            } else {
+                (self.permission_args.clone(), self.approval_override)
+            };
         Self {
             program: self.program.clone(),
             args: self.args.clone(),
-            permission_args: self.permission_args.clone(),
-            approval_override: self.approval_override,
+            permission_args,
+            approval_override,
             mode: self.mode,
             terminal: self.terminal.clone(),
             native_store: self.native_store.clone(),
@@ -302,6 +309,26 @@ impl There {
     /// An error when this build doesn't know all of it.
     pub fn start(&self, prompt: &str) -> serde_json::Result<RemoteStart> {
         let mut start = self.start.clone();
+        if let Some(root) = start.as_object_mut()
+            && !root.contains_key("options")
+            && let Some(mut spawn) = root.remove("spawn")
+        {
+            if let Some(fields) = spawn.as_object_mut() {
+                for name in ["caller_dir", "task_dir_there"] {
+                    if fields.get(name).is_some_and(Value::is_null) {
+                        fields.remove(name);
+                    }
+                }
+                if fields
+                    .get("from")
+                    .and_then(Value::as_array)
+                    .is_some_and(Vec::is_empty)
+                {
+                    fields.remove("from");
+                }
+            }
+            root.insert("options".into(), spawn);
+        }
         if let Some(task) = start.get_mut("task").and_then(Value::as_object_mut) {
             task.insert("prompt".into(), Value::from(prompt));
         }

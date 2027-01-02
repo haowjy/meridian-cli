@@ -65,8 +65,8 @@ impl Tui for OpenCode {
     }
 
     /// `opencode serve` takes none of them.
-    fn headless_args(&self, _passed: &[String]) -> Vec<String> {
-        Vec::new()
+    fn headless_args(&self, passed: &[String]) -> (Vec<String>, Vec<String>) {
+        (Vec::new(), passed.to_vec())
     }
 
     fn secret_variable(&self) -> Option<&'static str> {

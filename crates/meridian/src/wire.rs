@@ -685,7 +685,7 @@ impl ClientRequest {
     }
 
     /// The program and the arguments that it wants a CLI to be started with. What another machine sends says it by
-    /// [`NewSpawn::how`] alone.
+    /// [`LaunchOptions::how`] alone.
     pub fn how(&self) -> (Option<&Path>, &[String]) {
         let options = match self {
             Self::Spawn(it) => &it.options,
@@ -1786,16 +1786,26 @@ pub fn refused_as(code: &str, message: impl Into<String>) -> std::io::Error {
     std::io::Error::new(kind, Refusal::new(code, message))
 }
 
+/// Shown when the client and the running daemon can't read each other's requests.
+pub const BUILD_MISMATCH: &str = "the running Meridian daemon is a different build from this program and couldn't read the \
+     request. Restart it: `meridian-next daemon stop`, and the next command starts this build";
+
 /// Of what [`ClientResponse::Error`] holds.
 pub fn refusal(message: String, code: String) -> std::io::Error {
-    // It names every operation or field that it does know.
-    let is_unread = ["unknown variant", "unknown field"];
-    if is_unread.iter().any(|it| message.starts_with(it)) {
-        return refused_as(
-            "unknown_operation",
-            "the Meridian daemon that runs is older than this program and doesn't know all that it is asked. Restart it: \
-             `meridian-next daemon stop`, and the next command starts the new one",
-        );
+    // Serde names what it couldn't read, in either direction of a build mismatch.
+    let is_unread = [
+        "unknown variant",
+        "unknown field",
+        "missing field",
+        "invalid type",
+        "data did not match any variant",
+    ];
+    if (code == "invalid_data" && is_unread.iter().any(|it| message.starts_with(it)))
+        || ["unknown variant", "unknown field"]
+            .iter()
+            .any(|it| message.starts_with(it))
+    {
+        return refused_as("unknown_operation", BUILD_MISMATCH);
     }
     std::io::Error::other(Refusal::new(code, message))
 }

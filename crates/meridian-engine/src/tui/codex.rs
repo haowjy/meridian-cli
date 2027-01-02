@@ -50,9 +50,17 @@ impl Tui for Codex {
         Some(Instructions::ByServer)
     }
 
-    fn headless_args(&self, passed: &[String]) -> Vec<String> {
-        let read = read_passed(passed).into_iter();
-        read.flat_map(|it| it.as_settings).collect()
+    fn headless_args(&self, passed: &[String]) -> (Vec<String>, Vec<String>) {
+        let mut kept = Vec::new();
+        let mut dropped = Vec::new();
+        for item in read_passed(passed) {
+            if item.as_settings.is_empty() {
+                dropped.extend(item.as_given);
+            } else {
+                kept.extend(item.as_settings);
+            }
+        }
+        (kept, dropped)
     }
 
     fn split_permissions(&self, passed: &[String]) -> (Vec<String>, Vec<String>) {
@@ -232,6 +240,7 @@ fn read_passed(passed: &[String]) -> Vec<Passed> {
             }
             _ => (arg.as_str(), None),
         };
+        let has_inline_value = value.is_some();
         let mut value = || {
             value.map(str::to_owned).or_else(|| {
                 let next = args.next()?;
@@ -251,8 +260,21 @@ fn read_passed(passed: &[String]) -> Vec<Passed> {
             "--ask-for-approval" | "-a" => named("approval_policy", value()),
             "--profile" | "-p" => named("profile", Some(value().unwrap_or_default())),
             "-c" | "--config" => value().map_or_else(Vec::new, |it| set(&[&it])),
-            "--enable" | "--disable" => {
-                value().map_or_else(Vec::new, |it| vec![name.to_owned(), it])
+            "--enable"
+            | "--disable"
+            | "--forced-login-method"
+            | "--log-dir"
+            | "--startup-client-info"
+            | "--cloud-skills-snapshot"
+            | "--code-mode-host" => value().map_or_else(Vec::new, |it| vec![name.to_owned(), it]),
+            "--strict-config"
+            | "--analytics-default-enabled"
+            | "--startup-sign-out"
+            | "--startup-oauth"
+            | "--print-startup-config"
+                if !has_inline_value =>
+            {
+                vec![name.to_owned()]
             }
             "--search" => set(&[r#"web_search="live""#]),
             "--dangerously-bypass-approvals-and-sandbox" | "--yolo" => set(&[

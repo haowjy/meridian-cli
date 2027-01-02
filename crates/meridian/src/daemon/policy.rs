@@ -42,7 +42,7 @@ pub fn chosen(name: &str) -> Option<&str> {
 }
 
 impl Rules {
-    fn approval(&self) -> io::Result<Option<Approval>> {
+    pub(super) fn approval(&self) -> io::Result<Option<Approval>> {
         let name = self.execution.approval.as_deref();
         let name = name.filter(|it| *it != "default");
         name.map(|it| {
@@ -237,10 +237,10 @@ pub fn hold(
         (named, _) => named,
     };
     let approval = named.or(primary.and_then(|it| it.approval));
-    let approval = approval.unwrap_or_default();
+    let approval_mode = approval.unwrap_or_default();
     let by_arguments = own_permissions(cli, &recipe.permission_args);
     let mut policy = Policy {
-        approval: by_arguments.is_none().then_some(approval),
+        approval: by_arguments.is_none().then_some(approval_mode),
         allow_native_subagents: config
             .harness
             .get(name)
@@ -249,14 +249,18 @@ pub fn hold(
     };
     if let Some(permissions) = by_arguments {
         policy.own_permissions = permissions;
+        let replaced = match approval {
+            Some(mode) => format!(", instead of `{mode}`"),
+            None => String::new(),
+        };
         notes.push(format!(
-            "{name}'s own arguments say what the agent may do without asking, so Meridian sets nothing of that and doesn't know the \
-             approval mode"
+            "{name}'s own arguments say what the agent may do without asking{replaced}, so Meridian sets nothing of that and \
+             doesn't know the approval mode"
         ));
-    } else if !holds(cli, approval) {
+    } else if !holds(cli, approval_mode) {
         policy.approval = Some(Approval::Open);
         notes.push(format!(
-            "{name} can't be held to `{approval}`, so it runs open"
+            "{name} can't be held to `{approval_mode}`, so it runs open"
         ));
     }
 

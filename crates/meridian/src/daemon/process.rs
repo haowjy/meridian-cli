@@ -206,7 +206,7 @@ impl Daemon {
             // A person's are for the TUI.
             args: match tui_server {
                 true => Vec::new(),
-                false => headless_args(recipe.harness, &recipe.all_args()),
+                false => headless_args(recipe.harness, &recipe.all_args()).0,
             },
             model: recipe.model_there().map(str::to_owned),
             cwd: recipe.places.cwd.clone(),

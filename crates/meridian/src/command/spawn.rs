@@ -30,7 +30,8 @@ usage:
   --harness <name>             claude, codex, agy, pi or opencode
   --fork [<handle>]            copy a conversation, a spawn's or a chat's (default: yours); the original runs on
                                undisturbed. Keeps what you don't name: agent, skills (-s adds), model, effort,
-                               approval, directory, work item. Another harness can't read the conversation. Another
+                               approval, directory, work item. A fork runs on the model that the conversation was
+                               started or last continued with. Another harness can't read the conversation. Another
                                agent, model or skill costs the prompt cache, and a warning says so where the first
                                turn reads the whole conversation at full price. An agent forks only itself and its
                                own spawns

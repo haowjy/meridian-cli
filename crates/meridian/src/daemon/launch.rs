@@ -26,8 +26,8 @@ use crate::places::Places;
 use crate::transport::{error, hash};
 use crate::wire::{LaunchOptions, now_ms};
 use meridian_engine::adapter::{
-    HarnessKind, NewInstructions, capabilities, forks_cold, refuses_message, split_permissions,
-    tui_takes_instructions,
+    HarnessKind, NewInstructions, capabilities, forks_cold, headless_args, refuses_message,
+    split_permissions, tui_takes_instructions,
 };
 use meridian_engine::{LaunchMode, plain_path};
 use std::collections::BTreeMap;
@@ -166,6 +166,14 @@ impl Profile {
         }
     }
 
+    fn names_approval(&self) -> bool {
+        self.bundle
+            .execution_policy
+            .approval
+            .as_deref()
+            .is_some_and(|it| it != "default")
+    }
+
     /// What Mars had to say.
     pub fn warnings(&self) -> Vec<String> {
         let mut warnings = self.bundle.warnings.clone();
@@ -286,7 +294,18 @@ pub fn apply(
             recipe.harness.name()
         )));
     }
+    if recipe.mode == LaunchMode::Contained {
+        let (_, dropped) = headless_args(recipe.harness, &options.args);
+        if !dropped.is_empty() {
+            return Err(invalid(format!(
+                "{} can't take {} in a headless spawn",
+                recipe.harness.name(),
+                dropped.join(", ")
+            )));
+        }
+    }
     let (_, is_other_agent) = agent_of(options, recipe);
+    let old_policy = is_other_agent.then(|| recipe.policy_hash.clone()).flatten();
     if let Some(program) = &options.program {
         recipe.program = Some(program.clone());
     }
@@ -324,8 +343,19 @@ pub fn apply(
         recipe.permission_args = perm_args;
         recipe.approval_override = None;
     } else if is_other_agent {
-        recipe.approval_override = None;
-        recipe.permission_args.clear();
+        if profile.is_some_and(Profile::names_approval) {
+            recipe.approval_override = None;
+            recipe.permission_args.clear();
+        } else if recipe.approval_override.is_none()
+            && recipe.permission_args.is_empty()
+            && let Some(hash) = old_policy.as_deref()
+            && let Some(mode) = texts
+                .rules(hash)
+                .ok()
+                .and_then(|it| it.approval().ok().flatten())
+        {
+            recipe.approval_override = Some(mode);
+        }
     }
     Ok(())
 }

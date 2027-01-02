@@ -62,9 +62,9 @@ trait Tui: Harness {
         false
     }
 
-    /// What of the TUI's arguments a headless run takes that goes on from its conversation.
-    fn headless_args(&self, passed: &[String]) -> Vec<String> {
-        passed.to_vec()
+    /// What of `passed` a headless run takes, and what it leaves out.
+    fn headless_args(&self, passed: &[String]) -> (Vec<String>, Vec<String>) {
+        (passed.to_vec(), Vec::new())
     }
 
     /// Splits `passed` into `(other_args, permission_args)`, stopping at `--`.
@@ -343,10 +343,13 @@ pub fn tui_add_server(
     }
 }
 
-/// The arguments a person gave the TUI, for a headless run that goes on from its conversation.
-pub fn headless_args(kind: HarnessKind, passed: &[String]) -> Vec<String> {
+/// What of `passed` a headless run takes, and what it leaves out.
+pub fn headless_args(kind: HarnessKind, passed: &[String]) -> (Vec<String>, Vec<String>) {
     let tui = tui_of(kind);
-    tui.map_or_else(|| passed.to_vec(), |it| it.headless_args(passed))
+    tui.map_or_else(
+        || (passed.to_vec(), Vec::new()),
+        |it| it.headless_args(passed),
+    )
 }
 
 /// Splits CLI arguments into `(other_args, permission_args)`, stopping at `--`.

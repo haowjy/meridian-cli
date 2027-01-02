@@ -496,6 +496,11 @@ impl Daemon {
                         self.fork(asked, task, parent, options, env).await
                     }
                     (SpawnFrom::Continued(handle), _) => {
+                        if task.description.is_some() {
+                            return Err(invalid(
+                                "a continued spawn keeps its instructions and description",
+                            ));
+                        }
                         let delivery = Delivery {
                             text: task.prompt,
                             may_join: true,
