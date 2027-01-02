@@ -52,6 +52,12 @@ impl ShimLock {
         Ok(platform::try_lock(&file)?.then_some(Self { file }))
     }
 
+    /// Like [`try_acquire`](Self::try_acquire), locking byte 0 on Windows so Python Meridian sees it too.
+    pub fn try_acquire_first_byte(path: &Path) -> io::Result<Option<Self>> {
+        let file = platform::open_shared(path, true)?;
+        Ok(platform::try_lock_first(&file)?.then_some(Self { file }))
+    }
+
     /// Create the file, which must not exist yet, and lock it.
     pub fn create_exclusive(path: &Path) -> io::Result<Self> {
         let file = platform::create_private(path)?;

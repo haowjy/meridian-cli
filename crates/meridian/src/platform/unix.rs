@@ -55,6 +55,10 @@ pub fn try_lock(file: &File) -> io::Result<bool> {
     }
 }
 
+pub fn try_lock_first(file: &File) -> io::Result<bool> {
+    try_lock(file)
+}
+
 pub fn detach(
     image: &Path,
     args: &[OsString],

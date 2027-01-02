@@ -220,6 +220,8 @@ pub struct Given {
     pub work: WorkLink,
     /// For its environment. **No other variable of Meridian's tells an agent something**, and none of these is a secret.
     pub variables: Vec<(String, String)>,
+    /// Why an inherited work item has no directory.
+    pub warning: Option<String>,
 }
 
 /// A session can change work items. Never leave the old link pointing at another item after the journal
@@ -228,18 +230,30 @@ pub struct WorkLink {
     link: PathBuf,
     /// What it is to lead to.
     item: Option<(Works, Item)>,
+    warning: Option<String>,
 }
 
 impl WorkLink {
     /// `folder` is the item's. Nothing is on disk before [`publish`](Self::publish).
     pub fn new(project: &Project, handle: &str, folder: Option<&str>) -> Self {
-        let works = project.works().ok();
+        let (item, warning) = match folder {
+            None => (None, None),
+            Some(folder) => match project.works() {
+                Err(why) => (None, Some(format!("no work directory for {folder}: {why}"))),
+                Ok(works) => match works.in_folder(folder) {
+                    Ok(Some(item)) => (Some((works, item)), None),
+                    Ok(None) => (None, None),
+                    Err(problem) => (
+                        None,
+                        Some(format!("no work directory for {folder}: {problem}")),
+                    ),
+                },
+            },
+        };
         Self {
             link: work_link(project, handle),
-            item: works
-                .zip(folder)
-                .and_then(|(works, it)| Some((works.in_folder(it).ok()??, works)))
-                .map(|(item, works)| (works, item)),
+            item,
+            warning,
         }
     }
 
@@ -308,5 +322,10 @@ pub fn give(
         let path = path.map_err(|_| error(io::ErrorKind::InvalidData, "a path isn't UTF-8"))?;
         variables.push((name, path));
     }
-    Ok(Given { work, variables })
+    let warning = work.warning.clone();
+    Ok(Given {
+        work,
+        variables,
+        warning,
+    })
 }

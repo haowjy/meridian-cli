@@ -268,6 +268,9 @@ impl Daemon {
         let handle = thread.handle.clone();
         let thread = Rc::new(RefCell::new(thread));
         let attempt = self.next_attempt(&thread);
+        let recipe = cleared.recipe();
+        let given = briefing::give(&project, &handle, work_dir_name.as_deref(), recipe)?;
+        warnings.extend(given.warning.clone());
         let accepted = Accepted {
             successors: Vec::new(),
             handle: handle.clone(),
@@ -278,7 +281,6 @@ impl Daemon {
             warnings,
         };
         let response = ClientResponse::Accepted(accepted);
-        let created_work = work_dir_name.clone();
         let created = Created {
             parent: asked.caller.parent_name(),
             work_dir_name,
@@ -298,8 +300,6 @@ impl Daemon {
             .as_ref()
             .and_then(|it| it.before.instructions_held.clone());
         facts.extend(held.map(|name| Fact::InstructionsHeld { name }));
-        let recipe = cleared.recipe();
-        let given = briefing::give(&project, &handle, created_work.as_deref(), recipe)?;
         let opening = briefing::opening(&handle, &asked.caller, &given, &recipe.places);
         let introduction = introduction(&handle, opening, copied.as_deref(), &handoff);
         let mut message = first_message(

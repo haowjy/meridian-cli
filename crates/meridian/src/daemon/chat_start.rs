@@ -408,6 +408,7 @@ impl Daemon {
         );
         let has_server = process.has_server();
         let given = give(project, &handle, work_dir_name.as_deref(), recipe)?;
+        warnings.extend(given.warning);
         project.make_folders()?;
         given.work.publish()?;
         let given = given.variables;

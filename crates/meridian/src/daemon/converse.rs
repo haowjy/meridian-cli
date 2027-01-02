@@ -587,6 +587,9 @@ impl Daemon {
             warnings.append(&mut cleared.policy_notes);
         }
         let attempt = self.next_attempt(&thread);
+        let recipe = cleared.recipe();
+        let given = briefing::give(&ready.project, handle, work.as_deref(), recipe)?;
+        warnings.extend(given.warning.clone());
         let response = ClientResponse::Accepted(Accepted {
             handle: handle.to_owned(),
             message: attempt.2.clone(),
@@ -596,8 +599,6 @@ impl Daemon {
             warnings,
             successors,
         });
-        let recipe = cleared.recipe();
-        let given = briefing::give(&ready.project, handle, work.as_deref(), recipe)?;
         let mut notice = thread.borrow().notice(&ready.leftovers)?;
         if changed {
             let mut opening = briefing::opening(handle, caller, &given, &recipe.places);

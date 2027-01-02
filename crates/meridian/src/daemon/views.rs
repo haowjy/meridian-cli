@@ -8,7 +8,7 @@ use super::state::Debt;
 use crate::config::load::CompiledConfig;
 use crate::machine;
 use crate::wire::{IdleSummary, SpawnView, Status, ThreadList, ThreadSummary, now_ms, utc};
-use crate::works::Works;
+use crate::works::{Item, Works};
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
 use std::io;
@@ -154,12 +154,13 @@ impl Daemon {
         thread.said.as_ref().map(|it| it.at.elapsed().as_secs())
     }
 
-    /// What the work item of each is called now. Of each item one small file is read, however many threads it has.
+    /// What the work item of each is called now. Of each item one small file is read, however many threads it has;
+    /// if a folder is gone or renamed, all items of that project are scanned at most once.
     pub fn names_of_works<'a>(
         &self,
         rows: impl IntoIterator<Item = &'a ThreadRow>,
     ) -> HashMap<WorkOf, String> {
-        let mut works = HashMap::new();
+        let mut works: HashMap<_, (Option<Works>, Option<Vec<Item>>)> = HashMap::new();
         let mut names = HashMap::new();
         for row in rows {
             let of = work_of(row);
@@ -170,13 +171,24 @@ impl Daemon {
                 continue;
             }
             let of_project = (project.clone(), root.clone());
-            let works: &Option<Works> = works.entry(of_project).or_insert_with(|| {
+            let (store, all) = works.entry(of_project).or_insert_with(|| {
                 let root = root.as_ref().map(PathBuf::from);
-                let project = self.project_known(project.clone(), false, root).ok()?;
-                project.works().ok()
+                let project = self.project_known(project.clone(), false, root).ok();
+                (project.and_then(|it| it.works().ok()), None)
             });
-            let item = works.as_ref().and_then(|it| it.in_folder(folder).ok()?);
-            let name = item.map_or_else(|| folder.clone(), |it| it.name().to_owned());
+            let name = match store {
+                Some(store) => match store.at_folder(folder).ok().flatten() {
+                    Some(item) => item.name().to_owned(),
+                    None => {
+                        let items = all.get_or_insert_with(|| store.all().0);
+                        items
+                            .iter()
+                            .find(|it| it.names().any(|n| n == folder))
+                            .map_or_else(|| folder.clone(), |it| it.name().to_owned())
+                    }
+                },
+                None => folder.clone(),
+            };
             names.insert(of, name);
         }
         names

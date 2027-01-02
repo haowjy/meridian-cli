@@ -9,12 +9,13 @@
 
 use crate::ShimLock;
 use crate::clones::{instead_of, synced_clone};
+use crate::config::load::is_shared_project;
 use crate::files;
 use crate::limits::refused;
 use crate::machine::Machine;
 use crate::places::look_at;
 use crate::platform;
-use crate::transport::{Home, error, replace, usual_home};
+use crate::transport::{Home, error, replace, resolved, usual_home};
 use crate::wire::{now_ms, utc};
 use meridian_engine::plain_path;
 use serde::{Serialize, Serializer};
@@ -46,6 +47,7 @@ pub struct Works {
     archive: PathBuf,
     /// What Meridian keeps of the project.
     of_project: PathBuf,
+    is_adhoc: bool,
     project_root: Option<PathBuf>,
     /// Meridian's.
     home: PathBuf,
@@ -129,6 +131,11 @@ pub fn slug(text: &str) -> String {
 
 /// A name for a new item, or a new one for an old.
 pub fn new_name(text: &str) -> io::Result<String> {
+    if text.contains(['/', '\\']) {
+        return Err(invalid(format!(
+            "{text:?} looks like a path, not a work item name"
+        )));
+    }
     match slug(text) {
         name if name.is_empty() => Err(invalid(format!(
             "{text:?} can't name a work item: it needs a letter or a digit"
@@ -313,13 +320,14 @@ impl Works {
         (active, archive): (PathBuf, PathBuf),
         patience: Duration,
     ) -> Self {
-        let real = |it: PathBuf| it.canonicalize().unwrap_or(it);
+        let real = |it: PathBuf| resolved(&it).unwrap_or(it);
         Self {
             active: real(active),
             archive: real(archive),
             of_project: home.join("projects").join(project_id),
+            is_adhoc: !is_shared_project(project_id),
             project_root: project_root.map(Path::to_owned),
-            home: home.to_owned(),
+            home: real(home.to_owned()),
             patience,
         }
     }
@@ -416,8 +424,8 @@ impl Works {
         (items, problems)
     }
 
-    /// The item in a folder, as a thread or a `parent` names it. Python Meridian renames folders, and then a name leads there.
-    pub fn in_folder(&self, folder: &str) -> io::Result<Option<Item>> {
+    /// The item in a folder directly, without scanning all items.
+    pub fn at_folder(&self, folder: &str) -> io::Result<Option<Item>> {
         // Threads have names that nobody checked.
         if Path::new(folder).file_name() == Some(folder.as_ref()) {
             for (root, is_archived) in self.roots() {
@@ -428,6 +436,14 @@ impl Works {
                     return Ok(Some(item));
                 }
             }
+        }
+        Ok(None)
+    }
+
+    /// The item in a folder, as a thread or a `parent` names it. Python Meridian renames folders, and then a name leads there.
+    pub fn in_folder(&self, folder: &str) -> io::Result<Option<Item>> {
+        if let Some(item) = self.at_folder(folder)? {
+            return Ok(Some(item));
         }
         self.find(folder)
     }
@@ -522,10 +538,11 @@ impl Works {
 
     fn turn(&self) -> io::Result<ShimLock> {
         fs::create_dir_all(&self.of_project)?;
+        self.write_origin()?;
         let path = self.of_project.join("work-store.flock");
         let begun = Instant::now();
         loop {
-            if let Some(turn) = ShimLock::try_acquire(&path)? {
+            if let Some(turn) = ShimLock::try_acquire_first_byte(&path)? {
                 return Ok(turn);
             }
             if begun.elapsed() > self.patience {
@@ -539,14 +556,29 @@ impl Works {
         }
     }
 
+    /// Python Meridian's `doctor --prune` treats an ad-hoc project without `origin.json` as gone and deletes its items.
+    fn write_origin(&self) -> io::Result<()> {
+        let Some(root) = self.project_root.as_deref().filter(|_| self.is_adhoc) else {
+            return Ok(());
+        };
+        let path = self.of_project.join("origin.json");
+        if path.exists() {
+            return Ok(());
+        }
+        let root = plain_path(root).to_string_lossy().replace('\\', "/");
+        let text = serde_json::to_vec(&json!({"path": root, "created_at": utc(now_ms())}))?;
+        replace(&path, &text)
+    }
+
     /// Until this program's home is the usual one, the two have a lock each, so nobody would be kept from writing at the same time.
     fn must_be_ours(&self, path: &Path) -> io::Result<()> {
-        let usual = usual_home().and_then(|it| it.canonicalize().ok());
+        let path = resolved(path).unwrap_or_else(|_| path.to_owned());
+        let usual = usual_home().and_then(|it| resolved(&it).ok());
         match usual.filter(|it| *it != self.home && path.starts_with(it)) {
             None => Ok(()),
             Some(usual) => Err(refused(format!(
                 "{} belongs to your own Meridian, in {}, which alone changes work items there. Nothing was changed",
-                plain_path(path).display(),
+                plain_path(&path).display(),
                 plain_path(&usual).display()
             ))),
         }

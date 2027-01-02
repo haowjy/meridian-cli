@@ -22,7 +22,8 @@ the wire, or a CLI. A build may be older or newer than whoever wrote what it rea
   - **`machine.json` is made once and never written again** (`machine.rs`). Python renames a machine there, and keeps the fields that it
     doesn't know.
   - **A folder without a committed project ID is called `adhoc.<name>.<hash>`** (`id_of_folder` in `config/load.rs`), also one outside of any
-    project.
+    project. Writing a work item there also writes `projects/<id>/origin.json` once (`works.rs`), so Python's `doctor --prune` knows the
+    folder still exists.
   - **Python changes `config.toml` under `locks/user-config.lock`.** Nothing here writes it. What ever does has to take that lock too.
   - **A work item is a folder with a `__status.json`** (`works.rs`), and both write it, under `projects/<project>/work-store.flock`. Keep
     every field that you don't know, and write all seven that Python needs, each time: it makes up one that is missing. A file

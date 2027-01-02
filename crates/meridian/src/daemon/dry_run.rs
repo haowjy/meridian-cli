@@ -41,6 +41,7 @@ impl Daemon {
         let thread = self.dry_thread(&project.id);
         let recipe = cleared.recipe();
         let given = give(&project, &thread.handle, folder.as_deref(), recipe)?;
+        warnings.extend(given.warning.clone());
         let opening = opening(&thread.handle, &asked.caller, &given, &recipe.places);
         let introduction = introduction(&thread.handle, opening, copied.as_deref(), &handoff);
         let prompt = format!("{introduction}\n\n{}", task.prompt);

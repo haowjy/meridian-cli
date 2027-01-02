@@ -10,6 +10,7 @@ use super::{Daemon, Shared};
 use crate::places::Place;
 use crate::wire::PlaceChange;
 use crate::works::{Item, New, TaskDir, new_name};
+use meridian_engine::plain_path;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -223,7 +224,7 @@ impl Spot {
 impl Project {
     /// The folders that every project has, if they are still missing: a CLI is told of them, and may let its agent make nothing outside.
     pub fn make_folders(&self) -> io::Result<()> {
-        let of_ours = self.home.join("context");
+        let of_ours = plain_path(&self.home.join("context"));
         let folders = self.contexts().0.iter();
         let missing = folders.filter(|it: &&ContextFolder| it.path.starts_with(&of_ours));
         for folder in missing {
