@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::fmt;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use mars_schema::agent::{self, AgentMode};
@@ -178,6 +178,17 @@ impl LaunchBundleArgs {
         }
         args
     }
+}
+
+/// The one that comes with this `meridian`, by lying beside it, else whichever a `PATH` has. So a person who has only this build in
+/// their shell has Mars too, and the daemon and the shell run the same one.
+pub fn beside(meridian: &Path) -> PathBuf {
+    let name = if cfg!(windows) { "mars.exe" } else { "mars" };
+    let real = meridian.canonicalize();
+    let meridians = [Some(meridian), real.as_deref().ok()];
+    let all = meridians.into_iter().flatten();
+    let mut all = all.filter_map(|it| Some(it.parent()?.join(name)));
+    all.find(|it| it.is_file()).unwrap_or_else(|| "mars".into())
 }
 
 /// Run `mars build launch-bundle` using `caller_env` (never the daemon's own environment)

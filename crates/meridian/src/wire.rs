@@ -796,6 +796,9 @@ pub enum ThreadRef {
     Thread(String),
 }
 
+/// What a chat is started with goes into one offer, with an account of each session that it starts `from`.
+pub const LONGEST_FIRST_PROMPT: usize = 48 << 10;
+
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ChatStartRequest {
@@ -829,6 +832,12 @@ pub struct ChatStartRequest {
     /// As in [`NewSpawn`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub from: Vec<ThreadRef>,
+    /// Of a new chat, as in [`Task`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<String>,
+    /// What its person says first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
 }
 
 /// Where a chat's CLI runs. Only lists show it, so of what isn't known here nothing is lost that a chat needs.

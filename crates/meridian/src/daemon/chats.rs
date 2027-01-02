@@ -55,6 +55,7 @@ enum Turn {
     Rests,
     /// Only the person's prompt, in this conversation.
     Waits {
+        word: String,
         native_id: String,
         why: HeldUp,
     },
@@ -65,6 +66,8 @@ struct Client {
     number: u64,
     answers: UnboundedSender<ChatAnswer>,
     turn: Turn,
+    /// It has been given its person's first prompt to begin with. If nothing came of that, the next one goes along with what they type.
+    has_begun: bool,
     /// The conversation to which its CLI takes nothing, whatever goes on there, until the client says otherwise.
     refuses: Option<String>,
     /// The conversation on its screen, whose thread this keeps in memory.
@@ -83,25 +86,31 @@ pub struct Chats {
 }
 
 impl Chats {
-    /// Where one that is ready can be given something for this conversation.
-    pub fn opening(&self, handle: &str) -> Option<Opening> {
+    /// Where one that is ready can be given something for this conversation. `begins`: its person's first prompt is among what waits for
+    /// it, which also opens one that waits for them.
+    pub fn opening(&self, handle: &str, begins: bool) -> Option<Opening> {
         let clients = self.clients.borrow();
         clients.iter().find_map(|(process, client)| {
-            let Turn::Ready(ready) = &client.turn else {
-                return None;
+            let (kind, word, native_id) = match &client.turn {
+                Turn::Ready(ready) => {
+                    let since_ms = ready.since_ms;
+                    (OpeningKind::Idle { since_ms }, &ready.id, &ready.native_id)
+                }
+                Turn::Waits {
+                    word,
+                    native_id,
+                    why: HeldUp::WaitsForPerson,
+                } if begins && !client.has_begun => (OpeningKind::Prompt, word, native_id),
+                _ => return None,
             };
             let (shown, _) = client.shows.as_ref()?;
             let is_it = shown.thread == handle
-                && shown.native_id == ready.native_id
-                && client.refuses.as_ref() != Some(&ready.native_id);
+                && shown.native_id == *native_id
+                && client.refuses.as_ref() != Some(native_id);
             is_it.then(|| Opening {
-                kind: OpeningKind::Idle {
-                    since_ms: ready.since_ms,
-                },
+                kind,
                 process: process.clone(),
-                taker: Taker::Chat {
-                    word: ready.id.clone(),
-                },
+                taker: Taker::Chat { word: word.clone() },
             })
         })
     }
@@ -135,7 +144,7 @@ impl Chats {
         };
         match (&client.refuses, &client.turn) {
             (Some(native_id), _) if is_shown(native_id) => Some(HeldUp::NotWithThisCli),
-            (_, Turn::Waits { native_id, why }) if is_shown(native_id) => Some(*why),
+            (_, Turn::Waits { native_id, why, .. }) if is_shown(native_id) => Some(*why),
             _ => None,
         }
     }
@@ -143,6 +152,7 @@ impl Chats {
     /// It is given this offer for one of its words, so it isn't ready any more.
     pub fn send_offer(&self, process: &Process, to: &str, given: Given) {
         if let Some(client) = self.clients.borrow_mut().get_mut(process) {
+            client.has_begun |= matches!(client.turn, Turn::Waits { .. });
             client.turn = Turn::Works;
             client.knows.insert(given.offer.clone());
             let Given { offer, text, shown } = given;
@@ -314,6 +324,7 @@ impl Daemon {
             number,
             answers: sender,
             turn: Turn::Works,
+            has_begun: false,
             refuses: None,
             shows: None,
             knows: BTreeSet::new(),
@@ -445,7 +456,11 @@ impl Daemon {
                 }
                 let turn = match (since_ms, why) {
                     (None, HeldUp::NotWithThisCli) => Turn::Works,
-                    _ => Turn::Waits { native_id, why },
+                    _ => Turn::Waits {
+                        word: id,
+                        native_id,
+                        why,
+                    },
                 };
                 self.set_turn(process, turn);
                 None

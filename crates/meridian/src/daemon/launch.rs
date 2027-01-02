@@ -19,7 +19,7 @@ use crate::config::load::place_in_project;
 use crate::config::schema::MeridianConfig;
 use crate::limits::{Claim, as_it_was, is_meridians, refused};
 use crate::mars::{
-    Inherited, LaunchBundle, LaunchBundleArgs, MarsError, gives_spawns, harnesses_that,
+    self, Inherited, LaunchBundle, LaunchBundleArgs, MarsError, gives_spawns, harnesses_that,
     models_equivalent, run_launch_bundle,
 };
 use crate::places::Places;
@@ -331,8 +331,9 @@ impl Daemon {
         env.push(("MERIDIAN_MANAGED".to_owned(), "1".to_owned()));
         let root = project.root.clone();
         let root = root.unwrap_or_else(|| mars_directory(directory));
+        let mars = mars::beside(&self.image.path);
         let ask = move || {
-            let bundle = run_launch_bundle(Path::new("mars"), &root, &args, &env)?;
+            let bundle = run_launch_bundle(&mars, &root, &args, &env)?;
             let may_spawn = gives_spawns(&bundle, mode);
             Ok((bundle, may_spawn))
         };

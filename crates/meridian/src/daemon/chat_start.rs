@@ -4,8 +4,11 @@
 use super::clearance::{Before, Cleared, Launching, Seen};
 use super::converse::{conversation, only_showed};
 use super::from::{Chosen, Handoff};
+use super::held::HeldMessage;
 use super::instructions::price;
-use super::launch::{Profile, Texts, change_model, give_instructions, where_a_chat_works};
+use super::launch::{
+    Profile, Texts, change_model, check_work, give_instructions, where_a_chat_works,
+};
 use super::plugins;
 use super::process::{SERVER_ENDED, tui_attempt};
 use super::requests::{Asked, invalid};
@@ -19,10 +22,13 @@ use crate::limits::{Audience, Limits, PROXY_SECRET_VARIABLE, with_configured};
 use crate::places::{Place, Places};
 use crate::policy_file::{policy_hook, read_policy};
 use crate::transport::{error, random_uuid};
-use crate::wire::{BUILD, ChatLaunch, ChatStartRequest, ClientResponse, ToFollow, refused_as};
+use crate::wire::{
+    BUILD, ChatLaunch, ChatStartRequest, ClientResponse, LONGEST_FIRST_PROMPT, ToFollow, refused_as,
+};
 use meridian_engine::adapter::{
-    Approval, ChatClient, HarnessKind, Policy, Surroundings, TuiPlan, TuiRequest, TuiServer,
-    capabilities, is_session_saved, plan_tui, takes_new_session_id, tui_secret_variable,
+    Approval, ChatClient, FirstTurn, HarnessKind, Policy, Surroundings, TuiPlan, TuiRequest,
+    TuiServer, capabilities, first_turn, is_session_saved, plan_tui, takes_new_session_id,
+    tui_secret_variable,
 };
 use meridian_engine::events::HarnessEvent;
 use meridian_engine::{LaunchMode, plain_path};
@@ -39,7 +45,8 @@ const DEFAULT_HARNESS: HarnessKind = HarnessKind::Claude;
 
 /// How a chat's process comes about.
 enum Begun {
-    New(Handoff),
+    /// With the work that was named for it.
+    New(Handoff, Option<String>),
     Continued(Shared),
 }
 
@@ -48,6 +55,7 @@ struct PlannedFor<'a> {
     policy: &'a Policy,
     own_dir: Option<&'a Path>,
     server: Option<TuiServer<'a>>,
+    has_prompt: bool,
 }
 
 impl Daemon {
@@ -140,6 +148,19 @@ impl Daemon {
                 return Ok(Seen::Answer(answer));
             }
             self.takes_new_work()?;
+            if let Some(work) = &request.work {
+                check_work(work)?;
+            }
+            if request
+                .prompt
+                .as_ref()
+                .is_some_and(|it| it.len() > LONGEST_FIRST_PROMPT)
+            {
+                return Err(invalid(format!(
+                    "a chat's first prompt is {} KiB at most. Name a file in it instead, and say that the agent is to read that",
+                    LONGEST_FIRST_PROMPT >> 10
+                )));
+            }
             let profile = profile.as_ref();
             let (native_id, recipe, before) = match (&thread, &place) {
                 (Some(thread), _) => {
@@ -161,8 +182,19 @@ impl Daemon {
             Seen::Answer(ClientResponse::ChatLaunch(launch)) => launch,
             Seen::Answer(answer) => return Ok(answer),
             Seen::Launch(cleared, native_id) => {
-                let begun = thread.map_or(Begun::New(handoff), Begun::Continued);
-                self.start_chat(asked, begun, project, warnings, native_id, cleared)?
+                let begun = match thread {
+                    Some(thread) => Begun::Continued(thread),
+                    None => Begun::New(handoff, request.work.take()),
+                };
+                let prompt = request.prompt.take();
+                self.start_chat(
+                    asked,
+                    begun,
+                    project,
+                    (warnings, prompt),
+                    native_id,
+                    cleared,
+                )?
             }
         };
         self.complete(launch, project).await
@@ -254,13 +286,13 @@ impl Daemon {
         asked: &Asked,
         begun: Begun,
         project: &Project,
-        mut warnings: Vec<String>,
+        (mut warnings, prompt): (Vec<String>, Option<String>),
         native_id: Option<String>,
         mut cleared: Cleared,
     ) -> io::Result<ChatLaunch> {
-        let (continued, handoff) = match begun {
-            Begun::Continued(thread) => (Some(thread), Handoff::default()),
-            Begun::New(handoff) => (None, handoff),
+        let (continued, handoff, work) = match begun {
+            Begun::Continued(thread) => (Some(thread), Handoff::default(), None),
+            Begun::New(handoff, work) => (None, handoff, work),
         };
         // A spawn stays what it is, and a new chat has its conversation on the screen.
         let spawn = continued.clone().filter(|it| !it.borrow().state.is_chat());
@@ -275,6 +307,12 @@ impl Daemon {
         let recipe = cleared.recipe();
         let (instructions_changed, at_birth) = (cleared.instructions_changed, cleared.at_birth);
         warnings.extend(where_a_chat_works(recipe));
+        if prompt.is_some() && first_turn(recipe.harness) == FirstTurn::ByPerson {
+            warnings.push(format!(
+                "{} has no conversation until you write in it, so your prompt goes along with the first line that you type there",
+                recipe.harness.name()
+            ));
+        }
         let before = continued.as_ref().unwrap_or(&thread);
         warnings.extend(price(
             &before.borrow().state,
@@ -294,6 +332,7 @@ impl Daemon {
                 policy: &cleared.policy,
                 own_dir: follow.as_ref().map(|it| &*it.directory),
                 server: None,
+                has_prompt: prompt.is_some(),
             },
         );
         let plan = plan.map_err(|problem| match &spawn {
@@ -343,7 +382,7 @@ impl Daemon {
         if is_new {
             let mut created = Created {
                 from_threads: handoff.ids(),
-                work_dir_name: handoff.work(),
+                work_dir_name: work.or_else(|| handoff.work()),
                 asked_by: Some(self.caller_record(asked)),
                 ..project.created(handle.clone(), at_birth)
             };
@@ -377,7 +416,15 @@ impl Daemon {
             let build = BUILD.to_owned();
             facts.push(Fact::CliAuthorized { build });
         }
-        let held = handoff.held(thread.borrow().state.held.next_ids());
+        let held = {
+            let held = &thread.borrow().state.held;
+            let mut ids = held.next_ids();
+            let accounts = handoff.held(prompt.as_ref().map_or(0, String::len), &mut ids);
+            // Behind what it may speak of.
+            let first = prompt.zip(ids.next());
+            let first = first.map(|(text, id)| HeldMessage::first(id, asked.caller.key(), text));
+            accounts.into_iter().chain(first).collect::<Vec<_>>()
+        };
         facts.extend(held.into_iter().map(Fact::MessageHeld));
         thread.borrow_mut().record_request(facts, kept)?;
         self.threads.borrow_mut().insert(handle, thread.clone());
@@ -426,6 +473,7 @@ impl Daemon {
             policy,
             own_dir,
             server,
+            has_prompt,
         }: PlannedFor,
     ) -> io::Result<TuiPlan> {
         let meridian = self.own_path()?;
@@ -451,6 +499,7 @@ impl Daemon {
             policy,
             policy_hook: hook.as_ref(),
             passed: &recipe.args,
+            has_prompt,
         });
         plan.map_err(invalid)
     }
@@ -498,6 +547,8 @@ impl Daemon {
                             policy: &policy,
                             own_dir: None,
                             server: Some(server),
+                            // One that has a server is given its first prompt by the client.
+                            has_prompt: false,
                         };
                         launch.args = self
                             // Its server is told that of each conversation.

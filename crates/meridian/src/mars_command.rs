@@ -5,9 +5,11 @@
 //! permissions and sandbox apply to the shell and not to that tool.
 
 use crate::client::program;
+use meridian::image::Image;
 use meridian::limits::PROJECT_VARIABLE;
 use meridian::plain::{aside, plain};
 use meridian::run_instead;
+use meridian::transport::Home;
 use meridian_engine::plain_path;
 use serde_json::Value;
 use std::ffi::OsString;
@@ -36,7 +38,7 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
     let error = run_instead(mars);
     let (problem, code) = match error.kind() {
         io::ErrorKind::NotFound => (
-            "mars isn't installed, or isn't on the PATH. It manages a project's agents and skills. Install it with \
+            "mars isn't installed: it is neither beside this program nor on the PATH. It manages a project's agents and skills. Install it with \
              `uv tool install mars-agents` or `cargo install mars-agents`, or add its directory to the PATH"
                 .to_owned(),
             NOT_FOUND,
@@ -48,7 +50,12 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
 }
 
 fn mars() -> Command {
-    let mut mars = Command::new("mars");
+    // It makes nothing on disk: this may be all that is ever run of Meridian's.
+    let home = Home::environment_root().and_then(|root| Home::find(&root));
+    let own = home.and_then(|home| Ok(Image::own(&home)?.path));
+    let own = own.or_else(|_| std::env::current_exe());
+    let mut mars =
+        Command::new(own.map_or_else(|_| "mars".into(), |it| meridian::mars::beside(&it)));
     // Else Mars writes files for a project without Meridian, and hooks that go around it.
     if std::env::var_os("MERIDIAN_MANAGED").is_none() {
         mars.env("MERIDIAN_MANAGED", "1");

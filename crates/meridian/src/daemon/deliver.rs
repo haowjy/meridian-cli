@@ -431,7 +431,7 @@ impl Daemon {
         let state = &it.state;
         let opening = match state.open_assignment() {
             Some(_) => Opening::of_spawn(state),
-            None => match self.chats.opening(&it.handle) {
+            None => match self.chats.opening(&it.handle, state.held.begins()) {
                 None => return Ok(None),
                 opening => opening,
             },
@@ -464,7 +464,8 @@ impl Daemon {
             held: self.next_held(thread, opening)?,
             ..Given::default()
         };
-        if given.is_empty() {
+        // It goes into the person's own turn, and there is no second one.
+        if given.is_empty() || opening.kind == OpeningKind::Prompt {
             (given.reports, given.open) = self.next_reports(&thread.borrow(), opening, owed);
         }
         Ok(given)

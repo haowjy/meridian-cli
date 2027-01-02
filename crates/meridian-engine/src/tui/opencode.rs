@@ -5,7 +5,8 @@ mod talk;
 mod tool;
 
 use super::{
-    Instructions, Telling, Tui, TuiConnection, TuiRequest, TuiServerPlan, TuiServerRequest,
+    FirstTurn, Instructions, Telling, Tui, TuiConnection, TuiRequest, TuiServerPlan,
+    TuiServerRequest,
 };
 use crate::contract::{Harness, HttpRequest, text};
 use crate::opencode::{
@@ -51,6 +52,10 @@ impl Tui for OpenCode {
         let session = session.into_iter().flat_map(|id| ["--session", id]);
         let args = server.chain(session).map(str::to_owned);
         Ok(args.chain(request.passed.iter().cloned()).collect())
+    }
+
+    fn first_turn(&self) -> FirstTurn {
+        FirstTurn::ByPerson
     }
 
     fn instructions(&self) -> Option<Instructions> {
