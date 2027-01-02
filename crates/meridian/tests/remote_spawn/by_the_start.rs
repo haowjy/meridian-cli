@@ -29,7 +29,7 @@ fn all_about(target: &str) -> Vec<ClientRequest> {
     let requests = remote.map(|it| {
         let request = json!({
             "op": it.name, "handle": target, "assignment": "x", "timeout_ms": 1000, "text": "for the first",
-            "may_join": true, "env": [], "request_id": "ask-1", "allow": true, "limit": 1,
+            "may_join": true, "env": [], "request_id": "ask-1", "allow": true, "limit": 1, "reason": "x",
         });
         serde_json::from_value::<ClientRequest>(request).expect(it.name)
     });
