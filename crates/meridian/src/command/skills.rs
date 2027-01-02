@@ -15,7 +15,7 @@ usage:
   meridian-next skills <name> [<file>]
 
   Guides that come with Meridian, for agents: what each is for, or the text of one. <file> is one that the text names, such as
-  `resources/models.md`. The skills of your project are Mars's: `meridian-next mars skills list`.",
+  `resources/agents.md`. The skills of your project are Mars's: `meridian-next mars skills list`.",
     parse,
 }];
 
@@ -105,7 +105,8 @@ mod tests {
                 let is_option = next.is_none_or(|it| it.starts_with('-'));
                 assert!(is_option, "there is no `{command}`");
             }
-            let mut options = rest.filter(|it| it.starts_with('-') && *it != "--json");
+            let mut options =
+                rest.filter(|it| it.starts_with('-') && !matches!(it.as_str(), "--json" | "-h" | "--help"));
             let unknown = options.find(|it| !found.usage.contains(*it));
             assert_eq!(unknown, None, "{command}");
         }

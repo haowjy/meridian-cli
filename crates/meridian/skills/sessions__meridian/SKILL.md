@@ -7,20 +7,11 @@ starts. If your brief or the work directory already has it, don't.
 
 - Your own handle is `$MERIDIAN_CHAT_ID`. If you are a spawn, `meridian spawn show "$MERIDIAN_CHAT_ID" --json` has who started
   you as `parent`. Repeat that with the parent to get to the chat with the human.
-- `meridian spawn list --view all --work <name>` lists the spawns of a work item.
-- An ID that a CLI gave its session works too, also for one that Meridian didn't start.
+- `meridian spawn list --view all --work <name>` lists the latest 20 spawns of a work item; pass `--limit <n>` for more.
 
 ## Read it
 
-```bash
-meridian session log <session>                     # the newest turns
-meridian session log <session> --user --limit 20   # what the human said
-meridian session log <session> --around 42         # turn 42 with the turns beside it
-meridian session log <session> --expand 42         # the tool calls of turn 42
-```
-
-A turn keeps its number, also after the conversation is summarized, so you can name a place by it. The first lines of each page have
-the commands for the turns before and after.
+`meridian session log -h` has the flags, turn numbers and native CLI session IDs it accepts.
 
 The human's answers are often short ("yes, fix them all") and don't name their subject. So go through them with
 `--user`, then read each one that matters with `--around`, where the question stands that it answers.

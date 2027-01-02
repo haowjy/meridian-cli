@@ -29,5 +29,4 @@ Add only what differs:
 - **`--work <name>`** if the lead is to be on another work item than this session.
 - **`--task-dir <path>`** if it is to work in another directory than this session, such as a git worktree.
 
-If you open the terminal yourself, `$MERIDIAN_PROJECT_DIR` may come along from your shell and then counts more than `cd`.
-Add `-C <project>` for a lead in another project.
+If you open the terminal yourself, start it without this session's environment (for example, `hc run` starts clean). With `$MERIDIAN_NEXT_TOKEN` inherited from an agent's shell, Meridian refuses with `only a person may start a chat`, or `this session's process has ended` once this session is gone.

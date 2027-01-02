@@ -42,8 +42,7 @@ pub const SKILLS: &[Skill] = &[
         name: "prompt-authoring__meridian",
         when: "when you write, review or explain an agent profile, a skill or a plugin",
         for_leads: true,
-        files: files!("prompt-authoring__meridian":
-            "SKILL.md", "resources/agents.md", "resources/models.md", "resources/skills.md"),
+        files: files!("prompt-authoring__meridian": "SKILL.md", "resources/agents.md"),
     },
     Skill {
         name: "sessions__meridian",
