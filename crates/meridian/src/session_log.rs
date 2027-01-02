@@ -7,12 +7,12 @@ mod render;
 
 use crate::client::program;
 use meridian::transcripts::Transcript;
+use meridian::transport::error;
 use meridian_engine::transcript::{Content, Role, Speaker, Step, ToolCall, preview};
-use page::{Bounds, Page, Place, USUAL, Window, name, select};
+use page::{Page, Place, USUAL, Window, name, select};
 use render::{LINE, Readable};
 use serde_json::{Value, json};
-use std::io;
-use std::ops::Range;
+use std::io::{self, ErrorKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
@@ -32,7 +32,6 @@ pub struct Asked {
     pub is_file: bool,
     pub view: View,
     pub window: Window,
-    pub is_raw: bool,
     /// With no limit on the size of a page or of a line.
     pub is_whole: bool,
 }
@@ -51,6 +50,8 @@ struct Item {
     content: Content,
     /// As much of it as this view shows ([`Turns`]).
     result: Option<String>,
+    /// Whether the CLI itself marked this call as failed.
+    failed: bool,
 }
 
 struct Turn {
@@ -186,51 +187,31 @@ impl Turn {
     }
 }
 
-/// A conversation as far as this view of it needs. **What tools were given and gave back can be hundreds of megabytes**, so nothing of it is
-/// kept but what is shown, also while the turn that was asked for hasn't come yet.
+/// Drops heavy payloads during streaming so memory stays proportional to what the requested view displays.
 struct Turns {
     all: Vec<Turn>,
     view: View,
-    is_raw: bool,
+    as_json: bool,
+    is_whole: bool,
     readable: Readable,
 }
 
 impl Turns {
-    /// Whether this is what was asked for, as far as is known by now. In place of one that comes after the last, that one is shown, and in place
-    /// of an empty turn 0 the next.
-    fn is_wanted(&self, turn: usize, item: usize) -> bool {
-        let (wanted, wanted_item) = match self.view {
-            View::Turn(turn) => (turn, None),
-            View::Item(turn, item) => (turn, Some(item.max(1))),
-            _ => return false,
-        };
-        let is_last = turn + 1 == self.all.len();
-        let is_turn = turn == wanted
-            || is_last && turn < wanted
-            || turn == 1 && wanted == 0 && self.all[0].items.is_empty();
-        let is_last = item == self.all[turn].items.len();
-        is_turn && wanted_item.is_none_or(|it| item == it || is_last && item < it)
-    }
-
-    /// Let go of these if they aren't what was asked for.
-    fn forget_unwanted(&mut self, turn: usize, items: Range<usize>) {
-        for item in items {
-            if !self.is_wanted(turn, item) {
-                let item = &mut self.all[turn].items[item - 1];
-                item.result = None;
-                if let Content::Call(tool) = &mut item.content {
-                    tool.input = None;
-                }
-            }
+    fn keeps_whole(&self, turn: usize, item: usize) -> bool {
+        match self.view {
+            View::Item(wt, wi) => turn == wt && item == wi,
+            View::Turn(wt) => self.as_json && turn == wt,
+            _ => false,
         }
     }
 
-    fn forget_unwanted_turn(&mut self, turn: usize) {
-        self.forget_unwanted(turn, 1..self.all[turn].items.len() + 1);
-    }
-
-    fn shows_one_item(&self) -> bool {
-        matches!(self.view, View::Item(..))
+    fn keeps_item(&self, turn: usize, item: usize, role: Role) -> bool {
+        match self.view {
+            View::Item(wt, wi) => turn == wt && item == wi,
+            View::Turn(wt) => turn == wt,
+            View::User => role == Role::User,
+            View::Turns | View::Tools => true,
+        }
     }
 
     fn take(&mut self, step: Step) {
@@ -246,48 +227,71 @@ impl Turns {
                     role,
                     items: Vec::new(),
                 });
-                if let Some(before) = number.checked_sub(1) {
-                    self.forget_unwanted_turn(before);
-                }
             }
             Step::Item {
                 turn: number,
                 item,
                 mut content,
             } => {
-                if let Content::Call(tool) = &mut content
-                    && !self.shows_one_item()
-                {
-                    tool.input = None;
+                let role = self.all[number].role;
+                if !self.keeps_item(number, item, role) {
+                    content = stub(content);
+                } else if !self.keeps_whole(number, item) {
+                    match &mut content {
+                        Content::Call(tool) => {
+                            let keep_body = self.view == View::Tools && self.is_whole;
+                            if !keep_body {
+                                tool.body = preview(&tool.body, LINE);
+                            }
+                            tool.input = None;
+                        }
+                        _ if self.view == View::Tools => content = stub(content),
+                        _ => {}
+                    }
                 }
-                let turn = &mut self.all[number];
-                turn.items.push(Item {
+                self.all[number].items.push(Item {
                     content,
                     result: None,
+                    failed: false,
                 });
-                self.forget_unwanted(number, item.saturating_sub(1).max(1)..item + 1);
-                // What it says is known only now.
-                if number == 0 && self.all.len() > 1 {
-                    self.forget_unwanted_turn(1);
-                }
             }
             Step::Result {
                 turn: number,
                 item,
                 text,
-                ..
+                failed,
             } => {
-                let is_wanted = self.is_wanted(number, item);
-                let is_whole = self.is_raw || self.shows_one_item();
-                let turn = &mut self.all[number];
-                let item = &mut turn.items[item - 1];
-                item.result = match (is_wanted, is_whole) {
-                    (false, _) => None,
-                    (true, true) => Some(text),
-                    (true, false) => render::outcome(&item.content, &text, &self.readable),
+                let keeps_whole = self.keeps_whole(number, item);
+                let is_turn_text = matches!(self.view, View::Turn(wt) if wt == number);
+                let item = &mut self.all[number].items[item - 1];
+                item.failed = failed;
+                item.result = if keeps_whole {
+                    Some(text)
+                } else if is_turn_text && matches!(item.content, Content::Output) {
+                    render::first_line(&text, &self.readable)
+                } else {
+                    None
                 };
             }
         }
+    }
+}
+
+/// Keeps only the item's shape (for counting) and frees all retained strings.
+fn stub(content: Content) -> Content {
+    match content {
+        Content::Setup(_) => Content::Setup(String::new()),
+        Content::Said { by, .. } => Content::Said {
+            by,
+            text: String::new(),
+        },
+        Content::Call(_) => Content::Call(ToolCall {
+            name: String::new(),
+            body: String::new(),
+            input: None,
+        }),
+        Content::Output => Content::Output,
+        Content::Note(_) => Content::Note(String::new()),
     }
 }
 
@@ -301,7 +305,8 @@ pub fn show(
     let mut turns = Turns {
         all: Vec::new(),
         view: asked.view,
-        is_raw: asked.is_raw,
+        as_json,
+        is_whole: asked.is_whole,
         readable: Readable(transcript.readable()),
     };
     let source = match asked.is_file {
@@ -328,8 +333,8 @@ pub fn show(
     let shown = match asked.view {
         View::Turns | View::User => log.turns(),
         View::Tools => log.tools(),
-        View::Turn(turn) => log.items(turn),
-        View::Item(turn, item) => log.item(turn, item),
+        View::Turn(turn) => log.items(turn)?,
+        View::Item(turn, item) => log.item(turn, item)?,
     };
     Ok(log.written(shown))
 }
@@ -365,40 +370,13 @@ struct Shown {
     is_limited: bool,
 }
 
-/// Renders each unit once, though the size of a page is asked for before its text. The size is that of the text in both forms, so a page has
-/// the same turns in both.
-struct Rendered<F> {
-    texts: Vec<Option<String>>,
-    render: F,
-    /// The bytes between two units.
-    gap: usize,
-    is_limited: bool,
-}
-
-impl<F: Fn(usize) -> String> Rendered<F> {
-    fn size(&mut self, at: usize) -> usize {
-        if !self.is_limited {
-            return 0;
-        }
-        let text = self.texts[at].get_or_insert_with(|| (self.render)(at));
-        text.len() + self.gap
-    }
-
-    fn page(
-        &mut self,
-        places: &[Place],
-        window: &Window,
-        usual: Option<usize>,
-        not_before: Place,
-    ) -> Page {
-        select(places, window, usual, not_before, |at| self.size(at))
-    }
-
-    fn texts(mut self, page: &Page) -> Vec<String> {
-        let texts = (page.start..page.end)
-            .map(|at| self.texts[at].take().unwrap_or_else(|| (self.render)(at)));
-        texts.collect()
-    }
+/// One paged slice of units, with its rendered text and navigation commands.
+struct Paged {
+    page: Page,
+    texts: Vec<String>,
+    showing: String,
+    earlier: Option<String>,
+    later: Option<String>,
 }
 
 impl Log<'_> {
@@ -417,9 +395,6 @@ impl Log<'_> {
     }
 
     fn title(&self) -> String {
-        if self.asked.is_raw {
-            return format!("Session {} ({}: {})", self.label(), self.source, self.id);
-        }
         let known = [&self.known.agent, &self.known.status];
         let parts = known.into_iter().flatten().map(|it| format!(" · {it}"));
         format!("# Session {}{}", self.label(), parts.collect::<String>())
@@ -445,13 +420,49 @@ impl Log<'_> {
         self.command("", &[("--expand", Some(turn.to_string()))])
     }
 
+    /// Selects a page of units, rendering each at most once, and builds its Earlier/Later commands.
+    fn paged(&self, places: &[Place], window: &Window, render: impl Fn(usize) -> String) -> Paged {
+        let is_turns = matches!(self.asked.view, View::Turns | View::User);
+        let usual = is_turns.then_some(USUAL);
+        let not_before = if is_turns { (1, 0) } else { (0, 0) };
+        let gap = if self.asked.view == View::Tools { 1 } else { 2 };
+        let place_name = |place: Place| match self.asked.view {
+            View::Turn(_) => place.1.to_string(),
+            _ => name(place),
+        };
+        let is_limited = !self.asked.is_whole;
+        let mut cache: Vec<Option<String>> = vec![None; places.len()];
+        let page = select(places, window, usual, not_before, |at| {
+            if !is_limited {
+                return 0;
+            }
+            cache[at].get_or_insert_with(|| render(at)).len() + gap
+        });
+        let texts = if self.as_json {
+            Vec::new()
+        } else {
+            (page.start..page.end)
+                .map(|at| cache[at].take().unwrap_or_else(|| render(at)))
+                .collect()
+        };
+        let (earlier, later) = self.around(window, &page, places, place_name, usual);
+        let showing = range(&places[page.start..page.end], name);
+        Paged {
+            page,
+            texts,
+            showing,
+            earlier,
+            later,
+        }
+    }
+
     /// The commands that show what comes before and after this page, in the same view.
     fn around(
         &self,
-        held: &Window,
+        window: &Window,
         page: &Page,
         places: &[Place],
-        name: impl Fn(Place) -> String,
+        place_name: impl Fn(Place) -> String,
         usual: Option<usize>,
     ) -> (Option<String>, Option<String>) {
         let asked = self.asked;
@@ -464,7 +475,6 @@ impl Log<'_> {
             let view = match asked.view {
                 View::User => " --user",
                 View::Tools => " --tools",
-                View::Turn(_) if asked.is_raw => " --raw",
                 _ => "",
             };
             let turn = match asked.view {
@@ -473,8 +483,8 @@ impl Log<'_> {
             };
             let options = [
                 ("--expand", turn),
-                ("--from", from.map(&name)),
-                ("--before", before.map(&name)),
+                ("--from", from.map(&place_name)),
+                ("--before", before.map(&place_name)),
                 ("--limit", size.map(|it| it.to_string())),
             ];
             let mut command = self.command(view, &options);
@@ -486,12 +496,12 @@ impl Log<'_> {
         let earlier = page.previous.and_then(|_| {
             let before = match page.focus {
                 Some(_) => Some(places[page.start]),
-                None => held.from.or(held.before),
+                None => window.from.or(window.before),
             };
             Some(command(None, Some(before?), size))
         });
         let later = page.next.map(|next| {
-            let before = held.before.filter(|_| page.is_cut);
+            let before = window.before.filter(|_| page.is_cut);
             let size = size.filter(|_| before.is_none());
             command(Some(places[next]), before, size)
         });
@@ -503,60 +513,26 @@ impl Log<'_> {
         usize::from(self.turns[0].items.is_empty())
     }
 
-    fn turn_bounds(&self) -> Option<Bounds> {
-        let (first, last) = (self.first(), self.turns.len() - 1);
-        (first <= last).then_some(Bounds {
-            first: (first, 0),
-            last: (last, 0),
-            end: (last + 1, 0),
-            unit: "turn",
-        })
-    }
-
     fn turns(&self) -> Shown {
         let asked = self.asked;
         let is_users = asked.view == View::User;
-        let bounds = self.turn_bounds();
-        let (held, mut note) = bounds.map_or((asked.window, None), |it| it.hold(asked.window));
-        let turns = self.turns[self.first()..].iter();
-        let turns = turns.filter(|it| !is_users || it.role == Role::User);
-        let turns: Vec<_> = turns.collect();
+        let turns: Vec<_> = self.turns[self.first()..]
+            .iter()
+            .filter(|it| !is_users || it.role == Role::User)
+            .collect();
         let places: Vec<_> = turns.iter().map(|it| (it.number, 0)).collect();
-        let mut rendered = Rendered {
-            texts: vec![None; turns.len()],
-            render: |at: usize| {
-                let turn: &Turn = turns[at];
-                render::turn(turn, &self.readable, &self.expand(turn.number))
-            },
-            gap: "\n\n".len(),
-            is_limited: !asked.is_whole,
-        };
-        // The instructions aren't what somebody wants who asks for the newest.
-        let page = rendered.page(&places, &held, Some(USUAL), (1, 0));
-        let focus = page.focus.map(|it| places[it].0);
-        if note.is_none()
-            && is_users
-            && let Some((turn, _)) = held.around.or(held.from)
-            && focus != Some(turn)
-        {
-            let instead = focus.map_or("nothing shown after it".to_owned(), |it| {
-                format!("showing {it}")
-            });
-            note = Some(format!(
-                "Turn {turn} isn't the user's; {instead}. Drop --user to see it."
-            ));
-        }
-        let (earlier, later) = self.around(&held, &page, &places, name, Some(USUAL));
-        let shown = &turns[page.start..page.end];
-        let showing = range(&places[page.start..page.end], name);
+        let paged = self.paged(&places, &asked.window, |at| {
+            render::turn(turns[at], &self.readable, &self.expand(turns[at].number))
+        });
+        let shown = &turns[paged.page.start..paged.page.end];
         let mut summary = vec![
             render::count(self.turns.len(), "turn"),
             match shown.is_empty() {
                 true => "nothing to show".to_owned(),
-                false => format!("showing {showing}"),
+                false => format!("showing {}", paged.showing),
             },
         ];
-        summary.extend(ways(&earlier, &later));
+        summary.extend(ways(&paged.earlier, &paged.later));
         let mut head = vec![self.title(), summary.join(" · ")];
         head.extend(self.compactions_line());
         head.extend(
@@ -565,19 +541,18 @@ impl Log<'_> {
                 .iter()
                 .map(|it| format!("Report: {it}")),
         );
-        head.extend(note);
         let also = "Also: --user (only the user's messages) · --tools (tool calls)";
         Shown {
             head,
             body: self.body(
-                || rendered.texts(&page),
+                || paged.texts,
                 || shown.iter().map(|it| it.summary_json()).collect(),
             ),
             foot: (!is_users).then(|| also.to_owned()),
-            showing,
-            focus,
-            earlier,
-            later,
+            showing: paged.showing,
+            focus: paged.page.focus.map(|it| places[it].0),
+            earlier: paged.earlier,
+            later: paged.later,
             is_limited: !asked.is_whole,
         }
     }
@@ -585,74 +560,76 @@ impl Log<'_> {
     fn tools(&self) -> Shown {
         let asked = self.asked;
         let mut window = asked.window;
-        let mut note = None;
-        if let Some(bounds) = self.turn_bounds() {
-            if !window.is_placed() && window.limit.is_none() {
-                window.from = Some(bounds.first);
-            }
-            (window, note) = bounds.hold(window);
+        if !window.is_placed() && window.limit.is_none() {
+            window.from = Some((self.first(), 0));
         }
-        let all = self.turns.iter().flat_map(|turn| {
-            let items = turn.items.iter().enumerate();
-            items.filter_map(|(at, it)| Some(((turn.number, at + 1), it, it.tool()?)))
-        });
-        let all: Vec<_> = all.collect();
+        let all: Vec<_> = self
+            .turns
+            .iter()
+            .flat_map(|turn| {
+                turn.items
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(at, it)| Some(((turn.number, at + 1), it, it.tool()?)))
+            })
+            .collect();
         let places: Vec<_> = all.iter().map(|it| it.0).collect();
-        let mut rendered = Rendered {
-            texts: vec![None; all.len()],
-            render: |at: usize| render::tool_line(&name(places[at]), all[at].2, asked.is_whole),
-            gap: "\n".len(),
-            is_limited: !asked.is_whole,
-        };
-        let page = rendered.page(&places, &window, None, (0, 0));
-        let (earlier, later) = self.around(&window, &page, &places, name, None);
-        let shown = &all[page.start..page.end];
-        let showing = range(&places[page.start..page.end], name);
+        let paged = self.paged(&places, &window, |at| {
+            render::tool_line(&name(places[at]), all[at].2, asked.is_whole)
+        });
+        let shown = &all[paged.page.start..paged.page.end];
         let mut title = vec![match shown.is_empty() {
             true => format!("Tool calls in {}", self.label()),
-            false => format!("Tool calls in {}, items {showing}", self.label()),
+            false => format!("Tool calls in {}, items {}", self.label(), paged.showing),
         }];
-        title.extend(ways(&earlier, &later));
+        title.extend(ways(&paged.earlier, &paged.later));
         let entries = || {
-            let turns = shown.chunk_by(|one, next| one.0.0 == next.0.0);
-            let entries = turns.map(|items| {
-                let turn = &self.turns[items[0].0.0];
-                let items = items.iter();
-                let items = items.map(|(at, it, _)| it.json(*at, !asked.is_whole, false, false));
-                turn.json("", items.collect())
-            });
-            entries.collect()
+            shown
+                .chunk_by(|one, next| one.0.0 == next.0.0)
+                .map(|items| {
+                    let turn = &self.turns[items[0].0.0];
+                    let items = items
+                        .iter()
+                        .map(|(at, it, _)| it.json(*at, !asked.is_whole, false, false));
+                    turn.json("", items.collect())
+                })
+                .collect()
         };
         let lines = || {
             vec![match shown.is_empty() {
                 true => "(no tool calls)".to_owned(),
-                false => rendered.texts(&page).join("\n"),
+                false => paged.texts.join("\n"),
             }]
         };
-        let mut head = vec![title.join(" · ")];
-        head.extend(note);
         Shown {
-            head,
+            head: vec![title.join(" · ")],
             body: self.body(lines, entries),
             foot: None,
-            showing,
-            focus: page.focus.map(|it| places[it].0),
-            earlier,
-            later,
+            showing: paged.showing,
+            focus: paged.page.focus.map(|it| places[it].0),
+            earlier: paged.earlier,
+            later: paged.later,
             is_limited: !asked.is_whole,
         }
     }
 
-    /// The turn with this number, or the nearest that there is.
-    fn turn(&self, number: usize) -> (&Turn, Option<String>) {
+    fn turn(&self, number: usize) -> io::Result<&Turn> {
         let last = self.turns.len() - 1;
-        if number == 0 && self.first() == 1 && last >= 1 {
-            let note = "Turn 0 is before the first turn (1); showing turn 1.";
-            return (&self.turns[1], Some(note.to_owned()));
+        if number == 0 && self.first() == 1 {
+            let problem = match last {
+                0 => "this conversation has no turns".to_owned(),
+                last => format!("turn 0 has nothing to show; turns are 1–{last}"),
+            };
+            return Err(error(ErrorKind::InvalidInput, problem));
         }
-        let note = (number > last)
-            .then(|| format!("Turn {number} is past the last turn ({last}); showing turn {last}."));
-        (&self.turns[number.min(last)], note)
+        if number > last {
+            let problem = match last == 0 && self.first() == 1 {
+                true => format!("turn {number} is past the end; this conversation has no turns"),
+                false => format!("turn {number} is past the last turn ({last})"),
+            };
+            return Err(error(ErrorKind::InvalidInput, problem));
+        }
+        Ok(&self.turns[number])
     }
 
     fn context(&self, turn: &Turn) -> String {
@@ -663,34 +640,29 @@ impl Log<'_> {
         )
     }
 
-    /// Of a compaction whose summary nobody knows.
-    fn empty_turn(&self, turn: &Turn, note: Option<String>) -> Shown {
-        let role = role_name(turn.role);
-        let about = format!("Turn {} ({role}) · 0 items · nothing to show", turn.number);
-        let mut head = vec![self.title(), about, self.context(turn)];
-        head.extend(note);
-        Shown {
-            head,
-            body: self.body(
-                || vec![turn.setup().to_owned()],
-                || vec![turn.json("", Vec::new())],
-            ),
-            foot: None,
-            showing: format!("{}.0", turn.number),
-            focus: Some(turn.number),
-            earlier: None,
-            later: None,
-            is_limited: false,
-        }
-    }
-
-    fn items(&self, number: usize) -> Shown {
+    fn items(&self, number: usize) -> io::Result<Shown> {
         let asked = self.asked;
-        let (turn, turn_note) = self.turn(number);
-        if turn.items.is_empty() {
-            return self.empty_turn(turn, turn_note);
+        let turn = self.turn(number)?;
+        let last = turn.items.len();
+        if last == 0 {
+            let about = format!(
+                "Turn {number} ({}) · 0 items · nothing to show",
+                role_name(turn.role)
+            );
+            return Ok(Shown {
+                head: vec![self.title(), about, self.context(turn)],
+                body: self.body(
+                    || vec![turn.setup().to_owned()],
+                    || vec![turn.json("", Vec::new())],
+                ),
+                foot: None,
+                showing: format!("{number}.0"),
+                focus: Some(number),
+                earlier: None,
+                later: None,
+                is_limited: false,
+            });
         }
-        let (number, last) = (turn.number, turn.items.len());
         let place = |(_, item): Place| (number, item);
         let mut window = Window {
             from: asked.window.from.map(place),
@@ -701,33 +673,14 @@ impl Log<'_> {
         if !window.is_placed() && window.limit.is_none() {
             window.from = Some((number, 1));
         }
-        let bounds = Bounds {
-            first: (number, 1),
-            last: (number, last),
-            end: (number, last + 1),
-            unit: "item",
-        };
-        let (held, item_note) = bounds.hold(window);
         let places: Vec<_> = (1..=last).map(|it| (number, it)).collect();
-        let mut rendered = Rendered {
-            texts: vec![None; last],
-            render: |at: usize| {
-                let (place, item) = (name(places[at]), &turn.items[at]);
-                match asked.is_raw {
-                    true => render::raw(&place, item, false),
-                    false => render::item(&place, item, &self.readable),
-                }
-            },
-            gap: "\n\n".len(),
-            is_limited: !asked.is_whole,
-        };
-        let page = rendered.page(&places, &held, None, (0, 0));
-        let item_name = |(_, item): Place| item.to_string();
-        let (earlier, later) = self.around(&held, &page, &places, item_name, None);
-        let shown = &places[page.start..page.end];
+        let paged = self.paged(&places, &window, |at| {
+            render::item(&name(places[at]), &turn.items[at], &self.readable)
+        });
+        let shown = &places[paged.page.start..paged.page.end];
         let showing = match shown.is_empty() {
             true => format!("{number}.0"),
-            false => range(shown, name),
+            false => paged.showing,
         };
         let mut summary = vec![
             format!("Turn {number} ({})", role_name(turn.role)),
@@ -737,68 +690,64 @@ impl Log<'_> {
                 false => format!("showing {showing}"),
             },
         ];
-        summary.extend(ways(&earlier, &later));
-        let mut head = vec![self.title(), summary.join(" · "), self.context(turn)];
-        head.extend(turn_note.into_iter().chain(item_note));
-        let clips = !asked.is_whole && !asked.is_raw;
+        summary.extend(ways(&paged.earlier, &paged.later));
         let entries = || {
-            let items = shown.iter().map(|place| {
-                let item = &turn.items[place.1 - 1];
-                item.json(*place, clips, false, asked.is_raw)
-            });
+            let items = shown
+                .iter()
+                .map(|place| turn.items[place.1 - 1].json(*place, false, true, true));
             vec![turn.json("", items.collect())]
         };
-        Shown {
-            head,
-            body: self.body(|| rendered.texts(&page), entries),
+        Ok(Shown {
+            head: vec![self.title(), summary.join(" · "), self.context(turn)],
+            body: self.body(|| paged.texts, entries),
             foot: None,
             showing,
             focus: Some(number),
-            earlier,
-            later,
+            earlier: paged.earlier,
+            later: paged.later,
             is_limited: !asked.is_whole,
-        }
+        })
     }
 
-    fn item(&self, number: usize, wanted: usize) -> Shown {
-        let asked = self.asked;
-        let (turn, turn_note) = self.turn(number);
+    fn item(&self, number: usize, wanted: usize) -> io::Result<Shown> {
+        let turn = self.turn(number)?;
         let last = turn.items.len();
         if last == 0 {
-            return self.empty_turn(turn, turn_note);
+            return Err(error(
+                ErrorKind::InvalidInput,
+                format!("turn {number} has no items"),
+            ));
         }
-        let number = turn.number;
-        let at = wanted.clamp(1, last);
-        let (item, place) = (&turn.items[at - 1], name((number, at)));
-        let note = match wanted {
-            0 => Some(format!(
-                "Item {number}.0 is before the first item ({number}.1); showing {place}."
-            )),
-            _ if wanted > last => Some(format!(
-                "Item {number}.{wanted} is past the last item ({number}.{last}); showing {place}."
-            )),
-            _ => None,
-        };
-        let raw = if asked.is_raw { " --raw" } else { "" };
-        let whole = self.command(raw, &[("--expand", Some(number.to_string()))]);
+        if wanted == 0 {
+            return Err(error(
+                ErrorKind::InvalidInput,
+                format!(
+                    "item {number}.0 does not exist; items in turn {number} are {number}.1–{number}.{last}"
+                ),
+            ));
+        }
+        if wanted > last {
+            return Err(error(
+                ErrorKind::InvalidInput,
+                format!("item {number}.{wanted} is past the last item ({number}.{last})"),
+            ));
+        }
+        let (item, place) = (&turn.items[wanted - 1], name((number, wanted)));
+        let whole = self.command("", &[("--expand", Some(number.to_string()))]);
         let about = format!("Item {place} ({}) · Turn: {whole}", item.role_name());
-        let mut head = vec![self.title(), about];
-        head.extend(turn_note.into_iter().chain(note));
-        let text = || match asked.is_raw {
-            true => render::raw(&place, item, true),
-            false => render::whole_item(&place, item, &self.readable),
-        };
-        let json = || turn.json("", vec![item.json((number, at), false, true, true)]);
-        Shown {
-            head,
-            body: self.body(|| vec![text()], || vec![json()]),
+        Ok(Shown {
+            head: vec![self.title(), about],
+            body: self.body(
+                || vec![render::whole_item(&place, item, &self.readable)],
+                || vec![turn.json("", vec![item.json((number, wanted), false, true, true)])],
+            ),
             foot: None,
             focus: Some(number),
             showing: place,
             earlier: None,
             later: None,
             is_limited: false,
-        }
+        })
     }
 
     /// The turns that compactions left a summary in.
@@ -874,9 +823,9 @@ fn ways(earlier: &Option<String>, later: &Option<String>) -> Vec<String> {
 }
 
 /// The first and the last of a page.
-fn range(places: &[Place], name: impl Fn(Place) -> String) -> String {
+fn range(places: &[Place], place_name: impl Fn(Place) -> String) -> String {
     match (places.first(), places.last()) {
-        (Some(first), Some(last)) => format!("{}-{}", name(*first), name(*last)),
+        (Some(first), Some(last)) => format!("{}-{}", place_name(*first), place_name(*last)),
         _ => "0-0".to_owned(),
     }
 }

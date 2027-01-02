@@ -111,36 +111,18 @@ pub fn tool_line(place: &str, tool: &ToolCall, is_whole: bool) -> String {
     format!("{place} {}", call(tool, (!is_whole).then_some(LINE)))
 }
 
-/// As it is kept, with what the call was given and what came of it.
-pub fn raw(place: &str, item: &Item, is_whole: bool) -> String {
-    let mut lines = vec![format!("[{place} · {}]", item.role_name())];
-    let text = item.text();
-    if !text.is_empty() {
-        lines.push(text.to_owned());
-    }
-    if let Content::Call(tool) = &item.content
-        && let Some(input) = tool.input.as_ref().filter(|_| is_whole)
-    {
-        lines.push(format!("[tool_input]\n{input}"));
-    }
-    match item.result.as_deref() {
-        Some("") => lines.push("[tool_result]".to_owned()),
-        Some(result) => lines.push(format!("[tool_result]\n{result}")),
-        None => {}
-    }
-    lines.join("\n")
-}
-
-/// One of a turn's. Its result is what [`outcome`] says.
+/// One of a turn's.
 pub fn item(place: &str, item: &Item, readable: &Readable) -> String {
-    let result = item.result.as_deref();
     match &item.content {
         Content::Call(tool) => {
             let line = format!("[{place}] {}", call(tool, Some(LINE)));
-            result.map_or(line.clone(), |it| format!("{line}\n  {it}"))
+            match item.failed {
+                true => format!("{line}\n  (failed)"),
+                false => line,
+            }
         }
         Content::Output => {
-            let first = result.unwrap_or("(no output)");
+            let first = item.result.as_deref().unwrap_or("(no output)");
             format!("[{place}] (tool output): {first}")
         }
         _ => said(place, item, readable),
@@ -174,136 +156,19 @@ fn said(place: &str, item: &Item, readable: &Readable) -> String {
     format!("[{place}] {}{gap}{text}", item.role_name())
 }
 
-/// As Python's `splitlines` has them, which knows more ways to end one than `str::lines`.
-fn lines(text: &str) -> impl Iterator<Item = &str> {
-    let ends = |it: char| {
-        let is_control = matches!(it, '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{1c}'..='\u{1e}');
-        is_control || matches!(it, '\u{85}' | '\u{2028}' | '\u{2029}')
-    };
-    let lines = text.split_inclusive(ends);
-    lines.map(move |it| it.trim_end_matches(ends))
-}
-
 fn indented(text: &str) -> String {
     if text.is_empty() {
         return "  (no output)".to_owned();
     }
-    let lines = lines(text).map(|it| match it.is_empty() {
+    let lines = text.lines().map(|it| match it.is_empty() {
         true => String::new(),
         false => format!("  {it}"),
     });
     lines.collect::<Vec<_>>().join("\n")
 }
 
-fn first_line(text: &str, readable: &Readable) -> Option<String> {
+pub fn first_line(text: &str, readable: &Readable) -> Option<String> {
     let text = readable.of(text);
-    let line = lines(&text).find(|it| !it.trim().is_empty())?;
+    let line = text.lines().find(|it| !it.trim().is_empty())?;
     Some(preview(line, RESULT))
-}
-
-/// What the line of a call says of its result, if anything. Of one without a call, how it begins.
-pub fn outcome(content: &Content, result: &str, readable: &Readable) -> Option<String> {
-    let Content::Call(tool) = content else {
-        return first_line(result, readable);
-    };
-    match tool.name.as_str() {
-        "bash" => {
-            let result = readable.of(result);
-            match exit_code(&result) {
-                Some("") => None,
-                Some(code) => Some(format!("(failed: exit {code})")),
-                None if has_word(&result, "failed") => Some("(failed)".to_owned()),
-                None => None,
-            }
-        }
-        "task" => {
-            let state = task_state(result)
-                .map(str::trim)
-                .filter(|it| !it.is_empty());
-            let first = first_line(between_tags(result).unwrap_or(result), readable);
-            match (state, first) {
-                (Some(state), Some(first)) => Some(format!("({state}) {first}")),
-                (Some(state), None) => Some(format!("({state})")),
-                (None, first) => first.map(|it| format!("(result) {it}")),
-            }
-        }
-        _ => None,
-    }
-}
-
-/// Where these letters are, in either case.
-fn places_of<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = usize> {
-    let ends = text.len().saturating_sub(word.len() - 1);
-    let is_there = move |at: &usize| {
-        let there = &text.as_bytes()[*at..*at + word.len()];
-        there.eq_ignore_ascii_case(word.as_bytes())
-    };
-    (0..ends).filter(is_there)
-}
-
-fn after<'a>(text: &'a str, word: &str) -> Option<&'a str> {
-    let there = text.get(..word.len())?;
-    there
-        .eq_ignore_ascii_case(word)
-        .then(|| &text[word.len()..])
-}
-
-/// The first that the output names, such as `exit 1`, `exited with code 1`, `exit_code: 1` or `[exit_code] 1`. Empty for 0.
-fn exit_code(text: &str) -> Option<&str> {
-    let space = |it: &str| it.starts_with(char::is_whitespace);
-    places_of(text, "exit").find_map(|at| {
-        let rest = &text[at + "exit".len()..];
-        let mut ends = Vec::new();
-        for rest in [after(rest, "ed"), Some(rest)].into_iter().flatten() {
-            let words = rest.trim_start();
-            if space(rest) {
-                let with = after(words, "with").filter(|it| space(it));
-                let words = with.map_or(words, str::trim_start);
-                ends.extend(after(words, "status").or_else(|| after(words, "code")));
-            }
-            ends.push(rest);
-        }
-        if let Some(rest) = after(rest, "_code") {
-            let is_in_brackets = text[..at].ends_with('[');
-            ends.extend(rest.strip_prefix(']').filter(|_| is_in_brackets));
-            ends.push(rest);
-        }
-        ends.into_iter().find_map(|rest| {
-            let rest = rest.trim_start();
-            let rest = rest.strip_prefix([':', '=']).unwrap_or(rest);
-            let rest = rest.trim_start();
-            let length = rest.find(|it: char| !it.is_ascii_digit());
-            let digits = &rest[..length.unwrap_or(rest.len())];
-            (!digits.is_empty()).then(|| digits.trim_start_matches('0'))
-        })
-    })
-}
-
-fn has_word(text: &str, word: &str) -> bool {
-    let is_part = |it: char| it.is_alphanumeric() || it == '_';
-    places_of(text, word)
-        .any(|at| !text[..at].ends_with(is_part) && !text[at + word.len()..].starts_with(is_part))
-}
-
-/// Of `<task id="…" state="completed">`.
-fn task_state(text: &str) -> Option<&str> {
-    places_of(text, "<task").find_map(|at| {
-        let tag = &text[at + "<task".len()..];
-        let tag = &tag[..tag.find('>').unwrap_or(tag.len())];
-        if tag.starts_with(|it: char| it.is_alphanumeric() || it == '_') {
-            return None;
-        }
-        let states = places_of(tag, "state=").collect::<Vec<_>>();
-        states.into_iter().rev().find_map(|at| {
-            let value = tag[at + "state=".len()..].strip_prefix(['"', '\''])?;
-            let state = &value[..value.find(['"', '\''])?];
-            (!state.is_empty()).then_some(state)
-        })
-    })
-}
-
-fn between_tags(text: &str) -> Option<&str> {
-    let start = places_of(text, "<task_result>").next()? + "<task_result>".len();
-    let end = places_of(&text[start..], "</task_result>").next()?;
-    Some(&text[start..start + end])
 }
