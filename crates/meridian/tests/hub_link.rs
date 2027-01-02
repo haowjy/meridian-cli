@@ -36,7 +36,6 @@ fn problem_codes(status: &Value) -> Vec<&str> {
 
 #[test]
 fn a_join_killed_at_any_moment_is_finished_by_the_same_command() {
-    const CONFIG: &str = "# Mine.\n[hub] # my hub\ntags = [\"gpu\"] # fast\n\n[state]\n";
     let mut kills = [0; 4];
     for round in 0.. {
         // Of its own, or it names all the machines from before too.
@@ -44,7 +43,6 @@ fn a_join_killed_at_any_moment_is_finished_by_the_same_command() {
         let relay = Relay::start(&hub, round);
         let url = &relay.url;
         let home = machine(&format!("m{round}"));
-        std::fs::write(home.file("config.toml"), CONFIG).unwrap();
         // For one machine: another key would be another machine, and refused.
         let token = hub.token(&[]).text();
         let id = home.id();
@@ -75,11 +73,12 @@ fn a_join_killed_at_any_moment_is_finished_by_the_same_command() {
         output_of(join);
 
         let key = std::fs::read(home.file("hub/device.key")).ok();
-        let config = std::fs::read_to_string(home.file("config.toml")).unwrap();
+        let key: Option<Value> = key.map(|it| serde_json::from_slice(&it).unwrap());
         let steps = [
             key.is_some(),
             hub.file(&id).exists(),
-            config.contains("url"),
+            key.as_ref()
+                .is_some_and(|it| it["hub"]["url"] == json!(url)),
         ];
         let done = steps.iter().filter(|it| **it).count();
         assert!(
@@ -91,19 +90,18 @@ fn a_join_killed_at_any_moment_is_finished_by_the_same_command() {
         let status = home.hub(&["join", url, "--token", &token, "--no-service"]);
         assert_eq!(status["connection"], "connected", "{status}");
         if let Some(key) = key {
-            assert_eq!(key, std::fs::read(home.file("hub/device.key")).unwrap());
+            let now = std::fs::read(home.file("hub/device.key")).unwrap();
+            let now: Value = serde_json::from_slice(&now).unwrap();
+            assert_eq!(key["private_key"], now["private_key"]);
         }
         let record = std::fs::read_to_string(hub.file(&id)).unwrap();
         let record: Value = serde_json::from_str(&record).unwrap();
         let identity: Identity = serde_json::from_value(record["identity"].clone()).unwrap();
         assert_eq!(identity.fingerprint().to_string(), home.fingerprint());
-        let config = std::fs::read_to_string(home.file("config.toml")).unwrap();
-        for line in CONFIG.lines() {
-            assert!(config.contains(line), "{line} is gone from {config}");
-        }
+        assert!(!home.file("config.toml").exists());
     }
     println!(
-        "[HUB] kills before there was a key, with one, once enrolled, once configured: {kills:?}"
+        "[HUB] kills before there was a key, with one, once enrolled, once in the hub: {kills:?}"
     );
     assert!(kills.iter().all(|it| *it > 0), "{kills:?}");
 }
@@ -195,21 +193,18 @@ fn the_daemon_follows_its_configuration() {
     desk.join(&hub);
     let id = laptop.id();
     let path = laptop.file("config.toml");
-    let joined = std::fs::read_to_string(&path).unwrap();
     // Only the other machine is asked, so the daemon has to look by itself.
-    std::fs::write(&path, format!("{joined}tags = [\"gpu\"]\n")).unwrap();
+    std::fs::write(&path, "[hub]\ntags = [\"gpu\"]\n").unwrap();
     desk.sees(&id, |it| it["tags"] == json!(["gpu"]));
-    std::fs::write(&path, format!("{joined}tags = [")).unwrap();
+    std::fs::write(&path, "[hub]\ntags = [").unwrap();
     let status = laptop.status();
     assert_eq!(status["connection"], "connected");
     assert_eq!(problem_codes(&status), ["config_invalid"]);
-    std::fs::write(&path, joined.replace("ws://", "ftp://")).unwrap();
-    let status = laptop.until(&["status"], |it| it["connection"] == "unusable");
+    std::fs::write(&path, "[hub]\ntags = [\"\\u001b[2J\"]\n").unwrap();
+    desk.sees(&id, |it| it["tags"] == json!([]));
+    let status = laptop.status();
+    assert_eq!(status["connection"], "connected");
     assert_eq!(problem_codes(&status), ["config_unusable"]);
-    std::fs::write(&path, "").unwrap();
-    laptop.until(&["status"], |it| it["connection"] == "not_joined");
-    std::fs::write(&path, &joined).unwrap();
-    laptop.until(&["status"], |it| it["connection"] == "connected");
 }
 
 /// A home with this one's files, whose daemon doesn't run yet.
@@ -219,7 +214,7 @@ fn copied(home: &Home) -> Home {
     copy.hub(&["drain"]);
     copy.hub(&["drain", "--cancel"]);
     copy.kill_daemon();
-    for name in ["machine.json", "config.toml", "hub/device.key"] {
+    for name in ["machine.json", "hub/device.key"] {
         std::fs::copy(home.file(name), copy.file(name)).unwrap();
     }
     copy
@@ -330,7 +325,10 @@ fn a_refused_join_leaves_nothing_to_leave() {
 
     // A key alone is no membership, as when a join was cut off.
     home.join(&hub);
-    std::fs::write(home.file("config.toml"), "").unwrap();
+    let path = home.file("hub/device.key");
+    let mut file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    file.as_object_mut().unwrap().remove("hub");
+    std::fs::write(&path, file.to_string()).unwrap();
     let status = home.until(&["status"], |it| it["connection"] == "not_joined");
     assert_eq!(status["fingerprint"], Value::Null, "{status}");
     assert_eq!(problem_codes(&status), [""; 0]);
@@ -839,8 +837,6 @@ fn nothing_connects_a_machine_that_is_leaving() {
     let home = machine("laptop");
     let (url, token, late) = late_hub(vec![HubFrame::PeersEnd]);
     home.join_with(&url, &token);
-    let config = home.file("config.toml");
-    let joined = std::fs::read_to_string(&config).unwrap();
     let start = |args: &[&str]| {
         let mut command = home.command(args);
         let command = command.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -852,21 +848,20 @@ fn nothing_connects_a_machine_that_is_leaving() {
     let leave = start(&["hub", "leave", "--json"]);
     assert_eq!(next(), "leave");
     let reconnect = start(&["hub", "reconnect"]);
-    // One hub less to go by, and later a file that leaving can't take the hub out of.
-    std::fs::write(&config, joined.replace("[hub]", "[hub]\ntags = [\"new\"]")).unwrap();
-    assert_eq!(home.status()["connection"], "not_joined");
-    std::fs::write(&config, format!("{joined}\n[")).unwrap();
+    // Where the file is written before it takes the place of the one that leaving can't change then.
+    let in_the_way = home.file("hub/device.key.tmp");
+    std::fs::create_dir(&in_the_way).unwrap();
     assert_eq!(home.status()["connection"], "not_joined");
     let came = late.came.recv_timeout(Duration::from_millis(500));
     assert_eq!(came, Err(RecvTimeoutError::Timeout));
     late.may_answer.add_permits(1);
     assert!(!output_of(leave).status.success());
-    assert!(!output_of(reconnect).status.success());
+    assert!(output_of(reconnect).status.success());
 
-    // It goes by the configuration again, which still has the hub.
+    // It goes by the file again, which still has the hub.
     home.until(&["status"], |it| it["connection"] == "connected");
-    assert_eq!(next(), "hello");
-    std::fs::write(&config, joined).unwrap();
+    assert!(late.came.try_iter().all(|it| it == "hello"));
+    std::fs::remove_dir(&in_the_way).unwrap();
     late.may_answer.add_permits(1);
     let left = home.hub(&["leave"]);
     assert_eq!(

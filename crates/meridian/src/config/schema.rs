@@ -11,7 +11,6 @@ use std::path::{Component, Path, PathBuf};
 
 use mars_schema::agent::EffortRequest;
 use meridian_engine::adapter::Approval;
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
@@ -363,11 +362,7 @@ pub const KEY_CATALOG: &[ConfigKeyMeta] = &[
     key("inbox.router.effort", EFFORT, UNSET, UserOnly, NextSpawn, Launch).merged(MergeByKey),
     key("statusline.segments", TextList, DefaultValue::List(&["model", "context", "quota", "cache", "agent", "meridian_id", "work", "branch"]), UserOnly, Live, Client),
     key("git.<url>", ValueKind::Path, UNSET, UserOnly, Live, Daemon).merged(MergeByKey).secret(Secrecy::Name),
-    // The central hub.
-    key("hub.url", Text, UNSET, UserOnly, Live, Daemon).secret(Secrecy::Value),
-    key("hub.hub_id", Text, UNSET, UserOnly, Live, Daemon),
-    key("hub.ca_cert", ValueKind::Path, UNSET, UserOnly, Live, Daemon),
-    key("hub.kind", Choice(&["machine", "sandbox"]), text("machine"), UserOnly, Restart, Daemon),
+    // What this machine is to others in its hub. Which hub that is, is in `hub/` and no setting.
     key("hub.tags", TextList, EMPTY, UserOnly, Live, Daemon),
     key("hub.remote_access", Choice(&["full", "read-only", "off"]), text("full"), UserOnly, Live, Daemon),
     key("hub.sandbox_may_spawn", Bool, FALSE, UserOnly, Live, Daemon),
@@ -734,23 +729,10 @@ pub struct StatuslineConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HubConfig {
-    pub url: Option<String>,
-    /// The hash of the hub's key, and all that pins it.
-    pub hub_id: Option<String>,
-    pub ca_cert: Option<PathBuf>,
-    pub kind: HubKind,
     pub tags: Vec<String>,
     pub remote_access: RemoteAccess,
     /// Whether an agent on a machine that joined as a sandbox may start any here, within what `remote_access` allows.
     pub sandbox_may_spawn: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum HubKind {
-    Machine,
-    /// Lives as long as its container and never speaks for the owner.
-    Sandbox,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

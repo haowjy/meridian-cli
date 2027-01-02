@@ -75,11 +75,11 @@ pub enum Action {
     Ask(AdminRequest),
 }
 
-fn parse_kind(name: Option<String>) -> Result<Kind, String> {
-    match name.as_deref() {
-        None | Some("machine") => Ok(Kind::Machine),
-        Some("sandbox") => Ok(Kind::Sandbox),
-        Some(other) => Err(format!("--kind is machine or sandbox, not {other}")),
+fn parse_kind(name: &str) -> Result<Kind, String> {
+    match name {
+        "machine" => Ok(Kind::Machine),
+        "sandbox" => Ok(Kind::Sandbox),
+        other => Err(format!("--kind is machine or sandbox, not {other}")),
     }
 }
 
@@ -136,7 +136,8 @@ impl Command {
                 Action::Serve { listen, tls }
             }
             "token create" => {
-                let kind = parse_kind(args.value("--kind")?)?;
+                let kind = args.value("--kind")?;
+                let kind = kind.map_or(Ok(Kind::Machine), |it| parse_kind(&it))?;
                 let ttl = args.value("--ttl")?;
                 let ttl = parse_ttl(ttl.as_deref().unwrap_or(DEFAULT_TTL));
                 let ttl_seconds = ttl.ok_or("--ttl needs a time such as 15m or 2h")?;

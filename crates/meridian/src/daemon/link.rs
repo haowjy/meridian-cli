@@ -1,9 +1,9 @@
-//! The daemon's one connection to the hub that `[hub]` names: made, kept and made again, and what the hub says of
-//! the other machines. Without `hub.url` there is no task for it. Nothing here is waited for by anything
+//! The daemon's one connection to the hub that this machine is in: made, kept and made again, and what the hub says of
+//! the other machines. In none there is no task for it. Nothing here is waited for by anything
 //! local, and nothing the hub says counts as true.
 //!
-//! **`Daemon::follow_hub` starts and ends the link from the last valid configuration**, whenever `[hub]` in that has
-//! changed (`subscribe_hub`).
+//! **`Daemon::follow_hub` starts and ends the link by what `hub/device.key` says**, as the daemon starts, after each
+//! joining and leaving, and when its owner asks how it stands, as the file may have been repaired.
 //!
 //! **The connection counts as there once the hub has named every machine** (`peers_end`), and what the hub said
 //! before is replaced as a whole at that moment (`Daemon::take_frame`). Whoever acts on "all machines" would else act
@@ -21,17 +21,17 @@
 //! than it will hold.
 
 use super::Daemon;
-use super::hub_files::HubFiles;
-use super::hub_problems::{explain, key_unreadable, problem, told};
+use super::hub_files::{HubFiles, JoinedHub, Membership};
+use super::hub_problems::{explain, key_unreadable, told};
 use super::peers::{Known, KnownMachine};
 use crate::config::schema::HubConfig;
-use crate::hub::dial::{self, Welcomed};
+use crate::hub::dial::Welcomed;
 use crate::hub::frame::{
     Admission, Capabilities, HubFrame, MachineFrame, Named, Names, Status, from_now, until,
 };
-use crate::hub::keys::{Device, HubId};
+use crate::hub::keys::Device;
 use crate::hub::retry::{Now, Retry, Step};
-use crate::hub::socket::{Address, Ended, Outbox, Socket};
+use crate::hub::socket::{Ended, Outbox, Socket};
 use crate::hub::stream::{Circuits, Line};
 use crate::machine::{Machine, is_machine_id, is_machine_name};
 use crate::transport::{Home, error, random_id};
@@ -39,7 +39,6 @@ use crate::wire::{HubConnection, HubProblem, unix};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::io;
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, MutexGuard, Notify};
@@ -48,39 +47,6 @@ use tokio::time::{sleep, timeout};
 
 /// A person has a few. Each takes some memory here, and a hub could name any number.
 const MOST_MACHINES: usize = 2000;
-
-/// Which hub, as `[hub]` has it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HubAddress {
-    pub url: String,
-    pub address: Address,
-    pub hub_id: HubId,
-    pub ca_cert: Option<PathBuf>,
-}
-
-impl HubAddress {
-    /// `None` when the machine is in no hub.
-    fn of(config: &HubConfig) -> Option<Result<Self, String>> {
-        let url = config.url.clone()?;
-        let read = || {
-            let hub_id = config.hub_id.as_deref();
-            let hub_id = hub_id
-                .ok_or("hub.url is set, but hub.hub_id isn't, which says which hub is meant")?;
-            let hub_id = HubId::parse(hub_id).ok_or("hub.hub_id isn't a hub's ID")?;
-            let is_said = own_status(config, Admission::Accepting).is_valid();
-            is_said
-                .then_some(())
-                .ok_or("hub.tags are too long, or have a control character in them")?;
-            Ok(Self {
-                address: Address::parse(&url)?,
-                hub_id,
-                ca_cert: config.ca_cert.clone(),
-                url,
-            })
-        };
-        Some(read())
-    }
-}
 
 /// What is told of this machine, and when it goes away.
 type Said = (Status, Option<u64>);
@@ -94,7 +60,7 @@ fn told_now((status, retire_at): &Said) -> Status {
 }
 
 fn own_status(config: &HubConfig, admission: Admission) -> Status {
-    Status {
+    let mut status = Status {
         admission,
         retires_in: None,
         capabilities: Capabilities {
@@ -102,14 +68,19 @@ fn own_status(config: &HubConfig, admission: Admission) -> Status {
             arch: std::env::consts::ARCH.to_owned(),
             tags: config.tags.clone(),
         },
+    };
+    // The hub would refuse the machine for them.
+    if !status.is_valid() {
+        status.capabilities.tags.clear();
     }
+    status
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Phase {
     #[default]
     Off,
-    /// `[hub]` names one, but what it says can't be used.
+    /// The file that says which hub it is can't be read.
     Unusable,
     /// Until the hub has named every machine.
     Dialing,
@@ -144,8 +115,15 @@ pub struct View {
     pub known: BTreeMap<String, Known>,
 }
 
+/// Where this machine is, and what it is there.
+#[derive(Clone)]
+pub struct Place {
+    pub hub: JoinedHub,
+    pub device: Rc<Device>,
+}
+
 struct Running {
-    hub: HubAddress,
+    at: Place,
     task: AbortHandle,
 }
 
@@ -170,8 +148,8 @@ pub struct Link {
     changing: Mutex<()>,
 }
 
-/// While it is there, this machine joins or leaves, and nothing starts the link. Afterwards the link follows the
-/// configuration again, however that went.
+/// While it is there, this machine joins or leaves, and nothing starts the link. Afterwards the link goes by the file
+/// again, however that went.
 pub struct Changing<'a> {
     daemon: &'a Rc<Daemon>,
     turn: Option<MutexGuard<'a, ()>>,
@@ -191,7 +169,7 @@ struct Failure {
 }
 
 impl Failure {
-    fn of(hub: &HubAddress, machine_id: &str, ended: &Ended) -> Self {
+    fn of(hub: &JoinedHub, machine_id: &str, ended: &Ended) -> Self {
         Self {
             problem: explain(&hub.url, machine_id, ended),
             lasting: ended.is_lasting(),
@@ -285,15 +263,6 @@ impl Link {
         self.settled(limit, || self.served.get() >= number).await
     }
 
-    /// The same, but only if there is no connection, and none is being made.
-    pub async fn connect(&self, limit: Duration) -> bool {
-        let phase = self.view().phase;
-        match phase {
-            Phase::Waiting { .. } => self.dial_now(limit).await,
-            _ => self.settled(limit, || true).await,
-        }
-    }
-
     /// Returns once no dial is under way, and this holds too.
     pub async fn settled(&self, limit: Duration, holds: impl Fn() -> bool) -> bool {
         let wait = async {
@@ -307,6 +276,11 @@ impl Link {
             }
         };
         timeout(limit, wait).await.is_ok()
+    }
+
+    /// `None` while this machine is in no hub.
+    pub fn place(&self) -> Option<Place> {
+        self.running.borrow().as_ref().map(|it| it.at.clone())
     }
 
     fn is_wanted(&self) -> bool {
@@ -359,10 +333,6 @@ impl Daemon {
         config.current(None).map(|it| it.user_config.hub.clone())
     }
 
-    pub fn hub_address(&self) -> Option<Result<HubAddress, String>> {
-        HubAddress::of(&self.hub_config()?)
-    }
-
     /// For joining and leaving, one at a time.
     pub async fn change_hub(self: &Rc<Self>) -> Changing<'_> {
         Changing {
@@ -371,40 +341,43 @@ impl Daemon {
         }
     }
 
-    /// Connect to the hub that `[hub]` names now, or to none. Nothing happens when that is as it was, nor while this
-    /// machine joins or leaves: the link must not come back with the key that is being given up.
+    /// Connect to the hub that this machine is in now, or to none. Nothing happens when that is as it was, nor while
+    /// this machine joins or leaves: the link must not come back at a hub that is being left. A link that is there goes on
+    /// when the file is damaged.
     pub fn follow_hub(self: &Rc<Self>) {
         let link = &self.link;
         if link.changing.try_lock().is_err() {
             return;
         }
-        let wanted = self.hub_address();
-        let running = link.running.borrow().as_ref().map(|it| it.hub.clone());
-        if let (Some(Ok(wanted)), Some(running)) = (&wanted, &running)
-            && wanted == running
-        {
-            link.look();
-            return;
+        let running = link.place();
+        let (hub, device) = match self.hub_files().membership() {
+            Ok(Some(Membership {
+                hub: Some(hub),
+                device,
+                ..
+            })) => (hub, device),
+            Ok(_) => return link.stop(),
+            Err(error) => {
+                if running.is_none() {
+                    let mut view = link.view.borrow_mut();
+                    view.phase = Phase::Unusable;
+                    view.problem = Some(key_unreadable(&error));
+                }
+                return;
+            }
+        };
+        if running.is_some_and(|it| it.hub == hub && it.device.identity.is_same(&device.identity)) {
+            return link.look();
         }
         link.stop();
-        match wanted {
-            None => {}
-            Some(Err(message)) => {
-                let next_step = format!(
-                    "Correct [hub] in {}, or run `meridian-next hub leave` and join again.",
-                    self.home.root.join("config.toml").display()
-                );
-                let mut view = link.view.borrow_mut();
-                view.phase = Phase::Unusable;
-                view.problem = Some(problem("config_unusable", message, next_step));
-            }
-            Some(Ok(hub)) => {
-                link.view.borrow_mut().phase = Phase::Dialing;
-                let task = spawn_local(self.clone().keep_connected(hub.clone()));
-                let task = task.abort_handle();
-                link.running.replace(Some(Running { hub, task }));
-            }
-        }
+        link.view.borrow_mut().phase = Phase::Dialing;
+        let at = Place {
+            hub,
+            device: Rc::new(device),
+        };
+        let task = spawn_local(self.clone().keep_connected(at.clone()));
+        let task = task.abort_handle();
+        link.running.replace(Some(Running { at, task }));
     }
 
     /// Whether it takes new work. One whose file can't be read takes none.
@@ -443,6 +416,15 @@ impl Daemon {
         Some((own_status(&self.hub_config()?, admission), retire_at))
     }
 
+    /// Whether the tags in the settings are kept from the hub, which would refuse them.
+    pub fn says_no_tags(&self) -> bool {
+        let config = self.hub_config();
+        config.is_some_and(|it| {
+            let said = own_status(&it, Admission::Accepting);
+            said.capabilities.tags != it.tags
+        })
+    }
+
     /// For what is said to its owner. Empty before it has an identity.
     pub fn own_id(&self) -> String {
         let machine = Machine::read(&self.home).ok().flatten();
@@ -450,7 +432,7 @@ impl Daemon {
     }
 
     /// Until it is stopped.
-    async fn keep_connected(self: Rc<Self>, hub: HubAddress) {
+    async fn keep_connected(self: Rc<Self>, at: Place) {
         let link = &self.link;
         let mut retry = Retry::new(Now::get());
         loop {
@@ -468,12 +450,14 @@ impl Daemon {
             }
             link.served.set(link.wanted.get());
             link.view.borrow_mut().phase = Phase::Dialing;
-            let failure = match self.dial(&hub).await {
+            let failure = match self.dial(&at).await {
                 Err(failure) => Some(failure),
-                Ok((welcomed, device, said)) => {
+                Ok((welcomed, said)) => {
                     retry.connected(Now::get());
-                    let ended = self.stay(&mut retry, welcomed, device, said).await;
-                    ended.map(|ended| Failure::of(&hub, &self.own_id(), &ended))
+                    let ended = self
+                        .stay(&mut retry, welcomed, at.device.clone(), said)
+                        .await;
+                    ended.map(|ended| Failure::of(&at.hub, &self.own_id(), &ended))
                 }
             };
             if let Some(failure) = failure {
@@ -485,16 +469,14 @@ impl Daemon {
         }
     }
 
-    /// Reach the hub and come in. The files are read each time, since they may have been repaired.
-    async fn dial(&self, hub: &HubAddress) -> Result<(Welcomed, Device, Said), Failure> {
-        let device = self.device().map_err(Failure::own)?;
+    /// Reach the hub and come in. `machine.json` is read each time, since it may have been repaired.
+    async fn dial(&self, Place { hub, device }: &Place) -> Result<(Welcomed, Said), Failure> {
         let id = device.identity.machine_id.clone();
         let names = own_names(&self.home, &id);
         let names = names.map_err(|error| Failure::own(told("not_ready", &error)))?;
         let own_id = id.clone();
         let ended = |ended: Ended| Failure::of(hub, &own_id, &ended);
-        let greeted = dial::greet(&hub.address, hub.ca_cert.as_deref(), hub.hub_id);
-        let greeted = greeted.await.map_err(ended)?;
+        let greeted = hub.greet().await.map_err(ended)?;
         let said = self.own_status().unwrap_or_default();
         let instance = self.link.instance_id.clone();
         let welcomed = greeted.hello(device.key.clone(), id, instance, names, told_now(&said));
@@ -510,28 +492,14 @@ impl Daemon {
         {
             return Err(ended(Ended::BadFrame));
         }
-        Ok((welcomed, device, said))
+        Ok((welcomed, said))
     }
 
-    fn device(&self) -> Result<Device, HubProblem> {
-        let device = self.hub_files().device();
-        device
-            .map_err(|error| key_unreadable(&error))?
-            .ok_or_else(|| {
-                problem(
-                    "no_key",
-                    "[hub] names a hub, but this machine has no key for it".to_owned(),
-                    "Join it with a token, or run `meridian-next hub leave` to forget the hub.",
-                )
-            })
-    }
-
-    pub async fn tell_leaving(&self, hub: &HubAddress) -> Result<(), HubProblem> {
-        let Device { key, identity } = self.device()?;
-        let id = identity.machine_id;
+    pub async fn tell_leaving(&self, hub: &JoinedHub, device: &Device) -> Result<(), HubProblem> {
+        let id = device.identity.machine_id.clone();
         let told = async {
-            let greeted = dial::greet(&hub.address, hub.ca_cert.as_deref(), hub.hub_id).await?;
-            greeted.leave(key, id.clone()).await
+            let greeted = hub.greet().await?;
+            greeted.leave(device.key.clone(), id.clone()).await
         };
         told.await.map_err(|ended| explain(&hub.url, &id, &ended))
     }
@@ -541,7 +509,7 @@ impl Daemon {
         self: &Rc<Self>,
         retry: &mut Retry,
         welcomed: Welcomed,
-        device: Device,
+        device: Rc<Device>,
         mut said: Said,
     ) -> Option<Ended> {
         let link = &self.link;
@@ -552,7 +520,6 @@ impl Daemon {
         } = socket;
         let outbox = Rc::new(Outbox::default());
         let line = Line::new(outbox.clone());
-        let device = Rc::new(device);
         spawn_local(self.clone().take_circuits(line.circuits(), device.clone()));
         *link.online.borrow_mut() = Some((line.circuits(), device));
         let work = sender.work(&outbox, || line.next());

@@ -1,14 +1,13 @@
 //! What is asked of this machine's own place at a hub, and what the daemon answers. Times are seconds since
 //! 1970, and a fingerprint is in hexadecimal.
 
-use crate::config::schema::HubKind;
+use crate::machine::Kind;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct HubEnrolled {
-    pub hub_id: String,
-    pub kind: HubKind,
+pub struct HubJoined {
+    pub kind: Kind,
     /// The daemon that answers is the home's service.
     pub supervised: bool,
     /// Those that trusted the key before have to trust the new one.
@@ -34,7 +33,7 @@ pub enum HubConnection {
     Connected,
     /// It will try again by itself, at `next_try`.
     Waiting,
-    /// What the configuration says of the hub can't be used.
+    /// The file that says which hub it is in can't be read.
     Unusable,
 }
 
@@ -60,7 +59,7 @@ pub struct HubStatus {
     pub name: String,
     pub machine_id: String,
     /// What it joined as. Until then, what it would.
-    pub kind: HubKind,
+    pub kind: Kind,
     /// Absent until it has joined.
     pub fingerprint: Option<String>,
     pub admission: HubAdmission,
@@ -114,7 +113,7 @@ pub struct HubMachine {
     pub hub_name: Option<String>,
     pub machine_id: String,
     /// Unknown while the hub shows no record that the trusted key has signed.
-    pub kind: Option<HubKind>,
+    pub kind: Option<Kind>,
     pub trusted: bool,
     pub approved_at: Option<u64>,
     /// Of a trusted machine, the one that was approved.
@@ -133,7 +132,7 @@ pub struct HubMachine {
 pub struct HubCandidate {
     pub machine_id: String,
     pub name: String,
-    pub kind: HubKind,
+    pub kind: Kind,
     pub fingerprint: String,
     /// Of the key that is trusted now, if there is one.
     pub trusted_fingerprint: Option<String>,

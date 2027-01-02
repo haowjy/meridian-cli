@@ -477,20 +477,19 @@ impl Address {
 }
 
 /// Reads the system's certificates, which can take some milliseconds.
-fn connector(more: Option<&Path>) -> Result<TlsConnector, Ended> {
+fn connector(more: Option<&str>) -> Result<TlsConnector, Ended> {
     let mut roots = RootCertStore::empty();
     let system = rustls_native_certs::load_native_certs();
     roots.add_parsable_certificates(system.certs);
-    if let Some(path) = more {
-        let problem = |why: String| Ended::WrongCaCert(format!("{}: {why}", path.display()));
-        let certificates = CertificateDer::pem_file_iter(path);
+    if let Some(pem) = more {
         let before = roots.len();
-        for it in certificates.map_err(|error| problem(error.to_string()))? {
-            let it = it.map_err(|error| problem(error.to_string()))?;
-            roots.add(it).map_err(|error| problem(error.to_string()))?;
+        for it in CertificateDer::pem_slice_iter(pem.as_bytes()) {
+            let it = it.map_err(|error| Ended::WrongCaCert(error.to_string()))?;
+            let added = roots.add(it);
+            added.map_err(|error| Ended::WrongCaCert(error.to_string()))?;
         }
         if roots.len() == before {
-            return Err(problem("there is no certificate in it".to_owned()));
+            return Err(Ended::WrongCaCert("there is none in it".to_owned()));
         }
     }
     let config = ClientConfig::builder_with_provider(provider())
@@ -580,8 +579,8 @@ fn why_no_websocket(problem: tungstenite::Error) -> Ended {
     }
 }
 
-/// The machine's end. `certificates` are trusted besides the system's. The caller limits how long it may take.
-pub async fn connect(address: &Address, certificates: Option<&Path>) -> Result<Socket, Ended> {
+/// The machine's end. `certificates`, in PEM, are trusted besides the system's. The caller limits how long it may take.
+pub async fn connect(address: &Address, certificates: Option<&str>) -> Result<Socket, Ended> {
     let Address {
         secure,
         host,
@@ -602,7 +601,7 @@ pub async fn connect(address: &Address, certificates: Option<&Path>) -> Result<S
     };
     let (stream, heard) = heard(tcp)?;
     let stream: Box<dyn Duplex> = if *secure {
-        let certificates = certificates.map(Path::to_owned);
+        let certificates = certificates.map(str::to_owned);
         let connector = tokio::task::spawn_blocking(move || connector(certificates.as_deref()));
         let connector = connector.await.map_err(io::Error::other)??;
         let name = ServerName::try_from(bare.to_owned()).map_err(io::Error::other)?;

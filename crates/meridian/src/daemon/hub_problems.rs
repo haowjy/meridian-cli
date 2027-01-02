@@ -135,7 +135,7 @@ fn after(refusal: Option<frame::Refusal>, machine_id: &str) -> String {
         Some(AlreadyEnrolled) => {
             return format!(
                 "If this home is a copy of another machine's, delete its `machine.json` and join again: it is a machine of \
-                 its own then. If not, this machine had another key there, which is lost or was for another hub.kind: run \
+                 its own then. If not, this machine had another key there, which is lost or was for another --kind: run \
                  `meridian-next hub revoke {machine_id}` on the hub's computer, then join again. Those that trusted it have \
                  to trust its new key then."
             );
@@ -149,7 +149,9 @@ fn after(refusal: Option<frame::Refusal>, machine_id: &str) -> String {
                  The one that you keep needs nothing: it connects by itself within half a minute after both."
             );
         }
-        Some(TokenKind) => "Make one with the right --kind, or set hub.kind in config.toml.",
+        Some(TokenKind) => {
+            "Make one with the right --kind, or join with the --kind that it was made for."
+        }
         Some(TokenUnknown | TokenExpired | TokenUsed) => {
             "Make another on the hub's machine with `meridian-next hub token create`, and join with that."
         }

@@ -280,7 +280,7 @@ impl Daemon {
         let mut look = interval(LOOK_AGAIN);
         let left = loop {
             tokio::select! {
-                Ok(()) = hub_changes.changed() => self.follow_hub(),
+                Ok(()) = hub_changes.changed() => self.link.look(),
                 accepted = listener.accept() => match accepted {
                     // Whoever it is finds the next daemon and asks that.
                     Ok(_) if self.image.is_replaced() => break Left::ForTheNext,

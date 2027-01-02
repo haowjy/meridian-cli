@@ -143,17 +143,9 @@ fn setting(row: ConfigRow, caller: &Caller) -> io::Result<ConfigSetting> {
 }
 
 impl Daemon {
-    /// Tells of every change to `[hub]`, for whoever keeps the connection to it.
+    /// Tells of every change to `[hub]`: what this machine says of itself there, and what others may do here.
     pub fn subscribe_hub(&self) -> watch::Receiver<u64> {
         self.config.borrow().subscribe_hub()
-    }
-
-    /// The user's own as its file has it at this moment. A mistake in that is an error, and what was read before stays
-    /// in use. Elsewhere a file that has only just changed is left alone, as it may still be being written: this is for
-    /// a person's request about the very settings it holds.
-    pub fn reread_user_configuration(&self) -> io::Result<Arc<CompiledConfig>> {
-        self.reread(None)?;
-        self.configuration(None)
     }
 
     /// The project that a caller is in, who names a directory.
@@ -269,7 +261,9 @@ impl Daemon {
         }))
     }
 
-    /// With this root's files as they are at this moment.
+    /// With this root's files as they are at this moment, for a person's request about the very settings they hold.
+    /// Elsewhere a file that has only just changed is left alone, as it may still be being written. A mistake is an error,
+    /// and what was read before stays in use.
     pub fn reread(&self, root: Option<&Path>) -> io::Result<()> {
         let read = self.config.borrow_mut().reload(root);
         read.map_err(|problem| unusable(&problem)).map(drop)

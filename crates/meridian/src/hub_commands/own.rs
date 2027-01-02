@@ -18,7 +18,7 @@ use meridian::plain::aside;
 use meridian::service::{self, Description};
 use meridian::transport::{Home, error};
 use meridian::wire::{
-    ClientRequest, ClientResponse, HubAdmission, HubConnection, HubEnrolled, HubLeft, HubMachine,
+    ClientRequest, ClientResponse, HubAdmission, HubConnection, HubJoined, HubLeft, HubMachine,
     HubMachines, HubPresence, HubProblem, HubStatus, ago, duration, unix,
 };
 use serde::Serialize;
@@ -29,16 +29,22 @@ use std::time::{Duration, Instant};
 use tokio::time::sleep;
 
 pub const USAGE: &str = "\
-\x20 meridian-next hub join <address> [--token <token>] [--ca-cert <path>] [--no-service]
+\x20 meridian-next hub join <address> [--token <token>] [--kind <machine|sandbox>] [--ca-cert <path>]
+                         [--no-service]
       Join the hub at this address, such as wss://hub.example.com, or ws://127.0.0.1:7447 for one on this
       machine. `hub token create` makes the token, on the hub's machine. It is asked for here, without
       showing it, or read as one line of standard input. If this is cut off, run it again.
       Meridian's daemon becomes a service of yours, which the system starts, so that this machine stays
-      connected. A sandbox gets none, as it goes away with its container: that is a machine whose config.toml
-      says so in hub.kind.
+      connected.
       --token <token>              the token, where nobody else on this machine can see the arguments of
                                    programs
-      --ca-cert <path>             trust this certificate too, in PEM, for a hub with one of its own
+      --kind <machine|sandbox>     what this machine joins as. A sandbox goes away with its container: it gets
+                                   no service, and its agents start nothing elsewhere unless allowed to
+                                   there. By default what it joined as before, or else a machine. To change
+                                   it, run `hub leave` here and `hub revoke` on the hub's computer, then
+                                   join again with the new one
+      --ca-cert <path>             trust this certificate too, in PEM, for a hub with one of its own. It is
+                                   copied, so join again when the hub gets another
       --no-service                 don't: the daemon then runs from the next `meridian-next` command on
   meridian-next hub leave
       Leave the hub, and remove the service. It works without the hub too. This machine keeps its ID and its
@@ -106,6 +112,7 @@ enum Action {
         /// Without it, it is asked for.
         token: Option<String>,
         ca_cert: Option<PathBuf>,
+        kind: Option<Kind>,
         with_service: bool,
     },
     Leave,
@@ -210,28 +217,22 @@ async fn serve(home: &Home, supervised: bool) -> Option<HubProblem> {
     })
 }
 
-/// The service comes between the two halves, so that the daemon that stays is the one that connects.
+/// The service comes before waiting for the connection, as the daemon that answers may be stopped for it.
 async fn join(
     client: &Client,
     home: &Home,
-    url: String,
-    token: String,
-    ca_cert: Option<PathBuf>,
+    join: ClientRequest,
+    url: &str,
     with_service: bool,
 ) -> io::Result<Standing> {
     let _turn = turn(home, "join").await?;
-    let enroll = ClientRequest::HubEnroll {
-        url: url.clone(),
-        token,
-        ca_cert: ca_cert.clone(),
-    };
-    let HubEnrolled {
-        hub_id,
+    let waits = format!("waiting for the hub at {url}");
+    let HubJoined {
         kind,
         supervised,
         key_replaced,
-    } = match patiently(&format!("waiting for the hub at {url}"), client.ask(enroll)).await? {
-        ClientResponse::HubEnrolled(enrolled) => enrolled,
+    } = match patiently(&waits, client.ask(join)).await? {
+        ClientResponse::HubJoined(joined) => joined,
         other => return Err(unexpected(&other)),
     };
     let no_service = match with_service && kind == Kind::Machine {
@@ -242,16 +243,12 @@ async fn join(
         false => None,
     };
     let waits = format!("waiting until {url} has named the other machines");
-    let join = ClientRequest::HubJoin {
-        url,
-        hub_id,
-        ca_cert,
-    };
-    let mut standing = patiently(&waits, standing(client, home, join)).await?;
+    let settled = ClientRequest::HubStatus { settled: true };
+    let mut standing = patiently(&waits, standing(client, home, settled)).await?;
     standing.status.problems.extend(no_service);
     standing.status.problems.extend(key_replaced.then(|| HubProblem {
         code: "key_replaced".to_owned(),
-        message: "this machine has a new key, as the old one was revoked or was for another hub.kind".to_owned(),
+        message: "this machine has a new key, as the old one was revoked or was for another --kind".to_owned(),
         next_step: "Those that trusted it have to trust the new one: `meridian-next hub trust --replace` there, after comparing \
                     fingerprints."
             .to_owned(),
@@ -307,11 +304,14 @@ impl Command {
                 let token = args.value("--token")?;
                 let ca_cert: Option<PathBuf> =
                     args.value("--ca-cert")?.map(absolute).transpose()?;
+                let kind = args.value("--kind")?;
+                let kind = kind.map(|it| super::parse_kind(&it)).transpose()?;
                 let [url] = args.positional("one address")?;
                 let action = Action::Join {
                     url,
                     token,
                     ca_cert,
+                    kind,
                     with_service,
                 };
                 return Ok(Self { action, json });
@@ -323,7 +323,7 @@ impl Command {
             }
             "status" => {
                 nothing(args)?;
-                ClientRequest::HubStatus
+                ClientRequest::HubStatus { settled: false }
             }
             "list" => {
                 nothing(args)?;
@@ -369,7 +369,10 @@ impl Command {
         let Action::Ask(request) = &self.action else {
             return false;
         };
-        matches!(**request, ClientRequest::HubStatus | ClientRequest::HubList)
+        matches!(
+            **request,
+            ClientRequest::HubStatus { .. } | ClientRequest::HubList
+        )
     }
 
     pub async fn perform(self, client: &Client) -> io::Result<Reply> {
@@ -381,10 +384,17 @@ impl Command {
                 url,
                 token,
                 ca_cert,
+                kind,
                 with_service,
             } => {
                 let token = token.map_or_else(ask_for_token, Ok)?;
-                let joined = join(client, &home, url, token, ca_cert, with_service).await?;
+                let request = ClientRequest::HubJoin {
+                    url: url.clone(),
+                    token,
+                    ca_cert,
+                    kind,
+                };
+                let joined = join(client, &home, request, &url, with_service).await?;
                 either(json, &joined, describe_joined)
             }
             Action::Leave => {
@@ -395,7 +405,7 @@ impl Command {
             Action::Ask(request)
                 if matches!(
                     *request,
-                    ClientRequest::HubStatus | ClientRequest::HubReconnect
+                    ClientRequest::HubStatus { .. } | ClientRequest::HubReconnect
                 ) =>
             {
                 let must_be_there = matches!(*request, ClientRequest::HubReconnect);
@@ -503,7 +513,9 @@ fn describe_status(standing: &Standing) -> Vec<String> {
         HubConnection::NotJoined => {
             "Not in a hub. `meridian-next hub join <address>` joins one.".to_owned()
         }
-        HubConnection::Unusable => format!("Not connected to {url}: [hub] can't be used."),
+        HubConnection::Unusable => {
+            "Not connected: which hub this machine is in can't be read.".to_owned()
+        }
         HubConnection::Connecting => format!("Connecting to {url}, which goes on by itself."),
         HubConnection::Connected => {
             let since = status.connected_since.unwrap_or_else(unix);
