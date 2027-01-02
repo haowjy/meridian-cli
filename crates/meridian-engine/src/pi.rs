@@ -123,7 +123,7 @@ impl Harness for Pi {
     }
 
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
-        let effort = request.policy.effort.as_deref();
+        let effort = thinking(&request.policy);
         for (setting, refused) in [
             (
                 "an effort other than off, minimal, low, medium, high, xhigh or max",
@@ -149,10 +149,17 @@ impl Harness for Pi {
     }
 }
 
+fn thinking(policy: &Policy) -> Option<&str> {
+    match policy.effort.as_deref() {
+        Some("none") => Some("off"),
+        other => other,
+    }
+}
+
 /// Headless and in a TUI.
 pub(crate) fn policy_args(policy: &Policy) -> Vec<String> {
-    let effort = policy.effort.iter();
-    let effort = effort.flat_map(|it| ["--thinking".to_owned(), it.clone()]);
+    let effort = thinking(policy).into_iter();
+    let effort = effort.flat_map(|it| ["--thinking".to_owned(), it.to_owned()]);
     let denied: Vec<_> = policy.whole_tools().collect();
     let denied = (!denied.is_empty()).then(|| ["--exclude-tools".to_owned(), denied.join(",")]);
     effort.chain(denied.into_iter().flatten()).collect()

@@ -8,6 +8,7 @@ const SHELLS: &str = "Bash|PowerShell|Monitor";
 /// What `--autocompact` takes. Claude refuses to start with less.
 const COMPACT_TOKENS: std::ops::RangeInclusive<u32> = 100_000..=1_000_000;
 const COMPACT_PERCENT: &str = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE";
+const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 pub(crate) fn args(policy: &Policy) -> Vec<String> {
     let mut args: Vec<String> = match policy.approval {
@@ -20,8 +21,8 @@ pub(crate) fn args(policy: &Policy) -> Vec<String> {
         let denied = policy.denied_tools.join(",");
         args.push(format!("--disallowedTools={denied}"));
     }
-    if let Some(effort) = &policy.effort {
-        args.extend(["--effort".into(), effort.clone()]);
+    if let Some(effort) = policy.effort.as_deref().filter(|it| EFFORTS.contains(it)) {
+        args.extend(["--effort".into(), effort.to_owned()]);
     }
     let tokens = policy.compact_tokens;
     if let Some(tokens) = tokens.filter(|it| COMPACT_TOKENS.contains(it)) {
@@ -75,5 +76,12 @@ pub(crate) fn leaves_open(policy: &Policy) -> Vec<String> {
     let tokens = tokens.filter(|it| !COMPACT_TOKENS.contains(it));
     let tokens = tokens
         .map(|it| format!("the limit of {it} tokens, as it takes one from 100000 to 1000000 only"));
-    tokens.into_iter().collect()
+    let effort = policy.effort.as_deref().filter(|it| !EFFORTS.contains(it));
+    let effort = effort.map(|it| {
+        format!(
+            "the effort `{it}`, as Claude takes only {}",
+            EFFORTS.join(", ")
+        )
+    });
+    tokens.into_iter().chain(effort).collect()
 }

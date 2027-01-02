@@ -33,17 +33,18 @@ pub const COMMANDS: Commands = Commands {
                                    stands: its status and report, its work item and directory, and how to look
                                    further. It gets nothing of the conversation. Without a handle it is your own.
                                    Repeatable: `spawn --from p3 --from desk/p7 --prompt \"Merge what they did\"`.
-                                   The agent, harness and model that were asked for by name for the first one count here too,
-                                   unless you name others; --agent \"\" is for none. From a session of another project or
-                                   machine come only the references
+                                   The first session's explicit choices of agent, harness, model and effort count here too,
+                                   unless you name others; --agent \"\" is for none. Its --approval carries over only if
+                                   stricter and you haven't set one here. From another project or machine come only
+                                   the references
       -p, --prompt <text>          what it is to do
       --prompt-file <path>         read that from a file, or from stdin with -
       -f, --file <path>            a file that goes with the prompt: a text of at most 100 KiB as it is, anything else by its
                                    name, for the agent to read. Repeatable. It is looked for in --task-dir
       --system-prompt-file <path>  give the agent these instructions. Not with --agent or --skills, which bring their own
       -m, --model <name>           which of the harness's models
-      --effort <level>             how hard it thinks: low, medium, high, xhigh or max, as far as the model has it; auto leaves
-                                   that to the harness. By default the agent's own
+      --effort <level>             how hard it thinks: none, minimal, low, medium, high, xhigh or max, where supported.
+                                   auto leaves it to the harness. By default the agent's own
       --approval <mode>            what it does unasked: open (everything), auto (a model of the harness's own decides) or
                                    confirm (a person does, in `attach`). By default the agent's own mode, or open. What an
                                    agent starts is never more open than the agent itself. pi and opencode only run open

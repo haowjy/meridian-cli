@@ -9,6 +9,7 @@
 
 use crate::client::{Client, unexpected};
 use meridian::limits::{Audience, Claim};
+use meridian::policy_file::read_policy;
 use meridian::transport::Home;
 use meridian::wire::{ClientRequest, ClientResponse, LeftBehind};
 use meridian_engine::adapter::{
@@ -34,12 +35,12 @@ pub fn decide(cli: &str, policy: &str) -> ExitCode {
     let (sender, decided) = mpsc::channel();
     let policy = PathBuf::from(policy);
     std::thread::spawn(move || {
-        let policy = meridian::files::read(&policy)
-            .map_err(|why| format!("{} can't be read: {why}", policy.display()));
-        let refusal = match io::read_to_string(io::stdin()) {
-            Ok(payload) => adapter::decide(kind, policy, &payload),
-            Err(why) => Some(cannot_decide(kind, &why.to_string())),
+        let decide = || -> io::Result<_> {
+            let policy = read_policy(&policy)?;
+            let payload = serde_json::from_reader(io::stdin())?;
+            Ok(adapter::decide(kind, &policy, &payload))
         };
+        let refusal = decide().unwrap_or_else(|why| Some(cannot_decide(kind, &why.to_string())));
         let _ = sender.send(refusal);
     });
     let why = match decided.recv_timeout(Duration::from_secs(DECIDES_WITHIN_SECS)) {

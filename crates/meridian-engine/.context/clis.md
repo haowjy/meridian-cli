@@ -363,7 +363,8 @@ worktree of it (Claude 2.1.358, Codex 0.180.0, `agy` 1.6.5, OpenCode 2.6.7, Pi 1
 - **Claude asks before each edit outside its start directory, also in the mode `acceptEdits`.** So a launch names the
   worktree in `permissions.additionalDirectories` (`LaunchRequest::task_dir`). In `acceptEdits` it then edits there unasked, except in
   `.claude`, `.git` and `.mcp.json`, and in the default mode it still asks. An allow rule for `Edit` would have it ask in no mode. The
-  setting loads nothing of the worktree's: no `CLAUDE.md`, rules, skills, agents, hooks or servers. A chat's TUI doesn't get it yet.
+  setting loads nothing of the worktree's: no `CLAUDE.md`, rules, skills, agents, hooks or servers. In `auto` and `confirm`, a chat's TUI gets the
+  worktree with the other folders of the policy (`claude/policy.rs`).
 - **The rule for all of this: a call may go through in the worktree only if it does in the main checkout, or if a call that does the
   same there does.** It isn't kept for a worktree *inside* the start directory, such as `main/.worktrees/wt`: a CLI counts that as its
   own place, so the launch names no `task_dir` and repeats nothing, and a project's `Read(/.env)` doesn't hold in there. Where it can't be told, nothing is given, and the CLI does in the worktree what it does by itself.
