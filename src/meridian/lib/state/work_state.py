@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from datetime import UTC, datetime
 from pathlib import Path, PurePath
-from typing import Literal
+from typing import Literal, cast
 
 import structlog
 from pydantic import (
@@ -153,6 +153,22 @@ def _machine_path_or_none(value: object) -> MachinePath | None:
         return None
 
 
+def _names_or_none(value: object) -> tuple[str, ...] | None:
+    # A malformed value drops only this field; the item keeps its other fields.
+    if not isinstance(value, (list, tuple)):
+        return None
+    names: list[str] = []
+    for entry in cast("list[object] | tuple[object, ...]", value):
+        if not isinstance(entry, str):
+            return None
+        names.append(entry)
+    return tuple(names) if names else None
+
+
+def _parent_or_none(value: object) -> str | None:
+    return value if isinstance(value, str) and value.strip() else None
+
+
 def _omit_none(value: object) -> bool:
     # Absent, not null, when unset: a build without the field warns about each file that has it.
     return value is None
@@ -205,6 +221,8 @@ class WorkItem(BaseModel):
     task_dir: str | None = None
     task_dir_machine: MachinePath | None = None
     worktree: WorktreeMetadata = Field(default_factory=WorktreeMetadata)
+    names: tuple[str, ...] | None = Field(default=None, exclude=True)
+    parent: str | None = Field(default=None, exclude=True)
     stored_state_extras: dict[str, object] = Field(default_factory=dict, exclude=True)
     metadata_requires_newer_meridian: bool = Field(default=False, exclude=True)
 
@@ -258,6 +276,18 @@ class StoredWorkItemState(BaseModel):
     task_dir: str | None
     task_dir_machine: MachinePath | None = Field(default=None, exclude_if=_omit_none)
     worktree: WorktreeMetadata
+    names: tuple[str, ...] | None = Field(default=None, exclude_if=_omit_none)
+    parent: str | None = Field(default=None, exclude_if=_omit_none)
+
+    @field_validator("names", mode="before")
+    @classmethod
+    def _names(cls, value: object) -> tuple[str, ...] | None:
+        return _names_or_none(value)
+
+    @field_validator("parent", mode="before")
+    @classmethod
+    def _parent(cls, value: object) -> str | None:
+        return _parent_or_none(value)
 
     @field_validator("task_dir_machine", mode="before")
     @classmethod
@@ -393,6 +423,8 @@ def stored_state_from_item(item: WorkItem) -> StoredWorkItemState:
             "task_dir": item.task_dir,
             "task_dir_machine": item.task_dir_machine,
             "worktree": item.worktree,
+            "names": item.names,
+            "parent": item.parent,
         }
     )
     return StoredWorkItemState.model_validate(payload)
@@ -495,6 +527,8 @@ def load_work_item_from_dir(
         task_dir=stored.task_dir,
         task_dir_machine=stored.task_dir_machine,
         worktree=stored.worktree,
+        names=stored.names,
+        parent=stored.parent,
         stored_state_extras=dict(stored.model_extra or {}),
         metadata_requires_newer_meridian=requires_newer_meridian,
     )

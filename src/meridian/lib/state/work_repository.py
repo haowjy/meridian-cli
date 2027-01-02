@@ -510,6 +510,11 @@ def reopen_work_item(runtime_root: Path, work_id: str, *, status: str = "open") 
     return write_state_locked(runtime_root, work_id, reopen)
 
 
+def _names_after_rename(current: WorkItem, old_name: str, new_name: str) -> tuple[str, ...]:
+    previous = current.names if current.names else (old_name,)
+    return (new_name, *(name for name in previous if name != new_name))
+
+
 def rename_work_item(runtime_root: Path, old_work_id: str, new_name: str) -> WorkItem:
     normalized = validate_work_slug(new_name)
 
@@ -541,8 +546,13 @@ def rename_work_item(runtime_root: Path, old_work_id: str, new_name: str) -> Wor
         )
         target.parent.mkdir(parents=True, exist_ok=True)
         source.rename(target)
+        current = load_work_item_from_dir(target, archived=active_dir is None)
+        updated = current.model_copy(
+            update={"names": _names_after_rename(current, old_work_id, normalized)}
+        )
         return _MutationResult(
-            load_work_item_from_dir(target, archived=active_dir is None),
+            updated,
+            (target, updated),
             links={normalized: normalized, old_work_id: normalized},
         )
 
