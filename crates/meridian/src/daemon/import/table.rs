@@ -134,12 +134,11 @@ impl<'a> Record<'a> {
         })
     }
 
-    /// The one of the two that it is known by.
-    fn own(&self) -> Option<&'a str> {
-        let (chat, spawn) = (self.chat_id(), self.spawn_id());
+    /// The ID that it is known by, if a record of Python's own says so, and not only what its chat names.
+    fn recorded_id(&self) -> Option<&'a str> {
         match self.is_chat() {
-            true => chat.or(spawn),
-            false => spawn.or(chat),
+            true => self.chat_id(),
+            false => self.spawn.map(|it| it.id.as_str()),
         }
     }
 
@@ -242,12 +241,12 @@ impl<'a> Table<'a> {
     }
 
     /// Who has which ID. In this order, each where nobody has it yet:
-    /// 1. The ID that a session is known by (a chat's `c…`, a spawn's `p…`), first of those that an earlier import brought.
+    /// 1. The ID that a session is known by (a chat's `c…`, a spawn's `p…`), first of those that an earlier import brought. One that
+    ///    isn't imported now waits for step 3, as the ID would lead nowhere.
     /// 2. The other IDs that an earlier import gave. Names stay, also when Python has deleted the session.
-    /// 3. A spawn's ID, to the session that has this spawn's own record.
+    /// 3. What Python's own records say: a chat's ID, and a spawn's ID to the session that has this spawn's record. Here one that runs or
+    ///    can't be read takes its IDs too, as another would get them for good.
     /// 4. What a chat was called besides, by who was used last.
-    ///
-    /// One that runs or can't be read isn't imported, but takes its IDs all the same: another would get them for good.
     fn name(&mut self, known: &'a [Known]) {
         let matched: HashMap<&str, usize> = self
             .records
@@ -275,12 +274,11 @@ impl<'a> Table<'a> {
                 self.give(&it.project, own, owner(it));
             }
         }
-        // One without a spawn's record knows its spawn only from what its chat names.
-        let (with_spawn, without): (Vec<usize>, Vec<usize>) =
-            (latest.iter().copied()).partition(|at| self.records[*at].spawn.is_some());
-        for at in with_spawn.into_iter().chain(without) {
+        for &at in &latest {
             let record = &self.records[at];
-            if let Some(own) = record.own() {
+            if let (Some(own), Fate::Import | Fate::LeaveBehind) =
+                (record.recorded_id(), record.fate)
+            {
                 self.give(record.project, own, Owner::Record(at));
             }
         }
@@ -291,8 +289,10 @@ impl<'a> Table<'a> {
         }
         for &at in &latest {
             let record = &self.records[at];
-            let (project, last) = (record.project, record.spawn.map(|it| it.id.as_str()));
-            for id in last.into_iter().chain(record.extra_spawns.clone()) {
+            let (project, own) = (record.project, record.recorded_id());
+            let last = record.spawn.map(|it| it.id.as_str());
+            let spawns = last.into_iter().chain(record.extra_spawns.clone());
+            for id in own.into_iter().chain(spawns) {
                 self.give(project, id, Owner::Record(at));
             }
         }
@@ -309,7 +309,8 @@ impl<'a> Table<'a> {
             // For the report. One that is imported must not have a name that is another's.
             let record = &mut self.records[at];
             if record.ids.is_empty() && matches!(record.fate, Fate::Runs | Fate::Unseen) {
-                record.ids.extend(record.own().map(str::to_owned));
+                let id = record.recorded_id().or(record.chat_id());
+                record.ids.extend(id.map(str::to_owned));
             }
         }
         for record in &mut self.records {
