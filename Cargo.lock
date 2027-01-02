@@ -758,7 +758,6 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite",
  "toml",
- "toml_edit 0.22.27",
  "windows",
  "windows-sys 0.59.0",
 ]

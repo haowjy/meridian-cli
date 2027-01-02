@@ -484,18 +484,12 @@ pub fn replace_private(path: &Path, contents: &[u8]) -> io::Result<()> {
     let temporary = beside(path, ".tmp");
     // One may be left from a program that was killed right here.
     let _ = fs::remove_file(&temporary);
-    write_first(&temporary, path, contents, None, |it| {
-        platform::rename(it, path)
-    })
+    write_first(&temporary, path, contents, |it| platform::rename(it, path))
 }
 
-/// The same with these permissions, for a file that is the person's own.
-pub fn replace(
-    path: &Path,
-    contents: &[u8],
-    permissions: Option<fs::Permissions>,
-) -> io::Result<()> {
-    write_beside(path, contents, permissions, |it| platform::rename(it, path))
+/// The same for a file that another program may write at the same moment.
+pub fn replace(path: &Path, contents: &[u8]) -> io::Result<()> {
+    write_beside(path, contents, |it| platform::rename(it, path))
 }
 
 /// Write a whole file beside this one, and have it put in its place. Its name is only this call's: any other could be a
@@ -503,11 +497,10 @@ pub fn replace(
 pub fn write_beside(
     path: &Path,
     contents: &[u8],
-    permissions: Option<fs::Permissions>,
     put: impl FnOnce(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
     let temporary = beside(path, &format!(".{}.tmp", random_id()?));
-    write_first(&temporary, path, contents, permissions, put)
+    write_first(&temporary, path, contents, put)
 }
 
 fn beside(path: &Path, ending: &str) -> PathBuf {
@@ -520,15 +513,11 @@ fn write_first(
     temporary: &Path,
     path: &Path,
     contents: &[u8],
-    permissions: Option<fs::Permissions>,
     put: impl FnOnce(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut file = platform::create_private(temporary)?;
     let write = || {
         file.write_all(contents)?;
-        if let Some(permissions) = permissions {
-            file.set_permissions(permissions)?;
-        }
         file.sync_all()?;
         drop(file);
         put(temporary)

@@ -6,6 +6,7 @@
 
 use crate::platform;
 use crate::transport::{Home, error, write_beside};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
@@ -21,6 +22,16 @@ pub struct Machine {
     /// The names it had before, the latest first.
     #[serde(default)]
     pub was: Vec<String>,
+}
+
+/// What a machine is to a hub and to the others in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+#[schemars(rename = "HubKind")]
+pub enum Kind {
+    Machine,
+    /// Lives as long as its container and never speaks for the owner.
+    Sandbox,
 }
 
 pub fn is_machine_id(text: &str) -> bool {
@@ -138,7 +149,7 @@ fn create(path: &Path) -> io::Result<()> {
     };
     let mut json = serde_json::to_vec(&machine)?;
     json.push(b'\n');
-    write_beside(path, &json, None, |it| match fs::hard_link(it, path) {
+    write_beside(path, &json, |it| match fs::hard_link(it, path) {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
         linked => linked,
     })

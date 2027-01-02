@@ -1,13 +1,15 @@
-//! `<home>/hub/`: this machine's key, the machines it trusts, and whether it takes new work. Each file is written
-//! whole and read when it is needed, so a repaired one counts at once. One that can't be read is refused with its
-//! path: taking it for an absent one would lose a key, a trust or a drain.
+//! `<home>/hub/`: this machine's key and the hub it is in, the machines it trusts, and whether it takes new work. Each
+//! file is written whole and read when it is needed, so a repaired one counts at once. One that can't be read is refused with its
+//! path: taking it for an absent one would lose a key, a trust or a drain. The hub's address can hold a password.
 //!
 //! **`cache.json` can be lost at any time**, so it is the one file here that is taken for an empty one when it can't
 //! be read. It is for a daemon that starts while another machine is away. Whatever ends a trust calls
 //! `Daemon::end_dealings`, which deletes it, and it is written again without that machine.
 
 use super::peers::{self, TrustedPeer};
-use crate::hub::keys::{Device, Identity, SigningKey};
+use crate::hub::dial::{self, Greeted};
+use crate::hub::keys::{Device, HubId, Identity, SigningKey};
+use crate::hub::socket::{Address, Ended};
 use crate::platform;
 use crate::transport::{Home, error, replace_private};
 use data_encoding::BASE64URL_NOPAD;
@@ -28,10 +30,68 @@ pub struct HubFiles(PathBuf);
 
 /// Both in one file, as neither is worth anything without the other.
 #[derive(Serialize, Deserialize)]
-struct DeviceFile {
+struct KeyPair {
     identity: Identity,
     /// PKCS #8, in base64url.
     private_key: String,
+}
+
+impl KeyPair {
+    fn of(device: &Device) -> Self {
+        Self {
+            identity: device.identity.clone(),
+            private_key: BASE64URL_NOPAD.encode(&device.key.to_pkcs8()),
+        }
+    }
+
+    fn read(self) -> Option<Device> {
+        let Self {
+            identity,
+            private_key,
+        } = self;
+        let der = BASE64URL_NOPAD.decode(private_key.as_bytes()).ok()?;
+        let key = SigningKey::from_pkcs8(&der)?;
+        let is_its = *key.verify_key() == identity.verify_key && identity.is_valid();
+        let key = Arc::new(key);
+        is_its.then_some(Device { key, identity })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct MembershipFile {
+    #[serde(flatten)]
+    device: KeyPair,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hub: Option<JoinedHub>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next: Option<KeyPair>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JoinedHub {
+    pub url: String,
+    /// The hash of the hub's key, and all that pins it.
+    pub hub_id: HubId,
+    /// The certificate itself, in PEM, that is trusted besides the system's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_cert: Option<String>,
+}
+
+impl JoinedHub {
+    pub async fn greet(&self) -> Result<Greeted, Ended> {
+        let address = Address::parse(&self.url).map_err(Ended::WrongAddress)?;
+        dial::greet(&address, self.ca_cert.as_deref(), self.hub_id).await
+    }
+}
+
+/// What this machine is at hubs.
+#[derive(Clone)]
+pub struct Membership {
+    pub device: Device,
+    /// The one that it is in.
+    pub hub: Option<JoinedHub>,
+    /// Made to take the place of `device`, and no hub's answer to it has been read.
+    pub next: Option<Device>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -106,36 +166,33 @@ impl HubFiles {
         }
     }
 
-    pub fn device(&self) -> io::Result<Option<Device>> {
+    /// `None` before the first join.
+    pub fn membership(&self) -> io::Result<Option<Membership>> {
         let remedy = "Restore it. If it is lost, delete it, have `meridian-next hub revoke` with this machine's ID run on the hub's \
                       computer, and join again with a new token. The machine gets a new key then.";
-        let Some(DeviceFile {
-            identity,
-            private_key,
-        }) = self.read(DEVICE, remedy)?
-        else {
+        let Some(MembershipFile { device, hub, next }) = self.read(DEVICE, remedy)? else {
             return Ok(None);
         };
-        let der = BASE64URL_NOPAD.decode(private_key.as_bytes()).ok();
-        let key = der.and_then(|der| SigningKey::from_pkcs8(&der));
-        let key = key.filter(|it| *it.verify_key() == identity.verify_key && identity.is_valid());
-        let key =
-            key.ok_or_else(|| self.problem(DEVICE, "its key isn't its identity's", remedy))?;
-        let key = Arc::new(key);
-        Ok(Some(Device { key, identity }))
+        let damaged = || self.problem(DEVICE, "its key isn't its identity's", remedy);
+        let read = |it: KeyPair| it.read().ok_or_else(damaged);
+        Ok(Some(Membership {
+            device: read(device)?,
+            hub,
+            next: next.map(read).transpose()?,
+        }))
     }
 
-    /// Only in place of one that no hub takes any more: this machine is nobody without the key it enrolled.
-    pub fn save_device(&self, device: &Device) -> io::Result<()> {
-        let file = DeviceFile {
-            identity: device.identity.clone(),
-            private_key: BASE64URL_NOPAD.encode(&device.key.to_pkcs8()),
+    /// A key may be left out only when no hub takes it any more: this machine is nobody without the one it enrolled.
+    pub fn save_membership(&self, membership: Option<&Membership>) -> io::Result<()> {
+        let Some(Membership { device, hub, next }) = membership else {
+            return self.remove(DEVICE);
+        };
+        let file = MembershipFile {
+            device: KeyPair::of(device),
+            hub: hub.clone(),
+            next: next.as_ref().map(KeyPair::of),
         };
         self.write(DEVICE, &file)
-    }
-
-    pub fn delete_device(&self) -> io::Result<()> {
-        self.remove(DEVICE)
     }
 
     pub fn trusted(&self) -> io::Result<Vec<TrustedPeer>> {
