@@ -17,6 +17,7 @@ use super::courier::{Turns, until};
 use super::forward::{answered, not_trusted, with_names};
 use super::from::NOTHING_TO_RUN;
 use super::place::place_of;
+use super::placed::Placed;
 use super::requests::{Asked, invalid};
 use super::run_for::is_final;
 use super::state::{Created, Fact, Outcome, ProcessEnd, ProcessState, There};
@@ -156,8 +157,17 @@ impl Daemon {
         if let Some(text) = &task.description {
             super::launch::check_description(text)?;
         }
-        task.work = self.work_of(asked, task.work.take())?;
-        let (project, place) = self.placed(asked, new.caller_dir.take(), new.task_dir.take())?;
+        let Placed {
+            project,
+            place,
+            warning,
+            ..
+        } = self.placed(
+            asked,
+            new.caller_dir.take(),
+            new.task_dir.take(),
+            task.work.as_deref(),
+        )?;
         let project = project.with_variables(caller, env)?;
         let max_depth = project.config.effective_config.spawn.max_depth;
         let (task_dir, limits) = caller.child(&place, max_depth)?;
@@ -173,6 +183,11 @@ impl Daemon {
                      both machines, or name a directory on {name} with --task-dir and an absolute path"
                 )));
             }
+        };
+        // Only a name that is known here means a folder. An item is made by whoever works in it.
+        task.work = match task.work {
+            Some(word) => Some(self.folder_called(&project, word)?),
+            None => self.work_of(asked)?,
         };
         let thread = self.next_thread(&project.id, 'p')?;
         let handle = thread.handle.clone();
@@ -213,7 +228,7 @@ impl Daemon {
             assignment: message_id.clone(),
             joined: false,
             note: false,
-            warnings: Vec::new(),
+            warnings: warning.into_iter().collect(),
         };
         let (machine, who) = (machine.to_owned(), caller.who.clone());
         let there = There::new(machine, random_id()?, who, &start)?;

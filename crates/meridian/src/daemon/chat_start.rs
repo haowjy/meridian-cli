@@ -3,14 +3,14 @@
 
 use super::briefing::give;
 use super::clearance::{Before, Cleared};
-use super::context::{instead_of, synced_clone};
 use super::converse::{conversation, only_showed};
 use super::dry_run::{length_of_instructions, would_start};
 use super::from::{Chosen, Handoff};
 use super::held::HeldMessage;
 use super::launch::{
-    Overrides, Profile, ResumeAs, Texts, check_work, give_instructions, price, where_a_chat_works,
+    Overrides, Profile, ResumeAs, Texts, give_instructions, price, where_a_chat_works,
 };
+use super::placed::Placed;
 use super::plugins;
 use super::process::{SERVER_ENDED, tui_attempt};
 use super::requests::{Asked, invalid};
@@ -20,6 +20,7 @@ use super::state::{
 };
 use super::thread::Thread;
 use super::{Daemon, Shared};
+use crate::clones::{instead_of, synced_clone};
 use crate::limits::{Audience, PROXY_SECRET_VARIABLE, with_configured};
 use crate::places::{Place, Places};
 use crate::policy_file::policy_hook;
@@ -45,10 +46,13 @@ use tokio::time::timeout;
 /// Of a chat for which nobody names one, nor an agent that has its own.
 const DEFAULT_HARNESS: HarnessKind = HarnessKind::Claude;
 
+/// Whether the person named the chat's task directory.
+type IsNamed = bool;
+
 /// How a chat's process comes about.
 enum Begun {
     /// With the work that was named for it.
-    New(Handoff, Option<String>),
+    New(Handoff, Option<String>, IsNamed),
     Continued(Shared),
 }
 
@@ -66,9 +70,6 @@ impl Daemon {
         asked: &mut Asked,
         mut request: ChatStartRequest,
     ) -> io::Result<ClientResponse> {
-        if let Some(work) = &request.work {
-            check_work(work)?;
-        }
         if request
             .prompt
             .as_ref()
@@ -87,6 +88,7 @@ impl Daemon {
         }
         let mut handoff = Handoff::default();
         let mut warnings = Vec::new();
+        let mut is_named = false;
         let (project, place) = match &thread {
             Some(_) if !request.from.is_empty() => {
                 return Err(invalid(
@@ -96,10 +98,18 @@ impl Daemon {
             Some(thread) => (self.project_of(thread)?, None),
             None => {
                 let (caller_dir, named) = (request.caller_dir.take(), request.task_dir.take());
-                let is_named = named.is_some();
-                let (project, mut place) = self.placed(asked, caller_dir, named)?;
+                let Placed {
+                    project,
+                    mut place,
+                    is_named: named,
+                    warning,
+                } = self.placed(asked, caller_dir, named, request.work.as_deref())?;
+                is_named = named;
+                // An item says where its work is done, whatever it goes on from.
+                let is_settled = is_named || request.work.is_some();
+                warnings.extend(warning);
                 handoff = self.handoff(asked, &request.from, &project).await?;
-                match handoff.place().filter(|_| !is_named) {
+                match handoff.place().filter(|_| !is_settled) {
                     Some(Ok(it)) => place = it,
                     Some(Err(gone)) => warnings.push(gone),
                     None => {}
@@ -188,7 +198,7 @@ impl Daemon {
         let cleared = self.clear(asked, recipe, before.as_ref(), project, &request.env)?;
         let begun = match thread {
             Some(thread) => Begun::Continued(thread),
-            None => Begun::New(handoff, request.work.take()),
+            None => Begun::New(handoff, request.work.take(), is_named),
         };
         let prompt = request.prompt.take();
         let dry_run = request.dry_run;
@@ -294,9 +304,9 @@ impl Daemon {
         native_id: Option<String>,
         mut cleared: Cleared,
     ) -> io::Result<ClientResponse> {
-        let (continued, handoff, work) = match begun {
-            Begun::Continued(thread) => (Some(thread), Handoff::default(), None),
-            Begun::New(handoff, work) => (None, handoff, work),
+        let (continued, handoff, work, is_named) = match begun {
+            Begun::Continued(thread) => (Some(thread), Handoff::default(), None, false),
+            Begun::New(handoff, work, is_named) => (None, handoff, work, is_named),
         };
         // A spawn stays what it is, and a new chat has its conversation on the screen.
         let spawn = continued.clone().filter(|it| !it.borrow().state.is_chat());
@@ -310,6 +320,7 @@ impl Daemon {
         warnings.append(&mut cleared.warnings);
         warnings.append(&mut cleared.policy_notes);
         let recipe = cleared.recipe();
+        let own_place = is_named.then(|| recipe.places.task_dir.clone());
         let (instructions_changed, at_birth) = (cleared.instructions_changed, cleared.at_birth);
         warnings.extend(where_a_chat_works(recipe));
         let clone = synced_clone(&self.home.root, &recipe.places.task_dir);
@@ -319,7 +330,14 @@ impl Daemon {
         let before = continued.as_ref().unwrap_or(&thread);
         let work_dir_name = match &continued {
             Some(thread) => thread.borrow().state.work_dir_name.clone(),
-            None => work.or_else(|| handoff.work()),
+            None => match work {
+                Some(word) => {
+                    let (folder, note) = self.work_called(asked, project, &word, dry_run)?;
+                    warnings.extend(note);
+                    Some(folder)
+                }
+                None => handoff.work(),
+            },
         };
         warnings.extend(price(&before.borrow().state, recipe, project));
         let handle = thread.borrow().handle.clone();
@@ -376,7 +394,7 @@ impl Daemon {
             let length = length_of_instructions(&recipe, &texts, thread.borrow().inputs())?;
             let plan = (recipe.program.clone().unwrap_or(plan.program), plan.args);
             return Ok(ClientResponse::WouldStart(Box::new(WouldStart {
-                work: work_dir_name,
+                work: work_dir_name.map(|it| project.name_of_work(&it)),
                 conversation_of: continued.as_ref().map(|it| it.borrow().handle.clone()),
                 prompt: Some(prompt).filter(|it| !it.is_empty()),
                 warnings,
@@ -392,6 +410,7 @@ impl Daemon {
         );
         let has_server = process.has_server();
         let given = give(project, &handle, work_dir_name.as_deref(), recipe)?;
+        project.make_folders()?;
         given.work.publish()?;
         let given = given.variables;
         let (tui_attempt_id, record_path) = tui_attempt(&thread.borrow(), &process);
@@ -426,9 +445,14 @@ impl Daemon {
         let mut facts = Vec::new();
         let mut shown = None;
         if is_new {
+            let task_dir_named = match &spawn {
+                Some(spawn) => spawn.borrow().state.task_dir_named.clone(),
+                None => own_place,
+            };
             let mut created = Created {
                 from_threads: handoff.ids(),
                 work_dir_name,
+                task_dir_named,
                 asked_by: Some(self.caller_record(asked)),
                 ..project.created(handle.clone(), at_birth)
             };

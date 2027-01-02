@@ -96,6 +96,20 @@ pub async fn blocking<T: Send + 'static>(
     tokio::task::spawn_blocking(what).await?
 }
 
+/// A folder for throwaway files below the user's own one of the system's, which nobody else can read. It is made, and something can be
+/// written in it.
+pub fn temporary_directory(parts: &[&str]) -> io::Result<PathBuf> {
+    let own = platform::temporary_directory();
+    platform::private_directory(&own, &own)?;
+    let path = parts.iter().fold(own, |path, part| path.join(part));
+    fs::create_dir_all(&path)?;
+    // A sandbox can refuse writes in a directory that is this user's.
+    let probe = path.join(format!(".{}.tmp", random_id()?));
+    fs::write(&probe, "")?;
+    fs::remove_file(&probe)?;
+    Ok(path)
+}
+
 /// For a request key: never the same twice.
 pub fn random_id() -> io::Result<String> {
     let mut id = [0; 16];

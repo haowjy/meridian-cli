@@ -1,6 +1,7 @@
 //! Meridian's daemon, its shims, and what they need from the system: a lock that says a shim lives,
 //! and a daemon that outlives whoever starts it. Starting a coding CLI is `meridian-engine`'s.
 
+pub mod clones;
 pub mod config;
 pub mod daemon;
 pub mod files;
@@ -22,6 +23,7 @@ pub mod stores;
 pub mod transcripts;
 pub mod transport;
 pub mod wire;
+pub mod works;
 
 #[cfg_attr(unix, path = "platform/unix.rs")]
 #[cfg_attr(windows, path = "platform/windows.rs")]

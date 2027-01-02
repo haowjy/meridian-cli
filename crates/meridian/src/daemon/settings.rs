@@ -186,11 +186,21 @@ impl Daemon {
     pub fn project_of(&self, thread: &Shared) -> io::Result<Project> {
         let thread = thread.borrow();
         let state = &thread.state;
+        let root = state.project_root.clone();
+        self.project_known(state.project.clone(), state.project_shared, root)
+    }
+
+    pub fn project_known(
+        &self,
+        id: String,
+        shared: bool,
+        root: Option<PathBuf>,
+    ) -> io::Result<Project> {
         Ok(Project {
-            id: state.project.clone(),
-            shared: state.project_shared,
-            root: state.project_root.clone(),
-            config: self.configuration(state.project_root.as_deref())?,
+            id,
+            shared,
+            config: self.configuration(root.as_deref())?,
+            root,
             home: self.home.root.clone(),
             contexts: OnceLock::new(),
         })

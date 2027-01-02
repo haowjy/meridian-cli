@@ -331,6 +331,9 @@ pub struct Created {
     /// See [`State::work_dir_name`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_dir_name: Option<String>,
+    /// See [`State::task_dir_named`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_dir_named: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// What Python Meridian called it. They mean this thread for good.
@@ -363,6 +366,7 @@ impl Created {
             native_store: None,
             model: None,
             work_dir_name: None,
+            task_dir_named: None,
             description: None,
             old_ids: Vec::new(),
             asked_by: None,
@@ -576,6 +580,8 @@ pub enum Fact {
     RequestRefused(Refusal),
     #[serde(rename = "work.changed")]
     WorkChanged { work_dir_name: Option<String> },
+    #[serde(rename = "task_dir.named")]
+    TaskDirNamed { task_dir: Option<PathBuf> },
     #[serde(rename = "idle.marked")]
     IdleMarked(Idle),
     /// The conversation is known to go by the instructions with this name from here on.
@@ -916,9 +922,12 @@ pub struct State {
     /// Absent of one that another machine runs.
     pub harness: Option<HarnessKind>,
     pub model: Option<String>,
-    /// Which Work it is for: what the Work's directory is called, below `context.work.path` or its archive. **It never changes, and isn't
-    /// the Work's name**, though the two are the same word as long as nothing names a Work otherwise.
+    /// Which Work it is for: what the Work's directory is called, below `context.work.path` or its archive. **It isn't the Work's name**,
+    /// which its file has (`works.rs`).
     pub work_dir_name: Option<String>,
+    /// The task directory that somebody gave it by name, at its start or since. **What it starts works there**, and it itself where
+    /// `task_dir` says, as its agent was told of that. Absent where that followed from something else, which may be another by now.
+    pub task_dir_named: Option<PathBuf>,
     pub description: Option<String>,
     pub old_ids: Vec<String>,
     pub asked_by: Option<CallerRecord>,
@@ -1196,6 +1205,7 @@ impl State {
                 self.project_shared = created.project_shared;
                 self.project_root = created.project_root;
                 self.work_dir_name = created.work_dir_name;
+                self.task_dir_named = created.task_dir_named;
                 self.description = created.description;
                 self.old_ids = created.old_ids;
                 self.asked_by = created.asked_by;
@@ -1407,6 +1417,7 @@ impl State {
             Fact::RecipeRebuildOnNextStart => self.rebuild_recipe_on_next_start = true,
             Fact::RequestRefused(refusal) => self.last_refusal = Some(refusal),
             Fact::WorkChanged { work_dir_name } => self.work_dir_name = work_dir_name,
+            Fact::TaskDirNamed { task_dir } => self.task_dir_named = task_dir,
             Fact::IdleMarked(idle) => {
                 self.context_tokens = idle.context_tokens;
                 self.last_idle = Some(idle.clone());

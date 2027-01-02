@@ -4,6 +4,7 @@
 mod args;
 mod cancel;
 mod config;
+mod context;
 mod import;
 mod lists;
 mod message;
@@ -17,7 +18,7 @@ mod wait;
 mod work;
 
 use crate::client::{Client, Preferences, program, unexpected};
-pub use args::{Args, absolute, asks_for_help, asks_for_json, take_directory};
+pub use args::{Args, absolute, asks_for_help, asks_for_json, command_first, take_directory};
 use meridian::plain::{aside, plain};
 use meridian::transport::{ClientStream, Connection};
 use meridian::wire::{ClientRequest, ClientResponse, Printed};
@@ -53,6 +54,7 @@ const ALL: &[&[Entry]] = &[
     message::COMMANDS,
     cancel::COMMANDS,
     work::COMMANDS,
+    context::COMMANDS,
     config::COMMANDS,
     session::COMMANDS,
     import::COMMANDS,
@@ -183,7 +185,6 @@ impl Command {
     pub fn parse(mut args: Vec<String>, preferences: &Preferences) -> Result<Self, String> {
         let Some(entry) = named(&args) else {
             return Err(match args.first().map(String::as_str) {
-                Some("work") => "it is `work list`",
                 Some("session") => "it is `session log`",
                 Some("config") => "it is `config show`, `get`, `confirm` or `reload`",
                 _ => "unknown command",
@@ -194,7 +195,7 @@ impl Command {
         let mut args = Args::new(args.split_off(name.split(' ').count()));
         // It asks a person, so only who runs it says that a program reads it.
         let prefers_json = preferences.json && name != "config confirm";
-        let json = args.flag("--json") || prefers_json;
+        let json = args.json()? || prefers_json;
         let mut common = Common {
             machine: args.value("--machine")?,
             wait: preferences.wait,

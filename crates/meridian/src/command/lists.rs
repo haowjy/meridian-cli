@@ -60,6 +60,7 @@ fn parse_list(mut args: Args, _: &mut Common) -> Result<Action, String> {
         global: args.flag("--global"),
         work: args.value("--work")?,
         status: args.value("--status")?,
+        chats: false,
     };
     let [] = args.positional("only options")?;
     Ok(question!(request, Threads, |it| listing::threads(

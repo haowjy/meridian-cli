@@ -3,11 +3,12 @@
 use meridian::plain::plain_line;
 use meridian::wire::{
     ConfigReloaded, ConfigSetting, ConfigShown, HeldUp, HubPresence, ImportReport,
-    OperationSchemas, OtherMachine, StandingOrders, ThreadList, ThreadSummary, WorkItem, WorkList,
-    ago, duration,
+    OperationSchemas, OtherMachine, ThreadList, ThreadSummary, ago, duration,
 };
+use meridian::works::Item;
+use serde::Serialize;
 use serde_json::{Value, json};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Of a column whose text can be of any length.
 const WIDEST: usize = 72;
@@ -29,7 +30,7 @@ fn table<const N: usize>(heads: [&str; N], rows: Vec<[String; N]>) -> String {
     rows.iter().map(line).collect::<Vec<_>>().join("\n")
 }
 
-fn or_dash(text: Option<&str>) -> String {
+pub fn or_dash(text: Option<&str>) -> String {
     text.filter(|it| !it.is_empty()).unwrap_or("-").to_owned()
 }
 
@@ -243,33 +244,77 @@ pub fn threads(list: &ThreadList, details: bool) -> String {
     text
 }
 
-fn with_warnings(mut text: String, warnings: &[String]) -> String {
+pub fn with_warnings(mut text: String, warnings: &[String]) -> String {
     for warning in warnings {
         text += &format!("\nWarning: {warning}");
     }
     text.trim().to_owned()
 }
 
-pub fn work(list: &WorkList) -> String {
-    if list.items.is_empty() && !list.warnings.is_empty() {
-        return with_warnings(String::new(), &list.warnings);
+/// A work item as `--json` has it.
+#[derive(Serialize)]
+pub struct WorkItem {
+    pub name: String,
+    pub status: String,
+    pub goal: Option<String>,
+    /// Empty without one, as Python Meridian has it.
+    pub description: String,
+    pub created_at: String,
+    pub archived_at: Option<String>,
+    /// The name of the one that it is part of.
+    pub parent: Option<String>,
+    pub work_dir: PathBuf,
+}
+
+impl WorkItem {
+    pub fn new(item: &Item, work_dir: PathBuf, parent: Option<String>) -> Self {
+        Self {
+            name: item.name().to_owned(),
+            status: item.status().to_owned(),
+            goal: item.goal().map(str::to_owned),
+            description: item.description().unwrap_or_default().to_owned(),
+            created_at: item.created_at(),
+            archived_at: item.archived_at().map(str::to_owned),
+            parent,
+            work_dir,
+        }
     }
-    let row = |work: &WorkItem| {
-        let about = work.goal.as_deref().or(work.description.as_deref());
+}
+
+#[derive(Serialize)]
+pub struct WorkList {
+    /// Each behind the one that it is part of.
+    pub items: Vec<WorkItem>,
+    /// What couldn't be read.
+    pub warnings: Vec<String>,
+}
+
+/// `depths` is how far below another each is.
+pub fn work(list: &WorkList, depths: &[usize]) -> String {
+    let rows = list.items.iter().zip(depths);
+    let rows = rows.map(|(work, depth)| {
+        let about = work.goal.as_deref().unwrap_or(&work.description);
+        let below = match depth {
+            0 => String::new(),
+            depth => format!("{}└ ", "  ".repeat(depth - 1)),
+        };
         [
-            work.name.clone(),
-            or_dash(work.status.as_deref()),
-            short(about.unwrap_or_default()),
+            below + &work.name,
+            short(&work.status),
+            work.created_at.clone(),
+            short(about),
         ]
-    };
+    });
     let text = match list.items.is_empty() {
         true => "No work items.".to_owned(),
-        false => table(
-            ["WORK", "STATUS", "GOAL"],
-            list.items.iter().map(row).collect(),
-        ),
+        false => table(["WORK", "STATUS", "CREATED", "GOAL"], rows.collect()),
     };
     with_warnings(text + "\n", &list.warnings)
+}
+
+/// The parts of an item, and the sessions in it.
+pub fn rows<const N: usize>(heads: [&str; N], rows: Vec<[String; N]>) -> String {
+    table(heads, rows)
 }
 
 /// What an import did. What can fail for hundreds of files is only counted beyond the first few: `--json` has all of it.
@@ -343,10 +388,34 @@ pub fn shown_path(path: &Path) -> String {
     meridian_engine::plain_path(path).display().to_string()
 }
 
+/// The orders that a project's people have for its agents, and the work of whoever asks.
+#[derive(Serialize)]
+pub struct StandingOrders {
+    pub project: Option<String>,
+    pub project_id: Option<String>,
+    pub agent: Option<String>,
+    /// Of an agent that asks: whether it may start spawns.
+    pub may_spawn: Option<bool>,
+    pub spawn_id: Option<String>,
+    pub chat_id: Option<String>,
+    pub standing: Vec<StandingFile>,
+    pub warnings: Vec<String>,
+    pub work: Option<WorkItem>,
+}
+
+#[derive(Serialize)]
+pub struct StandingFile {
+    /// `project`, or `agent` for the asking agent's own.
+    pub scope: &'static str,
+    pub store: &'static str,
+    pub path: PathBuf,
+    pub text: String,
+}
+
 pub fn standing(orders: &StandingOrders) -> String {
     let mut parts = Vec::new();
     for file in &orders.standing {
-        let of = match file.scope.as_str() {
+        let of = match file.scope {
             "agent" => format!("for {}", or_dash(orders.agent.as_deref())),
             _ => "for everyone".to_owned(),
         };
@@ -360,12 +429,14 @@ pub fn standing(orders: &StandingOrders) -> String {
         parts.push("No standing orders.".to_owned());
     }
     if let Some(work) = &orders.work {
-        let status = or_dash(work.status.as_deref());
-        let mut lines = vec![format!("Work item: {} ({status})", work.name)];
-        let about = [("Goal", &work.goal), ("Description", &work.description)];
+        let mut lines = vec![format!("Work item: {} ({})", work.name, work.status)];
+        let about = [
+            ("Goal", work.goal.as_deref()),
+            ("Description", Some(&*work.description)),
+        ];
         let about = about
             .into_iter()
-            .filter_map(|(what, it)| Some((what, it.as_ref()?)));
+            .filter_map(|(what, it)| Some((what, it.filter(|it| !it.is_empty())?)));
         lines.extend(about.map(|(what, it)| format!("{what}: {it}")));
         lines.push(format!("Directory: {}", shown_path(&work.work_dir)));
         parts.push(lines.join("\n"));

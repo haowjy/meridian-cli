@@ -283,6 +283,8 @@ pub struct ThreadRow {
 
 #[derive(Debug, Clone, Copy)]
 pub struct SpawnListFilter<'a> {
+    /// The chats too.
+    pub chats: bool,
     pub project: Option<&'a str>,
     pub view: SpawnView,
     pub status: Option<&'a str>,
@@ -844,7 +846,10 @@ impl Index {
 
     /// Also says how many there are without the limit.
     pub fn list_spawns(&self, filter: SpawnListFilter) -> io::Result<(Vec<ThreadRow>, usize)> {
-        let mut conditions = vec!["kind = 'spawn'"];
+        let mut conditions = match filter.chats {
+            true => vec!["kind IN ('spawn', 'chat')"],
+            false => vec!["kind = 'spawn'"],
+        };
         let mut values: Vec<&dyn ToSql> = Vec::new();
         if filter.view == SpawnView::Active {
             conditions.push("alive");

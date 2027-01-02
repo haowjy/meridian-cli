@@ -33,12 +33,13 @@ impl Daemon {
             Source::Copy(copied) => Some(copied),
             Source::New(..) => None,
         };
-        let work_dir_name = self.work_for(asked, task, copied.as_deref(), &handoff)?;
+        let (folder, note) = self.work_for(asked, &project, task, copied.as_deref(), &handoff)?;
+        warnings.extend(note);
         warnings.append(&mut cleared.warnings);
         warnings.append(&mut cleared.policy_notes);
         let thread = self.dry_thread(&project.id);
         let recipe = cleared.recipe();
-        let given = give(&project, &thread.handle, work_dir_name.as_deref(), recipe)?;
+        let given = give(&project, &thread.handle, folder.as_deref(), recipe)?;
         let opening = opening(&thread.handle, &asked.caller, &given, &recipe.places);
         let introduction = introduction(&thread.handle, opening, copied.as_deref(), &handoff);
         let prompt = format!("{introduction}\n\n{}", task.prompt);
@@ -63,7 +64,7 @@ impl Daemon {
         });
         let (program, args) = plan.await.map_err(io::Error::other)??;
         Ok(ClientResponse::WouldStart(Box::new(WouldStart {
-            work: work_dir_name,
+            work: folder.map(|it| project.name_of_work(&it)),
             conversation_of: copied.map(|it| it.parent),
             prompt: Some(prompt),
             warnings,

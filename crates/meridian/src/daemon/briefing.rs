@@ -15,9 +15,9 @@ use crate::limits::{Caller, PROJECT_VARIABLE};
 use crate::places::Places;
 use crate::platform;
 use crate::transport::error;
+use crate::works::{Item, Works, remove, set_link};
 use meridian_engine::adapter::HarnessKind;
 use meridian_engine::{LaunchMode, plain_path};
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -222,28 +222,39 @@ pub struct Given {
     pub variables: Vec<(String, String)>,
 }
 
-/// A spawn can change work items. Never leave the old link pointing at another item after the journal
+/// A session can change work items. Never leave the old link pointing at another item after the journal
 /// changes, or publish the new one before it does. A kill between the two leaves no link until the next start.
 pub struct WorkLink {
     link: PathBuf,
-    target: Option<PathBuf>,
+    /// What it is to lead to.
+    item: Option<(Works, Item)>,
 }
 
 impl WorkLink {
+    /// `folder` is the item's. Nothing is on disk before [`publish`](Self::publish).
+    pub fn new(project: &Project, handle: &str, folder: Option<&str>) -> Self {
+        let works = project.works().ok();
+        Self {
+            link: work_link(project, handle),
+            item: works
+                .zip(folder)
+                .and_then(|(works, it)| Some((works.in_folder(it).ok()??, works)))
+                .map(|(item, works)| (works, item)),
+        }
+    }
+
     pub fn path(&self) -> Option<&Path> {
-        self.target.as_ref().map(|_| self.link.as_path())
+        self.item.as_ref().map(|_| self.link.as_path())
     }
 
     pub fn publish(&self) -> io::Result<()> {
-        set_link(&self.link, self.target.as_deref())
+        let target = self.item.as_ref().map(|(works, it)| works.link(it));
+        set_link(&self.link, target.transpose()?.as_deref())
     }
 
     pub fn retire_if_changed(&self) -> io::Result<()> {
-        if self
-            .target
-            .as_ref()
-            .is_some_and(|path| platform::is_link(path, &self.link))
-        {
+        let target = self.item.as_ref().map(|(works, it)| works.link_path(it));
+        if target.is_some_and(|it| platform::is_link(&it, &self.link)) {
             return Ok(());
         }
         remove(&self.link)
@@ -272,10 +283,7 @@ pub fn give(
     recipe: &Recipe,
 ) -> io::Result<Given> {
     let task_dir = plain_path(&recipe.places.task_dir);
-    let work = WorkLink {
-        link: work_link(project, handle),
-        target: work_dir_name.and_then(|it| project.work_dir(it)),
-    };
+    let work = WorkLink::new(project, handle, work_dir_name);
     let root = project.root.as_deref().map(plain_path);
     let is_spawn = recipe.mode != LaunchMode::NativeTui;
     let mut variables = vec![("MERIDIAN_CHAT_ID".to_owned(), handle.to_owned())];
@@ -301,37 +309,4 @@ pub fn give(
         variables.push((name, path));
     }
     Ok(Given { work, variables })
-}
-
-/// Have the link lead there from now on, or be gone.
-pub fn set_link(link: &Path, target: Option<&Path>) -> io::Result<()> {
-    if target.is_some_and(|it| platform::is_link(it, link)) {
-        return Ok(());
-    }
-    let Some(target) = target else {
-        return remove(link);
-    };
-    if let Some(directory) = link.parent() {
-        fs::create_dir_all(directory)?;
-    }
-    let temporary = link.with_extension("tmp");
-    remove(&temporary)?;
-    platform::link(target, &temporary)?;
-    // Windows puts no directory in the place of another.
-    if cfg!(windows) {
-        remove(link)?;
-    }
-    platform::rename(&temporary, link)
-}
-
-/// The link alone. It is a directory on Windows.
-fn remove(link: &Path) -> io::Result<()> {
-    let removed = match cfg!(windows) {
-        true => fs::remove_dir(link),
-        false => fs::remove_file(link),
-    };
-    match removed {
-        Err(problem) if problem.kind() != io::ErrorKind::NotFound => Err(problem),
-        _ => Ok(()),
-    }
 }

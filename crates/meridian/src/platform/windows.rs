@@ -228,6 +228,11 @@ fn is_held(error: &io::Error) -> bool {
         .any(|code| error.raw_os_error() == Some(*code as i32))
 }
 
+/// Where this user's throwaway files go. The system has one place for each user.
+pub fn temporary_directory() -> std::path::PathBuf {
+    std::env::temp_dir().join("meridian")
+}
+
 /// Create the directory if needed, open to nobody but this user, and refuse one that another account owns or may use.
 /// `whole` is the directory of Meridian's that it is in, or itself: what was copied together is repaired together.
 pub fn private_directory(path: &Path, whole: &Path) -> io::Result<()> {

@@ -37,6 +37,7 @@ mod openings;
 mod peers;
 mod permissions;
 mod place;
+mod placed;
 mod plugins;
 mod policy;
 mod process;

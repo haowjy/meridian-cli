@@ -150,54 +150,34 @@ pub struct IdleSummary {
     pub ttl_estimated: bool,
 }
 
+/// What a caller goes by. It is named by its directory, or by the session that it runs in.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
-pub struct WorkList {
-    pub items: Vec<WorkItem>,
-    /// Why there are none, or what couldn't be read.
-    pub warnings: Vec<String>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
-pub struct WorkItem {
-    pub name: String,
-    pub status: Option<String>,
-    pub goal: Option<String>,
-    pub description: Option<String>,
-    pub created_at: Option<String>,
-    pub archived_at: Option<String>,
-    pub work_dir: PathBuf,
-}
-
-impl WorkItem {
-    /// What its threads know it by.
-    pub fn dir_name(&self) -> Option<String> {
-        let name = self.work_dir.file_name()?;
-        Some(name.to_string_lossy().into_owned())
-    }
-}
-
-/// The orders that a project's people have for its agents, and the work of whoever asks.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
-pub struct StandingOrders {
-    pub project: Option<String>,
-    pub project_id: Option<String>,
+pub struct CallerContext {
+    pub project_id: String,
+    /// Absent outside of any project.
+    pub project_name: Option<String>,
+    pub project_root: Option<PathBuf>,
+    /// The project has the same ID on every machine.
+    pub has_shared_id: bool,
+    /// Each context's directory on this machine, by its name. Its archive is `<name> archive`.
+    pub folders: BTreeMap<String, PathBuf>,
+    /// Where the project's work items are, and its archive of them. Absent where they can't be reached, as `problems` says.
+    pub work_roots: Option<(PathBuf, PathBuf)>,
+    /// The folder of the calling session's work item.
+    pub work: Option<String>,
+    /// The session's own link to it.
+    pub work_link: Option<PathBuf>,
+    /// Where what the caller starts works, unless it says another.
+    pub task_dir: Option<PathBuf>,
+    /// What says so: `scope` (by name), `work-item`, `inherited`, `project-root` or `directory`.
+    pub task_dir_source: String,
     pub agent: Option<String>,
     /// Of an agent that asks: whether it may start spawns.
     pub may_spawn: Option<bool>,
     pub spawn_id: Option<String>,
     pub chat_id: Option<String>,
-    pub standing: Vec<StandingFile>,
-    pub warnings: Vec<String>,
-    pub work: Option<WorkItem>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct StandingFile {
-    /// `project`, or `agent` for the asking agent's own.
-    pub scope: String,
-    pub store: String,
-    pub path: PathBuf,
-    pub text: String,
+    /// What of this can't be used, and why.
+    pub problems: Vec<String>,
 }
 
 /// What reading the configuration again did, or with `dry_run` would do.

@@ -491,30 +491,28 @@ pub enum ClientRequest {
         limit: usize,
         #[serde(default)]
         global: bool,
+        /// By any name of the work item.
         #[serde(default)]
         work: Option<String>,
         #[serde(default)]
         status: Option<String>,
+        /// The chats too.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        chats: bool,
     },
     /// What another machine asks for its own `live`: the live threads of every project here.
     #[serde(rename = "thread.list_summary")]
     ThreadListSummary,
-    #[serde(rename = "work.list")]
-    WorkList {
+    /// What whoever asks goes by: its project and that one's folders, its work item, and where what it starts works. What is in the
+    /// folders it reads and writes itself.
+    #[serde(rename = "context")]
+    Context {
         #[serde(default)]
         project_root: Option<PathBuf>,
-        /// The archived ones instead.
-        #[serde(default)]
-        done: bool,
     },
-    #[serde(rename = "standing.show")]
-    Standing {
-        #[serde(default)]
-        project_root: Option<PathBuf>,
-        /// Absent for the calling thread's own.
-        #[serde(default)]
-        work: Option<String>,
-    },
+    /// Of the calling thread itself, which alone may say it.
+    #[serde(rename = "thread.place")]
+    ThreadPlace { change: PlaceChange },
     /// Read the configuration again. An invalid one is refused, and the one before it stays in use.
     #[serde(rename = "config.reload")]
     ConfigReload {
@@ -741,13 +739,25 @@ pub struct SpawnRequest {
 #[serde(deny_unknown_fields)]
 pub struct Task {
     pub prompt: String,
-    /// Its Work, by the name of that one's directory. Absent for the caller's own, and for that of a continued spawn.
+    /// Its work item, by any of its names. One that isn't there is made. Absent for the caller's own, and for that of a continued spawn.
     pub work: Option<String>,
     /// A continued spawn keeps its own.
     pub description: Option<String>,
     /// Do all but start it, and answer with [`WouldStart`]. An older build refuses it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dry_run: bool,
+}
+
+/// What a thread changes of its own place.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaceChange {
+    /// Into this work item, by any of its names.
+    Work(String),
+    /// What it starts works there from now on.
+    TaskDir(PathBuf),
+    /// That follows from its work item again, or is where it works itself.
+    ClearTaskDir,
 }
 
 /// What a spawn begins from. Each says only what it may choose.
@@ -1145,8 +1155,7 @@ pub enum ClientResponse {
     ThreadsOf {
         handles: Vec<String>,
     },
-    Work(WorkList),
-    Standing(StandingOrders),
+    Context(Box<CallerContext>),
     ConfigReloaded(ConfigReloaded),
     ConfigReview(Option<EnvReview>),
     /// Nothing was started: whoever asked has a person to ask first ([`ClientHello::asks_person`]). Then it asks for the same again.

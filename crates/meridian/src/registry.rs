@@ -226,9 +226,9 @@ pub static OPERATIONS: &[OperationSpec] = &[
     )
     .by(CallerPolicy::ChatTui)
     .repeatable(),
-    // These two are found by a project's directory, which another machine doesn't know.
-    asked_for_by("work list", op::WorkList, &["work"]).looks(),
-    asked_for_by("standing", op::Standing, &["standing"]).looks(),
+    // A project is found by its directory here, which another machine doesn't know.
+    asked_for_by("context", op::Context, &["context"]).looks(),
+    asked_for_by("work switch", op::ThreadPlace, &["done"]).repeatable(),
     asked_for_by(
         "config reload",
         op::ConfigReload,
@@ -565,8 +565,8 @@ mod tests {
             {"op": "thread.live", "machine": "x", "refresh": true},
             {"op": "spawn.list", "view": "active", "limit": 5},
             {"op": "thread.list_summary"},
-            {"op": "work.list", "done": true},
-            {"op": "standing.show", "work": "x"},
+            {"op": "context", "project_root": "/"},
+            {"op": "thread.place", "change": {"work": "x"}},
             {"op": "config.reload", "force": true},
             {"op": "config.review", "project_root": "/"},
             {"op": "config.confirm", "place": "/", "seen": "x", "counts": true},

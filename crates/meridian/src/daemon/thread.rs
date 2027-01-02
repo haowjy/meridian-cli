@@ -1057,7 +1057,7 @@ impl Thread {
             from_threads: state.from_threads.clone(),
             moved_from: state.moved_from.clone(),
             agent: state.agent.clone(),
-            // It has no other name so far.
+            // `Daemon::describe` puts its name there.
             work: state.work_dir_name.clone(),
             description: state.description.clone(),
             project: self.project.clone(),
