@@ -250,9 +250,20 @@ impl View {
         out.flush()
     }
 
-    fn ask(&mut self, id: &str, tool: &str, detail: &serde_json::Value) -> io::Result<()> {
+    fn ask(
+        &mut self,
+        id: &str,
+        tool: &str,
+        summary: Option<&str>,
+        detail: &serde_json::Value,
+    ) -> io::Result<()> {
+        let shown = meridian::wire::shown_detail(summary, detail);
+        let what = match shown {
+            Some(shown) => format!("{tool} {shown}"),
+            None => tool.to_owned(),
+        };
         self.note(&format!(
-            "it asks to use {tool} {detail}: /allow {id} [<answer>] or /deny {id} [<why>]"
+            "it asks to use {what}: /allow {id} [<answer>] or /deny {id} [<why>]"
         ))
     }
 
@@ -266,10 +277,14 @@ impl View {
                 self.note(&refusal.to_string())?;
             }
             for Permission {
-                id, tool, detail, ..
+                id,
+                tool,
+                summary,
+                detail,
+                ..
             } in &state.permissions
             {
-                self.ask(id, tool, detail)?;
+                self.ask(id, tool, summary.as_deref(), detail)?;
             }
         } else if self
             .state
@@ -312,9 +327,14 @@ impl View {
                 subagent,
                 ..
             } => self.note(&tool_line(&name, subagent.is_some(), true, result.as_ref())),
-            HarnessEvent::PermissionOpened { tool, detail, .. } => {
+            HarnessEvent::PermissionOpened {
+                tool,
+                summary,
+                detail,
+                ..
+            } => {
                 let id = format!("{proc_num}.{}", line.line);
-                self.ask(&id, &tool, &detail)
+                self.ask(&id, &tool, summary.as_deref(), &detail)
             }
             HarnessEvent::PermissionClosed {
                 decision, tool_id, ..
@@ -324,10 +344,18 @@ impl View {
                 self.note(&decision)
             }
             HarnessEvent::PermissionRefused {
-                tool, why, tool_id, ..
+                tool,
+                summary,
+                detail,
+                why,
+                tool_id,
             } => {
                 self.not_allowed.extend(tool_id);
-                self.note(&format!("{tool} was refused: {why}"))
+                let what = match meridian::wire::shown_detail(summary.as_deref(), &detail) {
+                    Some(shown) => format!("{tool} {shown}"),
+                    None => tool,
+                };
+                self.note(&format!("{what} was refused: {why}"))
             }
             HarnessEvent::ResponseCompleted { .. } | HarnessEvent::ExecutionCompleted { .. } => {
                 self.end_line()

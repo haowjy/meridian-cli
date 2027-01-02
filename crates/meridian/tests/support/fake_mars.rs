@@ -58,6 +58,8 @@ pub fn launch_bundle(values: impl Fn(&str) -> Vec<String>) -> Value {
     let told = told.collect::<Vec<_>>().join("\n");
     let subagents = parts.into_iter().filter_map(|it| it.fields);
     let subagents: Vec<_> = subagents.flat_map(|it| it.subagents).collect();
+    let effort = value("--effort").or_else(|| value("--config-effort"));
+    let effort = effort.filter(|it| it != "auto");
     let nothing: [Value; 0] = [];
     let mut bundle = json!({
         "version": 5,
@@ -78,7 +80,7 @@ pub fn launch_bundle(values: impl Fn(&str) -> Vec<String>) -> Value {
             },
         },
         "execution_policy": {
-            "effort": null, "approval": null, "sandbox": null, "autocompact": null, "autocompact_pct": null,
+            "effort": effort, "approval": null, "sandbox": null, "autocompact": null, "autocompact_pct": null,
             "timeout": null, "network": { "mode": null, "allow": nothing, "deny": nothing },
         },
         "prompt_surface": { "system_instruction": told, "supplemental_documents": nothing },

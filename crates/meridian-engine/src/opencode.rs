@@ -1326,6 +1326,7 @@ impl OpenCodeAdapter {
             id: id.into(),
             tool: tool.into(),
             detail: asked.clone(),
+            summary: None,
         });
         let fields = asked["fields"].as_array().cloned().unwrap_or_default();
         let ask = Ask {

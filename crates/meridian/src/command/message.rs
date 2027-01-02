@@ -1,36 +1,34 @@
 //! `message`. What it says became of one is in `sent.rs`.
 
 use super::args::Args;
-use super::{Action, Commands, Common, DONE, Reply, action, environment, say_warnings};
+use super::{Action, Common, DONE, Entry, Reply, action, environment, say_warnings};
 use crate::client::unexpected;
 use crate::sent;
 use meridian::wire::{ClientRequest, ClientResponse};
 
-pub const COMMANDS: Commands = Commands {
-    usage: "  meridian-next message <handle> <text> [--wake] [--may-join=false]
-  meridian-next message <handle> --wake --held <id>
-      Tell it something. A working spawn reads it in its running execution, or after that with
-      --may-join=false. An ended one starts again, but one that ran on another machine does so only by a
-      command there. While it runs there, a message from here reaches it, by either of its names.
-      One with nothing to do whose prompt cache has expired would read its whole conversation again at full
-      price. Unless that is short (`idle.min_warm_tokens`) the message is refused with exit code 1, also while the
-      spawn waits for its own, and only its text is kept. --wake sends it all the same, and wakes a cancelled
-      spawn too. --held sends one that was kept, by the ID that the answer and `spawn show` give. `idle.wake` says
-      when a message wakes a spawn by itself.
-      A chat that is open gets a message as soon as it has nothing to do, or with its person's next prompt. While
-      it is cold only the prompt brings it. --wake doesn't wait for that. After the person stopped its turn, or before
-      their first prompt since it was opened, nothing but their prompt brings it, --wake or not. After 7 days without either the message
-      has expired: it stays in `spawn show`, and only --held sends it. A chat that isn't open takes none.
-      The answer to a message that the session doesn't take names the sessions that its work goes on in: those
-      started --from it, those that its person went on in with /clear or the like, and its forks. It gives the
-      command that sends to each, and nothing is sent there by itself. While such a session is open, also a chat that is
-      cold gets nothing without --wake, unless that session is a fork, which has a task of its own. What was
-      started on a machine that is neither this one nor the session's isn't known here, and so not named.
-      A chat on another machine that doesn't know of such a session keeps the message for its person's prompt all
-      the same. The answer then names the session, and there is nothing more to send.
-",
-    parse: &[("message", parse)],
-};
+pub const COMMANDS: &[Entry] = &[Entry {
+    name: "message",
+    summary: "send a message to a spawn or open chat",
+    usage: "\
+usage:
+  meridian-next message <handle> <text> [--wake] [--may-join=false] [--machine <machine>]
+  meridian-next message <handle> --held <id> [--machine <machine>]
+
+  To a spawn: a working one reads it mid-turn, or with --may-join=false after that. An ended one starts again (one that
+  ran on another machine: only by a command there). One that is idle with an expired prompt cache, unless its
+  conversation is short (`idle.min_warm_tokens`), refuses with exit 1: its text is kept but not sent until you say so.
+  --wake         send it all the same; also wakes a cancelled spawn
+  --held <id>    send a kept message, by the ID in the answer and in `spawn show`
+
+  To an open chat: it arrives once the chat is idle, or with its user's next prompt. A cold chat waits for that prompt,
+  unless --wake is given. After the user stopped a turn, or before their first prompt, even --wake waits. After 7 days
+  the message expires, and only --held sends it. A chat that isn't open takes none.
+
+  When a message isn't taken, the answer names the sessions that go on with the work (`--from`, `/clear`, forks) and the
+  command for each; nothing is sent there by itself. A cold chat refuses while such a session, other than a fork, is open.
+  A handle on another machine is <machine>/<handle>, or --machine.",
+    parse,
+}];
 
 fn parse(mut args: Args, _: &mut Common) -> Result<Action, String> {
     let may_join = match args.value("--may-join")?.as_deref() {

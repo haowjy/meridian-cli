@@ -626,9 +626,16 @@ pub fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).trim().to_owned()
 }
 
+/// A daemon that never answers fails the test here. Without a limit, CI stops the whole job, which doesn't say where it waited.
+#[track_caller]
 pub fn in_runtime<T>(what: impl Future<Output = T>) -> T {
     let mut runtime = tokio::runtime::Builder::new_current_thread();
-    runtime.enable_all().build().unwrap().block_on(what)
+    let runtime = runtime.enable_all().build().unwrap();
+    let limit = Duration::from_secs(300);
+    let done = runtime.block_on(async { tokio::time::timeout(limit, what).await });
+    // To drop it would wait for what still blocks.
+    runtime.shutdown_background();
+    done.expect("nothing came within 5 minutes")
 }
 
 #[allow(dead_code, reason = "not every test needs it")]

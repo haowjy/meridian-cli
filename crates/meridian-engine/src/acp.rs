@@ -6,7 +6,7 @@ use crate::contract::{
     LaunchRequest, NewInstructions, Owed, Phase, Preamble, Readiness, SessionMode, Usage,
     cancelled, failed, text, text_if_any, withdrawn,
 };
-use crate::events::HarnessEvent;
+use crate::events::{HarnessEvent, shown_command};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -450,6 +450,11 @@ impl AcpAdapter {
             id: id.clone(),
             tool,
             detail: call.clone(),
+            summary: shown_command(
+                &call["rawInput"],
+                &["description", "timeout", "variant", "is_background"],
+                None,
+            ),
         });
         let permission = Permission {
             rpc_id: rpc_id.clone(),

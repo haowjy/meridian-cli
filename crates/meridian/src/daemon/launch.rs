@@ -3,13 +3,13 @@
 //!
 //! **Mars is asked only for a thread with an agent or skills**, in the environment that the CLI gets (`environment.rs`) and never the daemon's
 //! (`daemon/launch.rs`). It may take seconds: afterwards the caller is identified, and a repeated request looked for,
-//! again. What it answers is kept in `inputs/` and stays the same until the model changes or `config reload --force`
+//! again. What it answers is kept in `inputs/` and stays the same until the model or effort changes or `config reload --force`
 //! has asked for a new one, so that the prompt cache survives. The harness and the conversation never change with it.
 //!
 //! **A profile narrows what the caller gives**: `policy.rs` works out what of it holds, and says what doesn't.
 
 use super::briefing;
-use super::policy::Rules;
+use super::policy::{Rules, chosen};
 use super::requests::{Asked, invalid};
 use super::settings::{Project, cache_ttl_ms};
 use super::state::{CallerRecord, Recipe, State};
@@ -512,7 +512,7 @@ impl Daemon {
     }
 
     /// The profile that an ended thread's next process needs anew: after `config reload --force`, or for
-    /// another model. `mode` is that of the next process. Everything else about it stays, above all its harness and conversation.
+    /// another model or effort. `mode` is that of the next process. Everything else about it stays, above all its harness and conversation.
     pub async fn profile_again(
         &self,
         thread: &Shared,
@@ -531,8 +531,9 @@ impl Daemon {
             (recipe, is_due)
         };
         let model = overrides.model.filter(|it| !is_model_of(&recipe, it));
+        let effort = overrides.effort.filter(|it| !is_effort_of(&recipe, it));
         let has_one = recipe.agent.is_some() || !recipe.skills.is_empty();
-        if !has_one || !(is_due || model.is_some()) {
+        if !has_one || !(is_due || model.is_some() || effort.is_some()) {
             return Ok(None);
         }
         let args = LaunchBundleArgs {
@@ -540,10 +541,7 @@ impl Daemon {
             skills: recipe.skills.clone(),
             harness: Some(recipe.harness.name().to_owned()),
             model: model.map(str::to_owned).or(recipe.model_override.clone()),
-            effort: overrides
-                .effort
-                .map(str::to_owned)
-                .or(recipe.effort_override.clone()),
+            effort: effort.map(str::to_owned).or(recipe.effort_override.clone()),
             ..LaunchBundleArgs::default()
         };
         let profile = self.profile(
@@ -554,8 +552,14 @@ impl Daemon {
             env,
         );
         let profile = profile.await?;
-        // Another name for the model it has is no reason to give up its cache.
-        let is_same = !is_due && is_model_of(&recipe, &profile.bundle.routing.model);
+        let routing = &profile.bundle.routing;
+        let says = profile.bundle.execution_policy.effort.as_deref();
+        // Another name for the model and effort it has is no reason to give up its cache. Some models have the effort in the CLI's name for
+        // them. What nobody asked to change is no reason either: a chat's effort may be from settings that a spawn doesn't go by.
+        let is_same = !is_due
+            && is_model_of(&recipe, &routing.model)
+            && recipe.harness_model.as_deref().unwrap_or_default() == routing.harness_model
+            && (effort.is_none() || recipe.effort.as_deref() == says.and_then(chosen));
         Ok((!is_same).then_some(profile))
     }
 
@@ -609,4 +613,13 @@ fn is_model_of(recipe: &Recipe, model: &str) -> bool {
     let own = [&recipe.model, &recipe.harness_model, &recipe.model_override];
     let mut own = own.into_iter().flatten();
     own.any(|it| models_equivalent(it, model))
+}
+
+/// Whether going on with this effort surely changes nothing. One that was asked for may be in the model's name, which only Mars can tell.
+fn is_effort_of(recipe: &Recipe, effort: &str) -> bool {
+    let asked = recipe.effort_override.as_deref().and_then(chosen);
+    match chosen(effort) {
+        Some(effort) => recipe.effort.as_deref() == Some(effort),
+        None => recipe.effort.is_none() && asked.is_none(),
+    }
 }

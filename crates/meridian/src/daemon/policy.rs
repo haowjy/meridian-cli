@@ -40,7 +40,7 @@ pub struct Held {
 }
 
 /// Mars writes both for nothing.
-fn chosen(name: &str) -> Option<&str> {
+pub fn chosen(name: &str) -> Option<&str> {
     Some(name).filter(|it| !matches!(*it, "auto" | "default"))
 }
 
@@ -216,9 +216,12 @@ pub fn hold(
     }
 
     let execution = rules.map(|it| &it.execution);
-    let effort = recipe.effort_override.as_deref();
-    let effort = effort.or_else(|| execution?.effort.as_deref());
-    let effort = effort.or_else(|| Some(primary?.effort?.as_str()));
+    // Mars was told of `effort_override` and a chat's settings, and names the level that the model has, or none where it takes none. `agy`
+    // refuses one that isn't the one in the model's name.
+    let effort = match execution {
+        Some(it) => it.effort.as_deref(),
+        None => (recipe.effort_override.as_deref()).or_else(|| Some(primary?.effort?.as_str())),
+    };
     // A fork's parent may have been a chat, and gone by the settings for one.
     let of_parent = recipe.effort.as_deref().filter(|_| recipe.fork.is_some());
     let effort = effort.or(of_parent).and_then(chosen);
