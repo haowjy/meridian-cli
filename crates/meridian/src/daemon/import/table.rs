@@ -300,8 +300,9 @@ impl<'a> Table<'a> {
         self.problems.extend(looked.problems);
     }
 
-    /// Give each that is to be a thread its handle, and take that in `machine/ids`. An ID that two were called stays with the one used last, and
-    /// one that a thread here has already stays with that.
+    /// Give each that is to be a thread its handle. **No old ID is claimed in `machine/ids/`**: Python reads those claims and would find
+    /// its own old IDs ambiguous. An ID that two were called stays with the one used last, and one that a thread here has already stays
+    /// with that. Only sessions that need a brand-new ID allocate one from `ids.next`, above every old ID.
     pub fn give_handles(&mut self, ids: &Ids, known: &[Known]) -> io::Result<()> {
         let mut used: HashSet<String> = known.iter().map(|it| it.handle.clone()).collect();
         let mut waiting: Vec<_> = (0..self.records.len())
@@ -310,34 +311,16 @@ impl<'a> Table<'a> {
                 record.handle.is_none() && matches!(record.fate, Fate::Import | Fate::Runs)
             })
             .collect();
-        waiting.sort_by_key(|at| Reverse(self.records[*at].last_ms()));
+        waiting.sort_by_key(|at| {
+            let record = &self.records[*at];
+            (Reverse(record.last_ms()), record.project)
+        });
         let mut without = Vec::new();
-        while !waiting.is_empty() {
-            let (mut wanted, mut later) = (Vec::new(), Vec::new());
-            let mut asked = HashSet::new();
-            for at in waiting {
-                match self.records[at].own_id() {
-                    Some(id) if used.contains(id) => without.push(at),
-                    Some(id) if !asked.insert(id.to_owned()) => later.push(at),
-                    Some(_) => wanted.push(at),
-                    None => without.push(at),
-                }
+        for at in waiting {
+            match self.records[at].own_id().map(str::to_owned) {
+                Some(id) if used.insert(id.clone()) => self.records[at].handle = Some(id),
+                _ => without.push(at),
             }
-            let names = wanted.iter().map(|at| {
-                let record = &self.records[*at];
-                (record.own_id().unwrap_or_default(), record.project)
-            });
-            let taken = ids.take(&names.collect::<Vec<_>>())?;
-            for (at, is_taken) in wanted.into_iter().zip(taken) {
-                match self.records[at].own_id().map(str::to_owned) {
-                    Some(id) if is_taken => {
-                        used.insert(id.clone());
-                        self.records[at].handle = Some(id);
-                    }
-                    _ => without.push(at),
-                }
-            }
-            waiting = later;
         }
         self.pass_all_used(ids)?;
         // In the order of their use, so that a repeated import would give them again in the same one.
@@ -355,23 +338,21 @@ impl<'a> Table<'a> {
 
     /// No new thread may have an ID that a session of Python Meridian's had, also one that is left behind.
     fn pass_all_used(&self, ids: &Ids) -> io::Result<()> {
-        let mut highest: BTreeMap<char, (u64, &(&str, String))> = BTreeMap::new();
-        for named in self.by_id.keys() {
-            let (_, id) = named;
+        let (mut max_p, mut max_c) = (0u64, 0u64);
+        for (_, id) in self.by_id.keys() {
             let Some(kind) = id.chars().next().filter(|it| matches!(it, 'p' | 'c')) else {
                 continue;
             };
-            let Ok(number) = id[1..].parse() else {
+            let Ok(number) = id[1..].parse::<u64>() else {
                 continue;
             };
-            let known = highest.entry(kind).or_insert((number, named));
-            // Two projects may have it, and the same one takes it each time.
-            *known = (*known).max((number, named));
+            if kind == 'p' {
+                max_p = max_p.max(number);
+            } else {
+                max_c = max_c.max(number);
+            }
         }
-        let highest = highest
-            .values()
-            .map(|(_, (project, id))| (id.as_str(), *project));
-        ids.take(&highest.collect::<Vec<_>>()).map(drop)
+        ids.raise(max_p, max_c)
     }
 }
 

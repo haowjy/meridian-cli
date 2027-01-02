@@ -46,17 +46,26 @@ impl Daemon {
         if by_handle.is_some() {
             return Ok(Some(id.to_owned()));
         }
-        match &named[..] {
-            [] => left_behind::why(&self.home.root, None, id)?.map_or(Ok(None), Err),
-            [only] => Ok(Some(only.handle.clone())),
-            several => {
-                let several = several.iter();
-                let several = several.map(|it| format!("{} in {}", it.handle, it.project));
-                Err(invalid(format!(
-                    "{id} was the ID of sessions in several projects: {}. Name one of them",
-                    several.collect::<Vec<_>>().join(", ")
-                )))
-            }
+        if named.is_empty() {
+            return left_behind::why(&self.home.root, None, id)?.map_or(Ok(None), Err);
         }
+        let left: Vec<_> = left_behind::projects(&self.home.root, id)?
+            .into_iter()
+            .filter(|project| named.iter().all(|it| it.project != *project))
+            .collect();
+        if let [only] = &named[..]
+            && left.is_empty()
+        {
+            return Ok(Some(only.handle.clone()));
+        }
+        let mut several: Vec<_> = named
+            .iter()
+            .map(|it| format!("{} in {}", it.handle, it.project))
+            .collect();
+        several.extend(left.into_iter().map(|p| format!("left behind in {p}")));
+        Err(invalid(format!(
+            "{id} was the ID of sessions in several projects: {}. Name one of them",
+            several.join(", ")
+        )))
     }
 }

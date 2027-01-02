@@ -653,10 +653,14 @@ impl Daemon {
 
     /// Whether `handle` is a spawn of `above`, at any depth.
     fn is_below(&self, handle: &str, above: &str) -> io::Result<bool> {
+        let mut seen = std::collections::BTreeSet::from([handle.to_owned()]);
         let mut at = self.parent_of(handle)?;
         while let Some(parent) = at {
             if parent == above {
                 return Ok(true);
+            }
+            if !seen.insert(parent.clone()) {
+                break;
             }
             at = self.parent_of(&parent)?;
         }

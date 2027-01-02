@@ -10,8 +10,7 @@
 //! Meridian doesn't run there.
 
 use crate::platform;
-use crate::transport::{error, names_in, replace};
-use std::collections::BTreeSet;
+use crate::transport::{error, names_in, replace, replace_private};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -25,6 +24,8 @@ pub struct Ids {
     claims: PathBuf,
     /// Python Meridian's, by project.
     projects: PathBuf,
+    /// Highest `p` and `c` numbers imported into this home, so new IDs stay above them without claiming old IDs in `machine/ids/`.
+    floor: PathBuf,
 }
 
 /// Of the entries that are called so.
@@ -43,6 +44,7 @@ impl Ids {
         Self {
             claims: home.join("machine").join("ids"),
             projects: home.join("projects"),
+            floor: home.join("state").join("id-floor"),
         }
     }
 
@@ -57,7 +59,9 @@ impl Ids {
                 self.last(kind)?.unwrap_or(first - 1)
             }
         };
-        last = last.max(self.counted(&self.projects.join(project), kind));
+        last = last
+            .max(self.floor(kind))
+            .max(self.counted(&self.projects.join(project), kind));
         loop {
             let number = last + 1;
             if self.claim(kind, number, project)? {
@@ -67,36 +71,32 @@ impl Ids {
         }
     }
 
-    /// Take these for their projects, to stay, each a `p42` or `c42`. Says of each whether it is that project's now, also where it was
-    /// already. For thousands at once: each directory is written to disk only once.
-    pub fn take(&self, wanted: &[(&str, &str)]) -> io::Result<Vec<bool>> {
-        self.check_format()?;
-        let mut changed = BTreeSet::new();
-        let mut taken = Vec::with_capacity(wanted.len());
-        for (id, project) in wanted {
-            let numbered = id.chars().next().filter(|it| matches!(it, 'p' | 'c'));
-            let numbered = numbered.and_then(|kind| Some((kind, number(&id[1..])?)));
-            let Some((kind, number)) = numbered else {
-                taken.push(false);
-                continue;
-            };
-            let claimed = self.claim_unsynced(kind, number, project)?;
-            taken.push(claimed || self.owner(kind, number).as_deref() == Some(project));
-            if claimed {
-                changed.insert(self.place(kind, number));
-            }
+    /// Keep new IDs above these numbers, without claiming any old ID in `machine/ids/`.
+    pub fn raise(&self, p: u64, c: u64) -> io::Result<()> {
+        let (old_p, old_c) = self.read_floor();
+        let (new_p, new_c) = (old_p.max(p), old_c.max(c));
+        if (new_p, new_c) == (old_p, old_c) {
+            return Ok(());
         }
-        for directory in changed {
-            platform::sync_directory(&directory)?;
+        if let Some(parent) = self.floor.parent() {
+            fs::create_dir_all(parent)?;
         }
-        Ok(taken)
+        replace_private(&self.floor, format!("{new_p} {new_c}\n").as_bytes())
     }
 
-    /// Whose project has this one.
-    fn owner(&self, kind: char, number: u64) -> Option<String> {
-        let claim = self.place(kind, number).join(format!("{kind}{number}"));
-        let target = platform::claimed(&claim).ok()?;
-        Some(target.file_name()?.to_str()?.to_owned())
+    fn floor(&self, kind: char) -> u64 {
+        let (p, c) = self.read_floor();
+        if kind == 'p' { p } else { c }
+    }
+
+    fn read_floor(&self) -> (u64, u64) {
+        let Ok(text) = fs::read_to_string(&self.floor) else {
+            return (0, 0);
+        };
+        let mut parts = text.split_whitespace();
+        let p = parts.next().and_then(|it| it.parse().ok()).unwrap_or(0);
+        let c = parts.next().and_then(|it| it.parse().ok()).unwrap_or(0);
+        (p, c)
     }
 
     fn place(&self, kind: char, number: u64) -> PathBuf {

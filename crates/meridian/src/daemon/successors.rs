@@ -102,10 +102,14 @@ impl Daemon {
         let found = self.came_after(&starts)?;
         let mut helpers = BTreeSet::new();
         for handle in found.keys().filter(|it| it.starts_with('p')) {
+            let mut seen = BTreeSet::from([handle.clone()]);
             let mut above = self.parent_of(handle)?;
             while let Some(parent) = above {
                 if starts.contains(&parent) || found.contains_key(&parent) {
                     helpers.insert(handle.clone());
+                    break;
+                }
+                if !seen.insert(parent.clone()) {
                     break;
                 }
                 above = self.parent_of(&parent)?;

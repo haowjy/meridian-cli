@@ -126,10 +126,10 @@ impl Daemon {
             // Whoever asks for something meanwhile goes first.
             yield_now().await;
         }
-        let report = work.await.map_err(io::Error::other)?;
+        let result = work.await.map_err(io::Error::other)?;
         // A long history is a few hundred megabytes, which the daemon would keep.
         crate::platform::give_memory_back();
-        let mut report = report?;
+        let (mut report, left) = result?;
         for it in busy {
             let count = if it.is_new {
                 &mut report.new
@@ -144,6 +144,8 @@ impl Daemon {
                     .to_owned(),
             });
         }
+        report.left_behind =
+            left_behind::update(&self.home.root, left, &self.index.every_thread()?)?;
         self.identify_again(asked)?;
         Ok(ClientResponse::Imported(report))
     }
@@ -176,14 +178,14 @@ struct Importer {
 }
 
 impl Importer {
-    fn run(self) -> io::Result<ImportReport> {
+    fn run(self) -> io::Result<(ImportReport, Vec<left_behind::LeftBehind>)> {
         let ids = python::projects(&self.python_home)?.into_iter();
         let projects: Vec<_> = ids.map(|id| python::read(&self.python_home, id)).collect();
         let mut table = Table::new(&self.python_home, &projects, &self.known);
         table.give_handles(&Ids::new(&self.home.root), &self.known)?;
+        let left = left_behind::collect(&table);
         let mut report = ImportReport {
             python_home: self.python_home.clone(),
-            left_behind: left_behind::write(&self.home.root, &table)?,
             left_behind_file: left_behind::path(&self.home.root),
             problems: projects.iter().flat_map(|it| it.problems.clone()).collect(),
             ..ImportReport::default()
@@ -200,7 +202,7 @@ impl Importer {
             }
         }
         self.hand_over(batch)?;
-        Ok(report)
+        Ok((report, left))
     }
 
     /// What is to be written for this one, if anything, and what the report says of it.

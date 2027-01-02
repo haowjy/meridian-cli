@@ -76,7 +76,9 @@ pub fn write<'a>(
     let named = |id: &str| table.handle(project, id).map(str::to_owned);
     let find = |id: Option<&String>| named(id?).filter(|it| it != handle);
     let chat = record.chat;
-    let parent = find(spawn.and_then(|it| it.last().parent_id.as_ref()));
+    let parent = parent_of(record, table)
+        .and_then(|it| it.handle.clone())
+        .filter(|it| it != handle);
     let forked_from = find(chat.and_then(|it| it.forked_from.as_ref()));
     let from_threads = chat
         .map_or(&[][..], |it| &it.context_from)
@@ -255,16 +257,20 @@ impl Lines {
     }
 }
 
+/// A parent must be strictly older than its spawn, so there can be no circle.
+fn parent_of<'a>(record: &Record<'a>, table: &'a Table<'a>) -> Option<&'a Record<'a>> {
+    let spawn = record.spawn.filter(|it| !it.is_primary)?;
+    let id = spawn.last().parent_id.as_deref()?;
+    let parent = table.record(record.project, id)?;
+    (parent.created_ms() < record.created_ms()).then_some(parent)
+}
+
 /// How many spawns are above it.
 fn depth(record: &Record, table: &Table) -> u32 {
-    let parent = |it: &Record| {
-        let spawn = it.spawn.filter(|it| !it.is_primary)?;
-        spawn.last().parent_id.clone()
-    };
-    let (mut depth, mut at) = (0, parent(record));
-    while let Some(id) = at.filter(|_| depth < DEEPEST) {
+    let (mut depth, mut at) = (0, parent_of(record, table));
+    while let Some(parent) = at.filter(|_| depth < DEEPEST) {
         depth += 1;
-        at = table.record(record.project, &id).and_then(parent);
+        at = parent_of(parent, table);
     }
     depth
 }
