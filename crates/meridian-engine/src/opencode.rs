@@ -139,7 +139,6 @@ impl Harness for OpenCode {
             chat_client: ChatClient::ServersShim,
             closing_check: true,
             default_cache_lifetime_secs: None,
-            min_version: "2.6.7",
             new_instructions: NewInstructions::Added,
         }
     }

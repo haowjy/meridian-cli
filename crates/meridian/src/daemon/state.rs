@@ -20,9 +20,7 @@ use crate::wire::{
     ShimCommand, Status, TerminalInfo, Undelivered,
 };
 use meridian_engine::LaunchMode;
-use meridian_engine::adapter::{
-    Approval, ChatClient, HarnessKind, LaunchRequest, SessionMode, capabilities,
-};
+use meridian_engine::adapter::{Approval, ChatClient, HarnessKind, capabilities};
 use meridian_engine::core::ExecutionText;
 use meridian_engine::events::HarnessEvent;
 use serde::{Deserialize, Serialize};
@@ -130,20 +128,6 @@ pub struct Recipe {
 }
 
 impl Recipe {
-    /// For an engine to plan, less what its thread adds.
-    pub fn request(&self) -> LaunchRequest {
-        let mode = match (&self.resume, &self.fork) {
-            (Some(native_id), _) => SessionMode::Resume(native_id.clone()),
-            (None, Some(parent)) => SessionMode::Fork(parent.clone()),
-            (None, None) => SessionMode::Fresh,
-        };
-        LaunchRequest {
-            model: self.model_there().map(str::to_owned),
-            cli_path: self.program.clone(),
-            ..LaunchRequest::new(self.harness, mode, self.places.cwd.clone())
-        }
-    }
-
     /// What to tell the harness.
     pub fn model_there(&self) -> Option<&str> {
         self.harness_model.as_deref().or(self.model.as_deref())
@@ -1432,11 +1416,6 @@ impl State {
             Fact::MovedFrom { thread } => self.moved_from = Some(thread),
             Fact::Unknown => {}
         }
-    }
-
-    /// Whether a process by this recipe goes on with a conversation that may not go by its instructions.
-    pub fn may_lack(&self, recipe: &Recipe) -> bool {
-        recipe.may_miss_in(self.instructions_held.as_deref())
     }
 
     fn start(&mut self, proc_num: u32, attempt_id: String, runs: Runs, ts_ms: u64) {

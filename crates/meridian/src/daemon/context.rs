@@ -88,6 +88,7 @@ struct Contexts {
 }
 
 /// A directory that a context leads to.
+#[derive(Clone)]
 pub struct ContextFolder {
     /// The context's, or `work archive` for its other one.
     pub name: String,
@@ -336,36 +337,38 @@ impl Project {
     }
 
     /// Every context of the project's that is on this machine, and why each other one isn't.
-    pub fn contexts(&self) -> (Vec<ContextFolder>, Vec<String>) {
-        let contexts = Contexts::of(self);
-        let (mut found, mut missing) = (Vec::new(), Vec::new());
-        for (name, context) in &contexts.config.context {
-            // A whole clone may be one.
-            let path = context.path.as_deref();
-            let path = path.or_else(|| context.clone_remote().map(|_| "."));
-            let parts = [
-                ("path", path, name.clone()),
-                (
-                    "archive",
-                    context.archive.as_deref(),
-                    format!("{name} archive"),
-                ),
-            ];
-            for (field, path, name_here) in parts {
-                let Some(path) = path else {
-                    continue;
-                };
-                match contexts.find(context, &format!("context.{name}.{field}"), path) {
-                    Ok(path) => found.push(ContextFolder {
-                        name: name_here,
-                        path: plain_path(&path),
-                        is_open: context.access == Access::Rw,
-                    }),
-                    Err(problem) => missing.push(format!("[context.{name}]: {problem}")),
+    pub fn contexts(&self) -> &(Vec<ContextFolder>, Vec<String>) {
+        self.contexts.get_or_init(|| {
+            let contexts = Contexts::of(self);
+            let (mut found, mut missing) = (Vec::new(), Vec::new());
+            for (name, context) in &contexts.config.context {
+                // A whole clone may be one.
+                let path = context.path.as_deref();
+                let path = path.or_else(|| context.clone_remote().map(|_| "."));
+                let parts = [
+                    ("path", path, name.clone()),
+                    (
+                        "archive",
+                        context.archive.as_deref(),
+                        format!("{name} archive"),
+                    ),
+                ];
+                for (field, path, name_here) in parts {
+                    let Some(path) = path else {
+                        continue;
+                    };
+                    match contexts.find(context, &format!("context.{name}.{field}"), path) {
+                        Ok(path) => found.push(ContextFolder {
+                            name: name_here,
+                            path: plain_path(&path),
+                            is_open: context.access == Access::Rw,
+                        }),
+                        Err(problem) => missing.push(format!("[context.{name}]: {problem}")),
+                    }
                 }
             }
-        }
-        (found, missing)
+            (found, missing)
+        })
     }
 
     /// The directory of its work item that is in one of this name.

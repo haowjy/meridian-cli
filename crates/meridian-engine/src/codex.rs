@@ -106,7 +106,6 @@ impl Harness for Codex {
             chat_client: ChatClient::ServersShim,
             closing_check: true,
             default_cache_lifetime_secs: Some(1800),
-            min_version: "0.179.0",
             new_instructions: NewInstructions::Added,
         }
     }

@@ -28,7 +28,6 @@ mod hub_requests;
 mod hub_trust;
 pub mod import;
 mod index;
-mod instructions;
 mod launch;
 mod link;
 mod live;

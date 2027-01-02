@@ -10,7 +10,7 @@ use super::state::{
     ProcessState, RequestRecord, State,
 };
 use crate::platform::create_private;
-use crate::transport::{error, hash, replace_private};
+use crate::transport::{error, replace_private};
 use crate::wire::{
     Awaited, Cursor, KeptOpen, LastMessage, LogEvent, LogLine, Permission, Status, TerminalInfo,
     ThreadState, now_ms, utc,
@@ -202,8 +202,8 @@ impl Thread {
     }
 
     /// Keep a large text that processes are started with, once however many start with it, by the hash that recipes name.
-    pub fn keep_input(&self, text: &str) -> io::Result<()> {
-        let path = self.input_path(&hash(text));
+    pub fn keep_input(&self, name: &str, text: &str) -> io::Result<()> {
+        let path = self.input_path(name);
         if !path.exists() {
             fs::create_dir_all(&self.inputs)?;
             replace_private(&path, text.as_bytes())?;
