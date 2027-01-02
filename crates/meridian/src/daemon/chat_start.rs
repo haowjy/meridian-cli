@@ -67,6 +67,19 @@ impl Daemon {
         asked: &mut Asked,
         mut request: ChatStartRequest,
     ) -> io::Result<ClientResponse> {
+        if let Some(work) = &request.work {
+            check_work(work)?;
+        }
+        if request
+            .prompt
+            .as_ref()
+            .is_some_and(|it| it.len() > LONGEST_FIRST_PROMPT)
+        {
+            return Err(invalid(format!(
+                "a chat's first prompt is {} KiB at most. Name a file in it instead, and say that the agent is to read that",
+                LONGEST_FIRST_PROMPT >> 10
+            )));
+        }
         let thread = request.resume.as_deref();
         let thread = thread.map(|handle| self.thread(handle)).transpose()?;
         if let Some(thread) = &thread {
@@ -98,6 +111,14 @@ impl Daemon {
         let project = project.with_variables(&asked.caller, &request.env)?;
         let profile = match &thread {
             Some(thread) => {
+                if let Some(answer) = self.repeated(asked)? {
+                    return match answer {
+                        ClientResponse::ChatLaunch(launch) => self.complete(launch, &project).await,
+                        answer => Ok(answer),
+                    };
+                }
+                // As for a spawn, refuse before asking Mars and check again after it answers.
+                self.continued_chat(asked, thread, &request, &project, None, false)?;
                 let profile = self.profile_again(
                     thread,
                     &project,
@@ -119,11 +140,11 @@ impl Daemon {
                 };
                 let skills = std::mem::take(&mut request.skills);
                 let choice = handoff.choose(asked, skills, Some(DEFAULT_HARNESS));
-                let directory = place.as_ref().map_or(Path::new(""), Place::path);
+                let directory = place.as_ref().expect("a new chat has one").look()?;
                 let settled = self.settle(
                     &handoff,
                     choice,
-                    (&project, directory),
+                    (&project, &directory),
                     LaunchMode::NativeTui,
                     &request.env,
                 );
@@ -147,19 +168,6 @@ impl Daemon {
                 return Ok(Seen::Answer(answer));
             }
             self.takes_new_work()?;
-            if let Some(work) = &request.work {
-                check_work(work)?;
-            }
-            if request
-                .prompt
-                .as_ref()
-                .is_some_and(|it| it.len() > LONGEST_FIRST_PROMPT)
-            {
-                return Err(invalid(format!(
-                    "a chat's first prompt is {} KiB at most. Name a file in it instead, and say that the agent is to read that",
-                    LONGEST_FIRST_PROMPT >> 10
-                )));
-            }
             let profile = profile.as_ref();
             let (native_id, recipe, before) = match (&thread, &place) {
                 (Some(thread), _) => {

@@ -120,6 +120,9 @@ impl Daemon {
         // Before anything runs for it.
         let caller = self.starter(asked, &start)?;
         self.takes_new_work()?;
+        if let Some(work) = &start.task.work {
+            super::launch::check_work(work)?;
+        }
         let mut new = start.spawn.clone();
         let named = new.task_dir.take().unwrap_or_default();
         let (project, task_dir) = match &start.project {

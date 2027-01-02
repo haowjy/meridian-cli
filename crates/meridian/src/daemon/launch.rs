@@ -582,8 +582,7 @@ impl Daemon {
 
     /// The directory's name of a new thread's Work: that of the one asked for, else of its caller's. A Work is asked for by it too, so far.
     pub fn work_of(&self, asked: &Asked, wanted: Option<String>) -> io::Result<Option<String>> {
-        if let Some(work) = &wanted {
-            check_work(work)?;
+        if wanted.is_some() {
             return Ok(wanted);
         }
         let caller = self.calling_thread(asked)?;

@@ -60,11 +60,6 @@ pub enum Place {
 }
 
 impl Place {
-    pub fn path(&self) -> &Path {
-        let (Self::Named(path) | Self::Saved(path)) = self;
-        path
-    }
-
     pub fn look(&self) -> io::Result<PathBuf> {
         let real = match self {
             Self::Named(path) => look_at(path),

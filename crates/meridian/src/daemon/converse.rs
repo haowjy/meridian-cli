@@ -569,8 +569,8 @@ impl Daemon {
             let parent = caller.parent_name();
             changed = parent != thread.borrow().state.parent;
             facts.push(Fact::ThreadAdopted { parent });
-            if named.is_some() {
-                work = self.work_of(asked, named)?;
+            if let Some(named) = named {
+                work = Some(named);
                 changed = true;
                 facts.push(Fact::WorkChanged {
                     work_dir_name: work.clone(),

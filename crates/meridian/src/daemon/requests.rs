@@ -455,6 +455,9 @@ impl Daemon {
                 )))
             }
             ClientRequest::Spawn(SpawnRequest { task, from, env }) => {
+                if let Some(work) = &task.work {
+                    super::launch::check_work(work)?;
+                }
                 let env = Environment::of(&asked.caller, env);
                 match (from, &asked.runs_on) {
                     (SpawnFrom::New(new), None) => self.new_spawn(asked, task, new, env).await,
