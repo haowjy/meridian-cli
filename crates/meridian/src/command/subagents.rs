@@ -290,7 +290,9 @@ fn list(agents: &[(Agent, Value)], any_installed: bool, restricted: bool) -> Str
     if agents.is_empty() {
         let program = program();
         return match (any_installed, restricted) {
-            (false, _) => format!("No agent is installed here. `{program} mars -h` has how to add some."),
+            (false, _) => {
+                format!("No agent is installed here. `{program} mars -h` has how to add some.")
+            }
             (true, true) => format!(
                 "None of the named agents can be offered. `{program} spawn subagents --all` lists every installed agent."
             ),
@@ -401,7 +403,12 @@ fn one_text(agent: &Agent) -> String {
             .map(|it| it.name().chars().count())
             .max()
             .unwrap_or(0);
-        let roles = agent.models.iter().map(|it| role(it).len()).max().unwrap_or(0);
+        let roles = agent
+            .models
+            .iter()
+            .map(|it| role(it).len())
+            .max()
+            .unwrap_or(0);
         for it in &agent.models {
             let why = it.reason.as_ref().map(|why| match &*why.code {
                 // Mars blames an option that nobody gave.

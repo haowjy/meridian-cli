@@ -105,8 +105,9 @@ mod tests {
                 let is_option = next.is_none_or(|it| it.starts_with('-'));
                 assert!(is_option, "there is no `{command}`");
             }
-            let mut options =
-                rest.filter(|it| it.starts_with('-') && !matches!(it.as_str(), "--json" | "-h" | "--help"));
+            let mut options = rest.filter(|it| {
+                it.starts_with('-') && !matches!(it.as_str(), "--json" | "-h" | "--help")
+            });
             let unknown = options.find(|it| !found.usage.contains(*it));
             assert_eq!(unknown, None, "{command}");
         }
