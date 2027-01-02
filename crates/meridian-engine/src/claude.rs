@@ -2,6 +2,7 @@
 
 pub(crate) mod policy;
 
+use crate::LaunchMode;
 use crate::contract::{
     AdapterStep, ChatClient, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan,
     LaunchRequest, NewInstructions, Owed, Phase, Readiness, SessionMode, Surroundings, Timer,
@@ -127,7 +128,7 @@ impl Harness for Claude {
         true
     }
 
-    fn leaves_open(&self, policy: &Policy) -> Vec<String> {
+    fn leaves_open(&self, policy: &Policy, _: LaunchMode) -> Vec<String> {
         policy::leaves_open(policy)
     }
 

@@ -3,6 +3,7 @@
 mod approvals;
 pub(crate) mod policy;
 
+use crate::LaunchMode;
 use crate::contract::{
     AdapterStep, ChatClient, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan,
     LaunchRequest, NewInstructions, Owed, Phase, Readiness, SessionMode, Surroundings, Usage,
@@ -141,7 +142,7 @@ impl Harness for Codex {
         true
     }
 
-    fn leaves_open(&self, _: &Policy) -> Vec<String> {
+    fn leaves_open(&self, _: &Policy, _: LaunchMode) -> Vec<String> {
         Vec::new()
     }
 

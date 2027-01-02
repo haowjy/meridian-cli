@@ -60,11 +60,6 @@ trait Tui: Harness {
         None
     }
 
-    /// As [`Harness::leaves_open`], of a chat.
-    fn chat_leaves_open(&self, policy: &Policy) -> Vec<String> {
-        self.leaves_open(policy)
-    }
-
     /// What of the TUI's arguments a headless run takes that goes on from its conversation.
     fn headless_args(&self, passed: &[String]) -> Vec<String> {
         passed.to_vec()
@@ -350,12 +345,6 @@ pub fn plan_tui(request: &TuiRequest) -> Result<TuiPlan, &'static str> {
 fn utf8(path: &Path) -> Result<&str, &'static str> {
     path.to_str()
         .ok_or("Meridian's home has a path that isn't UTF-8")
-}
-
-/// What of a policy the agent of a chat isn't held to ([`Harness::leaves_open`]).
-pub fn tui_leaves_open(kind: HarnessKind, policy: &Policy) -> Vec<String> {
-    let tui = tui_of(kind);
-    tui.map_or_else(Vec::new, |it| it.chat_leaves_open(policy))
 }
 
 /// Whether one of the person's own arguments has one of these names.

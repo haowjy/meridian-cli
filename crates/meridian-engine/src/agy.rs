@@ -3,6 +3,7 @@
 pub(crate) mod policy;
 pub(crate) mod rules;
 
+use crate::LaunchMode;
 use crate::contract::{
     AcpProgram, AdapterStep, ChatClient, CliAdapter, Harness, HarnessCapabilities, HarnessKind,
     LaunchError, LaunchPlan, LaunchRequest, NewInstructions, Owed, Phase, Readiness, SessionMode,
@@ -147,7 +148,7 @@ impl Harness for Agy {
         true
     }
 
-    fn leaves_open(&self, policy: &Policy) -> Vec<String> {
+    fn leaves_open(&self, policy: &Policy, _: LaunchMode) -> Vec<String> {
         policy::leaves_open(policy)
     }
 

@@ -1,5 +1,6 @@
 //! The fake CLI that tests drive: it takes [`FakeLine`]s and prints the engine's own events.
 
+use crate::LaunchMode;
 use crate::contract::{
     AdapterStep, ChatClient, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan,
     LaunchRequest, NewInstructions, SessionMode, Surroundings,
@@ -55,7 +56,7 @@ impl Harness for Fake {
         true
     }
 
-    fn leaves_open(&self, _: &Policy) -> Vec<String> {
+    fn leaves_open(&self, _: &Policy, _: LaunchMode) -> Vec<String> {
         Vec::new()
     }
 

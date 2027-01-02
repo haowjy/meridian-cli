@@ -12,13 +12,15 @@ mod rest;
 
 pub use rest::{REST_LIMIT_MS, Rest, Said};
 
+use crate::LaunchMode;
 use crate::contract::{
     AdapterStep, ChatClient, CliAdapter, Connection, Harness, HarnessCapabilities, HttpFailure,
     HttpLine, HttpRequest, HttpServer, LaunchError, LaunchPlan, LaunchRequest, NewInstructions,
-    Owed, Phase, Readiness, SessionMode, StreamState, Surroundings, Usage, cancelled, failed, text,
-    withdrawn,
+    Owed, Phase, Readiness, SessionMode, StreamState, Surroundings, Usage, all_of, cancelled,
+    failed, text, withdrawn,
 };
 use crate::events::{HarnessEvent, recorded_payload};
+use crate::policy::Policy;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -158,6 +160,14 @@ impl Harness for OpenCode {
             events: "/api/event",
         });
         Ok(plan)
+    }
+
+    /// The TUI has no option for an effort.
+    fn leaves_open(&self, policy: &Policy, mode: LaunchMode) -> Vec<String> {
+        let effort = (mode == LaunchMode::NativeTui)
+            .then(|| policy.effort.as_ref().map(|it| format!("the effort {it}")))
+            .flatten();
+        effort.into_iter().chain(all_of(policy)).collect()
     }
 
     fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter> {

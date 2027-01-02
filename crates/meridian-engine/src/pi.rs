@@ -1,5 +1,6 @@
 //! Pi, as `pi --mode rpc`: commands one way, their responses and the session's events the other.
 
+use crate::LaunchMode;
 use crate::contract::{
     AdapterStep, ChatClient, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan,
     LaunchRequest, NewInstructions, Owed, Phase, Readiness, SessionMode, Surroundings, Timer,
@@ -114,7 +115,7 @@ impl Harness for Pi {
     }
 
     /// Only an extension could refuse a command.
-    fn leaves_open(&self, policy: &Policy) -> Vec<String> {
+    fn leaves_open(&self, policy: &Policy, _: LaunchMode) -> Vec<String> {
         let scoped = policy.scoped_tools().map(str::to_owned).collect();
         all_of(&Policy {
             denied_tools: scoped,

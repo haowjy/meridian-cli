@@ -17,11 +17,11 @@ pub use crate::tui::opencode as opencode_tui;
 pub use crate::tui::{
     Fate, HookedInstructions, Surroundings, Telling, ToolCaller, TuiConnection, TuiHook, TuiPlan,
     TuiRequest, TuiServer, TuiServerPlan, TuiServerRequest, caller_of_tool, headless_args,
-    is_session_saved, plan_tui, plan_tui_server, read_tui_hook, takes_new_session_id,
-    tui_leaves_open, tui_plugin, tui_resumes_by, tui_secret_variable, tui_server_port,
-    tui_takes_instructions,
+    is_session_saved, plan_tui, plan_tui_server, read_tui_hook, takes_new_session_id, tui_plugin,
+    tui_resumes_by, tui_secret_variable, tui_server_port, tui_takes_instructions,
 };
 
+use crate::LaunchMode;
 use crate::contract::{CliAdapter, Harness};
 use crate::policy::undecided;
 use crate::resolve::plain_path;
@@ -152,9 +152,9 @@ pub fn holds(kind: HarnessKind, approval: Approval) -> bool {
     kind.harness().holds(approval)
 }
 
-/// What of a policy a spawn's agent isn't held to in this CLI, to be said at its start.
-pub fn leaves_open(kind: HarnessKind, policy: &Policy) -> Vec<String> {
-    kind.harness().leaves_open(policy)
+/// What of a policy an agent isn't held to in this CLI, to be said at its start.
+pub fn leaves_open(kind: HarnessKind, policy: &Policy, mode: LaunchMode) -> Vec<String> {
+    kind.harness().leaves_open(policy, mode)
 }
 
 /// What the program of the hook answers, by the policy and what the CLI told it. None lets the call run. Whatever can't be read

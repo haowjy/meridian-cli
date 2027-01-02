@@ -1,6 +1,7 @@
 //! What every CLI's module implements, with the types and helpers they share. None of it knows a CLI, and
 //! none of it does I/O.
 
+use crate::LaunchMode;
 use crate::events::HarnessEvent;
 use crate::own_files::OwnFiles;
 use crate::policy::{Approval, Call, HookRefusal, Policy, PolicyHook};
@@ -77,7 +78,7 @@ pub trait Harness: Sync {
     }
     /// What of a policy its agent isn't held to, beside an approval that it can't hold: each as the end of a sentence about the CLI.
     /// It is said at the start.
-    fn leaves_open(&self, policy: &Policy) -> Vec<String> {
+    fn leaves_open(&self, policy: &Policy, _: LaunchMode) -> Vec<String> {
         all_of(policy)
     }
     /// What its hook for the policy is told of a call. None where that isn't what the CLI says, and then the call is refused.
