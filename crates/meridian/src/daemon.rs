@@ -391,6 +391,11 @@ impl Daemon {
         Ok(unread_thread(&self.home, &self.index, project, handle))
     }
 
+    /// A placeholder for `--dry-run`, which takes no ID.
+    fn dry_thread(&self, project: &str) -> Thread {
+        unread_thread(&self.home, &self.index, project, "<dry-run>".to_owned())
+    }
+
     fn load(&self, found: &Found) -> io::Result<Option<Shared>> {
         let thread = unread_thread(
             &self.home,

@@ -3,7 +3,7 @@
 
 use super::clearance::{Before, Cleared, Launching, Seen};
 use super::converse::{conversation, only_showed};
-use super::dry_run::About;
+use super::dry_run::{length_of_instructions, would_start};
 use super::from::{Chosen, Handoff};
 use super::held::HeldMessage;
 use super::instructions::price;
@@ -24,7 +24,8 @@ use crate::places::{Place, Places};
 use crate::policy_file::policy_hook;
 use crate::transport::{error, random_uuid};
 use crate::wire::{
-    BUILD, ChatLaunch, ChatStartRequest, ClientResponse, LONGEST_FIRST_PROMPT, ToFollow, refused_as,
+    BUILD, ChatLaunch, ChatStartRequest, ClientResponse, LONGEST_FIRST_PROMPT, ToFollow,
+    WouldStart, refused_as,
 };
 use meridian_engine::adapter::{
     Approval, ChatClient, FirstTurn, HarnessKind, Policy, Surroundings, TuiPlan, TuiRequest,
@@ -299,6 +300,7 @@ impl Daemon {
         let is_new = own.is_none();
         let thread = match own {
             Some(thread) => thread,
+            None if dry_run => Rc::new(RefCell::new(self.dry_thread(&project.id))),
             None => Rc::new(RefCell::new(self.next_thread(&project.id, 'c')?)),
         };
         warnings.append(&mut cleared.warnings);
@@ -364,27 +366,27 @@ impl Daemon {
                 prompt.as_ref().map_or(0, String::len),
                 std::iter::repeat(String::new()),
             );
-            let texts = held.iter().map(HeldMessage::shown).chain(prompt);
-            let texts = Vec::from_iter(texts).join(
-                "
-
-",
-            );
+            let prompt = held.iter().map(HeldMessage::shown).chain(prompt);
+            let prompt = Vec::from_iter(prompt).join("\n\n");
             if follow.is_some() {
                 warnings.push(format!(
                     "{} gets --settings too, with what your own settings file allows, which is read when it starts",
                     recipe.harness.name()
                 ));
             }
-            let about = About {
-                thread: &thread.borrow(),
+            let policy = cleared.policy.clone();
+            let (texts, (recipe, _)) = cleared.into_unkept();
+            let length = length_of_instructions(&recipe, &texts, thread.borrow().inputs())?;
+            let plan = (recipe.program.clone().unwrap_or(plan.program), plan.args);
+            return Ok(ClientResponse::WouldStart(Box::new(WouldStart {
                 work: work_dir_name,
                 conversation_of: continued.as_ref().map(|it| it.borrow().handle.clone()),
-                prompt: Some(texts).filter(|it| !it.is_empty()),
+                prompt: Some(prompt).filter(|it| !it.is_empty()),
                 warnings,
-            };
-            let plan = (recipe.program.clone().unwrap_or(plan.program), plan.args);
-            return self.chat_to_be(about, project, plan, cleared);
+                effort: policy.effort,
+                approval: policy.approval,
+                ..would_start(recipe, plan, project.root.clone(), length)
+            })));
         }
         let process = ProcessState::new(
             proc_num,

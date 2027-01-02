@@ -13,7 +13,7 @@ use super::process::Start;
 use super::requests::{Asked, invalid};
 use super::settings::Project;
 use super::state::{Created, Fact, Recipe, ReportTo};
-use super::{Daemon, Shared};
+use super::Daemon;
 use crate::limits::{Caller, Limits};
 use crate::places::{Place, Places};
 use crate::wire::{Accepted, ClientResponse, NewSpawn, Task};
@@ -38,15 +38,6 @@ pub struct Prepared {
 pub enum Source {
     New(Box<NewSpawn>, Option<Box<Profile>>),
     Copy(Box<Copied>),
-}
-
-/// A spawn that only has to be written down and started.
-pub struct Ready {
-    pub thread: Shared,
-    /// As [`Daemon::next_attempt`] has it.
-    pub attempt: (u32, String, String),
-    pub start: Start,
-    pub accepted: Accepted,
 }
 
 impl Daemon {
@@ -215,10 +206,7 @@ impl Daemon {
         cleared: Cleared,
     ) -> io::Result<ClientResponse> {
         match task.dry_run {
-            true => {
-                let ready = self.ready_to_begin(asked, task, prepared, cleared, None)?;
-                self.spawn_to_be(ready).await
-            }
+            true => self.spawn_to_be(asked, task, prepared, cleared).await,
             false => self.begin(asked, task, prepared, cleared, None),
         }
     }
@@ -226,27 +214,6 @@ impl Daemon {
     /// Have the spawn on disk before anything of it runs. `report_to` when it is another machine's, which gets its report.
     pub fn begin(
         self: &Rc<Self>,
-        asked: &Asked,
-        task: &Task,
-        prepared: Prepared,
-        cleared: Cleared,
-        report_to: Option<ReportTo>,
-    ) -> io::Result<ClientResponse> {
-        let Ready {
-            thread,
-            attempt,
-            start,
-            accepted,
-        } = self.ready_to_begin(asked, task, prepared, cleared, report_to)?;
-        self.start_process(thread.clone(), attempt, start)?;
-        let handle = accepted.handle.clone();
-        self.threads.borrow_mut().insert(handle, thread);
-        Ok(ClientResponse::Accepted(accepted))
-    }
-
-    /// Nothing of it is on disk yet.
-    fn ready_to_begin(
-        &self,
         asked: &Asked,
         task: &Task,
         Prepared {
@@ -258,7 +225,7 @@ impl Daemon {
         }: Prepared,
         mut cleared: Cleared,
         report_to: Option<ReportTo>,
-    ) -> io::Result<Ready> {
+    ) -> io::Result<ClientResponse> {
         let work = self.work_of(asked, task.work.clone())?;
         let work_dir_name = work.or_else(|| handoff.work());
         warnings.append(&mut cleared.warnings);
@@ -312,11 +279,8 @@ impl Daemon {
             message,
             request: asked.record(&ClientResponse::Accepted(accepted.clone()))?,
         };
-        Ok(Ready {
-            thread,
-            attempt,
-            start,
-            accepted,
-        })
+        self.start_process(thread.clone(), attempt, start)?;
+        self.threads.borrow_mut().insert(handle, thread);
+        Ok(ClientResponse::Accepted(accepted))
     }
 }
