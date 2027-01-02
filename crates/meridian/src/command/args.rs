@@ -6,7 +6,7 @@ use meridian_engine::adapter::{Approval, HarnessKind};
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-/// The options that take what follows them, whatever that looks like. An option that is added has to be here too.
+/// The options that need a value. An option that is added has to be here too.
 const WITH_VALUE: &[&str] = &[
     "--agent",
     "--approval",
@@ -118,6 +118,12 @@ fn named(arg: String) -> String {
     ours.map_or(arg, |it| it.1.to_owned())
 }
 
+// A missing value must not swallow the next option, in particular --dry-run.
+// --arg passes an option through to the CLI. Other literal options use --name=value.
+fn takes(name: &str, next: &str) -> bool {
+    name == "--arg" || !next.starts_with('-') || next == "-" || next.contains(char::is_whitespace)
+}
+
 /// Takes out `-C`, wherever it is: the program goes there before it does anything. What follows `mars` is Mars's.
 pub fn take_directory(args: &mut Vec<OsString>) -> Result<Option<OsString>, String> {
     let mut directory = None;
@@ -129,7 +135,10 @@ pub fn take_directory(args: &mut Vec<OsString>) -> Result<Option<OsString>, Stri
         }
         if arg == "--directory" {
             args.remove(at);
-            if at == args.len() {
+            if !args
+                .get(at)
+                .is_some_and(|next| takes(&arg, &next.to_string_lossy()))
+            {
                 return Err("-C needs a directory".to_owned());
             }
             directory = Some(args.remove(at));
@@ -137,7 +146,11 @@ pub fn take_directory(args: &mut Vec<OsString>) -> Result<Option<OsString>, Stri
             directory = Some(given.into());
             args.remove(at);
         } else {
-            at += 1 + usize::from(WITH_VALUE.contains(&&*arg));
+            let value = WITH_VALUE.contains(&&*arg)
+                && args
+                    .get(at + 1)
+                    .is_some_and(|next| takes(&arg, &next.to_string_lossy()));
+            at += 1 + usize::from(value);
         }
     }
     Ok(directory)
@@ -182,7 +195,7 @@ impl Args {
                 },
                 None => Arg::Option {
                     value: match arg.as_str() {
-                        name if WITH_VALUE.contains(&name) => left.next(),
+                        name if WITH_VALUE.contains(&name) => left.next_if(|it| takes(name, it)),
                         name if MAY_HAVE_VALUE.contains(&name) => {
                             left.next_if(|it| !it.starts_with('-'))
                         }
@@ -222,7 +235,11 @@ impl Args {
     pub fn value(&mut self, name: &str) -> Result<Option<String>, String> {
         debug_assert!(WITH_VALUE.contains(&name), "{name}");
         let taken = self.take(name);
-        let value = taken.map(|value| value.ok_or_else(|| format!("{name} needs a value")));
+        let value = taken.map(|value| {
+            value.ok_or_else(|| {
+                format!("{name} needs a value; use {name}=<value> for a value starting with -")
+            })
+        });
         value.transpose()
     }
 

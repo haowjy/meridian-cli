@@ -139,7 +139,7 @@ fn main() -> ExitCode {
     }
     let mut json = asks_for_json(&args);
     let result = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["--version" | "-V"] => {
+        ["--version" | "-V" | "-v"] => {
             println!("meridian-next {BUILD}");
             return ExitCode::SUCCESS;
         }

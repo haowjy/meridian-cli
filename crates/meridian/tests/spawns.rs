@@ -1708,6 +1708,16 @@ fn a_dry_run_starts_nothing_keeps_nothing_and_shows_no_variable() {
         found.count()
     };
     let before = threads();
+    let missing = [
+        "spawn",
+        "--harness",
+        "fake",
+        "--program",
+        AGENT,
+        "-p",
+        "--dry-run",
+    ];
+    assert_eq!(home.output(&missing).status.code(), Some(2));
     let new = spawn("two", &[]);
     for start in [&new[..], &["spawn", "--fork", &first, "--prompt", "two"]] {
         let asked = [
