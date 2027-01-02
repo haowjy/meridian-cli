@@ -12,6 +12,7 @@ use crate::config::schema::{
 };
 use crate::files;
 use crate::git::{Linked, is_checkout};
+use crate::limits::refused;
 use crate::transport::{error, usual_home};
 use crate::wire::{StandingFile, StandingOrders, WorkItem, WorkList};
 use meridian_engine::plain_path;
@@ -327,6 +328,13 @@ fn read_standing(contexts: &Contexts, agent: Option<&str>, orders: &mut Standing
 }
 
 impl Project {
+    pub fn check_spawn_directory(&self, directory: &Path) -> io::Result<()> {
+        match synced_clone(&self.home, directory) {
+            Some(clone) => Err(refused(instead_of(&clone))),
+            None => Ok(()),
+        }
+    }
+
     /// Every context of the project's that is on this machine, and why each other one isn't.
     pub fn contexts(&self) -> (Vec<ContextFolder>, Vec<String>) {
         let contexts = Contexts::of(self);

@@ -4,7 +4,6 @@
 use super::Daemon;
 use super::briefing;
 use super::clearance::{Cleared, Launching, Seen};
-use super::context::{instead_of, synced_clone};
 use super::converse::first_message;
 use super::environment::Environment;
 use super::fork::Copied;
@@ -16,7 +15,7 @@ use super::process::Start;
 use super::requests::{Asked, invalid};
 use super::settings::Project;
 use super::state::{Created, Fact, Recipe, ReportTo};
-use crate::limits::{Caller, Limits, refused};
+use crate::limits::{Caller, Limits};
 use crate::places::{Place, Places};
 use crate::wire::{Accepted, ClientResponse, NewSpawn, Task};
 use meridian_engine::LaunchMode;
@@ -150,10 +149,8 @@ impl Daemon {
             check_description(text)?;
         }
         let begun = caller.child(place, config.spawn.max_depth)?;
-        match synced_clone(&self.home.root, &begun.0) {
-            Some(clone) => Err(refused(instead_of(&clone))),
-            None => Ok(begun),
-        }
+        project.check_spawn_directory(&begun.0)?;
+        Ok(begun)
     }
 
     /// What a new spawn is started by, as things stand now.

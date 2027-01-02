@@ -556,6 +556,7 @@ impl Daemon {
             }
             check_headless(config, recipe.harness)?;
             let most = caller.waking(at_birth, &recipe.places, note, config.spawn.max_depth)?;
+            project.check_spawn_directory(&recipe.places.task_dir)?;
             recipe.limits = Limits {
                 may_spawn: recipe.limits.may_spawn,
                 ..most
