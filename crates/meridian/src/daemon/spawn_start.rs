@@ -247,6 +247,7 @@ impl Daemon {
             note: false,
             warnings,
         };
+        let response = ClientResponse::Accepted(accepted);
         let created = Created {
             parent: asked.caller.parent_name(),
             work_dir_name,
@@ -277,10 +278,10 @@ impl Daemon {
             facts,
             cleared,
             message,
-            request: asked.record(&ClientResponse::Accepted(accepted.clone()))?,
+            request: asked.record(&response)?,
         };
         self.start_process(thread.clone(), attempt, start)?;
         self.threads.borrow_mut().insert(handle, thread);
-        Ok(ClientResponse::Accepted(accepted))
+        Ok(response)
     }
 }

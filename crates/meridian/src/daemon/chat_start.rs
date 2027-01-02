@@ -52,7 +52,7 @@ enum Begun {
     Continued(Shared),
 }
 
-/// What a TUI has beside the recipe, of which each kind has one.
+/// What a chat's command line depends on beside the recipe.
 struct PlannedFor<'a> {
     policy: &'a Policy,
     own_dir: Option<&'a Path>,
