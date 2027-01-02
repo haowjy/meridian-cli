@@ -15,7 +15,8 @@ const DEEPEST: u32 = 3;
 pub struct Journal {
     pub hash: String,
     pub lines: Vec<u8>,
-    /// Each by the name of its file in `answers/`.
+    pub reports: usize,
+    /// Each by the name of its file in `answers/`, where two reports with the same text are one.
     pub answers: Vec<(String, String)>,
     pub has_conversation: bool,
 }
@@ -104,6 +105,7 @@ pub fn write<'a>(
     lines.add(record.created_ms(), facts);
 
     let mut answers = Vec::new();
+    let mut reports = 0;
     for launch in launches {
         let from = launch.parent_id.as_ref();
         let from = from.map_or_else(
@@ -130,6 +132,7 @@ pub fn write<'a>(
         let report = launch.read_report(problems);
         let (outcome, reason) = outcome(launch, report.is_some());
         if let Some(report) = report {
+            reports += 1;
             let file = format!("{}.md", &hash(&report)[..32]);
             facts.push(Fact::Answer(Answer {
                 file: file.clone(),
@@ -180,6 +183,7 @@ pub fn write<'a>(
     Ok(Journal {
         hash,
         lines,
+        reports,
         answers,
         has_conversation,
     })

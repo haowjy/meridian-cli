@@ -282,8 +282,12 @@ pub fn import(report: &ImportReport) -> String {
         report.new, report.updated, report.unchanged
     )];
     if report.kept > 0 {
+        let (stay, them) = match report.kept {
+            1 => ("stays as it was", "it"),
+            _ => ("stay as they were", "them"),
+        };
         lines.push(format!(
-            "{} stay as they were imported: Python Meridian has less of them now.",
+            "{} {stay} imported: Python Meridian has less of {them} now, or the CLI has deleted the conversation.",
             sessions(report.kept)
         ));
     }

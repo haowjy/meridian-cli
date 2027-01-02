@@ -167,6 +167,10 @@ fn another_import_brings_what_changed_and_keeps_what_went_on_here() {
     for id in ["p1", "p2", "p3", "p5"] {
         record(python.path(), id, 1, &format!("First of {id}"));
     }
+    // The same words in each of its launches.
+    for launch in 2..=3 {
+        record(python.path(), "p1", launch, "First of p1");
+    }
     import(&home, python.path());
     home.kill_daemon();
     let journal = threads(&home).join("p2").join("journal.jsonl");
@@ -178,7 +182,7 @@ fn another_import_brings_what_changed_and_keeps_what_went_on_here() {
     let superseded = threads(&home).join("p5").join("answers/of-before.md");
     fs::write(&superseded, "Before").unwrap();
 
-    record(python.path(), "p1", 2, "Second of p1");
+    record(python.path(), "p1", 4, "Second of p1");
     record(python.path(), "p2", 2, "Second of p2");
     record(python.path(), "p4", 1, "First of p4");
     let before = contents(python.path());

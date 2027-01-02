@@ -348,7 +348,7 @@ impl Importer {
             }
             let is_shared = matches!(record.conversation, Conversation::Of(_));
             let lost_it = known.has_conversation && !made.has_conversation && !is_shared;
-            if lost_it || made.answers.len() < known.reports {
+            if lost_it || made.reports < known.reports {
                 report.kept += 1;
                 return Ok(None);
             }
