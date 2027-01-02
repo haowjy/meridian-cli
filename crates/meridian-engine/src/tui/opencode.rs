@@ -5,7 +5,7 @@ mod talk;
 mod tool;
 
 use super::{
-    FirstTurn, Instructions, Telling, Tui, TuiConnection, TuiRequest, TuiServer, TuiServerPlan,
+    Instructions, Telling, Tui, TuiConnection, TuiRequest, TuiServer, TuiServerPlan,
     TuiServerRequest,
 };
 use crate::contract::{Harness, HttpRequest, text};
@@ -49,10 +49,6 @@ impl Tui for OpenCode {
         let session = session.into_iter().flat_map(|id| ["--session", id]);
         let args = session.map(str::to_owned);
         Ok(args.chain(request.passed.iter().cloned()).collect())
-    }
-
-    fn first_turn(&self) -> FirstTurn {
-        FirstTurn::ByPerson
     }
 
     fn add_server(&self, args: &mut Vec<String>, server: TuiServer, _is_resume: bool) {

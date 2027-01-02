@@ -28,9 +28,9 @@ use crate::wire::{
     WouldStart, refused_as,
 };
 use meridian_engine::adapter::{
-    Approval, ChatClient, FirstTurn, HarnessKind, Policy, Surroundings, TuiPlan, TuiRequest,
-    TuiServer, capabilities, first_turn, is_session_saved, plan_tui, takes_new_session_id,
-    tui_add_server, tui_secret_variable,
+    Approval, ChatClient, HarnessKind, Policy, Surroundings, TuiPlan, TuiRequest, TuiServer,
+    capabilities, is_session_saved, plan_tui, takes_new_session_id, tui_add_server,
+    tui_secret_variable,
 };
 use meridian_engine::events::HarnessEvent;
 use meridian_engine::{LaunchMode, plain_path};
@@ -308,12 +308,6 @@ impl Daemon {
         let recipe = cleared.recipe();
         let (instructions_changed, at_birth) = (cleared.instructions_changed, cleared.at_birth);
         warnings.extend(where_a_chat_works(recipe));
-        if prompt.is_some() && first_turn(recipe.harness) == FirstTurn::ByPerson {
-            warnings.push(format!(
-                "{} has no conversation until you write in it, so your prompt goes along with the first line that you type there",
-                recipe.harness.name()
-            ));
-        }
         let before = continued.as_ref().unwrap_or(&thread);
         let work_dir_name = match &continued {
             Some(thread) => thread.borrow().state.work_dir_name.clone(),

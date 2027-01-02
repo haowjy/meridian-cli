@@ -35,11 +35,6 @@ trait Tui: Harness {
     /// The person's own arguments go after Meridian's. The error is for the person.
     fn args(&self, request: &TuiRequest) -> Result<Vec<String>, &'static str>;
 
-    /// How the person's first prompt gets in that the host has for them.
-    fn first_turn(&self) -> FirstTurn {
-        FirstTurn::ByClient
-    }
-
     /// Adds the server's address to arguments already planned for this TUI, once that server listens.
     fn add_server(&self, _args: &mut Vec<String>, _server: TuiServer, _is_resume: bool) {}
 
@@ -97,24 +92,6 @@ trait Tui: Harness {
     fn server_port(&self, _line: &str) -> Option<u16> {
         None
     }
-}
-
-/// How a conversation begins with a prompt that the host has. **It is never an argument**: every user of the machine could read it there,
-/// and whoever ends processes by what their arguments say would end the chat for a word in it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FirstTurn {
-    /// The host's client begins it, as soon as the conversation is on the screen.
-    ByClient,
-    /// There is no conversation until somebody has written. So this option has the CLI say [`FIRST_LINE`], and the prompt goes along.
-    ByLine(&'static str),
-    /// The same, and nothing but the person can write there.
-    ByPerson,
-}
-
-const FIRST_LINE: &str = "[Meridian] Begin with the prompt that comes with this line.";
-
-pub fn first_turn(kind: HarnessKind) -> FirstTurn {
-    tui_of(kind).map_or(FirstTurn::ByPerson, Tui::first_turn)
 }
 
 enum Instructions {
@@ -324,13 +301,10 @@ pub fn plan_tui(request: &TuiRequest) -> Result<TuiPlan, &'static str> {
         passed.extend([option.to_owned(), utf8(file)?.to_owned()]);
     }
     passed.extend_from_slice(request.passed);
-    let mut args = tui.args(&TuiRequest {
+    let args = tui.args(&TuiRequest {
         passed: &passed,
         ..*request
     })?;
-    if let (true, FirstTurn::ByLine(option)) = (request.has_prompt, tui.first_turn()) {
-        args.extend([option, FIRST_LINE].map(str::to_owned));
-    }
     let env_remove = [NESTED_VARIABLE].into_iter().chain(tui.env_remove());
     Ok(TuiPlan {
         program: tui.name().into(),

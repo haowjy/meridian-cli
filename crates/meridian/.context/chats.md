@@ -48,9 +48,9 @@ What holds for a chat in any CLI, and what is Codex's alone. OpenCode has [a pag
   that has it when it is opened again. A chat opened on a spawn takes no first prompt: it has no conversation of its own to receive one,
   and the spawn has a separate journal. **Never make it an argument of the CLI**: others can read it in `ps`, and a `pkill -f` that finds its
   pattern in the prompt kills the chat.
-- **Who begins that turn depends on the CLI** (`FirstTurn` in the engine). The client does, once the conversation is on the screen, and the turn then
-  counts as the person's: without that no report would come after it. `agy` has no conversation before somebody writes, so it is started with a line of ours
-  that the prompt goes along with. OpenCode has none either, and no option for such a line is known: the prompt waits for what its person types, and a warning says so.
+- **The client begins that turn once the conversation is on the screen**, and the turn then counts as the person's: without that
+  no report would come after it. `agy` has no conversation before somebody writes, so `tui/agy.rs` starts it with `--prompt-interactive`
+  and a line of ours that the prompt goes along with. OpenCode has none either, so the prompt waits for what its person types.
 - **A plugin that can't submit it yet, as the box isn't empty, keeps it and looks again** (`begin` in `chat.ts`), and tells the daemon nothing: to
   be offered it anew each time would fill the journal.
 

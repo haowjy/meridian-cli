@@ -4,7 +4,7 @@
 
 mod talk;
 
-use super::{FirstTurn, Instructions, Tui, TuiRequest, names_any, utf8};
+use super::{Instructions, Tui, TuiRequest, names_any, utf8};
 use crate::agy::rules::rules;
 use crate::agy::{Agy, plugin_files, policy, server_rule, within};
 use crate::policy::{Policy, PolicyHook, quoted};
@@ -105,11 +105,12 @@ impl Tui for Agy {
         args.extend(ours.map(str::to_owned));
         args.extend(policy::args(request.policy));
         args.extend_from_slice(request.passed);
+        if request.has_prompt {
+            // agy has no conversation until somebody writes, so this line starts one and the prompt goes along.
+            const FIRST_LINE: &str = "[Meridian] Begin with the prompt that comes with this line.";
+            args.extend(["--prompt-interactive", FIRST_LINE].map(str::to_owned));
+        }
         Ok(args)
-    }
-
-    fn first_turn(&self) -> FirstTurn {
-        FirstTurn::ByLine("--prompt-interactive")
     }
 
     fn instructions(&self) -> Option<Instructions> {
