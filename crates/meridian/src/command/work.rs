@@ -1,18 +1,32 @@
 //! `work list` and `standing`.
 
 use super::args::{Args, here};
-use super::{Action, Commands, Common, question};
+use super::{Action, Common, Entry, question};
 use crate::listing;
 use meridian::wire::ClientRequest;
 
-pub const COMMANDS: Commands = Commands {
-    usage: "  meridian-next work list [--done]
-      This project's work items, or with --done those that are finished.
+pub const COMMANDS: &[Entry] = &[
+    Entry {
+        name: "work list",
+        summary: "list this project's work items",
+        usage: "\
+usage:
+  meridian-next work list [--done]
+
+  List active work items of this project (--done for archived items).",
+        parse: parse_list,
+    },
+    Entry {
+        name: "standing",
+        summary: "show standing orders and current work item",
+        usage: "\
+usage:
   meridian-next standing [--work <name>]
-      The standing orders for agents of this project, and the work item that you are on.
-",
-    parse: &[("work list", parse_list), ("standing", parse_standing)],
-};
+
+  Print standing orders for agents in this project and the goal/status of your work item (or --work).",
+        parse: parse_standing,
+    },
+];
 
 fn parse_list(mut args: Args, _: &mut Common) -> Result<Action, String> {
     let request = ClientRequest::WorkList {

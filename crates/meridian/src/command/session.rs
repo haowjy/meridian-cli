@@ -3,7 +3,7 @@
 
 use super::args::{Args, absolute};
 use super::thread::at_home;
-use super::{Action, Commands, Common, DONE, Reply, action};
+use super::{Action, Common, DONE, Entry, Reply, action};
 use crate::client::{Client, code_of, program};
 use crate::session_log::page::{Place, Window};
 use crate::session_log::{Asked, Known, View, show};
@@ -16,30 +16,29 @@ use serde_json::json;
 use std::io::{self, ErrorKind};
 use std::path::PathBuf;
 
-pub const COMMANDS: Commands = Commands {
-    usage: "  meridian-next session log <session> [options]
+pub const COMMANDS: &[Entry] = &[Entry {
+    name: "session log",
+    summary: "read turns and tool calls of a session",
+    usage: "\
+usage:
+  meridian-next session log <session> [options]
   meridian-next session log --file <path> [options]
-      Read back what was said and done in a session: the newest turns, up to 8 of them and 8 KB. The session is a
-      spawn or a chat, open or ended (p12, c3), or any session of Claude, Codex, OpenCode, Pi or agy by the ID that
-      its CLI gives it, also one that Meridian didn't start. Other commands don't take such an ID. Each turn shows
-      the last thing that was said in it, whole, and how many tool calls it had. The numbers don't change as the
-      session goes on, so they can be cited. The first lines say which turns these are, and give the commands for
-      those before and after. With --json, `spawn_status` has the words of `spawn list`: starting, running, waiting,
-      cancelling, ok, failed, cancelled; `failed (exit 1)` where an exit code is known. `spawn_agent` is a chat's too.
-      --expand <turn>              what a turn is made of, one line for each tool call: `session log c3 --expand 25`
-      --expand <turn>.<item>       one item in full, with all that a tool was given and gave back: `--expand 25.2`
-      --user                       only what the user wrote
-      --tools                      only the tool calls, one line each, from the first on
-      --around <turn>              this turn and those beside it
-      --from <turn>                from this turn on
-      --before <turn>              what comes right before this turn; with --from, all in between
-                                   With --tools these also take an item (25.2), and with --expand an item of the turn.
-      --limit <n>                  at most so many turns or items; alone, the newest
-      --no-truncate                as much as was asked for, however long
-      --file <path>                read this file, which one of these CLIs wrote (not OpenCode, which has a database)
-",
-    parse: &[("session log", parse)],
-};
+
+  Read a session's transcript (default: newest turns, up to 8 turns / 8 KB). Accepts a handle
+  (p12, c3) or a native CLI session ID (other commands don't accept native IDs). Turn numbers are stable.
+
+  --expand <turn>           show every tool call in a turn (one line each)
+  --expand <turn>.<item>    show one item in full (arguments and output)
+  --user                    user messages only
+  --tools                   tool calls only (one line each, oldest first)
+  --around <turn>           this turn and its neighbors
+  --from <turn>             from this turn onward (accepts <turn>.<item> with --tools)
+  --before <turn>           before this turn; with --from, the range between
+  --limit <n>               at most N turns or items
+  --no-truncate             do not truncate output
+  --file <path>             read a transcript file directly (not OpenCode's database)",
+    parse,
+}];
 
 fn number(text: &str) -> Option<usize> {
     let is_one = !text.is_empty() && text.bytes().all(|it| it.is_ascii_digit());

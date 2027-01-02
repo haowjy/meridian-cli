@@ -2,15 +2,19 @@
 
 use super::args::Args;
 use super::thread::thread_text;
-use super::{Action, Commands, Common, DONE, Reply, action};
+use super::{Action, Common, DONE, Entry, Reply, action};
 
-pub const COMMANDS: Commands = Commands {
-    usage: "  meridian-next spawn show <handle> [--assignment <id>]
-      How it stands: its report, or its text so far, and what it waits for. By default for the latest work it was
-      given; a report that came to you names its own with --assignment.
-",
-    parse: &[("spawn show", parse)],
-};
+pub const COMMANDS: &[Entry] = &[Entry {
+    name: "spawn show",
+    summary: "show a spawn's status, report and details",
+    usage: "\
+usage:
+  meridian-next spawn show <handle> [--assignment <id>] [--machine <machine>]
+
+  Status, report (or text so far), and what it waits for. Default: latest assignment.
+  Remote spawns use `<machine>/<handle>`.",
+    parse,
+}];
 
 fn parse(mut args: Args, _: &mut Common) -> Result<Action, String> {
     let assignment = args.value("--assignment")?;

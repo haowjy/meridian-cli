@@ -1,19 +1,23 @@
 //! `schema`.
 
 use super::args::Args;
-use super::{Action, Commands, Common, DONE, Reply, action};
+use super::{Action, Common, DONE, Entry, Reply, action};
 use crate::listing;
 use meridian::registry::describe;
 use meridian::wire::refusal;
 use serde_json::json;
 use std::io;
 
-pub const COMMANDS: Commands = Commands {
-    usage: "  meridian-next schema [<operation>]
-      What the daemon can be asked for, as JSON Schema.
-",
-    parse: &[("schema", parse)],
-};
+pub const COMMANDS: &[Entry] = &[Entry {
+    name: "schema",
+    summary: "print JSON Schema for daemon operations",
+    usage: "\
+usage:
+  meridian-next schema [<operation>]
+
+  List daemon operations, or print the JSON Schema of one operation.",
+    parse,
+}];
 
 fn parse(args: Args, common: &mut Common) -> Result<Action, String> {
     if common.machine.is_some() {

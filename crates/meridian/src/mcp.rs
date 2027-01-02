@@ -139,7 +139,7 @@ async fn answer_call(id: &Value, params: Value) -> io::Result<()> {
 
 async fn perform(mut args: Vec<String>, origin: io::Result<Origin>) -> Reply {
     if asks_for_help(&args) {
-        return Reply::new(usage(), false, 0);
+        return Reply::new(help_for(&args), false, 0);
     }
     let mut json = asks_for_json(&args);
     let preferences = Preferences::here().inspect(|it| json |= it.json);
@@ -179,7 +179,21 @@ enum Program {
 }
 
 fn usage() -> String {
-    let commands = crate::command::usage();
-    let usage = format!("{commands}\n{}\n\n{JSON_USAGE}", hub_commands::AGENT_USAGE);
+    let commands = crate::command::summary_lines();
+    let usage = format!(
+        "Commands (`meridian <command> -h` for options):\n{commands}\n{}\n\n{JSON_USAGE}",
+        hub_commands::AGENT_USAGE
+    );
     usage_here(&usage)
+}
+
+fn help_for(args: &[String]) -> String {
+    if args.first().is_some_and(|it| it == "hub") {
+        let text = format!("{}\n\n{JSON_USAGE}", hub_commands::AGENT_USAGE);
+        return usage_here(&text);
+    }
+    match crate::command::help_for(args) {
+        Some(text) => usage_here(&format!("{text}\n\n{JSON_USAGE}")),
+        None => usage(),
+    }
 }

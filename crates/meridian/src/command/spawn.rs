@@ -4,7 +4,7 @@ use super::args::{Args, absolute};
 use super::start::{How, Reading, Start, read_named};
 use super::thread::would_start;
 use super::wait::Waiting;
-use super::{Action, Commands, Common, DONE, Reply, action, environment, say_warnings};
+use super::{Action, Common, DONE, Entry, Reply, action, environment, say_warnings};
 use crate::client::{Client, unexpected};
 use meridian::limits::is_variable;
 use meridian::plain::aside;
@@ -15,70 +15,53 @@ use meridian::wire::{
 use serde_json::json;
 use std::io;
 
-pub const COMMANDS: Commands = Commands {
-    usage: "  meridian-next spawn --agent <name> | --skills <names> | --harness <name> | --fork [<handle>] | --from [<handle>]
+pub const COMMANDS: &[Entry] = &[Entry {
+    name: "spawn",
+    summary: "start, continue or fork an agent and get its report",
+    usage: "\
+usage:
+  meridian-next spawn --agent <name> | --skills <names> | --harness <name> | --fork [<handle>] | --from [<handle>]
                       --prompt <text> | --prompt-file <path> [options]
-      Run an agent and print its report: `spawn --bg -a coder --prompt-file brief.md`
-      -a, --agent <name>           one of the project's agents, as Mars knows it: its instructions, model and
-                                   harness. --harness and --model overrule the last two
-      -s, --skills <name>[,...]    give it these skills of the project's too, with those that they bring along, or start one
-                                   that has only them; repeatable: `spawn -s testing -p \"...\"`
-      --harness <name>             claude, codex, agy, pi or opencode
-      --fork [<handle>]            a copy of this conversation, a spawn's or a chat's, or of your own: it knows all
-                                   that was said there, and the original goes on undisturbed. It runs just as that
-                                   does, so it takes no other agent, skills, harness, model, effort, approval,
-                                   instructions, directory or --arg.
-                                   With most harnesses it reads the conversation from the prompt cache; where it
-                                   can't, a warning says so. An agent forks itself and its own spawns
-      --from [<handle>]            start a new agent that is told where the work of this session, a spawn's or a chat's,
-                                   stands: its status and report, its work item and directory, and how to look
-                                   further. It gets nothing of the conversation. Without a handle it is your own.
-                                   Repeatable: `spawn --from p3 --from desk/p7 --prompt \"Merge what they did\"`.
-                                   The first session's explicit choices of agent, harness, model and effort count here too,
-                                   unless you name others; --agent \"\" is for none. Its --approval carries over only if
-                                   stricter and you haven't set one here. From another project or machine come only
-                                   the references
-      -p, --prompt <text>          what it is to do
-      --prompt-file <path>         read that from a file, or from stdin with -
-      -f, --file <path>            a file that goes with the prompt: a text of at most 100 KiB as it is, anything else by its
-                                   name, for the agent to read. Repeatable. A relative path is from the directory you run this in,
-                                   not --task-dir
-      --system-prompt-file <path>  give the agent these instructions. Not with --agent or --skills, which bring their own
-      -m, --model <name>           which of the harness's models
-      --effort <level>             how hard it thinks: none, minimal, low, medium, high, xhigh or max, where supported.
-                                   auto leaves it to the harness. By default the agent's own
-      --approval <mode>            what it does unasked: open (everything), auto (a model of the harness's own decides) or
-                                   confirm (a person does, in `attach`). By default the agent's own mode, or open. What an
-                                   agent starts is never more open than the agent itself. pi and opencode only run open
-      --yolo                       the same as --approval open
-      --program <path>             run this instead of the harness's own program
-      --arg <argument>             pass this to it; repeatable
-      --task-dir <path>            the directory it works in; by default yours if you are an agent, else the one you
-                                   are in. It is told so: every CLI starts in the root of its project, which is
-                                   yours if you are an agent, else that of the directory you are in, whatever
-                                   --task-dir says. The root of a linked worktree is the main checkout
-      --env <name>=<value>         for its environment, above what this command has there. Repeatable. It isn't kept: started
-                                   again later, as by a message once it has ended, the spawn goes without
-      --work <name>                the work item it is part of; by default yours
-      --desc <text>                what it is for, in one line, for the lists
-      --dry-run                    start nothing, and print what would start: harness, model, effort, approval, directories and the
-                                   CLI's command, and which rules of the agent's profile that CLI can't be held to. --json has
-                                   the whole first prompt too. For a new spawn or a fork on this machine
-      --bg                         return at once; --no-bg, which is the default, waits for the report. A spawn gets the report by itself once its turn has ended,
-                                   and so does a chat, or with its person's next prompt. A person gets it with
-                                   `spawn wait`
-      --continue <handle>          go on with an ended spawn, which becomes yours. It keeps its harness,
-                                   directory and instructions
-      --machine <machine>          run it on another machine that is trusted here (`hub list`), in the same place in
-                                   this project, which needs the same `project.id` there, and with the environment
-                                   of that user's login shell. It is one of your spawns here, by its handle here.
-                                   Its files stay there. Only a person can use --program, --arg or --task-dir (an
-                                   absolute path there). An ended one goes on only there
-      What it asks permission for goes to the person who is attached to it (`attach`). While none is, it is declined: the
-      agent hears why and goes on, and its report names the tool.
-",
-    parse: &[("spawn", parse)],
-};
+
+  Start an agent: `meridian-next spawn --bg -a coder --prompt-file brief.md`
+
+  -a, --agent <name>           agent profile from Mars (instructions, model, harness; --harness/--model override)
+  -s, --skills <name>[,...]    add skills with dependencies; repeatable, works without -a
+  --harness <name>             claude, codex, agy, pi or opencode
+  --fork [<handle>]            copy a conversation (default: yours); original runs on undisturbed. Keeps parent's
+                               recipe and work item (override with --work), so takes no -a, -s, --harness, -m,
+                               --effort, --approval, --yolo, --program, --arg, --task-dir or --system-prompt-file.
+                               An agent forks only itself and its own spawns. Warns if the harness forks cold
+  --from [<handle>]            start fresh, briefed on a session's status, report, work item and directory (no
+                               conversation copy; default: yours; repeatable). First source's explicit agent,
+                               harness, model and effort carry over unless overridden; naming another -a puts its
+                               profile above what the source had (--agent \"\" for none). Stricter --approval
+                               carries over unless set here. Cross-project/remote sources pass only references
+  -p, --prompt <text>          task prompt
+  --prompt-file <path>         read prompt from file (- for stdin)
+  -f, --file <path>            attach file (<=100 KiB inline, else by path; repeatable; relative to cwd, not --task-dir)
+  --system-prompt-file <path>  custom instructions (not with -a or -s)
+  -m, --model <name>           model override
+  --effort <level>             none, minimal, low, medium, high, xhigh, max, or auto (default: agent's own)
+  --approval <mode>            open, auto (CLI's model decides), or confirm (person decides in `attach`). Never more
+                               open than the caller; pi and opencode only run open
+  --yolo                       same as --approval open
+  --program <path>             override the harness binary
+  --arg <argument>             extra CLI argument (repeatable)
+  --task-dir <path>            directory to work in (default: caller's). CLI starts in project root (main checkout
+                               for a linked worktree)
+  --env <name>=<value>         extra env var (repeatable; not kept across later restarts)
+  --work <name>                work item (default: caller's, or parent's on --fork)
+  --desc <text>                one-line description for lists
+  --dry-run                    print what would start without starting it (--json includes the full first prompt)
+  --bg / --no-bg               --bg returns at once; --no-bg (default) waits for the report. An agent gets child
+                               reports automatically after its turn
+  --continue <handle>          continue an ended spawn (keeps harness, directory and instructions)
+  --machine <machine>          run on a trusted hub machine (`hub list`) with matching `project.id`; files stay there
+
+  Permission requests wait while a person is attached (`attach`); unattended requests are declined after 5s.",
+    parse,
+}];
 
 /// How long a prompt may get by the files that go with it. Of those that don't fit only the names go.
 const MOST_WITH_FILES: usize = 1 << 20;
