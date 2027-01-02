@@ -13,11 +13,11 @@ use meridian_engine::transcript::{Builder, Conversations, Database, Kept, Step, 
 use meridian_engine::{HOME_VARIABLE, plain_path};
 use rusqlite::{Connection, OpenFlags, params_from_iter};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 /// A CLI that writes to its database makes nobody wait for longer.
 const BUSY: Duration = Duration::from_millis(100);
@@ -42,15 +42,70 @@ pub fn is_readable(cli: HarnessKind) -> bool {
     conversations(cli).is_some()
 }
 
+/// Where a store has a conversation.
+pub enum Place {
+    /// More than one file where a person copied it.
+    Files(Vec<PathBuf>),
+    /// In the store itself, and how it stands there.
+    Database(String),
+}
+
+impl Place {
+    /// Something that is another as soon as the conversation has changed. `None` where it is gone by now.
+    pub fn stamp(&self) -> Option<String> {
+        match self {
+            Self::Files(files) => {
+                let stamps: Option<Vec<_>> = files.iter().map(|it| stamp_of(it)).collect();
+                stamps.map(|it| it.join(" "))
+            }
+            Self::Database(stamp) => Some(stamp.clone()),
+        }
+    }
+}
+
+/// Of a file with a conversation: see [`Place::stamp`].
+pub fn stamp_of(file: &Path) -> Option<String> {
+    let found = file.metadata().ok()?;
+    let changed = found.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    Some(format!("{}-{}", found.len(), changed.as_nanos()))
+}
+
 /// `None` where that store has no such conversation.
 pub fn find(cli: HarnessKind, store: &Path, id: &str) -> io::Result<Option<Transcript>> {
     let Some(how) = conversations(cli) else {
         return Ok(None);
     };
+    let files = how.files_of(store, id);
+    let files = files.map_err(|why| cannot_read(store, &why))?;
+    open_in(cli, how, store, id, &files)
+}
+
+/// The same of one whose place is known from [`places`], without going through the store.
+pub fn find_at(
+    cli: HarnessKind,
+    store: &Path,
+    id: &str,
+    place: &Place,
+) -> io::Result<Option<Transcript>> {
+    let Some(how) = conversations(cli) else {
+        return Ok(None);
+    };
+    let files: &[PathBuf] = match place {
+        Place::Files(files) => files,
+        Place::Database(_) => &[],
+    };
+    open_in(cli, how, store, id, files)
+}
+
+fn open_in(
+    cli: HarnessKind,
+    how: &'static Conversations,
+    store: &Path,
+    id: &str,
+    files: &[PathBuf],
+) -> io::Result<Option<Transcript>> {
     let kept_in = match &how.kept {
         Kept::InFiles { .. } => {
-            let files = how.files_of(store, id);
-            let files = files.map_err(|why| cannot_read(store, &why))?;
             // One that a link leads to as well is one, and one that was deleted just now is none.
             let files = files.iter().filter_map(|it| it.canonicalize().ok());
             let mut files: Vec<_> = files.map(|it| plain_path(&it)).collect();
@@ -86,20 +141,37 @@ pub fn find(cli: HarnessKind, store: &Path, id: &str) -> io::Result<Option<Trans
     }))
 }
 
-/// The IDs of all conversations in this store. For whoever looks for many: [`find`] goes through the store each time.
+/// The IDs of all conversations in this store.
 pub fn all(cli: HarnessKind, store: &Path) -> io::Result<HashSet<String>> {
+    places(cli, store).map(|it| it.into_keys().collect())
+}
+
+/// Where each conversation of this store is. For whoever looks for many: [`find`] goes through the store each time.
+pub fn places(cli: HarnessKind, store: &Path) -> io::Result<HashMap<String, Place>> {
+    let mut places = HashMap::new();
     let Some(how) = conversations(cli) else {
-        return Ok(HashSet::new());
+        return Ok(places);
     };
-    let ids = match &how.kept {
+    match &how.kept {
         Kept::InFiles { files, id_of, .. } => {
-            files(store).map(|it| it.iter().filter_map(|it| id_of(it)).collect())
+            for file in files(store).map_err(|why| cannot_read(store, &why))? {
+                let Some(id) = id_of(&file) else {
+                    continue;
+                };
+                let place = places.entry(id).or_insert_with(|| Place::Files(Vec::new()));
+                if let Place::Files(files) = place {
+                    files.push(file);
+                }
+            }
         }
-        Kept::InDatabase { .. } if !store.is_file() => Ok(Vec::new()),
-        Kept::InDatabase { ids, .. } => Snapshot::open(store).and_then(|it| ids(&it)),
-    };
-    let ids = ids.map_err(|why| cannot_read(store, &why))?;
-    Ok(ids.into_iter().collect())
+        Kept::InDatabase { .. } if !store.is_file() => {}
+        Kept::InDatabase { all, .. } => {
+            let found = Snapshot::open(store).and_then(|it| all(&it));
+            let found = found.map_err(|why| cannot_read(store, &why))?;
+            places.extend(found.into_iter().map(|it| (it.0, Place::Database(it.1))));
+        }
+    }
+    Ok(places)
 }
 
 /// In the store of every CLI that gives such IDs, as this program's environment says where that is.
