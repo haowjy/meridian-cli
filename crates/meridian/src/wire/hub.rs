@@ -11,6 +11,9 @@ pub struct HubEnrolled {
     pub kind: HubKind,
     /// The daemon that answers is the home's service.
     pub supervised: bool,
+    /// Those that trusted the key before have to trust the new one.
+    #[serde(default)]
+    pub key_replaced: bool,
 }
 
 /// Something the owner should know, and what to do about it.
@@ -74,9 +77,7 @@ pub struct HubStatus {
 pub struct HubLeft {
     /// False when there was nothing to leave.
     pub was_joined: bool,
-    /// There was a key from a join that didn't finish, and it is deleted.
-    pub was_unfinished: bool,
-    /// What this home was at the hub. After leaving it has another ID.
+    /// What this home was at the hub, and is again when it joins again.
     pub machine_id: String,
     /// Why the hub couldn't be told, if it couldn't.
     pub hub_not_told: Option<String>,

@@ -129,21 +129,22 @@ fn after(refusal: Option<frame::Refusal>, machine_id: &str) -> String {
             "The hub has lost its data, or had another. Join again with a new token."
         }
         Some(Revoked | IdentityRevoked) => {
-            "Run `meridian-next hub leave`, then join again with a new token. This is a new machine then, and those that \
-             trusted it have to trust it anew."
+            "Join again with a new token. This machine gets a new key then, and those that trusted it have to trust that: \
+             `meridian-next hub trust --replace` there, after comparing fingerprints."
         }
         Some(AlreadyEnrolled) => {
             return format!(
                 "If this home is a copy of another machine's, delete its `machine.json` and join again: it is a machine of \
-                 its own then. If not, this machine had another key before: run `meridian-next hub revoke {machine_id}` on \
-                 the hub's computer, then join again."
+                 its own then. If not, this machine had another key there, which is lost or was for another hub.kind: run \
+                 `meridian-next hub revoke {machine_id}` on the hub's computer, then join again. Those that trusted it have \
+                 to trust its new key then."
             );
         }
         Some(Duplicate) => {
             return format!(
                 "This home was copied, and both copies run. Two steps, in this order:\n  \
-                 On the computer with the copy, run `meridian-next hub leave`. The copy is a machine of its own then, and can \
-                 join.\n  \
+                 On the computer with the copy, run `meridian-next hub leave`. If the copy is to be in the hub too, delete its \
+                 `machine.json` before it joins again: it is a machine of its own then.\n  \
                  On the hub's computer, run `meridian-next hub unquarantine {machine_id}`.\n  \
                  The one that you keep needs nothing: it connects by itself within half a minute after both."
             );

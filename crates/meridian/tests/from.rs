@@ -195,7 +195,7 @@ fn from_another_project_come_only_references() {
     assert_eq!(it.from_threads, [source]);
 }
 
-/// Two directories outside of any project have nothing in common, though nothing tells their projects apart.
+/// Two directories outside of any project have nothing in common.
 #[test]
 fn no_project_is_not_one_that_two_directories_share() {
     let home = Home::new();

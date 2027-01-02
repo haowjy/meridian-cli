@@ -373,17 +373,6 @@ impl Index {
         self.set(STOPPED, "")
     }
 
-    pub fn last_number(&self, prefix: char) -> io::Result<u64> {
-        let query = "SELECT coalesce(max(CAST(SUBSTR(handle, 2) AS INTEGER)), 0)
-            FROM threads
-            WHERE SUBSTR(handle, 1, 1) = ?1
-              AND LENGTH(handle) > 1
-              AND SUBSTR(handle, 2) NOT GLOB '*[^0-9]*'";
-        let prefix = prefix.to_string();
-        let number = self.database.query_row(query, [prefix], |row| row.get(0));
-        number.map_err(failed)
-    }
-
     fn found(row: &Row) -> rusqlite::Result<Found> {
         Ok(Found {
             handle: row.get(0)?,
@@ -875,18 +864,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (index, empty) = Index::open(dir.path()).unwrap();
         assert!(empty);
-        assert_eq!(index.last_number('p').unwrap(), 0);
-        assert_eq!(index.last_number('c').unwrap(), 0);
 
         index.mark_open("p1", "default").unwrap();
         index.mark_open("c1", "default").unwrap();
         index.update(&summary("p1", true, 10), &[]).unwrap();
         index.update(&summary("c1", true, 20), &[]).unwrap();
         index.update(&summary("p12", false, 30), &[]).unwrap();
-        index.update(&summary("c5", false, 40), &[]).unwrap();
-        index.add_unreadable("pfoo", "default").unwrap();
-        index.add_unreadable("p", "default").unwrap();
-        index.add_unreadable("c9x", "default").unwrap();
 
         let p1 = index.find("p1").unwrap().unwrap();
         assert_eq!(p1.handle, "p1");
@@ -895,10 +878,6 @@ mod tests {
         let c1 = index.find("c1").unwrap().unwrap();
         assert_eq!(c1.handle, "c1");
         assert_eq!(c1.offset, 20);
-
-        assert_eq!(index.last_number('p').unwrap(), 12);
-        assert_eq!(index.last_number('c').unwrap(), 5);
-        assert_eq!(index.last_number('x').unwrap(), 0);
 
         let mut open: Vec<_> = index
             .open_threads()

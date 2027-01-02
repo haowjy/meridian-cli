@@ -35,9 +35,9 @@ const SERVER_USAGE: &str = "\
   meridian-next hub revoke <machine>
       Never connect this machine again, given by its name or ID. A name that more than one machine has, or
       had before it left or was revoked, does nothing but list them: then give the ID. Use it for a machine that was stolen, and
-      for a home you gave away or can't reach: only this ends its key. `hub leave` doesn't, as a copy of the
-      home may still need it. It can join again only with a new key and a new token. The machines that trust
-      it still have to remove it themselves.
+      for a home you gave away or can't reach: only this ends its key. `hub leave` doesn't, as the machine
+      needs it to join again. When a revoked one joins again, with a new token, it gets a new key. The machines
+      that trust the old one still have to remove it themselves.
   meridian-next hub unquarantine <machine>
       Let a machine, named as for `revoke`, connect again that was shut out because two copies of it ran. Run `hub leave` on the
       copy first. The other comes back by itself.

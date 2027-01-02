@@ -11,7 +11,7 @@ use crate::config::schema::{
     place_context,
 };
 use crate::files;
-use crate::transport::error;
+use crate::transport::{error, usual_home};
 use crate::wire::{StandingFile, StandingOrders, WorkItem, WorkList};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -20,10 +20,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use tokio::task::spawn_blocking;
 
-/// Where Meridian keeps the repositories that it cloned, this build's and then Python's.
+/// Where Meridian keeps the repositories that it cloned: in this home, and then in the usual one, which clones them for all
+/// until this program's home is that one.
 fn clones(home: &Path) -> Vec<PathBuf> {
-    let python = std::env::home_dir().map(|it| it.join(".meridian"));
-    let homes = std::iter::once(home.to_owned()).chain(python);
+    let homes = std::iter::once(home.to_owned()).chain(usual_home());
     homes.map(|it| it.join("git")).collect()
 }
 
