@@ -4,8 +4,8 @@ The settings of a person and of a project, what Mars says of an agent and its sk
 
 ## Settings
 
-- **`config/edit.rs` is the one place that writes to the person's `config.toml`.** Never write the file from parsed
-  settings. Python Meridian writes it too, so it is read and written under the lock that both take.
+- **`config.toml` holds what the person sets, and nothing here writes to it.** What a command finds out is this machine's state and
+  goes in Meridian's own directories, as which hub it is in does (`hub/device.key`).
 - **`[env]` of `meridian.toml`, the folders in its `[workspace]` and its contexts in a clone count only as their owner has said yes to them** (`Agreed` in
   `config/schema.rs`), in every project, since a clone brings them too, and no list of harmless variables is ever complete. It is one question
   for both, in every approval mode. The config layer reads them into `CompiledConfig::project_env`

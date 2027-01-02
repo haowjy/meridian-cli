@@ -275,13 +275,13 @@ impl Daemon {
         self.recover()?;
         // Before anyone can ask how it stands with the hub.
         let mut hub_changes = self.subscribe_hub();
-        self.follow_hub();
+        let _ = self.follow_hub();
         let mut listener = Listener::bind(&self.home.root, &self.home.id)?;
         self.takes_clients_since.set(Instant::now());
         let mut look = interval(LOOK_AGAIN);
         let left = loop {
             tokio::select! {
-                Ok(()) = hub_changes.changed() => self.follow_hub(),
+                Ok(()) = hub_changes.changed() => self.link.look(),
                 accepted = listener.accept() => match accepted {
                     // Whoever it is finds the next daemon and asks that.
                     Ok(_) if self.image.is_replaced() => break Left::ForTheNext,

@@ -266,10 +266,7 @@ pub static OPERATIONS: &[OperationSpec] = &[
     .looks(),
     asked_for_by("schema", op::Schema, &["schemas"]).looks(),
     // Never from another machine, not even to look: whom this one trusts is its owner's to know, here.
-    asked_for_by("hub join", op::HubEnroll, &["hub_enrolled"])
-        .by(OWNER_DECIDES_ON_HUBS)
-        .repeatable(),
-    asked_for_by("hub join", op::HubJoin, &["hub_status"])
+    asked_for_by("hub join", op::HubJoin, &["hub_joined"])
         .by(OWNER_DECIDES_ON_HUBS)
         .repeatable(),
     asked_for_by("hub leave", op::HubLeave, &["hub_left"])
@@ -573,10 +570,9 @@ mod tests {
             {"op": "config.show", "all": true},
             {"op": "config.get", "key": "x"},
             {"op": "schema.show", "op_name": "x"},
-            {"op": "hub.enroll", "url": "x", "token": "x", "ca_cert": "/x"},
-            {"op": "hub.join", "url": "x", "hub_id": "x"},
+            {"op": "hub.join", "url": "x", "token": "x", "ca_cert": "/x", "kind": "sandbox"},
             {"op": "hub.leave"},
-            {"op": "hub.status"},
+            {"op": "hub.status", "settled": true},
             {"op": "hub.list"},
             {"op": "hub.reconnect"},
             {"op": "hub.candidate", "machine": "x", "replace": true},

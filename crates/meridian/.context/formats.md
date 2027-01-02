@@ -23,7 +23,7 @@ the wire, or a CLI. A build may be older or newer than whoever wrote what it rea
     doesn't know.
   - **A folder without a committed project ID is called `adhoc.<name>.<hash>`** (`id_of_folder` in `config/load.rs`), also one outside of any
     project.
-  - **`config.toml` is changed under `locks/user-config.lock`** (`config/edit.rs`).
+  - **Python changes `config.toml` under `locks/user-config.lock`.** Nothing here writes it. What ever does has to take that lock too.
   - **A work item is a folder with a `__status.json`** (`works.rs`), and both write it, under `projects/<project>/work-store.flock`. Keep
     every field that you don't know, and write all seven that Python needs, each time: it makes up one that is missing. A file
     that can't be read is refused and left for a person, as Python would take it for a new item's. **Two fields are this program's own**:

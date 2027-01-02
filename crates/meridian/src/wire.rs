@@ -12,6 +12,7 @@ pub use import::*;
 pub use listed::*;
 
 use crate::limits::Origin;
+use crate::machine::Kind;
 use meridian_engine::adapter::{Approval, HarnessKind, HookedInstructions};
 use meridian_engine::events::HarnessEvent;
 use schemars::JsonSchema;
@@ -559,28 +560,26 @@ pub enum ClientRequest {
         #[serde(default)]
         op_name: Option<String>,
     },
-    /// The first half of joining a hub: have it take in this machine's key.
-    #[serde(rename = "hub.enroll")]
-    HubEnroll {
+    /// Have the hub take in this machine, which is in that hub from then on. Answered before it is connected.
+    #[serde(rename = "hub.join")]
+    HubJoin {
         url: String,
         token: String,
         /// Of a certificate to trust besides the system's.
         #[serde(default)]
         ca_cert: Option<PathBuf>,
-    },
-    /// The second half, asked of the daemon that stays: connect to that hub from now on. Answered once it is
-    /// known how that went, or after a while.
-    #[serde(rename = "hub.join")]
-    HubJoin {
-        url: String,
-        hub_id: String,
+        /// Absent for what this machine's key was made for, or else a machine.
         #[serde(default)]
-        ca_cert: Option<PathBuf>,
+        kind: Option<Kind>,
     },
     #[serde(rename = "hub.leave")]
     HubLeave,
     #[serde(rename = "hub.status")]
-    HubStatus,
+    HubStatus {
+        /// Answer once it is known how the dial that is under way went, or after a while.
+        #[serde(default)]
+        settled: bool,
+    },
     #[serde(rename = "hub.list")]
     HubList,
     /// Answered once it is known how that went.
@@ -1163,7 +1162,7 @@ pub enum ClientResponse {
     ConfigShown(ConfigShown),
     ConfigSetting(ConfigSetting),
     Schemas(OperationSchemas),
-    HubEnrolled(HubEnrolled),
+    HubJoined(HubJoined),
     /// After joining, reconnecting and draining too.
     HubStatus {
         #[serde(flatten)]
