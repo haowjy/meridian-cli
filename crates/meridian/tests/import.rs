@@ -164,7 +164,7 @@ fn an_import_that_is_killed_leaves_whole_sessions_and_the_next_one_finishes_it()
 fn another_import_brings_what_changed_and_keeps_what_went_on_here() {
     let home = Home::new();
     let python = tempfile::tempdir().unwrap();
-    for id in ["p1", "p2", "p3"] {
+    for id in ["p1", "p2", "p3", "p5"] {
         record(python.path(), id, 1, &format!("First of {id}"));
     }
     import(&home, python.path());
@@ -174,6 +174,9 @@ fn another_import_brings_what_changed_and_keeps_what_went_on_here() {
     went_on += "{\"ts_ms\": 1798800000000, \"facts\": [{\"type\": \"from.a.later.build\"}]}\n";
     fs::write(&journal, &went_on).unwrap();
     home.delete_index();
+    // As a daemon leaves it that is killed while it publishes p5 once more.
+    let superseded = threads(&home).join("p5").join("answers/of-before.md");
+    fs::write(&superseded, "Before").unwrap();
 
     record(python.path(), "p1", 2, "Second of p1");
     record(python.path(), "p2", 2, "Second of p2");
@@ -182,7 +185,7 @@ fn another_import_brings_what_changed_and_keeps_what_went_on_here() {
     let report = import(&home, python.path());
     for (name, count) in [
         ("new", 1),
-        ("updated", 1),
+        ("updated", 2),
         ("unchanged", 1),
         ("continued_here", 1),
     ] {
@@ -196,6 +199,8 @@ fn another_import_brings_what_changed_and_keeps_what_went_on_here() {
     ] {
         assert_eq!(home.show(handle).report, words);
     }
+    assert!(!superseded.exists());
+    assert_eq!(home.show("p5").report, "First of p5");
     assert_eq!(fs::read_to_string(&journal).unwrap(), went_on);
     assert!(contents(python.path()) == before);
 }

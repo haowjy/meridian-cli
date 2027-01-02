@@ -25,7 +25,7 @@ the wire, or a CLI. A build may be older or newer than whoever wrote what it rea
     project.
   - **`config.toml` is changed under `locks/user-config.lock`** (`config/edit.rs`).
 
-  Python's own are `projects/`, `context/` and the rest: write nothing there. This program's own are `state/`, `run/`, `secrets/`, `hub/`, `clients/`
+  Python's own are `projects/`, `context/` and the rest: write nothing there, and take no lock there. An import reads `projects/` (`python.rs`). This program's own are `state/`, `run/`, `secrets/`, `hub/`, `clients/`
   and `bin/meridian`.
 - **The shim's part of `wire.rs` is a promise once `meridian-next` is released**: what its stdin carries, the
   greeting, the commands and the log's lines. A shim keeps its build while daemons are replaced, so either side may be

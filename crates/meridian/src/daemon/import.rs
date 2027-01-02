@@ -169,6 +169,14 @@ fn place_of(home: &Home, prepared: &Prepared) -> PathBuf {
     threads.join(&prepared.handle)
 }
 
+/// The reports in its place that its journal doesn't name.
+fn superseded(home: &Home, prepared: &Prepared) -> io::Result<Vec<PathBuf>> {
+    let answers = place_of(home, prepared).join("answers");
+    let names = names_in(&answers)?.into_iter();
+    let names = names.filter(|it| !prepared.answers.contains(it));
+    Ok(names.map(|it| answers.join(it)).collect())
+}
+
 impl Daemon {
     pub async fn import(
         self: &Rc<Self>,
@@ -244,11 +252,8 @@ impl Daemon {
         let thread = unread_thread(&self.home, &self.index, project, handle.clone());
         thread.load(None)?;
         if !prepared.is_new {
-            let answers = place.join("answers");
-            for file in names_in(&answers)? {
-                if !prepared.answers.contains(&file) {
-                    fs::remove_file(answers.join(file))?;
-                }
+            for file in superseded(&self.home, prepared)? {
+                fs::remove_file(file)?;
             }
         }
         Ok(true)
@@ -329,8 +334,15 @@ impl Importer {
             return Ok(None);
         };
         let made = journal::write(record, handle, table, &mut report.problems)?;
+        let prepared = Prepared {
+            handle: handle.clone(),
+            project: record.project.to_owned(),
+            answers: made.answers.iter().map(|it| it.0.clone()).collect(),
+            is_new: known.is_none(),
+        };
         if let Some(known) = known {
-            if known.hash == made.hash {
+            // A daemon that is killed while it publishes one may leave a report of before.
+            if known.hash == made.hash && superseded(&self.home, &prepared)?.is_empty() {
                 report.unchanged += 1;
                 return Ok(None);
             }
@@ -341,12 +353,6 @@ impl Importer {
                 return Ok(None);
             }
         }
-        let prepared = Prepared {
-            handle: handle.clone(),
-            project: record.project.to_owned(),
-            answers: made.answers.iter().map(|it| it.0.clone()).collect(),
-            is_new: known.is_none(),
-        };
         match known {
             Some(_) => report.updated += 1,
             None => report.new += 1,

@@ -3,7 +3,7 @@
 `meridian-next`: Meridian's daemon, its shims and its command line, built beside Python Meridian. Both can
 use one home at the same time, `$MERIDIAN_NEXT_HOME` or else `$MERIDIAN_HOME`; what they share there is in
 [formats.md](.context/formats.md). Without either variable the home is `~/.meridian-next`, and Python's usual one
-(`transport::usual_home`) is refused until everything in it has been brought over. The design pages are
+(`transport::usual_home`) is refused for now. `meridian-next import` brings Python's past sessions over from there (`daemon/import.rs`), and only reads it. The design pages are
 `processes.md`, `state.md` and `hub.md` in `work/rust-rewrite/design/` of the docs repository (`meridian context work`).
 
 A **shim** is the process between the daemon and one CLI, as containerd's is for a container: it starts the
@@ -19,6 +19,7 @@ module is said at its head: read both before you change it.
 |---|---|
 | Anything another build or Python Meridian reads or writes: a file in the home, a fact, a log event, a field, a value, a CLI | [formats.md](.context/formats.md) |
 | When and in which order something is journaled; a thread's Work, or the store of its conversation | [journal.md](.context/journal.md) |
+| What `import` writes, who may replace a journal, what an old ID means | [importing.md](.context/importing.md) |
 | Messages, reports, `spawn wait`, permission requests, who counts as cold | [delivery.md](.context/delivery.md) |
 | `--task-dir`, a project's root, or any code that takes a thread's directory | [places.md](.context/places.md) |
 | What happens before a CLI starts, or which instructions a conversation has | [starting-a-cli.md](.context/starting-a-cli.md) |

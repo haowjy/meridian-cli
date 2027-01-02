@@ -5,6 +5,8 @@ nothing of a conversation.
 
 ## Forks
 
+- **A session that was imported from Python Meridian can't be continued, forked or used with `--from` yet.** `State::must_be_ours` is
+  the one place that refuses it ([importing.md](importing.md)).
 - **New and forked spawns begin on one path** (`Daemon::begin`). A fork differs in what it is given (`daemon/fork.rs`):
   its parent's recipe, `Recipe::fork`, and a note ahead of its task. A request holds a new spawn, a continued one or a
   fork as a variant of `SpawnFrom`, each with only the fields that it allows, so it can't give a fork another recipe.
