@@ -378,9 +378,27 @@ pub enum ClientRequest {
         assignment: Option<String>,
     },
     /// Which threads on this machine have this conversation, by the ID that its CLI gave it. **Only what reads a conversation asks for it.**
-    /// What changes a thread needs Meridian's own ID for it, as this one could mean another thread.
+    /// What changes a thread needs Meridian's own ID for it, as this one could mean another thread. Of one thread the answer is how it
+    /// stands, as its handle could mean another one to this caller (`Daemon::resolve`).
     #[serde(rename = "thread.of_conversation")]
     ThreadsOf { native_id: String },
+    /// Every conversation of these threads that is on this machine, for a search: this project's without an option.
+    #[serde(rename = "thread.conversations")]
+    Conversations {
+        #[serde(default)]
+        project_root: Option<PathBuf>,
+        /// Those of the projects in its `[workspace]` too.
+        #[serde(default)]
+        workspace: bool,
+        #[serde(default)]
+        global: bool,
+        /// Only those of this work item, by the name of its directory.
+        #[serde(default)]
+        work: Option<String>,
+        /// [`ConversationList::next`] of the answer before.
+        #[serde(default)]
+        after: Option<String>,
+    },
     /// Answered once these assignments have their reports.
     #[serde(rename = "spawn.wait")]
     Wait {
@@ -1134,9 +1152,11 @@ pub enum ClientResponse {
     },
     Stopping,
     Threads(ThreadList),
+    /// None, or several. Of one alone the answer is [`Thread`](Self::Thread).
     ThreadsOf {
         handles: Vec<String>,
     },
+    Conversations(ConversationList),
     Work(WorkList),
     Standing(StandingOrders),
     ConfigReloaded(ConfigReloaded),

@@ -4,6 +4,7 @@
 use super::{ChatReports, HubPresence, HubProblem, RemoteScope};
 use crate::config::load::EnvStanding;
 use crate::git::PROJECT_FILE;
+use meridian_engine::adapter::HarnessKind;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -148,6 +149,40 @@ pub struct IdleSummary {
     pub warm: bool,
     /// Its provider doesn't say that, so it is a guess.
     pub ttl_estimated: bool,
+}
+
+/// Conversations of threads, in groups, as what they share would else be said ten thousand times.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct ConversationList {
+    pub groups: Vec<ConversationGroup>,
+    /// There are more: ask again with this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ConversationGroup {
+    #[schemars(with = "String")]
+    pub harness: HarnessKind,
+    /// Where the CLI kept them.
+    pub store: PathBuf,
+    /// The project's root, or its ID where it has none.
+    pub project: String,
+    /// It is the caller's own project. In another one a handle may mean another thread to them.
+    pub is_own: bool,
+    pub conversations: Vec<Conversation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Conversation {
+    pub handle: String,
+    /// What its CLI calls it.
+    pub id: String,
+    /// When anything last happened to the thread.
+    pub updated_ms: u64,
+    /// The thread isn't over, so the conversation may have gone on since.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alive: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]

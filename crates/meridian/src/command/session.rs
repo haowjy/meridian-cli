@@ -4,13 +4,13 @@
 use super::args::{Args, absolute};
 use super::thread::at_home;
 use super::{Action, Commands, Common, DONE, Reply, action};
-use crate::client::{Client, code_of, program};
+use crate::client::{Client, code_of, program, unexpected};
 use crate::session_log::page::{Place, Window};
 use crate::session_log::{Asked, Known, View, show};
 use meridian::limits::is_handle;
 use meridian::transcripts::{self, Transcript};
 use meridian::transport::error;
-use meridian::wire::{Status, ThreadState};
+use meridian::wire::{ClientRequest, ClientResponse, Status, ThreadState};
 use meridian_engine::adapter::HarnessKind;
 use serde_json::json;
 use std::io::{self, ErrorKind};
@@ -104,10 +104,7 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
         is_whole,
     };
     Ok(action(async move |client, json| {
-        let (kept, known) = match asked.is_file {
-            true => (Kept::File(asked.name.clone()), Known::labelled("file")),
-            false => find(client, &asked.name).await?,
-        };
+        let (kept, known) = find(client, &asked.name, asked.is_file).await?;
         // Other calls of the tool go on meanwhile.
         let read = tokio::task::spawn_blocking(move || show(kept.open()?, &asked, known, json));
         let text = read.await.map_err(io::Error::other)??;
@@ -188,7 +185,7 @@ fn parse_window(args: &mut Args, view: View) -> Result<Window, String> {
 }
 
 /// Where a conversation is to be looked for. That blocks, so it comes after everything that was asked of the daemon.
-enum Kept {
+pub(super) enum Kept {
     File(String),
     /// By an ID of its CLI's, where the CLIs keep theirs now.
     Anywhere(String),
@@ -196,7 +193,7 @@ enum Kept {
 }
 
 impl Kept {
-    fn open(self) -> io::Result<Transcript> {
+    pub(super) fn open(self) -> io::Result<Transcript> {
         let (state, cli, id) = match self {
             Self::File(path) => {
                 return transcripts::open(&absolute(path).map_err(io::Error::other)?);
@@ -241,18 +238,23 @@ async fn thread(client: &Client, name: &str) -> io::Result<Option<ThreadState>> 
         return Err(why);
     }
     // A copy of a CLI's directory has the same IDs.
-    match client.threads_of(name).await?.as_slice() {
-        [] => Ok(None),
-        [handle] => client.show(handle, None).await.map(Some),
-        several => {
-            let several = several.join(" and ");
+    let native_id = name.to_owned();
+    match client.ask(ClientRequest::ThreadsOf { native_id }).await? {
+        ClientResponse::Thread(state) => Ok(Some(*state)),
+        ClientResponse::ThreadsOf { handles } if handles.is_empty() => Ok(None),
+        ClientResponse::ThreadsOf { handles } => {
+            let several = handles.join(" and ");
             let problem = format!("{name} is the conversation of {several}. Name one of them");
             Err(error(ErrorKind::InvalidInput, problem))
         }
+        other => Err(unexpected(&other)),
     }
 }
 
-async fn find(client: &Client, name: &str) -> io::Result<(Kept, Known)> {
+pub(super) async fn find(client: &Client, name: &str, is_file: bool) -> io::Result<(Kept, Known)> {
+    if is_file {
+        return Ok((Kept::File(name.to_owned()), Known::labelled("file")));
+    }
     let Some(state) = thread(client, name).await? else {
         return Ok((
             Kept::Anywhere(name.to_owned()),

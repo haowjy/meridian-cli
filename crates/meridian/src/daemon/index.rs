@@ -8,7 +8,7 @@
 use super::deliver::Owed;
 use super::import::{Known, KnownImport};
 use super::state::{Debt, RequestRecord};
-use crate::wire::{Relation, SpawnView};
+use crate::wire::{Conversation, Relation, SpawnView};
 use crate::{platform, stores};
 use meridian_engine::adapter::HarnessKind;
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, params, params_from_iter};
@@ -280,6 +280,15 @@ pub struct ThreadRow {
     pub start: Option<String>,
 }
 
+/// A thread's conversation, and where it is.
+pub struct ConversationRow {
+    pub harness: HarnessKind,
+    pub store: String,
+    pub project: String,
+    pub project_root: Option<String>,
+    pub conversation: Conversation,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct SpawnListFilter<'a> {
     pub project: Option<&'a str>,
@@ -287,6 +296,12 @@ pub struct SpawnListFilter<'a> {
     pub status: Option<&'a str>,
     pub work_dir_name: Option<&'a str>,
     pub limit: usize,
+}
+
+/// For a query: every CLI that this build knows. By these it can also use an index that begins with the harness.
+fn known_harnesses() -> String {
+    let names = HarnessKind::ALL.map(|it| format!("'{}'", it.name()));
+    names.join(", ")
 }
 
 /// Those of other versions. A later one's too: it doesn't have what this build now adds to the journals, and its build would trust it.
@@ -922,16 +937,59 @@ impl Index {
         rows.collect::<Result<_, _>>().map_err(failed)
     }
 
+    /// Those of these projects, or of all without one, whose store is known, from the handle after this one on.
+    pub fn list_conversations(
+        &self,
+        projects: &[String],
+        work_dir_name: Option<&str>,
+        after: &str,
+        limit: usize,
+    ) -> io::Result<Vec<ConversationRow>> {
+        let marks = vec!["?"; projects.len()].join(", ");
+        let in_projects = match projects {
+            [] => String::new(),
+            _ => format!("AND project IN ({marks})"),
+        };
+        let query = format!(
+            "SELECT handle, harness, native_store, project, project_root, native_id, updated_at, alive
+             FROM threads
+             WHERE handle > ?1 AND harness IN ({}) AND (?2 IS NULL OR work_dir_name = ?2) {in_projects}
+                 AND native_id IS NOT NULL AND native_store IS NOT NULL AND machine IS NULL
+             ORDER BY handle LIMIT {limit}",
+            known_harnesses()
+        );
+        let mut values: Vec<&dyn ToSql> = vec![&after, &work_dir_name];
+        values.extend(projects.iter().map(|it| it as &dyn ToSql));
+        let mut query = self.database.prepare_cached(&query).map_err(failed)?;
+        let rows = query.query_map(params_from_iter(values), |row| {
+            let harness: String = row.get(1)?;
+            let (store, project, project_root) = (row.get(2)?, row.get(3)?, row.get(4)?);
+            let conversation = Conversation {
+                handle: row.get(0)?,
+                id: row.get(5)?,
+                updated_ms: row.get(6)?,
+                alive: row.get(7)?,
+            };
+            Ok(ConversationRow {
+                harness: HarnessKind::named(&harness).ok_or(rusqlite::Error::InvalidQuery)?,
+                store,
+                project,
+                project_root,
+                conversation,
+            })
+        });
+        let rows = rows.map_err(failed)?;
+        rows.collect::<Result<_, _>>().map_err(failed)
+    }
+
     /// Only of what runs here: another machine's have IDs of their own there. Where several threads share the same conversation
     /// (same harness and store), returns the one used last; different stores with the same ID stay distinct.
     pub fn with_conversation(&self, native_id: &str) -> io::Result<Vec<String>> {
-        // By the index, which begins with the harness.
-        let harnesses = HarnessKind::ALL.map(|it| format!("'{}'", it.name()));
         let query = format!(
             "SELECT handle, harness, native_store FROM threads
              WHERE harness IN ({}) AND native_id = ? AND machine IS NULL
              ORDER BY updated_at DESC, created_at DESC, handle DESC",
-            harnesses.join(", ")
+            known_harnesses()
         );
         let mut query = self.database.prepare_cached(&query).map_err(failed)?;
         let mut rows = query.query([native_id]).map_err(failed)?;
