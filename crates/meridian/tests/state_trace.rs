@@ -575,8 +575,9 @@ impl World {
                 it.is_saved || is_unsettled || it.state == MessageState::Unknown
             });
             let offered = self.offers.iter().filter(|it| it.debts.contains(&debt));
-            let may_have_it =
-                may_have_it.count() + offered.filter(|it| it.said != [Fate::NotArrived]).count();
+            // The last word counts: that it didn't arrive may be proved after nobody could tell.
+            let offered = offered.filter(|it| it.said.last() != Some(&Fate::NotArrived));
+            let may_have_it = may_have_it.count() + offered.count();
             prop_assert!(may_have_it <= 2);
             let receipts = &self.state.receipts;
             let is_coming = receipts.is_on_its_way(&debt) || receipts.is_free(&debt);
