@@ -146,9 +146,10 @@ fn folders(contexts: &[ContextFolder]) -> Option<String> {
 fn spawns(profile: Option<&Profile>) -> String {
     let agents = profile.map(Profile::subagents).unwrap_or_default();
     let who = match agents {
-        [] => "`meridian mars agents list` shows the available agents.".to_owned(),
+        [] => "`meridian spawn subagents` lists the agents, what each is for, and its models."
+            .to_owned(),
         _ => format!(
-            "Your profile names: {}. `meridian mars agents show <agent>` says what one is for and which models it has.",
+            "Your profile names: {}. `meridian spawn subagents` says what each is for, and which model to pick when.",
             agents.join(", ")
         ),
     };

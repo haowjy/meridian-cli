@@ -197,7 +197,7 @@ pub fn check_description(text: &str) -> io::Result<()> {
 
 /// `spawn.deny_headless`: a harness that a person wants to be used in a terminal only.
 pub fn check_headless(config: &MeridianConfig, harness: HarnessKind) -> io::Result<()> {
-    match denies_headless(config, harness.name()) {
+    match config.spawn.denies_headless(harness.name()) {
         false => Ok(()),
         true => Err(refused(format!(
             "`spawn.deny_headless` rules out spawns with {}",
@@ -209,11 +209,6 @@ pub fn check_headless(config: &MeridianConfig, harness: HarnessKind) -> io::Resu
 /// Asked before anything is journaled: a message the CLI refuses fails the assignment it joins.
 pub fn must_be_takeable(harness: HarnessKind, message: &str) -> io::Result<()> {
     refuses_message(harness, message).map_or(Ok(()), |why| Err(invalid(why)))
-}
-
-fn denies_headless(config: &MeridianConfig, harness: &str) -> bool {
-    let mut denied = config.spawn.deny_headless.iter();
-    denied.any(|it| it.eq_ignore_ascii_case(harness))
 }
 
 /// Mars ends every agent's text with how to report, which is false in a chat. A spawn is told that in its first message.
@@ -396,7 +391,8 @@ impl Daemon {
         let mut named = named.chain(args.skills.iter().map(|it| ("a skill", it)));
         named.try_for_each(|(what, it)| check_name(what, it))?;
         let is_here = |name: &str| HarnessKind::named(name).is_some();
-        let is_denied = |name: &str| mode == LaunchMode::Contained && denies_headless(config, name);
+        let is_denied =
+            |name: &str| mode == LaunchMode::Contained && config.spawn.denies_headless(name);
         args.config_effort = (mode == LaunchMode::NativeTui)
             .then_some(&config.primary)
             .and_then(|it| it.effort)

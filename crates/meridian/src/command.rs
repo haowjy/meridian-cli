@@ -13,6 +13,7 @@ mod session;
 mod show;
 mod spawn;
 mod start;
+mod subagents;
 mod thread;
 mod wait;
 mod work;
@@ -57,6 +58,7 @@ type Doing<'a> = Pin<Box<dyn Future<Output = io::Result<Reply>> + 'a>>;
 const ALL: &[&[Entry]] = &[
     spawn::COMMANDS,
     lists::COMMANDS,
+    subagents::COMMANDS,
     show::COMMANDS,
     wait::COMMANDS,
     message::COMMANDS,

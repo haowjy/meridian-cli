@@ -1543,6 +1543,9 @@ pub struct ThreadState {
     /// Of a spawn that was started from here on another machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runs_on: Option<RunsOn>,
+    /// Only for whoever asks about itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub may_spawn: Option<bool>,
 }
 
 impl ThreadState {

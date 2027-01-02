@@ -2,7 +2,7 @@
 //! `agy`'s waits for it before every call of a tool, so it asks no daemon and reads no settings.
 //!
 //! **An agent has it in its shell alone, never through its `meridian` tool**: Mars writes files and runs programs, and a CLI's own
-//! permissions and sandbox apply to the shell and not to that tool.
+//! permissions and sandbox apply to the shell and not to that tool. `spawn subagents` runs it for that tool too, as `agents list` only reads.
 
 use crate::client::program;
 use meridian::image::Image;
@@ -49,7 +49,8 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
     code.into()
 }
 
-fn mars() -> Command {
+/// Mars for this caller, still without arguments.
+pub fn mars() -> Command {
     // It makes nothing on disk: this may be all that is ever run of Meridian's.
     let home = Home::environment_root().and_then(|root| Home::find(&root));
     let own = home.and_then(|home| Ok(Image::own(&home)?.path));

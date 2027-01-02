@@ -514,7 +514,10 @@ impl Daemon {
                 self.identify_again(asked)?;
                 let thread = self.thread(&handle)?;
                 let reader = Reader::Caller(&asked.caller);
-                let state = self.describe(&thread, assignment.as_deref(), reader)?;
+                let mut state = self.describe(&thread, assignment.as_deref(), reader)?;
+                if asked.caller.handle() == Some(&handle) {
+                    state.may_spawn = Some(asked.caller.may_start().is_ok());
+                }
                 Ok(ClientResponse::Thread(state))
             }
             ClientRequest::ThreadsOf { native_id } => {
