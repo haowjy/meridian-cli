@@ -12,8 +12,8 @@ use super::state::{
 use crate::platform::create_private;
 use crate::transport::{error, hash, replace_private};
 use crate::wire::{
-    Awaited, Cursor, KeptOpen, LastMessage, LogEvent, LogLine, Permission, Status, TerminalInfo,
-    ThreadState, now_ms, utc,
+    Awaited, Cursor, KeptOpen, LastMessage, LogEvent, LogLine, Permission, RefusedBy, Status,
+    TerminalInfo, ThreadState, now_ms, utc,
 };
 use meridian_engine::adapter::HarnessKind;
 use meridian_engine::events::HarnessEvent;
@@ -817,9 +817,13 @@ impl Thread {
                 others.push(format!("(Another reply: {place})"));
             }
         }
-        // An agent reads this, so it has nothing of what was refused, nor anybody's words.
+        // A person's words and interactive permission arguments stay out of other agents' reports;
+        // what a CLI refused by itself is shown so a lead knows what was blocked.
         let refusals = assignment.refusals.iter();
-        others.extend(refusals.map(|it| format!("(Not allowed: {}, {})", it.tool, it.by.cause())));
+        others.extend(refusals.map(|it| match it.by {
+            RefusedBy::Cli => format!("({it})"),
+            _ => format!("(Not allowed: {}, {})", it.tool, it.by.cause()),
+        }));
         let running = assignment.running.iter();
         others.extend(running.map(|spawn| format!("(Still running: {spawn})")));
         if !others.is_empty() {
