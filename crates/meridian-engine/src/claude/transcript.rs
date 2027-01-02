@@ -6,7 +6,6 @@ use crate::transcript::{
     Builder, Conversations, Kept, Message, Speaker, entries_of, is_uuid, squeezed, stem_of,
 };
 use serde_json::Value;
-use std::collections::HashMap;
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -186,28 +185,51 @@ fn id_in(block: &Value, name: &str) -> Option<String> {
 
 /// Commands, `!` shells, reminders and long output come in tags of Claude's.
 fn readable(text: &str) -> String {
-    let mut text = text.to_owned();
     if !text.contains('<') {
-        return text;
+        return text.to_owned();
     }
-    text = beside_each_other(&text);
-    text = blocks(
-        &text,
-        &["command-name", "command-args", "command-message"],
-        command,
-    );
+    let mut text = text.to_owned();
     for hidden in ["local-command-caveat", "system-reminder", "usage"] {
         text = replace(&text, hidden, |_| String::new());
     }
+    if tag(&text, "command-name").is_some() {
+        text = replace(&text, "command-message", |_| String::new());
+        text = replace(&text, "command-name", |it| {
+            let name = it.trim().trim_start_matches('/');
+            format!("/{}", if name.is_empty() { "command" } else { name })
+        });
+    } else {
+        text = replace(&text, "command-message", squeezed);
+    }
+    text = replace(&text, "command-args", squeezed);
     text = replace(&text, "local-command-stdout", |it| {
         without_ansi(it).trim().to_owned()
     });
     text = replace(&text, "bash-input", |it| {
-        format!("$ {}", it.trim()).trim().to_owned()
+        let cmd = it.trim();
+        if cmd.is_empty() {
+            "$".to_owned()
+        } else {
+            format!("$ {cmd}")
+        }
     });
-    text = blocks(&text, &["bash-stdout", "bash-stderr"], shell_output);
-    text = replace(&text, "system_notification", notification);
-    for shown in ["user_query", "persisted-output"] {
+    text = replace(&text, "bash-stdout", |it| {
+        let out = it.trim();
+        if out.is_empty() {
+            String::new()
+        } else {
+            format!("\n{out}")
+        }
+    });
+    text = replace(&text, "bash-stderr", |it| {
+        let err = it.trim();
+        if err.is_empty() {
+            String::new()
+        } else {
+            format!("\nstderr: {err}")
+        }
+    });
+    for shown in ["user_query", "persisted-output", "system_notification"] {
         text = replace(&text, shown, |it| it.trim().to_owned());
     }
     replace(&text, "tool_use_error", |it| {
@@ -234,132 +256,6 @@ fn replace(text: &str, name: &str, by: impl Fn(&str) -> String) -> String {
         rest = &rest[end..];
     }
     replaced + rest
-}
-
-/// A shell's output begins on a line of its own.
-fn beside_each_other(text: &str) -> String {
-    const END: &str = "</bash-input>";
-    let mut parts = text.split(END);
-    let mut joined = parts.next().unwrap_or_default().to_owned();
-    for part in parts {
-        joined += END;
-        let output = part.trim_start();
-        let is_output = ["<bash-stdout>", "<bash-stderr>"].iter();
-        match is_output.clone().any(|it| output.starts_with(it)) {
-            true => joined = joined + "\n" + output,
-            false => joined += part,
-        }
-    }
-    joined
-}
-
-/// Each run of these tags with only space between, and around it, is replaced as one. `by` is given all of it.
-fn blocks(text: &str, names: &[&str], by: fn(&str) -> String) -> String {
-    // One may end with another's.
-    let end_of = |text: &str| {
-        let opened = names.iter().find_map(|name| {
-            let open = format!("<{name}>");
-            text.starts_with(&open).then_some(open.len())
-        })?;
-        let ends = names.iter().filter_map(|name| {
-            let close = format!("</{name}>");
-            Some(opened + text[opened..].find(&close)? + close.len())
-        });
-        ends.min()
-    };
-    let mut replaced = String::new();
-    let mut rest = text;
-    loop {
-        let starts = names
-            .iter()
-            .filter_map(|name| rest.find(&format!("<{name}>")));
-        let Some(first) = starts.min() else {
-            return replaced + rest;
-        };
-        let mut end = first;
-        while let Some(length) = end_of(&rest[end..]) {
-            end += length;
-            let after = rest[end..].trim_start();
-            end = rest.len() - after.len();
-        }
-        if end == first {
-            return replaced + rest;
-        }
-        let before = rest[..first].trim_end();
-        replaced += before;
-        replaced += &by(&rest[before.len()..end]);
-        rest = &rest[end..];
-    }
-}
-
-/// The tags in a text by their names. Of two with one name the last counts.
-fn tags<'a>(text: &'a str, names: &[&'static str]) -> HashMap<&'static str, &'a str> {
-    let all = in_order(text, names).into_iter();
-    all.collect()
-}
-
-fn in_order<'a>(text: &'a str, names: &[&'static str]) -> Vec<(&'static str, &'a str)> {
-    let mut found = Vec::new();
-    let mut rest = text;
-    loop {
-        let next = names
-            .iter()
-            .filter_map(|name| Some((*name, tag(rest, name)?)));
-        let Some((name, (_, inside, end))) = next.min_by_key(|(_, it)| it.0) else {
-            return found;
-        };
-        found.push((name, inside));
-        rest = &rest[end..];
-    }
-}
-
-fn command(block: &str) -> String {
-    let tags = tags(block, &["command-name", "command-args", "command-message"]);
-    let text = |name| tags.get(name).map(|it| squeezed(it)).unwrap_or_default();
-    let name = tags.get("command-name").map_or("", |it| it.trim());
-    let words = match name {
-        "" => [text("command-message"), text("command-args")],
-        _ => {
-            let name = name.trim_start_matches('/');
-            let name = Some(name).filter(|it| !it.is_empty()).unwrap_or("command");
-            [format!("/{name}"), text("command-args")]
-        }
-    };
-    let words = words.into_iter().filter(|it| !it.is_empty());
-    words.collect::<Vec<_>>().join(" ")
-}
-
-fn shell_output(block: &str) -> String {
-    let parts = in_order(block, &["bash-stdout", "bash-stderr"]);
-    let shown = parts.iter().filter_map(|(name, text)| {
-        let text = some(text.trim().to_owned())?;
-        Some(match *name {
-            "bash-stdout" => text,
-            _ => format!("stderr: {text}"),
-        })
-    });
-    let shown = shown.collect::<Vec<_>>().join("\n");
-    let is_all_stdout = !parts.is_empty() && parts.iter().all(|it| it.0 == "bash-stdout");
-    let shown = match shown.is_empty() {
-        true if is_all_stdout => "(no output)".to_owned(),
-        _ => shown,
-    };
-    let begins_a_line = block.split('<').next().is_some_and(|it| it.contains('\n'));
-    match begins_a_line && !shown.is_empty() {
-        true => format!("\n{shown}"),
-        false => shown,
-    }
-}
-
-fn notification(text: &str) -> String {
-    let tags = tags(text, &["status", "summary"]);
-    let known = ["status", "summary"].map(|it| tags.get(it).map(|it| squeezed(it)));
-    let known: Vec<_> = known.into_iter().flatten().filter_map(some).collect();
-    let said = match known.is_empty() {
-        true => squeezed(text),
-        false => known.join(" — "),
-    };
-    some(said).map_or_else(String::new, |it| format!("[notification: {it}]"))
 }
 
 fn without_ansi(text: &str) -> String {
