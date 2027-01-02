@@ -195,7 +195,7 @@ pub fn run_as_service() -> io::Result<ExitCode> {
     }
 }
 
-fn hold(home: Home, _lock: ShimLock, supervised: bool) -> io::Result<Left> {
+fn hold(home: Home, lock: ShimLock, supervised: bool) -> io::Result<Left> {
     let found = check_version(&home.root)?;
     if let Err(error) = platform::raise_file_limit() {
         daemon_log!("can't raise the limit on open files: {error}");
@@ -253,9 +253,11 @@ fn hold(home: Home, _lock: ShimLock, supervised: bool) -> io::Result<Left> {
         .build()?;
     let result = LocalSet::new().block_on(&runtime, daemon.serve());
     runtime.shutdown_timeout(Duration::from_secs(1));
-    let left = result?;
-    index.mark_stopped()?;
-    Ok(left)
+    let result = result.and_then(|left| index.mark_stopped().map(|()| left));
+    // Close the index before releasing `daemon.lock` so the next daemon or caller sees it closed.
+    drop(index);
+    drop(lock);
+    result
 }
 
 impl Daemon {

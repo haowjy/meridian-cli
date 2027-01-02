@@ -28,7 +28,7 @@ use meridian_engine::adapter::{
 };
 use meridian_engine::core::{Engine, EngineStep, Input};
 use meridian_engine::events::HarnessEvent;
-use meridian_engine::setup::{policy_settings, task_dir_settings};
+use meridian_engine::setup::policy_settings;
 use meridian_engine::{
     AttemptSpec, DEFAULT_GRACE, EngineError, ExitOutcome, LaunchMode, RunningCli, own_birth,
     start_cli,
@@ -184,7 +184,6 @@ fn request(launch: &ShimLaunch) -> io::Result<LaunchRequest> {
         model: launch.model.clone(),
         policy,
         policy_hook,
-        task_dir: launch.task_dir.clone(),
         system_prompt: system_prompt.map(fs::read_to_string).transpose()?,
         system_prompt_file: launch.system_prompt_file.clone(),
         agent: launch.agent.clone(),
@@ -201,12 +200,6 @@ fn request(launch: &ShimLaunch) -> io::Result<LaunchRequest> {
 fn plan(launch: &ShimLaunch) -> io::Result<(LaunchRequest, LaunchPlan)> {
     let mut request = request(launch)?;
     let environment = environment(launch.env.clone(), |_| false);
-    if request.task_dir.is_some() {
-        // A CLI may read a file that we can't. The agent then only works there as it could without this.
-        request.task_dir_settings = task_dir_settings(&request, &environment)
-            .inspect_err(|error| eprintln!("the agent isn't let into its directory: {error}"))
-            .unwrap_or_default();
-    }
     request.policy_settings = policy_settings(&request, &environment)?;
     let plan = plan_launch(&request).map_err(io::Error::other)?;
     Ok((request, plan))

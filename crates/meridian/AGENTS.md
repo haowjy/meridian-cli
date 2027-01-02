@@ -49,6 +49,13 @@ So a new command with an operation of its own touches its module and `command.rs
 work. The compiler checks the dispatch arm and the test of `registry.rs` checks the rows and samples. Neither checks that the
 command is in `ALL`, that its options take values or that `target_mut` names its thread.
 
+**A command that reads much reads it itself.** The daemon is one thread, so it only says where something is: `session log` asks it which
+CLI, store and ID a session has (`spawn.show`), finds and opens that in `transcripts.rs`, and makes its page in `session_log.rs`. All that touches the CLI's files is
+off the thread that the `meridian` tool's other calls share.
+
+**A CLI's own session ID means a thread only to what reads a conversation** (`thread.of_conversation`). `Index::resolve_handle`, which every command goes by, doesn't know it:
+any program behind ACP chooses such IDs itself, so `spawn cancel p999` could reach another thread that has `p999` for one.
+
 **A command that asks no daemon and isn't for the agent's `meridian` tool stays out of `ALL` in `command.rs`**, as `mars_command.rs` does: whatever
 that parses, the tool runs too.
 
@@ -148,3 +155,7 @@ finish, and `follow.rs` is `attach`. A chat outside of the daemon is `chat.rs`, 
 - **A test that joins a hub passes `--no-service`**, or it makes a real service of whoever runs it, as
   `tests/service.rs` does on purpose. When a run of that was killed before it cleaned up, look for `meridian-daemon-*`
   in `systemctl --user list-unit-files`, `~/Library/LaunchAgents` or `schtasks /query`.
+- **Stop and wait for the owners of files before deleting their directories.** `Home` waits for its shims before
+  stopping the daemon, and `Hub` drops and waits for its child before its data directory. Both report deletion
+  failures. When checking for leftovers, use an empty temp directory outside the source tree: some tests require
+  directories that don't belong to any project.

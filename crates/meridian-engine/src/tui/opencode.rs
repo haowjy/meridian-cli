@@ -5,13 +5,13 @@ mod talk;
 mod tool;
 
 use super::{
-    Instructions, Telling, Tui, TuiConnection, TuiRequest, TuiServerPlan, TuiServerRequest,
+    Instructions, Telling, Tui, TuiConnection, TuiRequest, TuiServer, TuiServerPlan,
+    TuiServerRequest,
 };
 use crate::contract::{Harness, HttpRequest, text};
 use crate::opencode::{
     NESTED, OpenCode, PASSWORD_VARIABLE, encoded, instructions, provider_and_model,
 };
-use crate::policy::Policy;
 use serde_json::{Value, json};
 
 pub use crate::opencode::{REST_LIMIT_MS, Rest, Said};
@@ -45,12 +45,14 @@ impl Tui for OpenCode {
         {
             return Err("OpenCode needs a model with its provider: provider/model");
         }
-        let server = request.server.into_iter();
-        let server = server.flat_map(|server| ["--server", server.url]);
         let session = request.native_id.filter(|_| request.is_resume);
         let session = session.into_iter().flat_map(|id| ["--session", id]);
-        let args = server.chain(session).map(str::to_owned);
+        let args = session.map(str::to_owned);
         Ok(args.chain(request.passed.iter().cloned()).collect())
+    }
+
+    fn add_server(&self, args: &mut Vec<String>, server: TuiServer, _is_resume: bool) {
+        args.splice(0..0, ["--server".to_owned(), server.url.to_owned()]);
     }
 
     fn instructions(&self) -> Option<Instructions> {
@@ -64,13 +66,6 @@ impl Tui for OpenCode {
     /// `opencode serve` takes none of them.
     fn headless_args(&self, _passed: &[String]) -> Vec<String> {
         Vec::new()
-    }
-
-    /// The TUI has no option for an effort.
-    fn chat_leaves_open(&self, policy: &Policy) -> Vec<String> {
-        let effort = policy.effort.as_ref().map(|it| format!("the effort {it}"));
-        let effort = effort.into_iter();
-        effort.chain(self.leaves_open(policy)).collect()
     }
 
     fn secret_variable(&self) -> Option<&'static str> {

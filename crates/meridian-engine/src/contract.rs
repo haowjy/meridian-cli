@@ -1,17 +1,31 @@
 //! What every CLI's module implements, with the types and helpers they share. None of it knows a CLI, and
 //! none of it does I/O.
 
-use crate::checkouts::{System, UserFiles};
+use crate::LaunchMode;
 use crate::events::HarnessEvent;
 use crate::own_files::OwnFiles;
 use crate::policy::{Approval, Call, HookRefusal, Policy, PolicyHook};
 pub use crate::surroundings::Surroundings;
+use crate::transcript::Conversations;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// The files that a CLI's settings may be in. Errors are for a person, and name the file.
+pub struct UserFiles<'a> {
+    pub home: &'a Path,
+    /// What a file says, wherever links lead. Empty where there is no such file.
+    pub read: &'a dyn Fn(&Path) -> Result<String, String>,
+}
+
+impl UserFiles<'_> {
+    pub fn read(&self, path: &Path) -> Result<String, String> {
+        (self.read)(path)
+    }
+}
 
 /// `adapter.rs` says which module each one is. Written and read by its name (`unknown.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +66,10 @@ pub trait Harness: Sync {
     fn store_variables(&self) -> &'static [&'static str] {
         &[]
     }
+    /// How to read them. Absent of one that keeps none, or none that anybody knows how to read.
+    fn conversations(&self) -> Option<&'static Conversations> {
+        None
+    }
     /// Most of it is [`LaunchPlan::new`]'s.
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError>;
     fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter>;
@@ -59,18 +77,13 @@ pub trait Harness: Sync {
     fn cache_lifetime(&self, _env: &[(OsString, OsString)]) -> Option<u64> {
         None
     }
-    /// The settings that let its agent work in [`LaunchRequest::task_dir`], where it needs any. An error where the person's files
-    /// don't tell whether that would open what they close.
-    fn task_dir_settings(&self, _: &LaunchRequest, _: &UserFiles) -> Result<Option<Value>, String> {
-        Ok(None)
-    }
     /// Whether its agent can be held to this. One that can't runs open.
     fn holds(&self, approval: Approval) -> bool {
         approval.is_open()
     }
     /// What of a policy its agent isn't held to, beside an approval that it can't hold: each as the end of a sentence about the CLI.
     /// It is said at the start.
-    fn leaves_open(&self, policy: &Policy) -> Vec<String> {
+    fn leaves_open(&self, policy: &Policy, _: LaunchMode) -> Vec<String> {
         all_of(policy)
     }
     /// What its hook for the policy is told of a call. None where that isn't what the CLI says, and then the call is refused.
@@ -224,11 +237,6 @@ pub struct LaunchRequest {
     /// From [`crate::setup::policy_settings`]. The same.
     pub policy_settings: Option<Value>,
     pub cwd: PathBuf,
-    /// Where the agent works, if not in `cwd`.
-    pub task_dir: Option<PathBuf>,
-    /// From [`crate::setup::task_dir_settings`]. Without them Claude and Antigravity do in `task_dir` what the person's settings let
-    /// them do anywhere outside of `cwd`; `.context/clis.md` says what these open.
-    pub task_dir_settings: Option<Value>,
     /// Added to the CLI's own. With a resume or a fork, a CLI may take no notice of this one
     /// ([`HarnessCapabilities::new_instructions`]).
     pub system_prompt: Option<String>,
@@ -246,7 +254,6 @@ pub struct LaunchRequest {
     /// The engine decides all that is in it, and deletes the rest. For a CLI that takes a system prompt only from a
     /// directory.
     pub own_dir: Option<PathBuf>,
-    pub system: System,
     pub account_dir: Option<PathBuf>,
     pub skills: Vec<PathBuf>,
     pub extensions: Vec<PathBuf>,
@@ -269,15 +276,12 @@ impl LaunchRequest {
             policy_hook: None,
             policy_settings: None,
             cwd,
-            task_dir: None,
-            task_dir_settings: None,
             system_prompt: None,
             agent: None,
             system_prompt_file: None,
             instructions_name: String::new(),
             instructions_changed: false,
             own_dir: None,
-            system: System::CURRENT,
             account_dir: None,
             skills: Vec::new(),
             extensions: Vec::new(),

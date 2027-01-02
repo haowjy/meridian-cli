@@ -18,12 +18,13 @@ use super::thread::Thread;
 use super::{Daemon, Shared};
 use crate::limits::{Audience, Limits, PROXY_SECRET_VARIABLE, with_configured};
 use crate::places::{Place, Places};
-use crate::policy_file::{policy_hook, read_policy};
+use crate::policy_file::policy_hook;
 use crate::transport::{error, random_uuid};
 use crate::wire::{BUILD, ChatLaunch, ChatStartRequest, ClientResponse, ToFollow, refused_as};
 use meridian_engine::adapter::{
     Approval, ChatClient, HarnessKind, Policy, Surroundings, TuiPlan, TuiRequest, TuiServer,
-    capabilities, is_session_saved, plan_tui, takes_new_session_id, tui_secret_variable,
+    capabilities, is_session_saved, plan_tui, takes_new_session_id, tui_add_server,
+    tui_secret_variable,
 };
 use meridian_engine::events::HarnessEvent;
 use meridian_engine::{LaunchMode, plain_path};
@@ -42,13 +43,6 @@ const DEFAULT_HARNESS: HarnessKind = HarnessKind::Claude;
 enum Begun {
     New(Handoff),
     Continued(Shared),
-}
-
-/// What a TUI has beside the recipe, of which each kind has one.
-struct PlannedFor<'a> {
-    policy: &'a Policy,
-    own_dir: Option<&'a Path>,
-    server: Option<TuiServer<'a>>,
 }
 
 impl Daemon {
@@ -293,11 +287,8 @@ impl Daemon {
             recipe,
             native_id.as_deref(),
             instructions_changed,
-            PlannedFor {
-                policy: &cleared.policy,
-                own_dir: follow.as_ref().map(|it| &*it.directory),
-                server: None,
-            },
+            &cleared.policy,
+            follow.as_ref().map(|it| &*it.directory),
         );
         let plan = plan.map_err(|problem| match &spawn {
             Some(spawn) => invalid(format!(
@@ -433,11 +424,8 @@ impl Daemon {
         recipe: &Recipe,
         native_id: Option<&str>,
         instructions_changed: bool,
-        PlannedFor {
-            policy,
-            own_dir,
-            server,
-        }: PlannedFor,
+        policy: &Policy,
+        own_dir: Option<&Path>,
     ) -> io::Result<TuiPlan> {
         let meridian = self.own_path()?;
         let instructions = recipe.system_prompt_hash.as_ref();
@@ -459,7 +447,6 @@ impl Daemon {
             instructions: instructions.as_deref(),
             agent: recipe.agent.as_deref(),
             instructions_changed,
-            server,
             policy,
             policy_hook: hook.as_ref(),
             passed: &recipe.args,
@@ -502,19 +489,12 @@ impl Daemon {
                             url,
                             secret_variable: variable.unwrap_or(PROXY_SECRET_VARIABLE),
                         };
-                        let native_id = recipe.resume.as_deref();
-                        let policy = recipe.held_to_hash.as_ref();
-                        let policy = policy.map(|hash| read_policy(&thread.input_path(hash)));
-                        let policy = policy.transpose()?.unwrap_or_default();
-                        let on = PlannedFor {
-                            policy: &policy,
-                            own_dir: None,
-                            server: Some(server),
-                        };
-                        launch.args = self
-                            // Its server is told that of each conversation.
-                            .plan_chat(&thread, recipe, native_id, false, on)?
-                            .args;
+                        tui_add_server(
+                            recipe.harness,
+                            &mut launch.args,
+                            server,
+                            recipe.resume.is_some(),
+                        );
                         let secret = self.key.proxy_secret(&launch.handle, launch.proc_num);
                         launch.proxy_secret = Some(secret);
                         break;

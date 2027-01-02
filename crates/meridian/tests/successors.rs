@@ -13,7 +13,7 @@ mod serving;
 mod spawning;
 
 use chats::{CLAUDE, CODEX, Chat, Codex, FAKE};
-use home::{Home, handle_in, text};
+use home::{Home, TestDir, handle_in, text};
 use machines::trusting;
 use serde_json::{Value, json};
 use serving::Hub;
@@ -501,8 +501,8 @@ fn nobody_is_sent_to_a_chat_that_takes_nothing() {
 
 #[test]
 fn work_that_goes_on_in_another_project_is_found() {
+    let elsewhere = TestDir::new("mn-work-");
     let home = Home::new();
-    let elsewhere = tempfile::tempdir().unwrap();
     std::fs::write(
         elsewhere.path().join("meridian.toml"),
         "[project]\nid = 'other'\n",
@@ -623,8 +623,8 @@ fn a_message_that_another_machine_holds_is_not_to_be_sent_again() {
 
 #[test]
 fn what_is_wrong_with_a_successor_keeps_no_message_back() {
+    let elsewhere = TestDir::new("mn-work-");
     let home = Home::new();
-    let elsewhere = tempfile::tempdir().unwrap();
     let config = elsewhere.path().join("meridian.toml");
     std::fs::write(&config, "[project]\nid = 'other'\n").unwrap();
     let first = over(&home, &spawn("one", &[]));
@@ -641,9 +641,22 @@ fn what_is_wrong_with_a_successor_keeps_no_message_back() {
     home.end(&first);
 
     home.kill_daemon();
-    let journal = format!("projects/other/threads/{next}/journal.jsonl");
-    std::fs::write(home.state().join(journal), "{}\n{}\n").unwrap();
-    let (answer, is_taken) = message(&home, &[&first, "once more"]);
+    let journal = home
+        .state()
+        .join(format!("projects/other/threads/{next}/journal.jsonl"));
+    let saved = std::fs::read(&journal).unwrap();
+    let tried = std::panic::catch_unwind(|| {
+        std::fs::write(&journal, "{}\n{}\n").unwrap();
+        message(&home, &[&first, "once more"])
+    });
+    // Recover the live successor from the restored journal: the daemon that saw it damaged
+    // couldn't start supervising it, and teardown has to be able to cancel it.
+    std::fs::write(journal, saved).unwrap();
+    home.run(&["daemon", "stop"]);
+    let (answer, is_taken) = match tried {
+        Ok(result) => result,
+        Err(problem) => std::panic::resume_unwind(problem),
+    };
     assert!(is_taken && answer.get("successors").is_none(), "{answer}");
 }
 

@@ -8,7 +8,6 @@ mod codex;
 mod opencode;
 mod pi;
 mod replay;
-mod task_dir;
 
 use meridian_engine::adapter::{
     AcpProgram, HarnessKind, LaunchError, LaunchRequest, SessionMode, capabilities, plan_launch,

@@ -9,7 +9,6 @@
 mod acp;
 pub mod adapter;
 mod agy;
-mod checkouts;
 mod claude;
 mod codex;
 mod connection;
@@ -27,6 +26,7 @@ mod record;
 mod resolve;
 pub mod setup;
 mod surroundings;
+pub mod transcript;
 mod tui;
 mod unknown;
 #[cfg(windows)]

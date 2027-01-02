@@ -46,7 +46,7 @@ pub(crate) fn settings(policy: &Policy, hook: Option<&PolicyHook>) -> Value {
         let denied: Vec<_> = denied.map(|it| format!("Bash({it})")).collect();
         merge(&mut settings, json!({ "permissions": { "deny": denied } }));
     }
-    if !policy.approval.is_open() && !policy.folders.is_empty() {
+    if !policy.folders.is_empty() {
         let folders = json!({ "additionalDirectories": policy.folders });
         merge(&mut settings, json!({ "permissions": folders }));
     }

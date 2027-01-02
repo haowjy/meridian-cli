@@ -8,8 +8,8 @@ pub use offer::{Look, Seen};
 pub use talk::{Gift, News, Prompt, Talk};
 
 use super::{
-    Instructions, Surroundings, Telling, Tui, TuiConnection, TuiRequest, TuiServerPlan,
-    TuiServerRequest, any_in,
+    Instructions, Surroundings, Telling, Tui, TuiConnection, TuiRequest, TuiServer, TuiServerPlan,
+    TuiServerRequest,
 };
 use crate::ATTEMPT_VARIABLE;
 use crate::codex::{
@@ -28,6 +28,22 @@ use std::path::Path;
 impl Tui for Codex {
     fn args(&self, request: &TuiRequest) -> Result<Vec<String>, &'static str> {
         args(request)
+    }
+
+    fn add_server(&self, args: &mut Vec<String>, server: TuiServer, is_resume: bool) {
+        // `resume <id>` is a subcommand and stays first.
+        let at = if is_resume && args.first().map(String::as_str) == Some("resume") {
+            2.min(args.len())
+        } else {
+            0
+        };
+        let more = [
+            "--remote",
+            server.url,
+            "--remote-auth-token-env",
+            server.secret_variable,
+        ];
+        args.splice(at..at, more.into_iter().map(str::to_owned));
     }
 
     fn instructions(&self) -> Option<Instructions> {
@@ -50,12 +66,8 @@ impl Tui for Codex {
             set.unwrap_or_else(|| it.home().join(".codex"))
         };
         let home = home_of(cli);
-        let is_it = |file: &Path| Ok(file.to_string_lossy().contains(native_id));
-        // By year, month and day.
-        let is_saved = any_in(&home.join("sessions"), |year| {
-            any_in(year, |month| any_in(month, |day| any_in(day, is_it)))
-        });
-        is_saved.unwrap_or(false).then(|| {
+        let saved = self.conversations()?.files_of(&home, native_id);
+        saved.is_ok_and(|it| !it.is_empty()).then(|| {
             let is_elsewhere = home != home_of(shell);
             let elsewhere = is_elsewhere.then(|| in_shell(HOME_VARIABLE, &home));
             format!(
@@ -214,13 +226,9 @@ fn args(request: &TuiRequest) -> Result<Vec<String>, &'static str> {
     }
     let session = request.native_id.filter(|_| request.is_resume);
     let session = session.into_iter().flat_map(|id| ["resume", id]);
-    let server = request.server.into_iter().flat_map(|server| {
-        let secret = ["--remote-auth-token-env", server.secret_variable];
-        ["--remote", server.url].into_iter().chain(secret)
-    });
     let model = request.model.into_iter();
     let model = model.flat_map(|model| ["--model", model]);
-    let args = session.chain(server).chain(model).map(str::to_owned);
+    let args = session.chain(model).map(str::to_owned);
     Ok(args.chain(request.passed.iter().cloned()).collect())
 }
 

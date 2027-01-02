@@ -38,7 +38,7 @@ impl<'a> Scene<'a> {
         let cache = std::env::home_dir().unwrap().join(".cache");
         fs::create_dir_all(&cache).unwrap();
         let work = tempfile::Builder::new().prefix("mlw").tempdir_in(cache);
-        home.work = work.unwrap();
+        home.work = work.unwrap().into();
         let work = home.work.path().canonicalize().unwrap();
         let [main, tree, person] = ["main", "tree", "person"].map(|it| work.join(it));
         fs::create_dir_all(&person).unwrap();

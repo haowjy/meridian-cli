@@ -2,17 +2,18 @@
 
 pub(crate) mod policy;
 pub(crate) mod rules;
-mod task_dir;
+mod transcript;
 
-use crate::checkouts::UserFiles;
+use crate::LaunchMode;
 use crate::contract::{
     AcpProgram, AdapterStep, ChatClient, CliAdapter, Harness, HarnessCapabilities, HarnessKind,
     LaunchError, LaunchPlan, LaunchRequest, NewInstructions, Owed, Phase, Readiness, SessionMode,
-    Surroundings, Usage, cancelled, failed, text, text_if_any,
+    Surroundings, Usage, UserFiles, cancelled, failed, text, text_if_any,
 };
 use crate::events::HarnessEvent;
 use crate::own_files::OwnFiles;
 use crate::policy::{Approval, Call, HookRefusal, Policy};
+use crate::transcript::Conversations;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -55,6 +56,10 @@ impl Harness for Agy {
 
     fn store(&self, cli: Surroundings) -> Option<PathBuf> {
         Some(cli.home().join(PERSONS))
+    }
+
+    fn conversations(&self) -> Option<&'static Conversations> {
+        Some(&transcript::CONVERSATIONS)
     }
 
     fn session_variable(&self) -> Option<&'static str> {
@@ -149,7 +154,7 @@ impl Harness for Agy {
         true
     }
 
-    fn leaves_open(&self, policy: &Policy) -> Vec<String> {
+    fn leaves_open(&self, policy: &Policy, _: LaunchMode) -> Vec<String> {
         policy::leaves_open(policy)
     }
 
@@ -179,10 +184,6 @@ impl Harness for Agy {
         // `agy` ignores one that isn't JSON too.
         let saved = serde_json::from_str(&saved).unwrap_or_default();
         let mut settings = Map::new();
-        // What the other settings of a launch have ([`task_dir`]) is the saved list, too.
-        if let Some(Value::Object(given)) = &request.task_dir_settings {
-            settings.clone_from(given);
-        }
         policy::add_settings(&mut settings, &saved, &request.policy)?;
         if let Some(ours) = &request.own_dir {
             // It would be one of the agent's own folders, with the hook that holds it.
@@ -190,14 +191,6 @@ impl Harness for Agy {
             policy::add_rule(&mut settings, &saved, "deny", rule)?;
         }
         Ok(Some(settings.into()))
-    }
-
-    fn task_dir_settings(
-        &self,
-        request: &LaunchRequest,
-        files: &UserFiles,
-    ) -> Result<Option<Value>, String> {
-        task_dir::settings(request, files)
     }
 
     fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter> {
@@ -253,8 +246,7 @@ fn args(request: &LaunchRequest) -> Vec<OsString> {
     if let Some(model) = &request.model {
         flag("--model", model);
     }
-    let settings = request.policy_settings.as_ref();
-    if let Some(settings) = settings.or(request.task_dir_settings.as_ref()) {
+    if let Some(settings) = request.policy_settings.as_ref() {
         flag("--settings", &settings.to_string());
     }
     args.extend(
