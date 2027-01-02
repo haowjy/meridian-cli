@@ -2,15 +2,14 @@
 //! server behind it, if it has one. `process.rs` watches both.
 
 use super::briefing::give;
-use super::clearance::{Before, Cleared, Launching, Seen};
+use super::clearance::{Before, Cleared};
 use super::context::{instead_of, synced_clone};
 use super::converse::{conversation, only_showed};
 use super::dry_run::{length_of_instructions, would_start};
 use super::from::{Chosen, Handoff};
 use super::held::HeldMessage;
-use super::instructions::price;
 use super::launch::{
-    Overrides, Profile, ResumeAs, Texts, check_work, give_instructions, where_a_chat_works,
+    Overrides, Profile, ResumeAs, Texts, check_work, give_instructions, price, where_a_chat_works,
 };
 use super::plugins;
 use super::process::{SERVER_ENDED, tui_attempt};
@@ -141,18 +140,19 @@ impl Daemon {
                 let skills = std::mem::take(&mut request.skills);
                 let choice = handoff.choose(asked, skills, Some(DEFAULT_HARNESS));
                 let directory = place.as_ref().expect("a new chat has one").look()?;
-                let settled = self.settle(
-                    &handoff,
-                    choice,
-                    (&project, &directory),
-                    LaunchMode::NativeTui,
-                    &request.env,
-                );
-                let settled = settled.await?;
-                (request.harness, request.model) = (settled.harness, settled.model);
-                (request.effort, request.approval) = (settled.effort, settled.approval);
-                warnings.extend(settled.warnings);
-                settled.profile
+                let (chosen, profile, settled_warnings) = self
+                    .settle(
+                        &handoff,
+                        choice,
+                        (&project, &directory),
+                        LaunchMode::NativeTui,
+                        &request.env,
+                    )
+                    .await?;
+                (request.harness, request.model) = (chosen.harness, chosen.model);
+                (request.effort, request.approval) = (chosen.effort, chosen.approval);
+                warnings.extend(settled_warnings);
+                profile
             }
         };
         let project = &project;
@@ -160,47 +160,42 @@ impl Daemon {
             Some(thread) => self.is_saved(thread, project, &request.env).await?,
             None => false,
         };
-        let look = async |asked: &mut Asked| {
-            if let Some(thread) = &thread {
-                self.out_of_the_way(asked, thread).await?;
-            }
-            if let Some(answer) = self.repeated(asked)? {
-                return Ok(Seen::Answer(answer));
-            }
-            self.takes_new_work()?;
-            let profile = profile.as_ref();
-            let (native_id, recipe, before) = match (&thread, &place) {
-                (Some(thread), _) => {
-                    let (native_id, recipe) =
-                        self.continued_chat(asked, thread, &request, project, profile, is_saved)?;
-                    (native_id, recipe, Some(Before::of(&thread.borrow())))
-                }
-                (None, place) => {
-                    let place = place.as_ref().expect("a new chat has one");
-                    let (native_id, recipe) =
-                        self.new_chat(asked, place, &request, project, profile)?;
-                    (native_id, recipe, None)
-                }
+        match &thread {
+            Some(thread) => self.out_of_the_way(asked, thread).await?,
+            None => self.identify_again(asked)?,
+        }
+        if let Some(answer) = self.repeated(asked)? {
+            return match answer {
+                ClientResponse::ChatLaunch(launch) => self.complete(launch, project).await,
+                answer => Ok(answer),
             };
-            let launching = Launching::new(recipe, before.as_ref(), project, &request.env)?;
-            Ok(Seen::Launch(launching, native_id))
-        };
-        let launch = match self.clear(asked, look).await? {
-            Seen::Answer(ClientResponse::ChatLaunch(launch)) => launch,
-            Seen::Answer(answer) => return Ok(answer),
-            Seen::Launch(cleared, native_id) => {
-                let begun = match thread {
-                    Some(thread) => Begun::Continued(thread),
-                    None => Begun::New(handoff, request.work.take()),
-                };
-                let prompt = request.prompt.take();
-                let dry_run = request.dry_run;
-                let (warnings, started) = ((warnings, prompt, dry_run), native_id);
-                match self.start_chat(asked, begun, project, warnings, started, cleared)? {
-                    ClientResponse::ChatLaunch(launch) => launch,
-                    answer => return Ok(answer),
-                }
+        }
+        self.takes_new_work()?;
+        let profile = profile.as_ref();
+        let (native_id, recipe, before) = match (&thread, &place) {
+            (Some(thread), _) => {
+                let (native_id, recipe) =
+                    self.continued_chat(asked, thread, &request, project, profile, is_saved)?;
+                (native_id, recipe, Some(Before::of(&thread.borrow())))
             }
+            (None, place) => {
+                let place = place.as_ref().expect("a new chat has one");
+                let (native_id, recipe) =
+                    self.new_chat(asked, place, &request, project, profile)?;
+                (native_id, recipe, None)
+            }
+        };
+        let cleared = self.clear(asked, recipe, before.as_ref(), project, &request.env)?;
+        let begun = match thread {
+            Some(thread) => Begun::Continued(thread),
+            None => Begun::New(handoff, request.work.take()),
+        };
+        let prompt = request.prompt.take();
+        let dry_run = request.dry_run;
+        let warnings = (warnings, prompt, dry_run);
+        let launch = match self.start_chat(asked, begun, project, warnings, native_id, cleared)? {
+            ClientResponse::ChatLaunch(launch) => launch,
+            answer => return Ok(answer),
         };
         self.complete(launch, project).await
     }
@@ -326,12 +321,7 @@ impl Daemon {
             Some(thread) => thread.borrow().state.work_dir_name.clone(),
             None => work.or_else(|| handoff.work()),
         };
-        warnings.extend(price(
-            &before.borrow().state,
-            recipe,
-            project,
-            instructions_changed,
-        ));
+        warnings.extend(price(&before.borrow().state, recipe, project));
         let handle = thread.borrow().handle.clone();
         let (proc_num, attempt_id, _) = self.next_attempt(&thread);
         let follow = self.to_follow(&thread.borrow(), proc_num, recipe)?;

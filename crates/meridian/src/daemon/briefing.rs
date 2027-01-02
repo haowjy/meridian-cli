@@ -285,8 +285,8 @@ pub fn give(
             work.path().map(Path::to_owned),
         ),
     ];
-    let contexts = project.contexts().0.into_iter();
-    let contexts = contexts.map(|it| (variable_of(&it.name), Some(it.path)));
+    let contexts = project.contexts().0.iter();
+    let contexts = contexts.map(|it| (variable_of(&it.name), Some(it.path.clone())));
     for (name, path) in paths.into_iter().chain(contexts) {
         let Some(path) = path else {
             continue;

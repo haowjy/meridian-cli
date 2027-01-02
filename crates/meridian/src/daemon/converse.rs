@@ -7,14 +7,13 @@
 //! dropped, with nothing journaled.
 
 use super::briefing;
-use super::clearance::{Before, Cleared, Launching, Seen};
+use super::clearance::{Before, Cleared};
 use super::control::may_control;
 use super::deliver::{LONGEST, MOST_IN_CHAT};
 use super::describe::Reader;
 use super::environment::Environment;
 use super::held::HeldMessage;
-use super::instructions::price;
-use super::launch::{Overrides, Profile, ResumeAs, Texts, must_be_takeable};
+use super::launch::{Overrides, Profile, ResumeAs, Texts, must_be_takeable, price};
 use super::openings::{Opening, OpeningKind};
 use super::process::Start;
 use super::requests::{Asked, invalid};
@@ -132,52 +131,41 @@ impl Daemon {
     ) -> io::Result<ClientResponse> {
         let thread = self.thread(handle)?;
         let changed = thread.borrow().changed.clone();
-        let answered = |answer: io::Result<_>| answer.map(Seen::Answer);
-        let mut readied: Option<Rc<Readied>> = None;
-        let look = async |asked: &mut Asked| {
-            loop {
-                let change = changed.notified();
-                match self.receives(asked, &thread, &mut delivery)? {
-                    Receives::InChat { because, is_cold } => {
-                        let kept = Kept::ForChat { is_cold };
-                        return answered(self.keep(asked, &thread, &delivery, because, kept));
-                    }
-                    Receives::Refuses(because, successors) => {
-                        let kept = Kept::Refused(successors);
-                        return answered(self.keep(asked, &thread, &delivery, because, kept));
-                    }
-                    Receives::Joins => return answered(self.join_open(asked, &thread, &delivery)),
-                    Receives::Closes => change.await,
-                    Receives::Wakes => {
-                        let last = thread.borrow().state.process.proc_num;
-                        let ready = readied.as_ref().filter(|it| it.after == last);
-                        let takeover = delivery.takeover.as_ref().map(|(it, _)| it);
-                        if let Some(ready) = ready {
-                            let (project, profile) = (&ready.project, ready.profile.as_ref());
-                            let (recipe, note) =
-                                self.woken(asked, &thread, takeover, project, profile)?;
-                            let before = Before::of(&thread.borrow());
-                            let launching =
-                                Launching::new(recipe, Some(&before), project, &ready.env)?;
-                            return Ok(Seen::Launch(launching, (ready.clone(), note)));
-                        }
-                        // A login shell and Mars run only for what isn't refused already. A variable only ever narrows what it goes by.
-                        let project = self.project_of(&thread)?;
-                        self.woken(asked, &thread, takeover, &project, None)?;
-                        let ready = self.ready(asked, &thread, &delivery, project).await?;
-                        readied = Some(Rc::new(ready));
-                    }
+        let mut readied: Option<Readied> = None;
+        loop {
+            let change = changed.notified();
+            match self.receives(asked, &thread, &mut delivery)? {
+                Receives::InChat { because, is_cold } => {
+                    let kept = Kept::ForChat { is_cold };
+                    return self.keep(asked, &thread, &delivery, because, kept);
                 }
-                self.identify_again(asked)?;
-                if let Some(answer) = self.repeated(asked)? {
-                    return Ok(Seen::Answer(answer));
+                Receives::Refuses(because, successors) => {
+                    let kept = Kept::Refused(successors);
+                    return self.keep(asked, &thread, &delivery, because, kept);
+                }
+                Receives::Joins => return self.join_open(asked, &thread, &delivery),
+                Receives::Closes => change.await,
+                Receives::Wakes => {
+                    let last = thread.borrow().state.process.proc_num;
+                    let takeover = delivery.takeover.as_ref().map(|(it, _)| it);
+                    if let Some(ready) = readied.as_ref().filter(|it| it.after == last) {
+                        let (project, profile) = (&ready.project, ready.profile.as_ref());
+                        let (recipe, note) =
+                            self.woken(asked, &thread, takeover, project, profile)?;
+                        let before = Before::of(&thread.borrow());
+                        let cleared =
+                            self.clear(asked, recipe, Some(&before), project, &ready.env)?;
+                        return self.wake(asked, thread, delivery, ready, cleared, note);
+                    }
+                    // A login shell and Mars run only for what isn't refused already. A variable only ever narrows what it goes by.
+                    let project = self.project_of(&thread)?;
+                    self.woken(asked, &thread, takeover, &project, None)?;
+                    readied = Some(self.ready(asked, &thread, &delivery, project).await?);
                 }
             }
-        };
-        match self.clear(asked, look).await? {
-            Seen::Answer(answer) => Ok(answer),
-            Seen::Launch(cleared, (ready, note)) => {
-                self.wake(asked, thread, delivery, &ready, cleared, note)
+            self.identify_again(asked)?;
+            if let Some(answer) = self.repeated(asked)? {
+                return Ok(answer);
             }
         }
     }
@@ -582,12 +570,10 @@ impl Daemon {
             .as_ref()
             .map(Profile::warnings)
             .unwrap_or_default();
-        let is_renewed = cleared.instructions_changed;
         warnings.extend(price(
             &thread.borrow().state,
             cleared.recipe(),
             &ready.project,
-            is_renewed,
         ));
         warnings.append(&mut cleared.warnings);
         if is_takeover || ready.profile.is_some() {

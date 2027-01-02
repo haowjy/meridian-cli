@@ -27,7 +27,6 @@ mod hub_problems;
 mod hub_requests;
 mod hub_trust;
 mod index;
-mod instructions;
 mod launch;
 mod link;
 mod live;

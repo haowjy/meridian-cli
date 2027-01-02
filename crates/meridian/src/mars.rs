@@ -111,7 +111,7 @@ pub fn models_equivalent(recorded: &str, requested: &str) -> bool {
 }
 
 /// Arguments of `mars build launch-bundle`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct LaunchBundleArgs {
     pub agent: Option<String>,
     /// It adds those that these bring along.

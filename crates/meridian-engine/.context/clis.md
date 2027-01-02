@@ -29,11 +29,10 @@ In there, by the conversation's ID (`transcript.rs` of each CLI):
 
 - **OpenCode writes to its database meanwhile** (in WAL mode, where a reader holds up nobody): it is opened read-only, in one short transaction.
 - **A line may be cut, or hold half of a character** where a CLI cut a text (Claude does). Such a line is mended and not dropped.
-- **The name of a file says whose it is, and the file says it too**, but for `agy`'s: Claude in `sessionId` of every line, Codex in its first line, Pi in its header. In 4,600 files of one
-  person they never differed. Pi's ID is all that follows the first `_`, and a person may choose one with a `_` in it.
+- **The name of a file says whose it is, and the file says it too**, but for `agy`'s: Claude in `sessionId` of every line, Codex in its first line, Pi in its header. Pi's ID is all that follows the first `_`, and a person may choose one with a `_` in it.
 - **Pi's file is a tree**: the conversation is the branch that ends at the last entry, and what another branch says isn't shown. An entry that can't be used (no ID, no `parentId`, or a
   `leaf`, which another Pi storage writes) never becomes that end: the one before it stays, and the reader marks the conversation incomplete (`Summary::incomplete`).
-- **Claude and Codex once had a message's text elsewhere** (`message` or `text` of a Claude line, `payload.text` of a Codex one), as Python Meridian still reads it. None of the 3,900 files looked at has that, so the Rust readers don't check them.
+- **Claude and Codex once had a message's text elsewhere** (`message` or `text` of a Claude line, `payload.text` of a Codex one), as Python Meridian still reads it. Those legacy fields are absent in current transcripts, so the Rust readers don't check them.
 
 Not seen from outside: Pi's `sessionDir` setting and `--session-dir`, and a wrapper program that sets one of the variables itself.
 
@@ -67,7 +66,7 @@ payloads are kept as received; the CLI itself may already have shortened them.
 - **Claude calls the model before it writes a message down**, so neither `started` nor an event of a reply that was
   running already proves that Claude has saved the message. The first event of a reply that began later does, and so
   does `result`, which comes alone after a failed call. With an API that answers within 0.1 s the model is faster than
-  the write, which is what `CLAUDE_CODE_EAGER_FLUSH` prevents, though not for a message that joins (16 of 20 saved).
+  the write, which is what `CLAUDE_CODE_EAGER_FLUSH` prevents, though not for a message that joins.
 - **Claude reports background work as over only after the execution that answers it.** So one that ends while
   `background_running` is set followed work, and a host must count its reply.
 - **A headless Claude goes to another session when it is sent `/clear`** or an alias of it. `claude.rs` sends no
@@ -170,8 +169,7 @@ What `clients/claude/register.ts` rests on, 2.1.358:
 
 - **Pi gets every message as `prompt` with `streamingBehavior: "steer"`**, idle or busy. After its `steer` and
   `follow_up` commands, an idle Pi keeps the message and runs nothing.
-- **Pi writes a message down between its `message_start` and `message_end`.** Killed at the first, Pi lost the message 5
-  of 5 times.
+- **Pi writes a message down between its `message_start` and `message_end`.** Killed at the first, Pi loses the message.
 - **An interrupt of Pi has an order**: the last message's reply, `clear_queue`, a no to each open question, `abort`.
   In another order Pi does nothing, leaves a queued message for the next execution, or waits for a person. The next message
   waits until `abort` is answered.
@@ -307,8 +305,8 @@ without an account. Run it after each update of `agy`. As seen with 1.6.5 on Lin
   `config/import_manifest.json` in the launch.
 - **In the person's `~/.gemini` stay** `antigravity-cli/mcp/meridian-next-chat_meridian/meridian.json`, the description of our tool, and sometimes the
   empty directory `antigravity-cli/plugin_data/meridian-next-chat/`. `agy` makes both, runs nothing by them, and doesn't tell its model of them.
-- **Only the last `--settings` counts, and a list in it takes the place of the saved one.** So what the person passed, or else saved, goes into
-  ours with the rule `mcp(meridian-next-chat_meridian/*)`. Their `deny` rules stay. A `settings.json` that isn't JSON, as with a
+- **Only the last `--settings` counts, and an allow list in it takes the place of the person's.** So what the person passed, or else saved, goes into
+  ours (`agy::policy_settings`, and for a chat the rule `mcp(meridian-next-chat_meridian/*)`). Their `deny` rules stay. A `settings.json` that isn't JSON, as with a
   comment in it, `agy` ignores whole.
 - **It holds the lock `antigravity-cli/presence/<ID>.lock` for the conversation on its screen**: a new one from its first prompt on, half a second
   after Enter, and one that goes on or that `/clear`, `/resume` or `/fork` shows at once. The file stays there without the lock.
@@ -356,14 +354,13 @@ is gone or crashes. A hook that takes too long is worse: each CLI then lets the 
   - The hook sees no tool that runs at the provider, and not `update_plan`. A setting takes those away (`SWITCHES`).
   - An agent that asks has a permission profile and not `workspace-write`, in which no agent can commit in a main checkout: Codex closes each
     `.git`. With a rule for the repository it can. Its hooks and `config` stay closed, since they name programs that git runs outside of
-    the sandbox later. In `auto`, Codex's reviewer can still approve writes outside the configured folders when the prompt asks for them:
-    the folders save a question and are no fence in any of the three CLIs.
+    the sandbox later.
   - **A conversation that is resumed or copied keeps the permissions it was saved with**, whatever the server's arguments say. So each request that
     opens one names ours (`add_to`), also those of a chat's TUI, which names none itself.
 - **`agy --mode auto` works headless.** It runs a command in its sandbox, and a model decides on one that is to leave that. A refusal ends the
   turn, and so does each command that asks in a spawn in `confirm`, as nobody can answer there.
   - Rules for `write_file(<directory>)` open and close directories for the sandbox too. So it can commit there, with the repository's hooks and
-    `config` closed. `meridian` doesn't reach the daemon from the sandbox: the agent runs it outside, once the model lets it.
+    `config` closed. In `auto`, the agent runs `meridian` outside the sandbox once the model approves it.
   - **A `toolPermission` of `always-proceed` that the person saved goes above every mode**, so a launch in `auto` or `confirm` names its own. The
     default mode is `auto` now, so `confirm` has to be said as `agentMode: ""`. It asks about commands, and not about edits.
   - A shared server runs hooks in its own environment, without our marker. So a spawn and a chat both have `--no-server`.
@@ -385,7 +382,6 @@ worktree of it (Claude 2.1.358, Codex 0.180.0, `agy` 1.6.5, OpenCode 2.6.7, Pi 1
   - **Codex** gets `Policy::folders` in its sandbox filesystem rules in `auto` and `confirm` (where `auto_review` can still approve writes outside them); in `open`, `sandbox_mode="danger-full-access"` already lets it work anywhere.
   - **`agy`** gets `read_file`/`write_file` allow rules for `Policy::folders` in `auto` and `confirm` (`agy/policy.rs`). In `open`, `--dangerously-skip-permissions` already lets `agy` read, edit and run commands in a linked worktree even when the person's settings have `toolPermission: proceed-in-sandbox` or `enableTerminalSandbox: true`.
 - **Accepted limit: a relative `deny` rule in a repository's settings is not repeated for a linked worktree.** Claude and `agy` resolve relative rules (such as `Read(/.env)` or `denyRead: ["./.env"]` in `.claude/settings.json`) against the start directory (the main checkout) only. Meridian does not parse or rewrite repository settings for a linked worktree, so a relative `deny` rule that closes a file in the main checkout does not close the matching file in a linked worktree.
-- **An allow list in `--settings` takes the place of the person's** in `agy`, so theirs is in it (`agy::policy_settings`); their `deny` stays.
 - **Claude and Codex can take an agent in the place of their own prompt**, with what is appended behind it: Claude with `--agents <json>
   --agent <name>` (2.1.358), Codex with `baseInstructions` in the request that opens the thread. Claude has to be told at every start.
 - **`developerInstructions` in a request that opens a Codex thread replace those of the person's configuration.** So
@@ -430,8 +426,8 @@ What each CLI does with another text for a conversation that is there, by `crate
 - **Claude sends the one it wrote down with the first request**, also after `--fork-session` and `/resume`. With
   `--system-prompt-snapshot off` it sends the launch's own, and leaves what it wrote down, so that the next launch without
   the option has the old one again. Then the first turn reads the whole conversation again (Haiku: 7,114 tokens written to the
-  cache in place of 45), and later ones don't. The option came with 2.1.257 (2.1.253 to 2.1.256 were never published). A
-  Claude before it takes each launch's own, but ends with `unknown option` if it is given that. Why the option isn't
+  cache in place of 45), and later ones don't. The option came with 2.1.257; an older Claude takes each launch's own and fails
+  with `unknown option` if given it. Why the option isn't
   always there: Claude's own part of the prompt would be made anew too, and every update of Claude would cost the cache.
 - **A compaction and `/clear` end what Claude wrote down before, with the option too.** So a chat needs the option no more after
   them, and `read_tui_hook` says so for the hook's sources `compact` and `clear`. Tried with 2.1.358 by the requests that it
@@ -478,8 +474,8 @@ What each CLI does with another text for a conversation that is there, by `crate
   so it can come twice. A new event that matters needs its counterpart in `on_transcript`.
 - **A look counts only if no execution began or ended while it was taken**, by the events or by the transcript, which is
   read last. Its parts are of different moments, and only then do they fit together. Otherwise all of it is thrown away
-  and taken again with the next tick, and so is one with a request that failed. Mending one with the endings that came
-  meanwhile was tried: each order needed a rule of its own.
+  and taken again with the next tick, and so is one with a request that failed. Mending a look with concurrent endings is
+  brittle because each event order needs its own rule.
 - **An OpenCode event can arrive long after a look told it**, as events and replies come over two connections. Only
   the session's log orders the two: `durable.seq` in an event, and the `log.synced` that ends `GET
   /api/experimental/session/{id}/log?after=…`, which a look asks for first. An event whose `seq` isn't above that is
@@ -517,8 +513,7 @@ What each CLI does with another text for a conversation that is there, by `crate
 - **OpenCode keeps a message that its execution didn't take**, and runs it with the next one, even in a later process.
   The adapter withdraws its own (`msg_meridian_`) and leaves the rest: a fork's notice is one of them.
 - **OpenCode's background service runs on what was cut off**, with nobody asking for it. A bare `opencode` starts that service
-  (`opencode serve --service`), and so do most other commands of the CLI. Until Mars 0.56.10, so did a refresh of Mars's list of
-  models. OpenCode marks a session in its database while an
+  (`opencode serve --service`), and so do most other commands of the CLI. OpenCode marks a session in its database while an
   execution runs (`session_v2.time_suspended`), and only an execution that succeeds, fails or is interrupted takes the mark
   away. One that ends with its server keeps it, also after a closed stdin, SIGINT or SIGTERM. When the service starts, it
   gives each marked session a message ("The server restarted while you were working…") and runs it, whichever process it was
@@ -569,18 +564,17 @@ What each CLI does with another text for a conversation that is there, by `crate
 - **`!command` and the built-in terminal get no `OPENCODE_SESSION_ID`**, though what the agent runs does.
 - **An OpenCode MCP server says of each call which session it is from** (`_meta`, `ai.opencode/sessionID`): after `/new` and in a fork too.
   A subagent's is its own, which `parentID` ties to the one that began it. So the shim asks OpenCode about each session that begins to work and that
-  no TUI has used (`Link::meet`), and about the sessions above it. In 38 tries, with a model that answers at once, that was on record before the subagent's first call.
+  no TUI has used (`Link::meet`), and about the sessions above it. Nothing makes that faster than the subagent's first call, but it always was in tests with a model that answers at once.
 - **An MCP server in `OPENCODE_CONFIG_CONTENT` is there for one process**, in every directory, beside those of the person's files. One of the same name
   replaces theirs. The variable may mix OpenCode's old and new forms, so ours goes under `mcp.servers` whatever else is in it. What
   the agent's shell runs gets the variable too.
 - **OpenCode's rules can't say "allow, unless the person denies it"**: the last one that matches counts, an agent's own come after all others, and a `policy` can
-  only forbid. So there is no rule for our tool, and the shim answers `permission.asked` for it. In 1,370 looks at the TUI
-  the question never showed. A tool that is denied isn't offered to the model at all.
+  only forbid. So there is no rule for our tool, and the shim answers `permission.asked` for it. The TUI was never
+  seen to show the question. A tool that is denied isn't offered to the model at all.
 - **OpenCode gives a tool call twelve hours**, and `mcp.*.timeout.execution` changes that. A server that isn't there within two seconds of the first prompt is
   left out of that turn. One that dies in a call gives the model the reason, and is started again for the next.
 - **OpenCode keeps what tools a server has** for a month, in its database (`kv`, `mcp/tools/<hash>`): their names and descriptions, under a hash of the
   configuration. Ours is always the same for one build, so it is one server's worth of rows, and OpenCode does nothing by them unless it is given that server.
-- **OpenCode keeps the open tabs by the server's address**, and ours has another port each time. So they aren't there the next time, and
-  each start leaves two small files in OpenCode's state directory.
+- **OpenCode keeps the open tabs by the server's address**, and writes two small files per address in its state directory; a server on a new port starts without earlier tabs.
 - **A fork takes the instruction entry with it**, so only one that began elsewhere is given a new one. OpenCode then says in the
   conversation that its instructions were updated.

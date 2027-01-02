@@ -7,7 +7,7 @@ and `chat_start.rs` do this.
 
 - **A login shell and Mars run only for what isn't refused already** (`Daemon::may_begin`, `Daemon::woken`). Both are asked
   again after them, since an answer from before an `await` is old.
-- **What the agent is held to is worked out anew at each start, in `daemon/policy.rs` alone** (`hold`, called by `Launching::new`): from the profile
+- **What the agent is held to is worked out anew at each start, in `daemon/policy.rs` alone** (`hold`, called by `Daemon::clear`): from the profile
   as Mars gave it to this conversation (`Recipe::policy_hash`), the settings, what was chosen by hand and the most that whoever starts it may give.
   It goes into `inputs/` as an engine's `Policy` (`Recipe::held_to_hash`), and shim, chat client and hook read it there. One that can't be read is
   no agent that is held to nothing: the start fails, and the hook refuses each call.
@@ -41,7 +41,7 @@ and `chat_start.rs` do this.
 ## What a conversation goes by
 
 - **Which instructions a conversation has is journaled with its thread** (`State::instructions_held`, by the name in
-  `inputs/`), and `State::may_lack` alone says from that whether the next process has to give them anew. Unknown counts
+  `inputs/`), and `Recipe::may_miss_in` alone says from that whether the next process has to give them anew. Unknown counts
   as lacking, so a kill between giving them and the record gives them twice and never not at all.
 - **To have none is known like any other text**, under an empty name (`Recipe::instructions`), and an agent is told when its
   instructions are taken away. Never take an absent name for that: it means that nobody knows.

@@ -564,7 +564,6 @@ fn acp_launch_is_of_the_program_it_names() {
         "acp is spoken by many programs, and the launch names none"
     );
     asked.cli_path = Some("/bin/agent".into());
-    asked.cli_version = Some("0.0.1".into());
     asked.account_dir = Some("/accounts/work".into());
     assert_eq!(refusal(&asked), "acp can't take an account directory");
     asked.acp = Some(AcpProgram {
