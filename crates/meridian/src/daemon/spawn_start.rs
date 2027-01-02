@@ -49,7 +49,7 @@ impl Daemon {
         env: Environment,
     ) -> io::Result<ClientResponse> {
         let (project, place) = self.placed(asked, new.caller_dir.take(), new.task_dir.take())?;
-        let handoff = self.handoff(asked, &new.from, (&project, &place)).await?;
+        let handoff = self.handoff(asked, &new.from, &project).await?;
         let prepared = self.prepare(&asked.caller, (project, place), &task, new, handoff, env);
         let prepared = prepared.await?;
         let look = async |asked: &mut Asked| {

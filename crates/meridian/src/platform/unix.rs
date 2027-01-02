@@ -371,6 +371,11 @@ pub fn link(target: &Path, link: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(target, link)
 }
 
+/// Make a claim (`ids`), which says `target`. Of those who do it at once one alone succeeds.
+pub fn claim(target: &Path, path: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(target, path)
+}
+
 /// Whether that link is still there. What is at the target may have changed.
 pub fn is_link(target: &Path, link: &Path) -> bool {
     fs::read_link(link).is_ok_and(|it| it == target)

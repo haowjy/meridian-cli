@@ -59,8 +59,8 @@ fn may_replace(
             "{who} isn't trusted, so there is no key to replace: `meridian-next hub trust {who}`"
         ))),
         Some(peer) if peer.fingerprint != fingerprint && !replace => Err(refused(format!(
-            "{who} is trusted already, with another key. If it joined again since, run `meridian-next hub trust \
-             --replace {who}`. If not, someone may be posing as it"
+            "{who} is trusted already, with another key. If it has a new key since, because the old one was \
+             revoked or lost, run `meridian-next hub trust --replace {who}`. If not, someone may be posing as it"
         ))),
         _ => Ok(()),
     }
@@ -86,8 +86,9 @@ pub fn problem_of(judged: &Judged) -> Option<HubProblem> {
                 "key_changed",
                 format!("the hub shows another key for {name} ({id}) than the one that is trusted"),
                 format!(
-                    "If {name} joined again since, compare fingerprints with it and run `meridian-next hub trust \
-                     --replace {word}`. If not, someone may be posing as it. Until then only the old key is trusted."
+                    "A machine gets a new key only after its old one was revoked or lost. If that is so, compare fingerprints with \
+                     {name} and run `meridian-next hub trust --replace {word}`. If not, someone may be posing as it. Until \
+                     then only the old key is trusted."
                 ),
             )
         }
@@ -117,7 +118,7 @@ pub fn problem_of(judged: &Judged) -> Option<HubProblem> {
             ),
             match holder {
                 Holder::Trusted(old) => format!(
-                    "If that one has left the hub and joined again, it is this one now: run `meridian-next hub trust \
+                    "If that one was set up anew, it is this one now: run `meridian-next hub trust \
                      --remove {old}`, then trust {id} after comparing fingerprints. Until then {name} means {old} here."
                 ),
                 _ => format!("Here {name} doesn't mean {id}. Name it by its ID."),
@@ -282,8 +283,7 @@ impl Daemon {
                 "what the hub passes on as {who} isn't signed by the key in it, so it may not be trusted"
             ))),
             Some(Known::Gone { left: true, .. }) => Err(invalid(format!(
-                "{who} has left the hub. If it joined again, it has another ID, which `meridian-next hub list` shows: \
-                     trust that one"
+                "{who} has left the hub, which shows its key again once it has joined again"
             ))),
             Some(Known::Gone { left: false, .. }) => {
                 Err(invalid(format!("{who} was revoked on the hub. {give}")))
@@ -308,7 +308,7 @@ impl Daemon {
         };
         let next_step = match holder {
             Holder::Trusted(other) => format!(
-                ". If that one has left the hub and joined again as this one, run `meridian-next hub trust --remove \
+                ". If that one was set up anew and is this one now, run `meridian-next hub trust --remove \
                  {other}` first. If it only has another name by now, do so too, and trust both again"
             ),
             _ => String::new(),

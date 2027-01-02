@@ -39,15 +39,17 @@ use tokio::time::{Instant, sleep};
 pub use platform::{ClientStream, Listener, ServerStream};
 
 pub const HOME_VARIABLE: &str = "MERIDIAN_NEXT_HOME";
+/// Python Meridian's, which this program goes by too: the two can share a home.
+const SHARED_HOME_VARIABLE: &str = "MERIDIAN_HOME";
 pub const BUILD: &str = env!("CARGO_PKG_VERSION");
 
 /// Of every file in a home that another build reads. **Raise it for whatever an earlier build would get wrong**, and have this one read
 /// what is there all the same: nothing of a home is lost by an upgrade. A daemon refuses a home with a higher one, so only what an
 /// earlier build may ignore comes without that ([`Fact`](crate::daemon::state::Fact)).
-pub(crate) const STATE_VERSION: u32 = 10;
+pub(crate) const STATE_VERSION: u32 = 11;
 
 /// The first that every later build reads. Those before it are of development builds.
-const OLDEST_READ: u32 = 10;
+const OLDEST_READ: u32 = 11;
 
 pub(crate) const VERSION_FILE: &str = "state-version";
 
@@ -142,22 +144,25 @@ impl Home {
 
     /// Stopping a service must work even when its daemon can't read this home.
     pub fn environment_root() -> io::Result<PathBuf> {
-        let set = std::env::var_os(HOME_VARIABLE).filter(|home| !home.is_empty());
-        let root = match set {
-            Some(root) => PathBuf::from(root),
+        let named = [HOME_VARIABLE, SHARED_HOME_VARIABLE]
+            .into_iter()
+            .find_map(|it| std::env::var_os(it).filter(|home| !home.is_empty()));
+        let root = match named {
+            Some(root) => from_tilde(root.into()),
             None => std::env::home_dir()
                 .ok_or_else(|| error(io::ErrorKind::NotFound, "no home directory"))?
                 .join(".meridian-next"),
         };
-        let real = resolved(&root)?;
-        for python in other_homes() {
-            if resolved(&python)? == real {
-                let problem = format!(
-                    "{} is Python Meridian's home; set {HOME_VARIABLE} to another directory",
-                    python.display()
-                );
-                return Err(error(io::ErrorKind::InvalidInput, problem));
-            }
+        // Until everything of Python Meridian's has been brought over, it alone writes there.
+        if let Some(usual) = usual_home()
+            && resolved(&usual)? == resolved(&root)?
+        {
+            let problem = format!(
+                "{} is the home of your own Meridian, which meridian-next doesn't use yet. Set {HOME_VARIABLE} to another \
+                 directory",
+                usual.display()
+            );
+            return Err(error(io::ErrorKind::InvalidInput, problem));
         }
         Ok(root)
     }
@@ -426,20 +431,19 @@ impl DaemonLog {
 /// How this program begins to say what it failed of.
 pub const FAILED: &str = "meridian-next: ";
 
-/// Where Python Meridian may keep its state, as far as this process's environment says: they needn't be there. The daemon
-/// gets no `MERIDIAN_HOME` ([`Home::environment`]), so it knows only the usual place.
-pub fn other_homes() -> Vec<PathBuf> {
-    let set = std::env::var_os("MERIDIAN_HOME").filter(|home| !home.is_empty());
-    set.map(PathBuf::from)
-        .into_iter()
-        .chain(python_home())
-        .collect()
+/// A shell leaves the `~` in a quoted value, and Python Meridian means the same directory by it.
+fn from_tilde(path: PathBuf) -> PathBuf {
+    match (path.strip_prefix("~"), std::env::home_dir()) {
+        (Ok(rest), Some(home)) => home.join(rest),
+        _ => path,
+    }
 }
 
-/// Unless `MERIDIAN_HOME` says otherwise.
-fn python_home() -> Option<PathBuf> {
+/// Where Python Meridian keeps its state unless `MERIDIAN_HOME` says otherwise. It needn't be there.
+pub fn usual_home() -> Option<PathBuf> {
     if cfg!(windows) {
-        let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        let local = std::env::var_os("LOCALAPPDATA").filter(|it| !it.is_empty());
+        let local = local.map(PathBuf::from);
         let local = local.or_else(|| Some(std::env::home_dir()?.join("AppData/Local")));
         return Some(local?.join("meridian"));
     }
@@ -455,6 +459,17 @@ fn resolved(path: &Path) -> io::Result<PathBuf> {
         .ok_or_else(|| error(io::ErrorKind::NotFound, path.display().to_string()))?;
     let rest = path.strip_prefix(parent).expect("it is an ancestor");
     Ok(real.join(rest))
+}
+
+/// None where there is no such directory. A name that isn't Unicode is left out, as Meridian makes none.
+pub fn names_in(directory: &Path) -> io::Result<Vec<String>> {
+    let entries = match fs::read_dir(directory) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    let name = |entry: io::Result<fs::DirEntry>| entry.map(|it| it.file_name().into_string().ok());
+    let names: io::Result<Vec<_>> = entries.map(name).collect();
+    Ok(names?.into_iter().flatten().collect())
 }
 
 /// Put a file only this user can read in place, whole and to stay, whatever is cut off or crashes meanwhile. It is one

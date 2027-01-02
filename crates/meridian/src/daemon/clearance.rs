@@ -123,7 +123,7 @@ impl Launching {
             recipe,
             texts,
             env,
-            open_env: open_env(project),
+            open_env: open_env(project.root.as_deref(), &project.config),
             root: project.root.clone(),
         })
     }

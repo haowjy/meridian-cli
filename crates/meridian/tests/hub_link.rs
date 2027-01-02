@@ -250,6 +250,7 @@ fn a_copy_that_leaves_first_locks_nobody_out() {
         (&row["trusted"], &row["problem"]),
         (&json!(true), &Value::Null)
     );
+    std::fs::remove_file(copy.file("machine.json")).unwrap();
     copy.join(&hub);
     assert_ne!(copy.id(), id);
     assert_eq!(laptop.status()["connection"], "connected");
@@ -282,6 +283,7 @@ fn a_copied_home_is_shut_out_until_it_is_a_machine_of_its_own() {
     let begun = Instant::now();
     laptop.until(&["status"], |it| it["connection"] == "connected");
     assert!(begun.elapsed() < Duration::from_secs(31), "{begun:?}");
+    std::fs::remove_file(copy.file("machine.json")).unwrap();
     copy.join(&hub);
     assert_ne!(copy.id(), laptop.id());
     assert_eq!(laptop.status()["connection"], "connected");
@@ -324,24 +326,15 @@ fn a_refused_join_leaves_nothing_to_leave() {
     let status = home.status();
     assert_eq!(status["fingerprint"], Value::Null, "{status}");
     assert_eq!(problem_codes(&status), [""; 0]);
-    let left = home.hub(&["leave"]);
-    assert_eq!(
-        (&left["was_joined"], &left["was_unfinished"]),
-        (&json!(false), &json!(false))
-    );
+    assert_eq!(home.hub(&["leave"])["was_joined"], json!(false));
 
-    // Cut off when nobody knows whether the hub took it in.
+    // A key alone is no membership, as when a join was cut off.
     home.join(&hub);
-    let config = home.file("config.toml");
-    std::fs::write(&config, "").unwrap();
+    std::fs::write(home.file("config.toml"), "").unwrap();
     let status = home.until(&["status"], |it| it["connection"] == "not_joined");
     assert_eq!(status["fingerprint"], Value::Null, "{status}");
-    assert_eq!(problem_codes(&status), ["join_unfinished"]);
-    let left = home.hub(&["leave"]);
-    assert_eq!(
-        (&left["was_joined"], &left["was_unfinished"]),
-        (&json!(false), &json!(true))
-    );
+    assert_eq!(problem_codes(&status), [""; 0]);
+    assert_eq!(home.hub(&["leave"])["was_joined"], json!(false));
 }
 
 #[test]
@@ -403,14 +396,14 @@ fn a_revoked_machine_comes_back_with_a_key_that_nobody_trusts_yet() {
     laptop.sees(&id, |it| {
         it["presence"] == "revoked" && it["trusted"] == true
     });
-    let (url, token) = (hub.url(), hub.token(&[]));
-    let refused = desk.hub_refusal(&["join", &url, "--token", &token.text()]);
-    assert!(refused.contains("hub leave"), "{refused}");
-    assert_eq!(desk.fingerprint(), old, "no key is replaced silently");
-    // The key alone was lost.
-    std::fs::remove_file(desk.file("hub/device.key")).unwrap();
-    desk.join_with(&url, &token);
+    // One that no hub takes doesn't cost it the key that it has.
+    let (url, made_up) = (hub.url(), Token::generate(hub.id).text());
+    desk.hub_refusal(&["join", &url, "--token", &made_up]);
+    assert_eq!(desk.fingerprint(), old);
+    let status = desk.join(&hub);
+    assert_eq!(problem_codes(&status), ["key_replaced"]);
     let new = desk.fingerprint();
+    assert_eq!(desk.id(), id);
     assert_ne!(new, old);
 
     let row = laptop.sees(&id, |it| it["problem"]["code"] == "key_changed");
@@ -433,25 +426,37 @@ fn a_revoked_machine_comes_back_with_a_key_that_nobody_trusts_yet() {
     laptop.hub(&["trust", "--replace", "desk", "--fingerprint", &new]);
     assert_eq!(laptop.sees(&id, |_| true)["problem"], Value::Null);
 
-    // It leaves by itself, and is another machine when it is back.
+    // It leaves by itself, and is the same machine when it is back.
     desk.hub(&["leave"]);
     laptop.sees(&id, |it| it["presence"] == "left");
-    desk.join(&hub);
-    let row = laptop.sees(&desk.id(), |it| it["problem"]["code"] == "name_taken");
-    let next = row["problem"]["next_step"].as_str().unwrap();
-    assert!(next.contains(&format!("trust --remove {id}`")), "{next}");
+    assert_eq!(problem_codes(&desk.join(&hub)), [""; 0]);
+    let row = laptop.sees(&id, |it| it["presence"] == "online");
+    assert_eq!(
+        (&row["fingerprint"], &row["problem"]),
+        (&json!(new), &Value::Null)
+    );
+
+    // Without its key it isn't, until the hub's owner says so.
+    desk.hub(&["leave"]);
+    std::fs::remove_file(desk.file("hub/device.key")).unwrap();
+    let token = hub.token(&[]);
+    let refused = desk.hub_refusal(&["join", &url, "--token", &token.text()]);
+    assert!(refused.contains(&format!("hub revoke {id}`")), "{refused}");
+    assert!(!desk.file("hub/device.key").exists());
+    hub.admin(&["revoke", &id]);
+    desk.join_with(&url, &token);
+    assert_eq!(desk.id(), id);
+    laptop.sees(&id, |it| it["problem"]["code"] == "key_changed");
+
     drop(hub);
     laptop.hub(&["trust", "--replace", "desk", "--fingerprint", &old]);
-    let own = json!(laptop.id());
-    assert_eq!(laptop.hub(&["leave"])["machine_id"], own);
-    assert!(!laptop.file("hub/device.key").exists());
-    // The hub goes on holding this ID for the key that is gone, and would take no other for it.
-    let status = laptop.status();
-    assert_ne!(status["machine_id"], own);
-    assert_eq!(
-        (&status["name"], &status["trusted"]),
-        (&json!("laptop"), &json!(1))
-    );
+    let before = std::fs::read(laptop.file("machine.json")).unwrap();
+    let left = laptop.hub(&["leave"]);
+    assert_eq!(left["machine_id"], json!(laptop.id()));
+    assert_ne!(left["hub_not_told"], Value::Null);
+    let after = std::fs::read(laptop.file("machine.json")).unwrap();
+    assert_eq!(before, after);
+    assert_eq!(laptop.status()["trusted"], 1);
     laptop.hub(&["trust", "--remove", "desk"]);
     assert_eq!(laptop.status()["trusted"], 0);
 }
@@ -858,9 +863,9 @@ fn nothing_connects_a_machine_that_is_leaving() {
     assert!(!output_of(leave).status.success());
     assert!(!output_of(reconnect).status.success());
 
-    // It goes by the configuration again, though not as another machine than the key's.
-    let status = home.until(&["status"], |it| it["connection"] == "waiting");
-    assert!(problem_codes(&status).contains(&"not_ready"), "{status}");
+    // It goes by the configuration again, which still has the hub.
+    home.until(&["status"], |it| it["connection"] == "connected");
+    assert_eq!(next(), "hello");
     std::fs::write(&config, joined).unwrap();
     late.may_answer.add_permits(1);
     let left = home.hub(&["leave"]);

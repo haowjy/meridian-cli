@@ -414,31 +414,31 @@ fn an_older_shim_with_a_question_and_a_message_open_finishes_both_with_a_new_dae
 }
 
 #[test]
-fn a_home_that_is_python_meridians_is_refused_and_left_alone() {
+fn the_users_own_home_is_refused_and_left_alone() {
     let user = tempfile::tempdir().unwrap();
     let python = match cfg!(windows) {
         true => user.path().join("local/meridian"),
         false => user.path().join(".meridian"),
     };
-    let other = user.path().join("other");
     std::fs::create_dir(user.path().join("sub")).unwrap();
-    let refused = |next: &Path| {
-        let mut command = Home::new().command(&["spawn", "show", "p1"]);
-        command
-            .env("HOME", user.path())
-            .env("USERPROFILE", user.path())
-            .env("LOCALAPPDATA", user.path().join("local"))
-            .env("MERIDIAN_HOME", &other)
-            .env("MERIDIAN_NEXT_HOME", next);
-        let output = said_by(command.current_dir(user.path()));
-        assert_eq!(output.status.code(), Some(1));
-        let problem = text(&output.stderr);
-        assert!(problem.contains("Python Meridian's home"), "{problem}");
+    let refused = |home: &Path| {
+        for by in ["MERIDIAN_HOME", "MERIDIAN_NEXT_HOME"] {
+            let mut command = Home::new().command(&["spawn", "show", "p1"]);
+            command
+                .env("HOME", user.path())
+                .env("USERPROFILE", user.path())
+                .env("LOCALAPPDATA", user.path().join("local"))
+                .env_remove("MERIDIAN_NEXT_HOME")
+                .env(by, home);
+            let output = said_by(command.current_dir(user.path()));
+            assert_eq!(output.status.code(), Some(1));
+            let problem = text(&output.stderr);
+            assert!(problem.contains("your own Meridian"), "{problem}");
+        }
     };
     // Before it exists, and then by another name.
     refused(&python);
-    refused(&other);
-    assert!(!python.exists() && !other.exists());
+    assert!(!python.exists());
     std::fs::create_dir_all(&python).unwrap();
     refused(&python);
     refused(
@@ -934,7 +934,10 @@ fn a_home_of_another_build_is_refused_and_left_as_it_is() {
         files.map(read).collect::<std::collections::BTreeSet<_>>()
     };
     for (number, words) in [
-        (9, ["an earlier development build", "Delete `state` in it"]),
+        (
+            number - 1,
+            ["an earlier development build", "Delete `state` in it"],
+        ),
         (number + 1, ["a newer build", "Upgrade this one"]),
     ] {
         std::fs::write(&version, number.to_string()).unwrap();

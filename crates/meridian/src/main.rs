@@ -72,7 +72,8 @@ const END_OF_USAGE: &str = "
 A chat exits with its program's code, or with 128 and the number of the signal that ended it. `mars` exits with its own
 code, or with 127 if it isn't installed.
 Exit codes: 0 done, 1 failed, cancelled or refused, 2 wrong usage, 3 not finished yet.
-State is kept in $MERIDIAN_NEXT_HOME, or ~/.meridian-next without it.";
+State is kept in $MERIDIAN_NEXT_HOME, else in $MERIDIAN_HOME, which Python Meridian can share, and without
+either in ~/.meridian-next.";
 
 fn usage() -> String {
     let commands = format!(
