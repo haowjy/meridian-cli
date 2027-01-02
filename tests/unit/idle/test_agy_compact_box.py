@@ -23,7 +23,7 @@ from meridian.lib.platform.mux import MuxTerminal
 RULE = "────────────────────────────────────────────────────────────────────────────────"
 STATUSLINE = "Gemini 4 Neon (Medium) 211k/1048k 5h 5% 7d 25% ux-lead c3092 main"
 WATCHER = f"  ● [10:24:41] /usr/bin/perl -MFcntl=:flock ... running\n{RULE}"
-MENU = "> /compact  Summarize context\n\n↑/↓ Navigate · enter Select · tab Complete"
+MENU = "> /compact  Summarize context\n\n↑/↓ navigate · enter select · tab complete"
 
 
 def test_compaction_reads_the_lowest_agy_input_box() -> None:
