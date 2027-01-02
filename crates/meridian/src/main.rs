@@ -14,6 +14,7 @@ mod mcp;
 mod person;
 mod review;
 mod sent;
+mod session_log;
 
 use client::{Client, Preferences, code_of, program, usage_here};
 use command::{
@@ -92,7 +93,8 @@ A chat exits with its program's code, or with 128 and the number of the signal t
 code, or with 127 if it isn't installed.
 -C <directory>, with any command, is as if you were there: `meridian-next -C ~/project spawn list`. --version prints the version.
 Exit codes: 0 done, 1 failed, cancelled or refused, 2 wrong usage, 3 not finished yet.
-State is kept in $MERIDIAN_NEXT_HOME, or ~/.meridian-next without it.";
+State is kept in $MERIDIAN_NEXT_HOME, else in $MERIDIAN_HOME, which Python Meridian can share, and without
+either in ~/.meridian-next.";
 
 fn usage() -> String {
     let commands = format!(

@@ -29,19 +29,22 @@ meanwhile. **Never end an OpenCode server another way while something runs**: Op
 ([.context/clis.md](.context/clis.md#opencode)). **Of a CLI that
 ended by itself the host says `Input::Ended`** before it ends what is left, or the engine goes on sending to it.
 
-**Name an agent's `task_dir` where it isn't `cwd`**, and give the launch what `setup::task_dir_settings` then finds
-(`LaunchRequest::task_dir_settings`): a CLI may have to be told that it may edit there
-([what each does](.context/clis.md#an-agent-that-works-elsewhere-than-its-cli-starts)). It reads the user's files, for which it needs the
-environment that the CLI will get. An error is no reason to stop: launch without, and the CLI asks before it edits there.
-
 **What an agent may do unasked is a `Policy`** (`policy.rs`), the same value for a spawn (`LaunchRequest::policy`) and a chat (`TuiRequest::policy`). One module of
 each CLI, `<cli>/policy.rs`, turns it into arguments and settings for both: put nothing of it anywhere else. Beside it the user's own settings
 stay in force, and only narrow it. What a CLI can't be held to it says in `leaves_open`: a rule that is neither applied nor said there is a bug.
 Give a launch the `policy_hook`, and last what `setup::policy_settings` finds; **an error there is a reason to stop**.
-[How each CLI is held](.context/clis.md#what-holds-an-agent-to-its-policy) says why no CLI's own rules for commands are used.
+[How each CLI is held](.context/clis.md#what-holds-an-agent-to-its-policy) says why no CLI's own rules for commands are used, and
+[what each does in another directory](.context/clis.md#an-agent-that-works-elsewhere-than-its-cli-starts) says how `Policy::folders` opens a linked worktree.
 
 **Before you change a CLI's module, read its section in [.context/clis.md](.context/clis.md).** What was found of a CLI
 goes there.
+
+**What a CLI saved of a conversation is read in its `transcript.rs`** (`claude/transcript.rs`), which turns each record into a
+`Message`. `transcript.rs` above them knows no CLI, and its `Builder` alone groups the messages into turns and numbers them. People cite
+those numbers and Python Meridian counts the same, so a change to what is passed on, or to the turn that it falls in, moves every number after
+it: compare turns, items and texts with `meridian session log --json` on real conversations of that CLI before and after. A reader passes over
+what it doesn't know, never writes, and expects half a last line, as the CLI may be writing. It keeps nothing of what it has passed on: a
+file can have hundreds of megabytes. `Builder::finish` returns a `Summary`: the conversation's own ID from its identifying record (if any), and whether any part couldn't be read (`incomplete`). `Kept::id_of` is the one rule for which file has which ID: also a TUI's resume goes by it (`is_session_saved`). For one that is in a database the host opens it (`Database`), so that this crate stays without SQLite.
 
 **To add a CLI**, write its module and implement both traits in it, building the launch with `LaunchPlan::new`.
 Then name it in `HarnessKind`, in `register!` in `adapter.rs`, as a `mod` in `lib.rs`, and in
@@ -49,7 +52,7 @@ Then name it in `HarnessKind`, in `register!` in `adapter.rs`, as a `mod` in `li
 it) and `pure_files` (no I/O). To open it for a person in their terminal, implement
 `Tui` for it in a module of `tui/`, name it in `tui_of`, say in `HarnessCapabilities::chat_client` which program follows such a chat, and put what Meridian runs inside it into `clients/`, where `chat.ts` has all
 that isn't the CLI's own. Say in `Harness::store` where it keeps its conversations: without that, two accounts' conversations with one ID are taken
-for the same. Whether Meridian's `STATE_VERSION` rises for it is in [`crates/meridian`](../meridian/.context/formats.md). A CLI that takes no plugin for one launch, but another directory for its settings, gets that (`tui/agy.rs`). A CLI with a server needs nothing inside it: what Codex's two halves say to each other is read in `tui/codex.rs`
+for the same. Say in `Harness::conversations` how those are found and read, or nobody can look at them later. Whether Meridian's `STATE_VERSION` rises for it is in [`crates/meridian`](../meridian/.context/formats.md). A CLI that takes no plugin for one launch, but another directory for its settings, gets that (`tui/agy.rs`). A CLI with a server needs nothing inside it: what Codex's two halves say to each other is read in `tui/codex.rs`
 and `tui/codex/talk.rs`, and what a chat's client does with that is the same for any such CLI (`shim/chat.rs` in `meridian`). Its tests are a module of `tests/adapters/`, its sign-in and sessions go into
 `tests/support/live_cli.rs`, and what you found of it into `.context/clis.md`.
 

@@ -1,8 +1,7 @@
 //! Pi's TUI. Meridian's extension tells which conversation is on its screen, by the same hook as Claude's.
 
-use super::{CHAT, Instructions, Plugin, Sessions, Surroundings, Tui, TuiRequest, utf8};
-use crate::contract::Harness;
-use crate::pi::{Pi, SESSIONS_VARIABLE, policy_args};
+use super::{CHAT, Instructions, Plugin, Tui, TuiRequest, utf8};
+use crate::pi::{Pi, policy_args};
 
 /// Pi shows this name at each start.
 const EXTENSION: &str = "meridian-next.ts";
@@ -48,18 +47,7 @@ impl Tui for Pi {
     }
 
     /// One that Pi's settings put elsewhere isn't found, and Pi then opens it all the same: it knows it by its ID.
-    fn sessions(&self, cli: Surroundings) -> Option<Sessions> {
-        Some(Sessions {
-            directory: self.store(cli)?,
-            by_project: cli.set(SESSIONS_VARIABLE).is_none(),
-            is_of: is_transcript,
-        })
+    fn saves_late(&self) -> bool {
+        true
     }
-}
-
-/// `<time>_<ID>.jsonl`
-fn is_transcript(name: &str, native_id: &str) -> bool {
-    let id = name.strip_suffix(".jsonl");
-    let id = id.and_then(|it| it.split_once('_'));
-    id.is_some_and(|(_, id)| id == native_id)
 }

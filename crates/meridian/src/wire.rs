@@ -98,9 +98,6 @@ pub struct ShimLaunch {
     pub args: Vec<String>,
     pub model: Option<String>,
     pub cwd: PathBuf,
-    /// Where the agent works, if elsewhere.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub task_dir: Option<PathBuf>,
     /// The native session to continue. One that can't be is an error, never a fresh start.
     pub resume: Option<String>,
     /// Without one to continue: the native session to begin as a copy of. A shim that doesn't know it starts a fresh
@@ -373,6 +370,10 @@ pub enum ClientRequest {
         /// Absent for the latest.
         assignment: Option<String>,
     },
+    /// Which threads on this machine have this conversation, by the ID that its CLI gave it. **Only what reads a conversation asks for it.**
+    /// What changes a thread needs Meridian's own ID for it, as this one could mean another thread.
+    #[serde(rename = "thread.of_conversation")]
+    ThreadsOf { native_id: String },
     /// Answered once these assignments have their reports.
     #[serde(rename = "spawn.wait")]
     Wait {
@@ -1123,6 +1124,9 @@ pub enum ClientResponse {
     },
     Stopping,
     Threads(ThreadList),
+    ThreadsOf {
+        handles: Vec<String>,
+    },
     Work(WorkList),
     Standing(StandingOrders),
     ConfigReloaded(ConfigReloaded),

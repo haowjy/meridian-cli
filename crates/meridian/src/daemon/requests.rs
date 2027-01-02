@@ -509,6 +509,10 @@ impl Daemon {
                 let state = self.describe(&thread, assignment.as_deref(), reader)?;
                 Ok(ClientResponse::Thread(state))
             }
+            ClientRequest::ThreadsOf { native_id } => {
+                let handles = self.index.with_conversation(&native_id)?;
+                Ok(ClientResponse::ThreadsOf { handles })
+            }
             ClientRequest::Answer {
                 handle,
                 request_id,

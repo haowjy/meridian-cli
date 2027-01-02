@@ -1,9 +1,13 @@
-//! Changes single keys of the user's `config.toml`, and leaves everything else in it as the person wrote it.
+//! Changes single keys of the user's `config.toml`, and leaves everything else in it as the person wrote it. Python
+//! Meridian writes it too, and both take `locks/user-config.lock` for as long as they do.
 
+use crate::ShimLock;
 use crate::transport::{error, replace};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 use toml_edit::{DocumentMut, Item, Table, Value};
 
 /// The user's file itself, where a link leads if it is one. There may be none yet, but a link that leads nowhere
@@ -29,13 +33,34 @@ pub fn user_file(home: &Path) -> io::Result<PathBuf> {
     }
 }
 
+fn turn(home: &Path) -> io::Result<ShimLock> {
+    const LIMIT: Duration = Duration::from_secs(10);
+    let path = home.join("locks").join("user-config.lock");
+    fs::create_dir_all(home.join("locks"))?;
+    let begun = Instant::now();
+    loop {
+        if let Some(turn) = ShimLock::try_acquire(&path)? {
+            return Ok(turn);
+        }
+        if begun.elapsed() > LIMIT {
+            let problem = format!(
+                "another program is changing config.toml: it holds {}",
+                path.display()
+            );
+            return Err(error(io::ErrorKind::TimedOut, problem));
+        }
+        sleep(Duration::from_millis(20));
+    }
+}
+
 /// Give the keys of one section these values, or take them out. `home` is Meridian's own. The file is written
-/// whole and keeps its permissions.
+/// whole and keeps its permissions. It blocks while another program changes it.
 pub fn edit_section(
     home: &Path,
     section: &str,
     changes: &[(&str, Option<&str>)],
 ) -> io::Result<()> {
+    let _turn = turn(home)?;
     let path = user_file(home)?;
     let problem = |what: String| {
         let what = format!("{}: {what}", path.display());
@@ -100,7 +125,7 @@ mod tests {
         edit().unwrap();
         let draft = fs::read_to_string(file("config.toml.tmp")).unwrap();
         assert_eq!(draft, "a draft");
-        assert_eq!(fs::read_dir(home.path()).unwrap().count(), 2);
+        assert_eq!(fs::read_dir(home.path()).unwrap().count(), 3);
         #[cfg(unix)]
         {
             fs::remove_file(file("config.toml")).unwrap();

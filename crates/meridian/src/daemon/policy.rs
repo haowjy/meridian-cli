@@ -17,9 +17,7 @@ use crate::limits::refused;
 use mars_schema::launch_bundle::{ExecutionPolicy, NativeStatus, ToolRuleSpec, ToolsSpec};
 use mars_schema::tool_policy::ToolAction;
 use meridian_engine::LaunchMode;
-use meridian_engine::adapter::{
-    Approval, HarnessKind, Policy, holds, leaves_open, tui_leaves_open,
-};
+use meridian_engine::adapter::{Approval, HarnessKind, Policy, holds, leaves_open};
 use meridian_engine::plain_path;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -226,13 +224,8 @@ pub fn hold(
         notes.extend(rules.deny(&mut policy, cli));
         notes.extend(rules.ignored());
     }
-    if !policy.approval.is_open() {
-        add_folders(&mut policy, recipe, project, &mut notes);
-    }
-    let open = match is_chat {
-        true => tui_leaves_open(cli, &policy),
-        false => leaves_open(cli, &policy),
-    };
+    add_folders(&mut policy, recipe, project, &mut notes);
+    let open = leaves_open(cli, &policy, recipe.mode);
     if !open.is_empty() {
         notes.push(format!(
             "in {name} the agent isn't held to {}",
@@ -261,12 +254,14 @@ fn add_folders(policy: &mut Policy, recipe: &Recipe, project: &Project, notes: &
             )),
         }
     }
-    let all = [&places.cwd].into_iter().chain(&policy.folders);
-    let mut repositories: Vec<_> = all
-        .flat_map(|it| repository_of(it))
-        .map(|it| plain_path(&it))
-        .collect();
-    repositories.sort();
-    repositories.dedup();
-    policy.repositories = repositories;
+    if !policy.approval.is_open() {
+        let all = [&places.cwd].into_iter().chain(&policy.folders);
+        let mut repositories: Vec<_> = all
+            .flat_map(|it| repository_of(it))
+            .map(|it| plain_path(&it))
+            .collect();
+        repositories.sort();
+        repositories.dedup();
+        policy.repositories = repositories;
+    }
 }

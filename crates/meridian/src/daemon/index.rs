@@ -9,6 +9,7 @@ use super::deliver::Owed;
 use super::state::{Debt, RequestRecord};
 use crate::wire::{Relation, SpawnView};
 use crate::{platform, stores};
+use meridian_engine::adapter::HarnessKind;
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, params, params_from_iter};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -371,17 +372,6 @@ impl Index {
     /// The journals are all taken in, so the next start may rely on it even after a reboot.
     pub fn mark_stopped(&self) -> io::Result<()> {
         self.set(STOPPED, "")
-    }
-
-    pub fn last_number(&self, prefix: char) -> io::Result<u64> {
-        let query = "SELECT coalesce(max(CAST(SUBSTR(handle, 2) AS INTEGER)), 0)
-            FROM threads
-            WHERE SUBSTR(handle, 1, 1) = ?1
-              AND LENGTH(handle) > 1
-              AND SUBSTR(handle, 2) NOT GLOB '*[^0-9]*'";
-        let prefix = prefix.to_string();
-        let number = self.database.query_row(query, [prefix], |row| row.get(0));
-        number.map_err(failed)
     }
 
     fn found(row: &Row) -> rusqlite::Result<Found> {
@@ -824,6 +814,22 @@ impl Index {
         let found = self.database.query_row(query, [id], |row| row.get(0));
         found.optional().map_err(failed)
     }
+
+    /// Only of what runs here: another machine's have IDs of their own there.
+    pub fn with_conversation(&self, native_id: &str) -> io::Result<Vec<String>> {
+        // By the index, which begins with the harness.
+        let harnesses = HarnessKind::ALL.map(|it| format!("'{}'", it.name()));
+        let query = format!(
+            "SELECT handle FROM threads WHERE harness IN ({}) AND native_id = ? AND machine IS NULL ORDER BY created_at, handle",
+            harnesses.join(", ")
+        );
+        let mut query = self.database.prepare_cached(&query).map_err(failed)?;
+        let found = query.query_map([native_id], |row| row.get(0));
+        found
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
 }
 
 #[cfg(test)]
@@ -875,18 +881,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (index, empty) = Index::open(dir.path()).unwrap();
         assert!(empty);
-        assert_eq!(index.last_number('p').unwrap(), 0);
-        assert_eq!(index.last_number('c').unwrap(), 0);
 
         index.mark_open("p1", "default").unwrap();
         index.mark_open("c1", "default").unwrap();
         index.update(&summary("p1", true, 10), &[]).unwrap();
         index.update(&summary("c1", true, 20), &[]).unwrap();
         index.update(&summary("p12", false, 30), &[]).unwrap();
-        index.update(&summary("c5", false, 40), &[]).unwrap();
-        index.add_unreadable("pfoo", "default").unwrap();
-        index.add_unreadable("p", "default").unwrap();
-        index.add_unreadable("c9x", "default").unwrap();
 
         let p1 = index.find("p1").unwrap().unwrap();
         assert_eq!(p1.handle, "p1");
@@ -895,10 +895,6 @@ mod tests {
         let c1 = index.find("c1").unwrap().unwrap();
         assert_eq!(c1.handle, "c1");
         assert_eq!(c1.offset, 20);
-
-        assert_eq!(index.last_number('p').unwrap(), 12);
-        assert_eq!(index.last_number('c').unwrap(), 5);
-        assert_eq!(index.last_number('x').unwrap(), 0);
 
         let mut open: Vec<_> = index
             .open_threads()

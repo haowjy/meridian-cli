@@ -136,10 +136,8 @@ impl Recipe {
             (None, Some(parent)) => SessionMode::Fork(parent.clone()),
             (None, None) => SessionMode::Fresh,
         };
-        let task_dir = Some(&self.places.task_dir).filter(|it| **it != self.places.cwd);
         LaunchRequest {
             model: self.model_there().map(str::to_owned),
-            task_dir: task_dir.cloned(),
             cli_path: self.program.clone(),
             ..LaunchRequest::new(self.harness, mode, self.places.cwd.clone())
         }

@@ -659,6 +659,12 @@ pub fn link_program(image: &Path, directory: &Path, name: &str) -> io::Result<()
     }
 }
 
+/// Make a claim (`ids`), which says `target`. Of those who do it at once one alone succeeds.
+pub fn claim(target: &Path, path: &Path) -> io::Result<()> {
+    let mut file = File::create_new(path)?;
+    io::Write::write_all(&mut file, target.as_os_str().as_encoded_bytes())
+}
+
 /// Of all that isn't acknowledged yet, so that what must go first waits for little.
 pub fn limit_unsent(tcp: &tokio::net::TcpStream) -> io::Result<()> {
     socket2::SockRef::from(tcp).set_send_buffer_size(128 << 10)

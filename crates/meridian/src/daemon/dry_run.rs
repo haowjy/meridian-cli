@@ -1,5 +1,5 @@
 //! What a start comes to, for `--dry-run`. All that a start goes through has been gone through by then, up to its first line on disk, and
-//! the CLI is planned by what plans the real one: for a spawn the shim's own function.
+//! the CLI is planned by what plans the real one: for a spawn the shim's own function. The ID it was given stays taken (`ids.rs`).
 
 use super::Daemon;
 use super::clearance::Cleared;
@@ -18,8 +18,6 @@ use tokio::task::spawn_blocking;
 /// What only whoever starts it knows.
 pub struct About<'a> {
     pub thread: &'a Thread,
-    /// The handle is this one's first.
-    pub is_new: bool,
     pub work: Option<String>,
     pub conversation_of: Option<String>,
     pub prompt: Option<String>,
@@ -27,7 +25,6 @@ pub struct About<'a> {
 }
 
 impl Daemon {
-    /// **Nothing may be awaited before the handle is given back**: another start would have the one after it.
     pub async fn spawn_to_be(&self, ready: Ready) -> io::Result<ClientResponse> {
         let Ready {
             thread,
@@ -35,7 +32,6 @@ impl Daemon {
             start,
             accepted,
         } = ready;
-        self.take_back(&accepted.handle);
         let created = start.facts.into_iter().find_map(|fact| match fact {
             Fact::ThreadCreated(created) => Some(created),
             _ => None,
@@ -87,9 +83,6 @@ impl Daemon {
         plan: (PathBuf, Vec<String>),
         cleared: Cleared,
     ) -> io::Result<ClientResponse> {
-        if about.is_new {
-            self.take_back(&about.thread.handle);
-        }
         let policy = cleared.policy.clone();
         let (texts, (recipe, _)) = cleared.into_unkept();
         let length = length_of_instructions(&recipe, &texts, about.thread.inputs())?;

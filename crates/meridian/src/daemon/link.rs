@@ -339,8 +339,8 @@ fn own_names(home: &Home, id: &str) -> io::Result<Names> {
     let machine = Machine::read_or_create(home)?;
     if machine.id != id {
         let what = format!(
-            "this machine's ID is {} now, and its key was made for {id}\nRun `meridian-next hub leave`, then \
-             join again.",
+            "this machine's ID is {} now, and its key was made for {id}\nJoin again with a new token, as the machine \
+             that it is now. If `machine.json` was lost by mistake, put it back instead.",
             machine.id
         );
         return Err(error(io::ErrorKind::InvalidData, what));

@@ -8,6 +8,7 @@ mod home;
 
 use chats::{CLAUDE, CODEX, Chat, Codex, PI};
 use home::{Home, Lines, end_of, in_runtime, kill, output_of, said_by, text};
+use meridian::config::load::resolve_project_identity;
 use meridian::limits::{Claim, Origin};
 use meridian::transport::{self, DaemonKey};
 use meridian::wire::{ClientRequest, ClientResponse, ShimOf, Status};
@@ -99,7 +100,8 @@ fn what_began_outside_any_project_goes_on_from_one_whose_configuration_is_broken
     };
     run(&TUI, outside);
     run(&["--continue", "c1"], home.work.path());
-    assert_eq!(home.show("c1").project, "default");
+    let project = home.show("c1").project;
+    assert_eq!(project, resolve_project_identity(outside, None).id);
 
     let spawn = ["spawn", "--harness", "fake", "--prompt", "one"];
     assert_eq!(run(&spawn, outside), "echo: one");
@@ -1240,7 +1242,11 @@ mod unix {
         terminal.wait_for("\"result\"");
         let day = home.root.path().join("sessions/2026/12/29");
         std::fs::create_dir_all(&day).unwrap();
-        std::fs::write(day.join(format!("rollout-1-{id}.jsonl")), "").unwrap();
+        std::fs::write(
+            day.join(format!("rollout-2026-01-02T03-04-05-{id}.jsonl")),
+            "",
+        )
+        .unwrap();
         terminal.enter("exit 0");
         terminal.wait_for(&format!("\ncodex resume {id}"));
         terminal.wait_for("meridian-next --from c1");
@@ -1256,7 +1262,11 @@ mod unix {
         let id = state.native_id.unwrap();
         let day = theirs.join("sessions/2026/12/29");
         std::fs::create_dir_all(&day).unwrap();
-        std::fs::write(day.join(format!("rollout-1-{id}.jsonl")), "").unwrap();
+        std::fs::write(
+            day.join(format!("rollout-2026-01-02T03-04-05-{id}.jsonl")),
+            "",
+        )
+        .unwrap();
         terminal.enter("exit 0");
         terminal.wait_for(&format!(
             "\nCODEX_HOME='{}' codex resume {id}",

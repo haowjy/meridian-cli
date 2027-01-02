@@ -421,7 +421,7 @@ impl Daemon {
         &self,
         asked: &mut Asked,
         from: &[ThreadRef],
-        works_in: (&Project, &Place),
+        project: &Project,
     ) -> io::Result<Handoff> {
         if from.len() > MOST_SOURCES {
             return Err(invalid(format!(
@@ -434,7 +434,7 @@ impl Daemon {
                 ThreadRef::Thread(name) => name.clone(),
                 ThreadRef::Caller => own_handle(&asked.caller, "session to start from", "--from")?,
             };
-            let source = self.source(asked, &name, works_in).await?;
+            let source = self.source(asked, &name, project).await?;
             if let Some(shown) = source.state.only_showed() {
                 let instead = format!("`--from {shown}` starts from that");
                 return Err(only_showed(&source.state.handle, shown, &instead));
@@ -494,12 +494,7 @@ impl Daemon {
         })
     }
 
-    async fn source(
-        &self,
-        asked: &mut Asked,
-        name: &str,
-        (project, place): (&Project, &Place),
-    ) -> io::Result<Source> {
+    async fn source(&self, asked: &mut Asked, name: &str, project: &Project) -> io::Result<Source> {
         let (machine, name) = match name.split_once('/') {
             Some((machine, name)) => (self.machine_called(machine)?, name),
             None => (None, name),
@@ -534,7 +529,7 @@ impl Daemon {
             let own = &thread.borrow().state;
             (state, own.chosen(), own.work_dir_name.clone())
         };
-        let is_same = project.is_of(place, &state);
+        let is_same = project.id == state.project;
         let work = match work_dir_name {
             None => None,
             // An agent on another machine is told of its own project's only.

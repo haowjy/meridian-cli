@@ -145,6 +145,7 @@ pub static OPERATIONS: &[OperationSpec] = &[
         .remotely(RemoteScope::Read)
         .looks()
         .by_the_log(),
+    asked_for_by("session log", op::ThreadsOf, &["threads_of"]).looks(),
     asked_for_by("spawn wait", op::Wait, &["waited"])
         .remotely(RemoteScope::Read)
         .looks()
@@ -544,6 +545,7 @@ mod tests {
             {"op": "chat.follow"},
             {"op": "chat.instructions", "native_id": "x"},
             {"op": "spawn.show", "handle": "p1"},
+            {"op": "thread.of_conversation", "native_id": "x"},
             {"op": "spawn.wait", "handle": "p1", "assignment": "x"},
             {"op": "spawn.owed"},
             {"op": "thread.attach", "handle": "p1"},

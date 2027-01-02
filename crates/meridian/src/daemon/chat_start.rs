@@ -21,7 +21,7 @@ use super::thread::Thread;
 use super::{Daemon, Shared};
 use crate::limits::{Audience, Limits, PROXY_SECRET_VARIABLE, with_configured};
 use crate::places::{Place, Places};
-use crate::policy_file::{policy_hook, read_policy};
+use crate::policy_file::policy_hook;
 use crate::transport::{error, random_uuid};
 use crate::wire::{
     BUILD, ChatLaunch, ChatStartRequest, ClientResponse, LONGEST_FIRST_PROMPT, ToFollow, refused_as,
@@ -29,7 +29,7 @@ use crate::wire::{
 use meridian_engine::adapter::{
     Approval, ChatClient, FirstTurn, HarnessKind, Policy, Surroundings, TuiPlan, TuiRequest,
     TuiServer, capabilities, first_turn, is_session_saved, plan_tui, takes_new_session_id,
-    tui_secret_variable,
+    tui_add_server, tui_secret_variable,
 };
 use meridian_engine::events::HarnessEvent;
 use meridian_engine::{LaunchMode, plain_path};
@@ -55,7 +55,6 @@ enum Begun {
 struct PlannedFor<'a> {
     policy: &'a Policy,
     own_dir: Option<&'a Path>,
-    server: Option<TuiServer<'a>>,
     has_prompt: bool,
 }
 
@@ -85,9 +84,7 @@ impl Daemon {
                 let (caller_dir, named) = (request.caller_dir.take(), request.task_dir.take());
                 let is_named = named.is_some();
                 let (project, mut place) = self.placed(asked, caller_dir, named)?;
-                handoff = self
-                    .handoff(asked, &request.from, (&project, &place))
-                    .await?;
+                handoff = self.handoff(asked, &request.from, &project).await?;
                 match handoff.place().filter(|_| !is_named) {
                     Some(Ok(it)) => place = it,
                     Some(Err(gone)) => warnings.push(gone),
@@ -325,15 +322,6 @@ impl Daemon {
         let handle = thread.borrow().handle.clone();
         let (proc_num, attempt_id, _) = self.next_attempt(&thread);
         let follow = self.to_follow(&thread.borrow(), proc_num, recipe)?;
-        // It has an address only once it runs.
-        let server =
-            (capabilities(recipe.harness).chat_client == ChatClient::ServersShim).then(|| {
-                TuiServer {
-                    url: "<its server>",
-                    secret_variable: tui_secret_variable(recipe.harness)
-                        .unwrap_or(PROXY_SECRET_VARIABLE),
-                }
-            });
         let plan = self.plan_chat(
             &thread.borrow(),
             recipe,
@@ -342,11 +330,10 @@ impl Daemon {
             PlannedFor {
                 policy: &cleared.policy,
                 own_dir: follow.as_ref().map(|it| &*it.directory),
-                server: server.filter(|_| dry_run),
                 has_prompt: prompt.is_some(),
             },
         );
-        let plan = plan.map_err(|problem| match &spawn {
+        let mut plan = plan.map_err(|problem| match &spawn {
             Some(spawn) => invalid(format!(
                 "{problem}. `{} attach {}`, without --tui, shows it and takes your messages",
                 Audience::Person.program(),
@@ -355,6 +342,20 @@ impl Daemon {
             None => problem,
         })?;
         if dry_run {
+            if capabilities(recipe.harness).chat_client == ChatClient::ServersShim {
+                // It has an address only once it runs.
+                let server = TuiServer {
+                    url: "<its server>",
+                    secret_variable: tui_secret_variable(recipe.harness)
+                        .unwrap_or(PROXY_SECRET_VARIABLE),
+                };
+                tui_add_server(
+                    recipe.harness,
+                    &mut plan.args,
+                    server,
+                    recipe.resume.is_some(),
+                );
+            }
             let held = handoff.held(
                 prompt.as_ref().map_or(0, String::len),
                 std::iter::repeat(String::new()),
@@ -373,7 +374,6 @@ impl Daemon {
             }
             let about = About {
                 thread: &thread.borrow(),
-                is_new,
                 work: work.or_else(|| handoff.work()),
                 conversation_of: continued.as_ref().map(|it| it.borrow().handle.clone()),
                 prompt: Some(texts).filter(|it| !it.is_empty()),
@@ -511,7 +511,6 @@ impl Daemon {
         PlannedFor {
             policy,
             own_dir,
-            server,
             has_prompt,
         }: PlannedFor,
     ) -> io::Result<TuiPlan> {
@@ -534,7 +533,6 @@ impl Daemon {
             own_dir,
             instructions: instructions.as_deref(),
             instructions_changed,
-            server,
             policy,
             policy_hook: hook.as_ref(),
             passed: &recipe.args,
@@ -578,21 +576,12 @@ impl Daemon {
                             url,
                             secret_variable: variable.unwrap_or(PROXY_SECRET_VARIABLE),
                         };
-                        let native_id = recipe.resume.as_deref();
-                        let policy = recipe.held_to_hash.as_ref();
-                        let policy = policy.map(|hash| read_policy(&thread.input_path(hash)));
-                        let policy = policy.transpose()?.unwrap_or_default();
-                        let on = PlannedFor {
-                            policy: &policy,
-                            own_dir: None,
-                            server: Some(server),
-                            // One that has a server is given its first prompt by the client.
-                            has_prompt: false,
-                        };
-                        launch.args = self
-                            // Its server is told that of each conversation.
-                            .plan_chat(&thread, recipe, native_id, false, on)?
-                            .args;
+                        tui_add_server(
+                            recipe.harness,
+                            &mut launch.args,
+                            server,
+                            recipe.resume.is_some(),
+                        );
                         let secret = self.key.proxy_secret(&launch.handle, launch.proc_num);
                         launch.proxy_secret = Some(secret);
                         break;

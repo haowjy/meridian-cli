@@ -17,7 +17,7 @@ pub fn how_to_continue(handle: &str) -> String {
 }
 
 /// Where a command about this thread has to be given that no other machine takes, and what it is called there.
-fn at_home(state: &ThreadState) -> (String, &str) {
+pub(super) fn at_home(state: &ThreadState) -> (String, &str) {
     let there = state.runs_on.as_ref().and_then(|it| it.handle.as_ref());
     match (
         &state.machine,
