@@ -220,6 +220,7 @@ impl<'a> Table<'a> {
             }
         }
         let mut found = HashSet::new();
+        // Pass 1: exact primary identity — chats by chat ID, spawns by spawn ID (or chat ID when the spawn record is gone).
         for record in &mut self.records {
             let project = record.project;
             let matched = if record.is_chat() {
@@ -227,31 +228,34 @@ impl<'a> Table<'a> {
                     .chat
                     .map(|it| it.id.as_str())
                     .or_else(|| record.spawn.and_then(|it| it.chat_id.as_deref()));
-                chat_id
-                    .and_then(|id| chat_by_chat.get(&(project, id)))
-                    .or_else(|| {
-                        let spawns = record
-                            .spawn
-                            .map(|it| it.id.as_str())
-                            .into_iter()
-                            .chain(record.extra_spawns.iter().copied())
-                            .chain(
-                                record
-                                    .chat
-                                    .map_or(&[][..], |it| &it.spawn_ids)
-                                    .iter()
-                                    .rev()
-                                    .map(String::as_str),
-                            );
-                        spawns
-                            .into_iter()
-                            .find_map(|id| chat_by_spawn.get(&(project, id)))
-                    })
+                chat_id.and_then(|id| chat_by_chat.get(&(project, id)))
+            } else if let Some(spawn) = record.spawn {
+                spawn_by_spawn.get(&(project, spawn.id.as_str()))
             } else {
-                let by_spawn = record
+                record
+                    .chat
+                    .and_then(|it| spawn_by_chat.get(&(project, it.id.as_str())))
+            };
+            if let Some(it) = matched.copied()
+                && found.insert(&it.handle)
+            {
+                record.known = Some(it);
+                record.handle = Some(it.handle.clone());
+            }
+        }
+        // Pass 2: fallbacks for records whose primary key wasn't present in the earlier import, never stealing a handle already matched.
+        for record in &mut self.records {
+            if record.known.is_some() {
+                continue;
+            }
+            let project = record.project;
+            let free = |it: &&&'a Known| !found.contains(&it.handle);
+            let matched = if record.is_chat() {
+                record
                     .spawn
                     .map(|it| it.id.as_str())
                     .into_iter()
+                    .chain(record.extra_spawns.iter().copied())
                     .chain(
                         record
                             .chat
@@ -260,12 +264,21 @@ impl<'a> Table<'a> {
                             .rev()
                             .map(String::as_str),
                     )
-                    .find_map(|id| spawn_by_spawn.get(&(project, id)));
-                by_spawn.or_else(|| {
-                    record
-                        .chat
-                        .and_then(|it| spawn_by_chat.get(&(project, it.id.as_str())))
-                })
+                    .find_map(|id| chat_by_spawn.get(&(project, id)).filter(free))
+            } else {
+                record
+                    .chat
+                    .map_or(&[][..], |it| &it.spawn_ids)
+                    .iter()
+                    .rev()
+                    .map(String::as_str)
+                    .find_map(|id| spawn_by_spawn.get(&(project, id)).filter(free))
+                    .or_else(|| {
+                        record
+                            .chat
+                            .and_then(|it| spawn_by_chat.get(&(project, it.id.as_str())))
+                            .filter(free)
+                    })
             };
             if let Some(it) = matched.copied()
                 && found.insert(&it.handle)
