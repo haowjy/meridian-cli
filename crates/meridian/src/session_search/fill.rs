@@ -21,6 +21,8 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 pub const ANEW: &str = "--anew";
+/// Set when started in the background so it never resurrects a daemon that was stopped meanwhile.
+const BACKGROUND: &str = "MERIDIAN_NEXT_SEARCH_BACKGROUND";
 /// What was read is kept so often.
 const KEEP: Duration = Duration::from_secs(2);
 
@@ -39,7 +41,9 @@ pub fn start(home: &Home, anew: bool) -> io::Result<()> {
     }
     let mut args = vec!["session".into(), "index".into()];
     args.extend(anew.then(|| ANEW.into()));
-    detach_daemon(&Image::own(home)?.path, &args, &home.environment(), None).map(drop)
+    let mut environment = home.environment();
+    environment.push((BACKGROUND.into(), "1".into()));
+    detach_daemon(&Image::own(home)?.path, &args, &environment, None).map(drop)
 }
 
 pub async fn run(anew: bool) -> io::Result<ExitCode> {
@@ -48,6 +52,7 @@ pub async fn run(anew: bool) -> io::Result<ExitCode> {
         origin: Origin::owner(),
         machine: None,
         asks_person: false,
+        may_start: std::env::var_os(BACKGROUND).is_none(),
     };
     // The home's directories are the daemon's to make.
     client.ask(ClientRequest::Ping).await?;
