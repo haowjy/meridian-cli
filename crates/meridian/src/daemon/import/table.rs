@@ -134,6 +134,15 @@ impl<'a> Record<'a> {
         })
     }
 
+    /// The one of the two that it is known by.
+    fn own(&self) -> Option<&'a str> {
+        let (chat, spawn) = (self.chat_id(), self.spawn_id());
+        match self.is_chat() {
+            true => chat.or(spawn),
+            false => spawn.or(chat),
+        }
+    }
+
     pub fn cli(&self) -> Option<HarnessKind> {
         let name = self.chat.map(|it| it.cli.as_str());
         let name = name.or_else(|| self.spawn?.cli.as_deref())?;
@@ -282,12 +291,7 @@ impl<'a> Table<'a> {
         });
         for &at in &by_own_priority {
             let record = &mut self.records[at];
-            let own = if record.is_chat() {
-                record.chat_id().or_else(|| record.spawn_id())
-            } else {
-                record.spawn_id().or_else(|| record.chat_id())
-            };
-            if let Some(id) = own {
+            if let Some(id) = record.own() {
                 let key = (record.project, id.to_owned());
                 if let Entry::Vacant(free) = self.by_id.entry(key) {
                     free.insert(Owner::Record(at));
@@ -311,51 +315,22 @@ impl<'a> Table<'a> {
                 }
             }
         }
-        let mut latest: Vec<_> = (0..self.records.len())
-            .filter(|at| matches!(self.records[*at].fate, Fate::Import | Fate::LeaveBehind))
-            .collect();
-        latest.sort_by_key(|at| Reverse(self.records[*at].last_ms()));
+        // One that runs now isn't imported yet, but it is the one used last, and an earlier conversation of its spawn mustn't get that
+        // spawn's ID for good. Its own ID too is only taken here, where nobody that is imported has it.
+        let mut latest: Vec<_> = (0..self.records.len()).collect();
+        latest.sort_by_key(|at| {
+            let record = &self.records[*at];
+            Reverse((record.fate == Fate::Runs, record.last_ms()))
+        });
         for &at in &latest {
             let record = &mut self.records[at];
+            let own = record.own().map(str::to_owned);
             let chat = record.chat_id().map(str::to_owned);
             let spawn = record.spawn.map(|it| it.id.clone());
             let earlier = record.chat.map_or(&[][..], |it| &it.spawn_ids);
             let extra = record.extra_spawns.iter().map(|it| (*it).to_owned());
-            let others: Vec<String> = chat
-                .into_iter()
-                .chain(spawn)
-                .chain(earlier.iter().rev().cloned())
-                .chain(extra)
-                .collect();
-            for id in others {
-                let key = (record.project, id.clone());
-                if let Entry::Vacant(free) = self.by_id.entry(key) {
-                    free.insert(Owner::Record(at));
-                    record.ids.push(id);
-                }
-            }
-        }
-        // Tier 3: skipped records (running or unreadable store) take only vacant IDs so they never steal known names,
-        // while still resolving handles for child spawns that name them as parent or source.
-        for at in 0..self.records.len() {
-            if !matches!(self.records[at].fate, Fate::Runs | Fate::Unseen) {
-                continue;
-            }
-            let record = &mut self.records[at];
-            let own = if record.is_chat() {
-                record.chat_id().or_else(|| record.spawn_id())
-            } else {
-                record.spawn_id().or_else(|| record.chat_id())
-            };
-            let chat = record.chat_id().map(str::to_owned);
-            let spawn = record.spawn.map(|it| it.id.clone());
-            let earlier = record.chat.map_or(&[][..], |it| &it.spawn_ids);
-            let extra = record.extra_spawns.iter().map(|it| (*it).to_owned());
-            let all: Vec<String> = own
-                .map(str::to_owned)
-                .into_iter()
-                .chain(chat)
-                .chain(spawn)
+            let all = own.clone().into_iter().chain(chat).chain(spawn);
+            let all: Vec<String> = all
                 .chain(earlier.iter().rev().cloned())
                 .chain(extra)
                 .collect();
@@ -366,10 +341,9 @@ impl<'a> Table<'a> {
                     record.ids.push(id);
                 }
             }
-            if record.ids.is_empty()
-                && let Some(id) = own
-            {
-                record.ids.push(id.to_owned());
+            // For the report. One that is imported must not have a name that is another's.
+            if record.ids.is_empty() && matches!(record.fate, Fate::Runs | Fate::Unseen) {
+                record.ids.extend(own);
             }
         }
         for record in &mut self.records {
