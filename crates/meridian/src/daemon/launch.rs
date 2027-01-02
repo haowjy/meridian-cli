@@ -19,7 +19,7 @@ use crate::config::load::place_in_project;
 use crate::config::schema::MeridianConfig;
 use crate::limits::{Caller, Claim, Limits, as_it_was, is_meridians, refused};
 use crate::mars::{
-    self, LaunchBundle, LaunchBundleArgs, MarsError, for_meridian, harnesses_that,
+    self, ForMeridian, LaunchBundle, LaunchBundleArgs, MarsError, for_meridian, harnesses_that,
     models_equivalent, run_launch_bundle,
 };
 use crate::places::Places;
@@ -47,8 +47,7 @@ pub struct Profile {
     harness_chosen: bool,
     /// What of the thread that this one starts `--from` it goes by.
     inherited: Vec<String>,
-    may_spawn: bool,
-    has_standing_context: bool,
+    says: ForMeridian,
     bundle: LaunchBundle,
 }
 
@@ -105,7 +104,7 @@ impl Profile {
     }
 
     pub fn has_standing_context(&self) -> bool {
-        self.has_standing_context
+        self.says.has_standing_context
     }
 
     /// Those that it may start, as far as somebody has named any.
@@ -126,7 +125,7 @@ impl Profile {
 
     /// Into the recipe, and with it whether the agent may start spawns.
     pub fn apply(&self, recipe: &mut Recipe, texts: &mut Texts, project: &Project) {
-        recipe.limits.may_spawn = self.may_spawn;
+        recipe.limits.may_spawn = self.says.may_spawn;
         let bundle = &self.bundle;
         let name = |text: &String| Some(text.clone()).filter(|it| !it.is_empty());
         let rules = serde_json::to_string(&self.rules()).expect("Mars wrote it as JSON");
@@ -412,11 +411,10 @@ impl Daemon {
         let mars = mars::beside(&self.image.path);
         let ask = move || {
             let bundle = run_launch_bundle(&mars, &root, &args, &env)?;
-            let (may_spawn, has_standing_context) = for_meridian(&bundle, mode);
-            Ok((bundle, may_spawn, has_standing_context, args))
+            let says = for_meridian(&bundle, mode);
+            Ok((bundle, says, args))
         };
-        let (bundle, may_spawn, has_standing_context, args) =
-            spawn_blocking(ask).await?.map_err(mars_failed)?;
+        let (bundle, says, args) = spawn_blocking(ask).await?.map_err(mars_failed)?;
         let name = name_of(args.agent.as_ref());
         let routed = HarnessKind::named(&bundle.routing.harness);
         let routed = routed.ok_or_else(|| {
@@ -468,8 +466,7 @@ impl Daemon {
             inherited: used.into_iter().flatten().collect(),
             model_override: args.model.or(from_model),
             effort_override: args.effort.or(from_effort),
-            may_spawn,
-            has_standing_context,
+            says,
             bundle,
         })
     }

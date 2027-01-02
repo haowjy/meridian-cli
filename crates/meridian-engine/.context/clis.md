@@ -399,6 +399,26 @@ worktree of it (Claude 2.1.358, Codex 0.180.0, `agy` 1.6.5, OpenCode 2.6.7, Pi 1
 account. Run it after an update of a CLI. OpenCode and Pi reach that model by a provider of their own in `opencode.json` and
 `models.json` (`openai-completions`); `agy` by `"modelProvider": "gemini"` in its `settings.json`, any `GEMINI_API_KEY`, and `GOOGLE_GEMINI_BASE_URL`. Give each a home of its own, and no network.
 
+Where a person finds the session without Meridian, by what they run:
+
+| | In the worktree | In the main checkout, where it started |
+|---|---|---|
+| `claude --resume` | not listed until `ctrl+w` (all worktrees) | a chat is listed. A spawn is in no list, since Claude leaves headless sessions out |
+| `claude --continue` | nothing found | the last chat |
+| `claude --resume <id>` | opens it, and works in the worktree from then on | opens it |
+| `codex resume` | not listed until the filter is `Repo` or `All` | listed |
+| `codex resume <id>` | asks which of the two directories to use | opens it |
+| `opencode session list` | listed | listed |
+| `opencode -c` | begins a new one | opens it |
+| `pi -r` | not listed until `tab` (all) | listed |
+| `pi -c` | begins a new one | opens it |
+| `pi --session <id>` | offers a fork into the worktree | opens it |
+| `agy conversations list` | listed | listed |
+| `agy -c` | begins a new one | opens it |
+| `agy --conversation <id>` | opens it, and works in the main checkout | opens it |
+
+So the main checkout is the place to look. `spawn show` names it as "Its CLI starts in", with the session's ID.
+
 ## A system prompt that changed
 
 What each CLI does with another text for a conversation that is there, by `crates/meridian/tests/live_places.rs`:
@@ -544,13 +564,13 @@ What each CLI does with another text for a conversation that is there, by `crate
 - **`!command` and the built-in terminal get no `OPENCODE_SESSION_ID`**, though what the agent runs does.
 - **An OpenCode MCP server says of each call which session it is from** (`_meta`, `ai.opencode/sessionID`): after `/new` and in a fork too.
   A subagent's is its own, which `parentID` ties to the one that began it. So the shim asks OpenCode about each session that begins to work and that
-  no TUI has used (`Link::meet`), and about the sessions above it; even with an immediate model response, that lookup completes before the subagent's first call.
+  no TUI has used (`Link::meet`), and about the sessions above it. Nothing makes that faster than the subagent's first call, but it always was in tests with a model that answers at once.
 - **An MCP server in `OPENCODE_CONFIG_CONTENT` is there for one process**, in every directory, beside those of the person's files. One of the same name
   replaces theirs. The variable may mix OpenCode's old and new forms, so ours goes under `mcp.servers` whatever else is in it. What
   the agent's shell runs gets the variable too.
 - **OpenCode's rules can't say "allow, unless the person denies it"**: the last one that matches counts, an agent's own come after all others, and a `policy` can
-  only forbid. So there is no rule for our tool, and the shim answers `permission.asked` for it; the TUI never shows the
-  question. A tool that is denied isn't offered to the model at all.
+  only forbid. So there is no rule for our tool, and the shim answers `permission.asked` for it. The TUI was never
+  seen to show the question. A tool that is denied isn't offered to the model at all.
 - **OpenCode gives a tool call twelve hours**, and `mcp.*.timeout.execution` changes that. A server that isn't there within two seconds of the first prompt is
   left out of that turn. One that dies in a call gives the model the reason, and is started again for the next.
 - **OpenCode keeps what tools a server has** for a month, in its database (`kv`, `mcp/tools/<hash>`): their names and descriptions, under a hash of the
