@@ -101,7 +101,8 @@ impl HeldMessage {
     /// For the person whose prompt it goes along with.
     pub fn line(&self) -> String {
         match (self.introduction.as_str(), self.from.as_str()) {
-            _ if self.first => self.text.clone(),
+            // Codex puts this line in the model's context too.
+            _ if self.first => "Your first prompt.".to_owned(),
             ("", from) => format!("Where **{from}** stands, which this chat was started from."),
             (_, "owner") => "Your message.".to_owned(),
             (_, from) => format!("Message from **{from}**."),
