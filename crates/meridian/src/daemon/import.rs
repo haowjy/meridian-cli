@@ -42,6 +42,9 @@ pub struct Imported {
     pub chat: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spawn: Option<String>,
+    /// Whether this import read a spawn record (`spawns/<id>/state.json`) for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_spawn_record: bool,
     /// Of what the import wrote, so that the next one sees whether there is anything new.
     pub hash: String,
     /// How many lines the import wrote.

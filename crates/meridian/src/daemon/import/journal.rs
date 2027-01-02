@@ -23,22 +23,21 @@ pub struct Journal {
     pub answers: Vec<(String, String)>,
 }
 
-/// Whether `new_bytes` keeps every launch, outcome, report, conversation and spawn ID that `old_bytes` has.
-/// Only absence (`Some -> None`) rejects a replacement; a changed value means Python went on and must come over.
+/// Whether `new_bytes` keeps every launch, outcome, report, conversation and spawn record that `old_bytes` has.
+/// Only absence (`Some -> None` / missing record) rejects a replacement; a changed value means Python went on and must come over.
 pub fn keeps_everything(old_bytes: &[u8], new_bytes: &[u8]) -> io::Result<bool> {
     let old = read_state(old_bytes)?;
     let new = read_state(new_bytes)?;
     if old.native_id.is_some() && new.native_id.is_none() {
         return Ok(false);
     }
-    let has_spawn = |state: &ThreadState| {
+    let has_record = |state: &ThreadState| {
         state
             .imported
             .as_ref()
-            .and_then(|it| it.spawn.as_deref())
-            .is_some()
+            .is_some_and(|it| it.has_spawn_record)
     };
-    if has_spawn(&old) && !has_spawn(&new) {
+    if has_record(&old) && !has_record(&new) {
         return Ok(false);
     }
     for old_a in &old.assignments {
@@ -322,10 +321,10 @@ fn describe(record: &Record, created: &mut Created) {
 }
 
 fn imported(record: &Record) -> Imported {
-    let (chat, spawn) = (record.chat, record.spawn);
     Imported {
-        chat: chat.map(|it| it.id.clone()),
-        spawn: spawn.map(|it| it.id.clone()),
+        chat: record.chat_id().map(str::to_owned),
+        spawn: record.spawn_id().map(str::to_owned),
+        has_spawn_record: record.spawn.is_some(),
         hash: String::new(),
         lines: 0,
         started_ms: None,
