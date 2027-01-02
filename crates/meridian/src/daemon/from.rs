@@ -491,6 +491,7 @@ impl Daemon {
         self.look_there(&handle).await?;
         self.identify_again(asked)?;
         let thread = self.thread(&handle)?;
+        thread.borrow().state.must_be_ours()?;
         let (state, chosen, work_dir_name) = {
             let state = self.describe(&thread, None, Reader::Successor)?;
             let own = &thread.borrow().state;
