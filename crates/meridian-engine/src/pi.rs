@@ -557,10 +557,14 @@ impl PiAdapter {
             out.write(no_answer(id));
             return out.report(method, line);
         }
+        let summary = text(line, "/title")
+            .or_else(|| text(line, "/message"))
+            .map(str::to_owned);
         out.events.push(HarnessEvent::PermissionOpened {
             id: id.into(),
             tool: method.into(),
             detail: line.clone(),
+            summary,
         });
         let question = Question {
             method: method.into(),

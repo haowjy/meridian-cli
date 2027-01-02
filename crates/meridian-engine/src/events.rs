@@ -73,6 +73,9 @@ pub enum HarnessEvent {
         id: String,
         tool: String,
         detail: Value,
+        /// What the person decides on (command, path, and any CLI reason); the full payload stays in `detail`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
     },
     /// `allow`, `deny` or `withdrawn`. `answered` where a person was asked too, and nothing says whose answer
     /// counted.
@@ -90,6 +93,8 @@ pub enum HarnessEvent {
     PermissionRefused {
         tool: String,
         detail: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
         why: String,
         /// As in `permission.closed`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -193,8 +198,14 @@ impl HarnessEvent {
                 *detail = detail.as_deref().map(scrubbed);
             }
             Self::HarnessExited { error, .. } => *error = error.as_deref().map(scrubbed),
-            Self::PermissionRefused { detail, why, .. } => {
+            Self::PermissionRefused {
+                detail,
+                summary,
+                why,
+                ..
+            } => {
                 scrub(detail);
+                *summary = summary.as_deref().map(scrubbed);
                 *why = scrubbed(why);
             }
             // Below the CLI's own fields is what the tool is to be called with, which a person must see to allow it.

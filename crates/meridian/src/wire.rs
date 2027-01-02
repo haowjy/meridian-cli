@@ -1376,6 +1376,9 @@ pub struct RefusedTool {
     pub by: RefusedBy,
     /// What it was to do, in the CLI's own form. Long texts are cut.
     pub detail: Value,
+    /// What the person decided on, as its adapter extracted it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
     /// The person's or the CLI's words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
@@ -1401,13 +1404,27 @@ impl RefusedBy {
     }
 }
 
+/// What to show for a permission request or refusal: the adapter's summary, else a plain string detail,
+/// else the raw JSON (for older logs without a summary).
+pub fn shown_detail(summary: Option<&str>, detail: &Value) -> Option<String> {
+    if let Some(summary) = summary.filter(|it| !it.is_empty()) {
+        return Some(summary.to_owned());
+    }
+    match detail {
+        Value::Null => None,
+        Value::String(text) if !text.is_empty() => Some(text.clone()),
+        Value::String(_) => None,
+        other => Some(other.to_string()),
+    }
+}
+
 /// For a person.
 impl fmt::Display for RefusedTool {
     fn fmt(&self, to: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (tool, detail, cause) = (&self.tool, &self.detail, self.by.cause());
+        let (tool, cause) = (&self.tool, self.by.cause());
         write!(to, "Not allowed: {tool}")?;
-        if !detail.is_null() {
-            write!(to, " {detail}")?;
+        if let Some(shown) = shown_detail(self.summary.as_deref(), &self.detail) {
+            write!(to, " {shown}")?;
         }
         write!(to, " ({cause}")?;
         if let Some(why) = &self.why {
@@ -1574,6 +1591,8 @@ pub struct Permission {
     pub harness_id: String,
     pub tool: String,
     pub detail: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
     pub opened_ms: u64,
 }
 

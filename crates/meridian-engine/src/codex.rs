@@ -765,6 +765,7 @@ impl CodexAdapter {
                     out.events.push(HarnessEvent::PermissionRefused {
                         tool: text(action, "/type").unwrap_or("a tool").into(),
                         detail: action.clone(),
+                        summary: summarize_action(action),
                         why: why.unwrap_or("Codex's own review refused it").into(),
                         tool_id: text(params, "/targetItemId").map(str::to_owned),
                     });
@@ -941,10 +942,12 @@ impl CodexAdapter {
                 .and_then(|item| execution.and_then(|it| it.file_changes.get(item)).cloned());
             detail["changes"] = changes.unwrap_or_else(|| "unknown: Codex didn't say".into());
         }
+        let summary = summarize_request(kind, params, &detail);
         out.events.push(HarnessEvent::PermissionOpened {
             id: id.clone(),
             tool: kind.tool(params).into(),
             detail,
+            summary,
         });
         let permission = Permission {
             rpc_id: rpc_id.clone(),
@@ -1165,4 +1168,69 @@ impl CliAdapter for CodexAdapter {
 
 fn failed_with(reason: &str, what: &str) -> HarnessEvent {
     failed(reason, Some(format!("Codex: {what}")))
+}
+
+fn with_reason(what: Option<String>, reason: Option<&str>) -> Option<String> {
+    let what = what.filter(|it| !it.is_empty());
+    let reason = reason.filter(|it| !it.is_empty() && what.as_deref() != Some(*it));
+    match (what, reason) {
+        (Some(what), Some(reason)) => Some(format!("{what} ({reason})")),
+        (Some(what), None) => Some(what),
+        (None, Some(reason)) => Some(reason.to_owned()),
+        (None, None) => None,
+    }
+}
+
+/// What a person decides on in Codex: the command, file paths, or question, plus Codex's reason if any.
+fn summarize_request(kind: Approval, params: &Value, detail: &Value) -> Option<String> {
+    let reason = text(params, "/reason");
+    match kind {
+        Approval::Command => {
+            let cmd = text(params, "/command")
+                .map(str::to_owned)
+                .or_else(|| {
+                    params["argv"]
+                        .as_array()
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        })
+                });
+            with_reason(cmd, reason)
+        }
+        Approval::FileChange => {
+            let changes = match &detail["changes"] {
+                Value::String(text) => Some(text.clone()),
+                Value::Array(items) => {
+                    let paths: Vec<_> = items
+                        .iter()
+                        .filter_map(|it| it.as_str().or_else(|| it["path"].as_str()))
+                        .collect();
+                    (!paths.is_empty()).then(|| paths.join(", "))
+                }
+                Value::Object(map) if !map.is_empty() => {
+                    Some(map.keys().cloned().collect::<Vec<_>>().join(", "))
+                }
+                _ => None,
+            };
+            with_reason(changes, reason)
+        }
+        Approval::Permissions => with_reason(None, reason),
+        Approval::Questions => {
+            let first = params["questions"].as_array().and_then(|it| it.first());
+            let what = first.and_then(|q| text(q, "/question").or_else(|| text(q, "/header")));
+            what.map(str::to_owned)
+        }
+        Approval::Elicitation => text(params, "/message").map(str::to_owned),
+    }
+}
+
+fn summarize_action(action: &Value) -> Option<String> {
+    ["command", "path", "url"]
+        .iter()
+        .find_map(|key| action[key].as_str().filter(|it| !it.is_empty()))
+        .map(str::to_owned)
 }

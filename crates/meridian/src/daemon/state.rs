@@ -1669,13 +1669,19 @@ impl State {
                 }
             }
             HarnessEvent::BackgroundChanged { running } => self.process.background = running,
-            HarnessEvent::PermissionOpened { id, tool, detail } => {
+            HarnessEvent::PermissionOpened {
+                id,
+                tool,
+                detail,
+                summary,
+            } => {
                 let (process, line) = (self.process.proc_num, self.process.read.line);
                 self.process.permissions.push(Permission {
                     id: format!("{process}.{line}"),
                     harness_id: id,
                     tool,
                     detail,
+                    summary,
                     opened_ms: at_ms,
                 })
             }
@@ -1683,9 +1689,13 @@ impl State {
                 self.process.permissions.retain(|it| it.harness_id != id)
             }
             HarnessEvent::PermissionRefused {
-                tool, detail, why, ..
+                tool,
+                detail,
+                summary,
+                why,
+                ..
             } => {
-                self.refused(tool, detail, RefusedBy::Cli, Some(why));
+                self.refused(tool, detail, summary, RefusedBy::Cli, Some(why));
             }
             HarnessEvent::ExecutionCompleted { .. } => {
                 self.end_execution(&MessageState::Answered);
@@ -1802,16 +1812,34 @@ impl State {
         };
         let permission = self.process.permissions.remove(at);
         if !allow {
-            self.refused(permission.tool, permission.detail, by, why);
+            self.refused(
+                permission.tool,
+                permission.detail,
+                permission.summary,
+                by,
+                why,
+            );
         }
     }
 
-    fn refused(&mut self, tool: String, detail: Value, by: RefusedBy, why: Option<String>) {
+    fn refused(
+        &mut self,
+        tool: String,
+        detail: Value,
+        summary: Option<String>,
+        by: RefusedBy,
+        why: Option<String>,
+    ) {
         let detail = shortened(detail);
+        let summary = summary.map(|text| match shortened(Value::String(text)) {
+            Value::String(text) => text,
+            _ => unreachable!(),
+        });
         let refusal = RefusedTool {
             tool,
             by,
             detail,
+            summary,
             why,
         };
         self.on_open_assignment(|assignment| assignment.refusals.push(refusal));

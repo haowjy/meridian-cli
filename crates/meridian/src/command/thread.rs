@@ -254,8 +254,15 @@ pub fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> 
         ));
     }
     for permission in &state.permissions {
-        let (id, tool, detail) = (&permission.id, &permission.tool, &permission.detail);
-        lines.push(format!("It asks to use {tool} {detail}"));
+        let id = &permission.id;
+        let what = match meridian::wire::shown_detail(
+            permission.summary.as_deref(),
+            &permission.detail,
+        ) {
+            Some(shown) => format!("{} {shown}", permission.tool),
+            None => permission.tool.clone(),
+        };
+        lines.push(format!("It asks to use {what}"));
         lines.push(format!(
             "  Whoever is attached answers with /allow {id} or /deny {id}: {program} attach {handle}"
         ));

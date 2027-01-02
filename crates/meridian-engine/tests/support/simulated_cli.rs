@@ -186,6 +186,7 @@ impl Cli {
                     id,
                     tool: "Bash".into(),
                     detail: "ls".into(),
+                    summary: Some("ls".into()),
                 });
             }
             Move::Withdraw => self.withdraw(out),

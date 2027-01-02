@@ -451,6 +451,7 @@ impl AgyAdapter {
                     out.events.push(HarnessEvent::PermissionRefused {
                         tool: detail.clone().unwrap_or_else(|| "a tool".into()),
                         detail: Value::Null,
+                        summary: None,
                         why: not_allowed(self.approval).into(),
                         tool_id: None,
                     });
@@ -605,6 +606,7 @@ fn refusal(index: u64, tool: &str, info: &Value, approval: Approval) -> Option<H
     Some(HarnessEvent::PermissionRefused {
         tool: tool.into(),
         detail: json!(what),
+        summary: what.map(str::to_owned),
         why: why.into(),
         tool_id: Some(index.to_string()),
     })
