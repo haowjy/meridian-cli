@@ -21,6 +21,8 @@ flowchart TD
   A---ob
 ```
 
+    loop over x
+
 - In a list:
   ```Mermaid
   sequenceDiagram
@@ -67,14 +69,14 @@ fn every_mistake_is_found_on_its_line() {
         "error: new.mmd:1 [mermaid] unrecognized diagram type: newDiagram",
         "warning: page.md:4 [links] Broken link: gone.md",
         "warning: page.md:5 [links] Broken link: gone.png",
-        "warning: page.md:5 [links] Broken link: a wikilink",
+        "warning: page.md:5 [links] Wikilinks aren't supported; use a Markdown link: [[a wikilink]]",
         "warning: page.md:9 [mermaid] a lowercase `end`",
         "warning: page.md:10 [mermaid] `style A` has `fill:`",
-        "error: page.md:16 [mermaid] a block isn't closed",
-        "warning: page.md:21 [links] A flag",
-        "error: page.md:23 [links] Git conflict",
-        "error: page.md:24 [links] Git conflict",
+        "error: page.md:18 [mermaid] a block isn't closed",
+        "warning: page.md:23 [links] A flag",
         "error: page.md:25 [links] Git conflict",
+        "error: page.md:26 [links] Git conflict",
+        "error: page.md:27 [links] Git conflict",
         "7 errors, 7 warnings (",
     ];
     assert_eq!(found.len(), expected.len(), "{said}");

@@ -19,8 +19,8 @@ usage:
 
   Check Markdown files and Mermaid diagrams (.mmd, .mermaid), in these files and below these directories (default: the
   current one). Finds, each with its file and line:
-  - links:    links and [[wikilinks]] to files that aren't there (headings and URLs aren't checked), Git conflict markers,
-              and open `> [!FLAG]` blocks
+  - links:    links to files that aren't there (headings and URLs aren't checked), [[wikilinks]] (not supported; use a
+              Markdown link), Git conflict markers, and open `> [!FLAG]` blocks
   - mermaid:  diagrams of no known type or with a block left open, and what often renders wrongly. A line in the diagram,
               `%% mermaid-check-ignore [<rule>]`, allows that for all of it, and `%% mermaid-check-ignore-next-line [<rule>]`
               for the next line

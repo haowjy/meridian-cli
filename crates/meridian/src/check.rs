@@ -241,9 +241,13 @@ impl Run<'_> {
                 false => (Check::Links, Severity::Warning),
             };
             if wants(check) && !leads_somewhere(link, path) {
-                let message = match &*link.target {
-                    "" => "A link without a target".to_owned(),
-                    target => format!("Broken link: {target}"),
+                let message = match (&*link.target, link.is_wiki) {
+                    (_, true) => format!(
+                        "Wikilinks aren't supported; use a Markdown link: [[{}]]",
+                        link.target
+                    ),
+                    ("", false) => "A link without a target".to_owned(),
+                    (target, false) => format!("Broken link: {target}"),
                 };
                 self.find(check, severity, shown, Some(link.line), message);
             }
@@ -352,6 +356,9 @@ fn is_ignored(patterns: Option<&Gitignore>, path: &Path) -> bool {
 
 /// Nothing is asked on the network, so what is there counts as found.
 fn leads_somewhere(link: &PageLink, page: &Path) -> bool {
+    if link.is_wiki {
+        return false;
+    }
     const ELSEWHERE: &[&str] = &[
         "#",
         "//",
@@ -369,7 +376,7 @@ fn leads_somewhere(link: &PageLink, page: &Path) -> bool {
         return true;
     }
     let path = target.split('#').next().unwrap_or_default();
-    if link.is_wiki || path.is_empty() {
+    if path.is_empty() {
         return false;
     }
     let mut full = page.parent().unwrap_or(page).to_owned();
