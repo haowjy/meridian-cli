@@ -18,7 +18,7 @@ use crate::limits::refused;
 use mars_schema::launch_bundle::{ExecutionPolicy, NativeStatus, ToolRuleSpec, ToolsSpec};
 use mars_schema::tool_policy::ToolAction;
 use meridian_engine::LaunchMode;
-use meridian_engine::adapter::{Approval, HarnessKind, Policy, holds, leaves_open};
+use meridian_engine::adapter::{Approval, HarnessKind, Policy, holds, leaves_open, sets_approval};
 use meridian_engine::plain_path;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -200,16 +200,22 @@ pub fn hold(
         ));
     }
     recipe.limits.approval = approval;
+    let by_arguments = sets_approval(cli, &recipe.args);
     let mut policy = Policy {
-        approval,
+        approval: Some(approval).filter(|_| !by_arguments),
         allow_native_subagents: config
             .harness
             .get(name)
             .is_some_and(|it| it.allow_native_subagents),
         ..Policy::default()
     };
-    if !holds(cli, approval) {
-        policy.approval = Approval::Open;
+    if by_arguments {
+        notes.push(format!(
+            "{name}'s own arguments say what the agent may do without asking, so Meridian sets nothing of that and doesn't know the \
+             approval mode"
+        ));
+    } else if !holds(cli, approval) {
+        policy.approval = Some(Approval::Open);
         notes.push(format!(
             "{name} can't be held to `{approval}`, so it runs open. What it starts is held to that"
         ));
@@ -275,7 +281,7 @@ fn add_folders(policy: &mut Policy, recipe: &Recipe, project: &Project, notes: &
     let open = contexts.iter().filter(|it| it.is_open);
     policy.folders.extend(open.map(|it| it.path.clone()));
     notes.extend(missing.iter().cloned());
-    if !policy.approval.is_open() {
+    if policy.asks() {
         let all = [&places.cwd].into_iter().chain(&policy.folders);
         let mut repositories: Vec<_> = all
             .flat_map(|it| repository_of(it))

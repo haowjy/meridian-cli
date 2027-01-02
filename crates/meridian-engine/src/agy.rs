@@ -257,7 +257,7 @@ fn args(request: &LaunchRequest) -> Vec<OsString> {
 
 struct AgyAdapter {
     mode: SessionMode,
-    approval: Approval,
+    approval: Option<Approval>,
     link: Link,
     native_id: Option<String>,
     /// Written, and no execution carries it yet.
@@ -582,16 +582,21 @@ impl CliAdapter for AgyAdapter {
 const NOT_ALLOWED: &str = "Antigravity's settings don't allow it, and it asks nobody";
 const MODEL_REFUSED: &str = "Antigravity's model refused it, and it asks nobody";
 
-fn not_allowed(approval: Approval) -> &'static str {
+fn not_allowed(approval: Option<Approval>) -> &'static str {
     match approval {
-        Approval::Auto => MODEL_REFUSED,
-        Approval::Open | Approval::Confirm => NOT_ALLOWED,
+        Some(Approval::Auto) => MODEL_REFUSED,
+        _ => NOT_ALLOWED,
     }
 }
 
 /// Of a tool that didn't run. Only its error's text tells a refusal from another error: after one by a rule the execution
 /// goes on, and the result has no `denied_actions`.
-fn refusal(index: u64, tool: &str, info: &Value, approval: Approval) -> Option<HarnessEvent> {
+fn refusal(
+    index: u64,
+    tool: &str,
+    info: &Value,
+    approval: Option<Approval>,
+) -> Option<HarnessEvent> {
     let error = text(info, "/error/message")?;
     if !error.starts_with("permission check failed") {
         return None;

@@ -91,7 +91,7 @@ pub fn would_start(
         project_root,
         agent: recipe.agent,
         effort: None,
-        approval: recipe.limits.approval,
+        approval: None,
         may_spawn: recipe.limits.may_spawn,
         work: None,
         conversation_of: None,

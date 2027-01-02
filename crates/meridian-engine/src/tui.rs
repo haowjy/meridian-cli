@@ -67,6 +67,11 @@ trait Tui: Harness {
         passed.to_vec()
     }
 
+    /// Whether these arguments say what the agent may do unasked. They count then, and ours leave it out.
+    fn sets_approval(&self, _passed: &[String]) -> bool {
+        false
+    }
+
     /// Of the CLI's environment, what a host that itself runs in one has, and a new one mustn't.
     fn env_remove(&self) -> Vec<&'static str> {
         Vec::new()
@@ -342,6 +347,11 @@ fn names_any(passed: &[String], names: &[&str]) -> bool {
 pub fn headless_args(kind: HarnessKind, passed: &[String]) -> Vec<String> {
     let tui = tui_of(kind);
     tui.map_or_else(|| passed.to_vec(), |it| it.headless_args(passed))
+}
+
+/// Whether the CLI's own arguments, as somebody passed them, say what its agent may do unasked ([`Policy::approval`]).
+pub fn sets_approval(kind: HarnessKind, passed: &[String]) -> bool {
+    tui_of(kind).is_some_and(|it| it.sets_approval(passed))
 }
 
 /// What a conversation is opened with, and what goes on record of that. It is settled before the conversation opens.

@@ -8,10 +8,10 @@ use std::path::PathBuf;
 /// ends the turn.
 pub(crate) fn args(policy: &Policy) -> Vec<String> {
     let mut args: Vec<String> = match policy.approval {
-        Approval::Open => vec!["--dangerously-skip-permissions".into()],
-        Approval::Auto => vec!["--mode".into(), "auto".into()],
+        Some(Approval::Open) => vec!["--dangerously-skip-permissions".into()],
+        Some(Approval::Auto) => vec!["--mode".into(), "auto".into()],
         // Only a setting says it ([`add_settings`]).
-        Approval::Confirm => Vec::new(),
+        Some(Approval::Confirm) | None => Vec::new(),
     };
     if let Some(effort) = &policy.effort {
         args.extend(["--effort".into(), effort.clone()]);
@@ -20,7 +20,7 @@ pub(crate) fn args(policy: &Policy) -> Vec<String> {
 }
 
 pub(crate) fn needs_settings(policy: &Policy) -> bool {
-    !policy.approval.is_open() || denied(policy).next().is_some()
+    policy.asks() || denied(policy).next().is_some()
 }
 
 /// What its own rules can deny. They have a command as its beginning, without a pattern, and hold for what another hook makes of it too.
@@ -39,7 +39,7 @@ pub(crate) fn add_settings(
     saved: &Value,
     policy: &Policy,
 ) -> Result<(), String> {
-    if !policy.approval.is_open() {
+    if policy.asks() {
         // `always-proceed` runs everything whatever the mode says. The one that also asks about reading may stay.
         let is_stricter = saved["toolPermission"] == "strict";
         let asks = if is_stricter {
@@ -59,7 +59,7 @@ pub(crate) fn add_settings(
             add_rule(settings, saved, "deny", rule)?;
         }
     }
-    if policy.approval == Approval::Confirm {
+    if policy.approval == Some(Approval::Confirm) {
         // Its default is `auto`.
         settings.insert("agentMode".into(), json!(""));
     }
@@ -140,7 +140,7 @@ pub(crate) fn hooks_file(policy: &Policy, given: Option<&PolicyHook>) -> Option<
 
 pub(crate) fn leaves_open(policy: &Policy) -> Vec<String> {
     let mut open = Vec::new();
-    if policy.approval == Approval::Confirm {
+    if policy.approval == Some(Approval::Confirm) {
         open.push("a question before each edit, as it asks only about commands".to_owned());
     }
     if policy.compact_tokens.is_some() || policy.compact_percent.is_some() {

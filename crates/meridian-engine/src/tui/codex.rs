@@ -9,7 +9,7 @@ pub use talk::{Gift, News, Prompt, Talk};
 
 use super::{
     Instructions, Surroundings, Telling, Tui, TuiConnection, TuiRequest, TuiServer, TuiServerPlan,
-    TuiServerRequest,
+    TuiServerRequest, names_any,
 };
 use crate::ATTEMPT_VARIABLE;
 use crate::codex::{
@@ -52,6 +52,10 @@ impl Tui for Codex {
 
     fn headless_args(&self, passed: &[String]) -> Vec<String> {
         headless_args(passed)
+    }
+
+    fn sets_approval(&self, passed: &[String]) -> bool {
+        sets_approval(passed)
     }
 
     /// Its own command leads to the server, which ends with the TUI. It saves a session at the first prompt.
@@ -137,16 +141,63 @@ fn server_port(line: &str) -> Option<u16> {
     port[..end.unwrap_or(port.len())].parse().ok()
 }
 
-/// Whether an argument says what Codex may do, or could: a profile may hold anything. The agents that this one starts are held to
-/// its approval mode, so Meridian has to know that.
-fn restricts(passed: &[String]) -> bool {
-    const OPTIONS: [&str; 5] = [
-        "--dangerously-bypass-approvals-and-sandbox",
-        "--sandbox",
-        "--ask-for-approval",
-        "--approve-for-me",
-        "--profile",
-    ];
+/// What of a TUI's arguments the app-server of a headless run takes too, or can be told as a setting: each as `-c` and the setting. The
+/// rest are for the screen, or for the TUI's first thread.
+fn headless_args(passed: &[String]) -> Vec<String> {
+    let setting = |it: String| ["-c".to_owned(), it];
+    let mut kept = Vec::new();
+    let mut args = passed.iter().take_while(|arg| *arg != "--");
+    while let Some(arg) = args.next() {
+        let (name, mut value) = match arg.split_once('=') {
+            Some((name, value)) if arg.starts_with("--") => (name, Some(value)),
+            // A short option's value may follow it at once.
+            _ if arg.starts_with('-') && !arg.starts_with("--") && arg.is_char_boundary(2) => {
+                let (name, value) = arg.split_at(2);
+                let value = value.strip_prefix('=').unwrap_or(value);
+                (name, Some(value).filter(|it| !it.is_empty()))
+            }
+            _ => (arg.as_str(), None),
+        };
+        let mut value = || value.take().or_else(|| args.next().map(String::as_str));
+        let mut named = |key: &str| value().map(|it| setting(format!("{key}={}", json!(it))));
+        match name {
+            "--sandbox" | "-s" => kept.extend(named("sandbox_mode").into_iter().flatten()),
+            "--ask-for-approval" | "-a" => {
+                kept.extend(named("approval_policy").into_iter().flatten());
+            }
+            "-c" | "--config" => {
+                kept.extend(
+                    value()
+                        .map(|it| setting(it.to_owned()))
+                        .into_iter()
+                        .flatten(),
+                );
+            }
+            "--enable" | "--disable" => {
+                kept.extend(
+                    value()
+                        .into_iter()
+                        .flat_map(|it| [name.to_owned(), it.to_owned()]),
+                );
+            }
+            "--search" => kept.extend(setting(r#"web_search="live""#.to_owned())),
+            "--dangerously-bypass-approvals-and-sandbox" | "--yolo" => {
+                kept.extend(setting(r#"approval_policy="never""#.to_owned()));
+                kept.extend(setting(r#"sandbox_mode="danger-full-access""#.to_owned()));
+            }
+            "--approve-for-me" => {
+                kept.extend(setting(r#"approval_policy="on-request""#.to_owned()));
+                kept.extend(setting(r#"approvals_reviewer="auto_review""#.to_owned()));
+                kept.extend(setting(r#"sandbox_mode="workspace-write""#.to_owned()));
+            }
+            _ => {}
+        }
+    }
+    kept
+}
+
+/// By any of the settings that say what Codex may do, as an option or with `-c`.
+fn sets_approval(passed: &[String]) -> bool {
     const SETTINGS: [&str; 7] = [
         "approvals_reviewer",
         "sandbox_mode",
@@ -156,59 +207,10 @@ fn restricts(passed: &[String]) -> bool {
         "permissions",
         "profile",
     ];
-    let is_setting = |setting: &str| {
-        let key = setting.split(['=', '.']).next().unwrap_or_default();
+    headless_args(passed).iter().any(|it| {
+        let key = it.split(['=', '.']).next().unwrap_or_default();
         SETTINGS.contains(&key.trim_matches([' ', '"', '\'']))
-    };
-    let mut args = passed.iter().take_while(|arg| *arg != "--");
-    while let Some(arg) = args.next() {
-        let (name, value) = match arg.split_once('=') {
-            Some((name, value)) => (name, Some(value)),
-            None => (arg.as_str(), None),
-        };
-        // A short option's value may follow it at once.
-        let is_short = |option: &str| arg.starts_with(option);
-        let setting = match name {
-            "-c" | "--config" => value.or_else(|| args.next().map(String::as_str)),
-            _ => arg.strip_prefix("-c"),
-        };
-        if OPTIONS.contains(&name)
-            || ["-s", "-a", "-p"].into_iter().any(is_short)
-            || setting.is_some_and(is_setting)
-        {
-            return true;
-        }
-    }
-    false
-}
-
-/// What of a TUI's arguments the app-server of a headless run takes too, or can be told as a setting. The rest are for
-/// the screen, or for the TUI's first thread.
-fn headless_args(passed: &[String]) -> Vec<String> {
-    let setting = |it: &str| ["-c".to_owned(), it.to_owned()];
-    let mut kept = Vec::new();
-    let mut args = passed.iter().take_while(|arg| *arg != "--");
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "-c" | "--config" | "--enable" | "--disable" => {
-                kept.push(arg.clone());
-                kept.extend(args.next().cloned());
-            }
-            "--search" => kept.extend(setting(r#"web_search="live""#)),
-            "--dangerously-bypass-approvals-and-sandbox" => {
-                kept.extend(setting(r#"approval_policy="never""#));
-                kept.extend(setting(r#"sandbox_mode="danger-full-access""#));
-            }
-            _ if ["-c", "--config=", "--enable=", "--disable="]
-                .iter()
-                .any(|it| arg.starts_with(it)) =>
-            {
-                kept.push(arg.clone());
-            }
-            _ => {}
-        }
-    }
-    kept
+    })
 }
 
 fn args(request: &TuiRequest) -> Result<Vec<String>, &'static str> {
@@ -218,10 +220,12 @@ fn args(request: &TuiRequest) -> Result<Vec<String>, &'static str> {
             "Meridian runs the server that this Codex connects to, so --remote can't be given",
         );
     }
-    if restricts(request.passed) {
+    if names_any(request.passed, &["--profile"])
+        || request.passed.iter().any(|it| it.starts_with("-p"))
+    {
         return Err(
-            "what this chat may do without asking is said with --approval, so --sandbox, --ask-for-approval, --approve-for-me, \
-             --profile and the settings behind them can't be given",
+            "Codex drops --profile without a word where it connects to a server, as it does here. Give the settings of that \
+             profile one by one with -c",
         );
     }
     let session = request.native_id.filter(|_| request.is_resume);

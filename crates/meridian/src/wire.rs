@@ -888,8 +888,9 @@ pub struct WouldStart {
     /// Absent where the harness chooses.
     pub model: Option<String>,
     pub effort: Option<String>,
-    #[schemars(with = "String")]
-    pub approval: Approval,
+    /// Absent where the harness's own arguments say it, which Meridian doesn't read.
+    #[schemars(with = "Option<String>")]
+    pub approval: Option<Approval>,
     pub may_spawn: bool,
     pub work: Option<String>,
     /// The session whose conversation it goes on with or begins as a copy of.

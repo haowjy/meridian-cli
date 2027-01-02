@@ -29,6 +29,13 @@ impl Tui for Claude {
         Some(Instructions::ByOption("--append-system-prompt-file"))
     }
 
+    fn sets_approval(&self, passed: &[String]) -> bool {
+        names_any(
+            passed,
+            &["--permission-mode", "--dangerously-skip-permissions"],
+        )
+    }
+
     fn plugin(&self) -> Option<Plugin> {
         Some(Plugin {
             files: &FILES,
@@ -83,14 +90,6 @@ fn args(request: &TuiRequest) -> Result<Vec<String>, &'static str> {
         ..
     } = *request;
     let native_id = native_id.ok_or("Claude needs an ID for its session")?;
-    if names_any(
-        passed,
-        &["--permission-mode", "--dangerously-skip-permissions"],
-    ) {
-        return Err(
-            "what this chat may do without asking is said with --approval, so Claude's own options for that can't be given",
-        );
-    }
     if !policy.denied_commands.is_empty() && policy_hook.is_none() {
         return Err("nothing would hold this Claude to what its agent may do");
     }

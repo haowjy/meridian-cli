@@ -60,10 +60,13 @@ impl fmt::Display for Approval {
 }
 
 /// What one launch is held to. A host writes it to a file, which the hook reads.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Policy {
-    pub approval: Approval,
+    /// None where the CLI's own arguments say it ([`crate::adapter::sets_approval`]): then ours say nothing of it, and nobody here
+    /// knows it. An older build takes that for open, and only the CLI's launch goes by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<Approval>,
     pub allow_native_subagents: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
@@ -86,6 +89,22 @@ pub struct Policy {
     /// commit, an agent in a sandbox has to write there.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub repositories: Vec<PathBuf>,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            approval: Some(Approval::Open),
+            allow_native_subagents: false,
+            effort: None,
+            compact_tokens: None,
+            compact_percent: None,
+            denied_tools: Vec::new(),
+            denied_commands: Vec::new(),
+            folders: Vec::new(),
+            repositories: Vec::new(),
+        }
+    }
 }
 
 /// The program that decides on a call ([`crate::adapter::decide`]), which gets the CLI's name and the policy's file.
@@ -155,6 +174,11 @@ pub(crate) fn quoted(word: &str, for_cmd: bool) -> String {
 }
 
 impl Policy {
+    /// It asks, or has a model decide.
+    pub fn asks(&self) -> bool {
+        self.approval.is_some_and(|it| !it.is_open())
+    }
+
     /// The tools that are denied altogether.
     pub(crate) fn whole_tools(&self) -> impl Iterator<Item = &str> {
         self.denied_tools

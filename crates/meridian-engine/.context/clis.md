@@ -136,9 +136,9 @@ What `clients/claude/register.ts` rests on, 2.1.358:
   conversation (`ephemeral`) and a subagent's (`parentThreadId`) aren't the person's and are left out; one
   whose request ID begins with `tui-dynamic-` is held but not shown. `thread/unsubscribe` ends nothing: an
   execution goes on in a conversation the TUI has left.
-- **A Codex chat doesn't start with the person's own sandbox and approval arguments** (`restricts` in `tui/codex.rs`).
-  Meridian's tool runs outside Codex's sandbox and needs no approval, so the agents it starts wouldn't be narrowed by
-  them.
+- **What the person's own arguments say of the sandbox and of approvals, a Codex TUI sends with each request that opens a conversation**
+  (0.180.0: `--sandbox`, `--ask-for-approval`, `--approve-for-me`, `--yolo`, and `-c` under `config`). `--profile` it drops without a word with
+  `--remote`, and `codex app-server` takes none, so a chat refuses that one.
 - **`turn/start` without a prompt begins a turn only if none runs** (0.180.0): Codex compares and starts in one step and otherwise
   answers `EmptyInput`, or `ActiveTurnNotSteerable` beside a compaction. So nothing of Meridian's gets into another turn. The text goes in
   as `additionalContext`, which the model gets as another tool's output, and the TUI shows only the entry `automation_run`, in the form
@@ -349,6 +349,8 @@ is gone or crashes. A hook that takes too long is worse: each CLI then lets the 
 - **Claude**: exit code 2 refuses, any other failure lets the call run. Our hook is in the one `--settings` that counts, beside the
   person's hooks, which stay. `--disallowedTools` holds with `--dangerously-skip-permissions` too.
   Unless `[harness.claude] allow_native_subagents` is true, it also denies Claude's own Explore, Plan and general-purpose agents.
+- **Where the CLI's own arguments say what it may do unasked, `Policy::approval` is none**, and ours name no mode, no sandbox and no permissions,
+  in no request either (`adapter::sets_approval`). Each of those would take the place of what the person gave. What a profile denies holds all the same.
 - **Codex leaves out a hook that it doesn't trust, without a word.** It trusts one whose hash it was given, which we compute as it does. A
   new version may do that in another way, so the launch asks `hooks/list` and doesn't start unless ours is there and runs.
   - The hook sees no tool that runs at the provider, and not `update_plan`. A setting takes those away (`SWITCHES`).
@@ -356,7 +358,7 @@ is gone or crashes. A hook that takes too long is worse: each CLI then lets the 
     `.git`. With a rule for the repository it can. Its hooks and `config` stay closed, since they name programs that git runs outside of
     the sandbox later.
   - **A conversation that is resumed or copied keeps the permissions it was saved with**, whatever the server's arguments say. So each request that
-    opens one names ours (`add_to`), also those of a chat's TUI, which names none itself.
+    opens one names ours (`add_to`), also those of a chat's TUI.
 - **`agy --mode auto` works headless.** It runs a command in its sandbox, and a model decides on one that is to leave that. A refusal ends the
   turn, and so does each command that asks in a spawn in `confirm`, as nobody can answer there.
   - Rules for `write_file(<directory>)` open and close directories for the sandbox too. So it can commit there, with the repository's hooks and

@@ -62,7 +62,7 @@ fn only_the_person_can_lift_the_parents_limit_and_only_for_one_start() {
     let starts = home.starts("p2");
     let modes = starts.iter().map(|start| {
         let hash = start["recipe"]["held_to_hash"].as_str().unwrap();
-        read_policy(&inputs.join(hash)).unwrap().approval
+        read_policy(&inputs.join(hash)).unwrap().approval.unwrap()
     });
     assert_eq!(
         modes.collect::<Vec<_>>(),

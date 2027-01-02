@@ -81,17 +81,6 @@ impl Tui for Agy {
                 _ => {}
             }
         }
-        let own_modes = [
-            "--mode",
-            "-mode",
-            "--dangerously-skip-permissions",
-            "-dangerously-skip-permissions",
-        ];
-        if names_any(request.passed, &own_modes) {
-            return Err(
-                "what this chat may do without asking is said with --approval, so agy's own options for that can't be given",
-            );
-        }
         let directory = request.own_dir.ok_or("agy needs a directory of its own")?;
         let mut args = vec![
             format!("--gemini_dir={}", utf8(directory)?),
@@ -111,6 +100,16 @@ impl Tui for Agy {
             args.extend(["--prompt-interactive", FIRST_LINE].map(str::to_owned));
         }
         Ok(args)
+    }
+
+    fn sets_approval(&self, passed: &[String]) -> bool {
+        let modes = [
+            "--mode",
+            "-mode",
+            "--dangerously-skip-permissions",
+            "-dangerously-skip-permissions",
+        ];
+        names_any(passed, &modes)
     }
 
     fn instructions(&self) -> Option<Instructions> {
