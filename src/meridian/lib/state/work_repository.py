@@ -22,6 +22,7 @@ from meridian.lib.state.paths import (
     resolve_project_runtime_root_for_write,
 )
 from meridian.lib.state.work_state import (
+    NAMES_FIELD,
     PATH_FIELDS,
     STATUS_FILENAME,
     MachinePath,
@@ -41,6 +42,7 @@ from meridian.lib.state.work_state import (
     validate_work_slug,
     warn_both_locations,
 )
+from meridian.lib.utils.json_shapes import json_list
 
 logger = structlog.get_logger(__name__)
 
@@ -510,6 +512,14 @@ def reopen_work_item(runtime_root: Path, work_id: str, *, status: str = "open") 
     return write_state_locked(runtime_root, work_id, reopen)
 
 
+def _with_new_name(item: WorkItem, old_name: str, new_name: str) -> WorkItem:
+    recorded = json_list(item.stored_state_extras.get(NAMES_FIELD)) or [old_name]
+    names = [new_name, *(name for name in recorded if name != new_name)]
+    return item.model_copy(
+        update={"stored_state_extras": {**item.stored_state_extras, NAMES_FIELD: names}}
+    )
+
+
 def rename_work_item(runtime_root: Path, old_work_id: str, new_name: str) -> WorkItem:
     normalized = validate_work_slug(new_name)
 
@@ -541,8 +551,11 @@ def rename_work_item(runtime_root: Path, old_work_id: str, new_name: str) -> Wor
         )
         target.parent.mkdir(parents=True, exist_ok=True)
         source.rename(target)
+        moved = load_work_item_from_dir(target, archived=active_dir is None)
+        updated = _with_new_name(moved, old_work_id, normalized)
         return _MutationResult(
-            load_work_item_from_dir(target, archived=active_dir is None),
+            updated,
+            (target, updated),
             links={normalized: normalized, old_work_id: normalized},
         )
 

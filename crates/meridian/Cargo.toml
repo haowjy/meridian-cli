@@ -55,8 +55,6 @@ tokio-tungstenite = { version = "0.26", default-features = false, features = ["h
 toml = "0.8"
 # Packs the text in the index of a search.
 zstd = { version = "0.13", default-features = false }
-# The version that `toml` uses.
-toml_edit = "0.22"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -677,18 +677,14 @@ impl Daemon {
             ClientRequest::Schema { op_name } => {
                 Ok(ClientResponse::Schemas(schemas(op_name.as_deref())?))
             }
-            ClientRequest::HubEnroll {
+            ClientRequest::HubJoin {
                 url,
                 token,
                 ca_cert,
-            } => self.enroll(&url, &token, ca_cert).await,
-            ClientRequest::HubJoin {
-                url,
-                hub_id,
-                ca_cert,
-            } => self.join(&url, &hub_id, ca_cert).await,
+                kind,
+            } => self.join(&url, &token, ca_cert, kind).await,
             ClientRequest::HubLeave => self.leave().await,
-            ClientRequest::HubStatus => self.show_status(&asked.caller),
+            ClientRequest::HubStatus { settled } => self.show_status(&asked.caller, settled).await,
             ClientRequest::HubList => self.list_machines(),
             ClientRequest::HubReconnect => self.reconnect().await,
             ClientRequest::HubCandidate { machine, replace } => self.candidate(&machine, replace),

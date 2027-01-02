@@ -1,24 +1,17 @@
 //! `meridian-next hub`, for this machine's own place at a hub: the daemon does it, and this asks and explains.
-//!
-//! **`run/hub.lock` is held by the command line for the whole of `join` or `leave`** (`turn` in
-//! `hub_commands/own.rs`), as the service is put in and removed outside the daemon. It must not be the service's own
-//! lock (`Home::service_turn`), which the daemon that is waited for needs.
-//!
-//! **`hub join` installs the service and `hub leave` removes it from here**, because the daemon that answers is
-//! stopped for the service's. Joining succeeds without a service, and says why there is none.
 
 use super::trust::{Trust, grouped, why_unknown};
 use crate::client::{Client, Preferences, unexpected};
 use crate::command::{Args, Reply, absolute};
 use crate::listing::describe_presence;
 use meridian::ShimLock;
-use meridian::hub::keys::{Hash, Kind};
+use meridian::hub::keys::Kind;
 use meridian::image::Image;
 use meridian::plain::aside;
 use meridian::service::{self, Description};
 use meridian::transport::{Home, error};
 use meridian::wire::{
-    ClientRequest, ClientResponse, HubAdmission, HubConnection, HubEnrolled, HubLeft, HubMachine,
+    ClientRequest, ClientResponse, HubAdmission, HubConnection, HubJoined, HubLeft, HubMachine,
     HubMachines, HubPresence, HubProblem, HubStatus, ago, duration, unix,
 };
 use serde::Serialize;
@@ -29,54 +22,42 @@ use std::time::{Duration, Instant};
 use tokio::time::sleep;
 
 pub const USAGE: &str = "\
-\x20 meridian-next hub join <address> [--token <token>] [--ca-cert <path>] [--no-service]
-      Join the hub at this address, such as wss://hub.example.com, or ws://127.0.0.1:7447 for one on this
-      machine. `hub token create` makes the token, on the hub's machine. It is asked for here, without
-      showing it, or read as one line of standard input. If this is cut off, run it again.
-      Meridian's daemon becomes a service of yours, which the system starts, so that this machine stays
-      connected. A sandbox gets none, as it goes away with its container: that is a machine whose config.toml
-      says so in hub.kind.
-      --token <token>              the token, where nobody else on this machine can see the arguments of
-                                   programs
-      --ca-cert <path>             trust this certificate too, in PEM, for a hub with one of its own
-      --no-service                 don't: the daemon then runs from the next `meridian-next` command on
+\x20 meridian-next hub join <address> [--token <token>] [--kind <machine|sandbox>] [--ca-cert <path>]
+                         [--no-service]
+      Join the hub at this address (wss://..., or ws://127.0.0.1:7447 on this machine). The token from
+      `hub token create` is asked for without showing it, or read as one line of standard input. Installs
+      the daemon as a service so this machine stays connected. If cut off, run it again.
+      --token <token>              pass the token directly where other users can't see process arguments
+      --kind <machine|sandbox>     default is what it joined as before, or machine. A sandbox gets no service
+                                   and is restricted on other machines (see `hub trust`). To change it:
+                                   `hub leave`, `hub revoke` on the hub, then join again
+      --ca-cert <path>             trust this PEM certificate too (copied; join again when it changes)
+      --no-service                 don't install the service; the daemon runs from a command on
   meridian-next hub leave
-      Leave the hub, and remove the service. It works without the hub too. This machine keeps its ID and its
-      key, and the machines trusted here stay trusted: when it joins again, it is the machine that the others
-      know and trust. When nobody is to use that key again, because this machine was stolen or you give this
-      home away, run `hub revoke` on the hub's computer.
+      Leave the hub and remove the service. Works without the hub. Keeps this machine's ID, key and trusted
+      machines for rejoining. For a stolen machine or given-away home, run `hub revoke` on the hub instead.
   meridian-next hub status
       How the connection stands, what is wrong and what to do about it, and this machine's fingerprint.
   meridian-next hub list
       The other machines: whether each is there, and whether it is trusted.
   meridian-next hub trust <machine>... [--replace]
   meridian-next hub trust <machine> --fingerprint <fingerprint> [--replace]
-      Trust other machines, given by name or ID, once you have compared the fingerprint of each with what
-      `hub status` shows there. You are asked about each on its own, and a no leaves the others. Whoever
-      controls a machine that you trust can then have agents run here as you. A person there can do here what
-      you can: start agents, and follow, message and end any that run here. An agent there can start agents
-      here in a project that both machines have, and follow, message and end those. It can look at all others
-      and send them notes. You can do all this there once it trusts this one.
-      From a machine that joined as a sandbox only its agents can ask. They can look and send notes, but
-      start nothing here, unless you set `sandbox_may_spawn = true` under [hub] in config.toml.
-      `hub.remote_access` in the same file limits every machine: read-only lets others only look, and off
-      lets them ask for nothing new.
-      --fingerprint <fingerprint>  the one `hub status` shows there, instead of comparing here. For one
-                                   machine, and needed without a terminal
-      --replace                    trust its new key in place of the old one, which was revoked or lost.
-                                   With --fingerprint this works without the hub
+      Trust machines (by name or ID) after comparing each fingerprint with `hub status` there; asks for each.
+      A trusted machine can run agents here as you: a person there has your rights; an agent there can start
+      and control agents in shared projects, and read or message others. From a sandbox only agents can ask,
+      and they can't start agents unless `hub.sandbox_may_spawn = true` in config.toml. `hub.remote_access`
+      (`read-only` or `off`) limits all machines.
+      --fingerprint <fingerprint>  trust one machine without a terminal, using the fingerprint shown there
+      --replace                    trust its new key after the old one was revoked or lost (with
+                                   --fingerprint, works without the hub)
   meridian-next hub trust --all
-      Trust every machine the hub shows now, without comparing. This believes the hub, this once: whoever
-      controls it could show a machine of their own, which could then start agents here as you. It shows them
-      and asks once whether you are sure, so it needs a terminal. Prefer to name the machines.
+      Trust every machine the hub shows now, without comparing (believes the hub this once; needs a terminal).
   meridian-next hub trust --remove <machine>
-      Trust it no longer. It works without the hub, and for a machine the hub no longer knows.
+      Trust it no longer. Works without the hub, and for a machine the hub no longer knows.
   meridian-next hub drain [--retire-at <time>]
-      Take no new work: no new spawns or chats, and no ended one is started again. What runs goes on. It
-      stays so until --cancel, also after a restart.
-      --retire-at <time>           tell the other machines when this one goes away: a time from now, such as
-                                   2h, or seconds since 1970. Nothing happens here at that time: nothing is
-                                   ended, and the machine isn't turned off
+      Take no new spawns or chats; what runs goes on. Persists across restarts until --cancel.
+      --retire-at <time>           tell other machines when this one goes away (e.g. 2h, or Unix seconds);
+                                   ends nothing here
       --cancel                     take new work again
   meridian-next hub reconnect
       Drop the connection to the hub and dial at once, instead of waiting for the next try.
@@ -106,6 +87,7 @@ enum Action {
         /// Without it, it is asked for.
         token: Option<String>,
         ca_cert: Option<PathBuf>,
+        kind: Option<Kind>,
         with_service: bool,
     },
     Leave,
@@ -210,28 +192,22 @@ async fn serve(home: &Home, supervised: bool) -> Option<HubProblem> {
     })
 }
 
-/// The service comes between the two halves, so that the daemon that stays is the one that connects.
+/// The service comes before waiting for the connection, as the daemon that answers may be stopped for it.
 async fn join(
     client: &Client,
     home: &Home,
-    url: String,
-    token: String,
-    ca_cert: Option<PathBuf>,
+    join: ClientRequest,
+    url: &str,
     with_service: bool,
 ) -> io::Result<Standing> {
     let _turn = turn(home, "join").await?;
-    let enroll = ClientRequest::HubEnroll {
-        url: url.clone(),
-        token,
-        ca_cert: ca_cert.clone(),
-    };
-    let HubEnrolled {
-        hub_id,
+    let waits = format!("waiting for the hub at {url}");
+    let HubJoined {
         kind,
         supervised,
         key_replaced,
-    } = match patiently(&format!("waiting for the hub at {url}"), client.ask(enroll)).await? {
-        ClientResponse::HubEnrolled(enrolled) => enrolled,
+    } = match patiently(&waits, client.ask(join)).await? {
+        ClientResponse::HubJoined(joined) => joined,
         other => return Err(unexpected(&other)),
     };
     let no_service = match with_service && kind == Kind::Machine {
@@ -242,16 +218,12 @@ async fn join(
         false => None,
     };
     let waits = format!("waiting until {url} has named the other machines");
-    let join = ClientRequest::HubJoin {
-        url,
-        hub_id,
-        ca_cert,
-    };
-    let mut standing = patiently(&waits, standing(client, home, join)).await?;
+    let settled = ClientRequest::HubStatus { settled: true };
+    let mut standing = patiently(&waits, standing(client, home, settled)).await?;
     standing.status.problems.extend(no_service);
     standing.status.problems.extend(key_replaced.then(|| HubProblem {
         code: "key_replaced".to_owned(),
-        message: "this machine has a new key, as the old one was revoked or was for another hub.kind".to_owned(),
+        message: "this machine has a new key, as the old one was revoked or was for another --kind".to_owned(),
         next_step: "Those that trusted it have to trust the new one: `meridian-next hub trust --replace` there, after comparing \
                     fingerprints."
             .to_owned(),
@@ -307,11 +279,14 @@ impl Command {
                 let token = args.value("--token")?;
                 let ca_cert: Option<PathBuf> =
                     args.value("--ca-cert")?.map(absolute).transpose()?;
+                let kind = args.value("--kind")?;
+                let kind = kind.map(|it| super::parse_kind(&it)).transpose()?;
                 let [url] = args.positional("one address")?;
                 let action = Action::Join {
                     url,
                     token,
                     ca_cert,
+                    kind,
                     with_service,
                 };
                 return Ok(Self { action, json });
@@ -323,7 +298,7 @@ impl Command {
             }
             "status" => {
                 nothing(args)?;
-                ClientRequest::HubStatus
+                ClientRequest::HubStatus { settled: false }
             }
             "list" => {
                 nothing(args)?;
@@ -369,7 +344,10 @@ impl Command {
         let Action::Ask(request) = &self.action else {
             return false;
         };
-        matches!(**request, ClientRequest::HubStatus | ClientRequest::HubList)
+        matches!(
+            **request,
+            ClientRequest::HubStatus { .. } | ClientRequest::HubList
+        )
     }
 
     pub async fn perform(self, client: &Client) -> io::Result<Reply> {
@@ -381,10 +359,17 @@ impl Command {
                 url,
                 token,
                 ca_cert,
+                kind,
                 with_service,
             } => {
                 let token = token.map_or_else(ask_for_token, Ok)?;
-                let joined = join(client, &home, url, token, ca_cert, with_service).await?;
+                let request = ClientRequest::HubJoin {
+                    url: url.clone(),
+                    token,
+                    ca_cert,
+                    kind,
+                };
+                let joined = join(client, &home, request, &url, with_service).await?;
                 either(json, &joined, describe_joined)
             }
             Action::Leave => {
@@ -395,7 +380,7 @@ impl Command {
             Action::Ask(request)
                 if matches!(
                     *request,
-                    ClientRequest::HubStatus | ClientRequest::HubReconnect
+                    ClientRequest::HubStatus { .. } | ClientRequest::HubReconnect
                 ) =>
             {
                 let must_be_there = matches!(*request, ClientRequest::HubReconnect);
@@ -472,20 +457,11 @@ fn describe_admission(status: &HubStatus) -> String {
 }
 
 fn describe_joined(standing: &Standing) -> String {
-    let Standing { status, service } = standing;
+    let Standing { status, .. } = standing;
     let url = status.url.as_deref().unwrap_or_default();
     let mut lines = vec![format!("Joined the hub at {url} as {}.", status.name)];
     lines.extend(describe_status(standing));
     lines.push(String::new());
-    lines.push(match service {
-        Some(service) => format!(
-            "Meridian's daemon is a service of yours now, so this machine stays connected.\n{}",
-            service.starts
-        ),
-        None => "It stays connected as long as Meridian's daemon runs. After a reboot or an upgrade that is from \
-                 the next\n`meridian-next` command on, as each of them starts it."
-            .to_owned(),
-    });
     lines.push(
         "Next, on this machine and the others: `meridian-next hub list`, then `meridian-next hub trust <machine>...`."
             .to_owned(),
@@ -498,12 +474,10 @@ fn describe_status(standing: &Standing) -> Vec<String> {
     let mut lines = Vec::new();
     // An agent isn't told the address.
     let url = status.url.as_deref().unwrap_or("its hub");
-    let hub = status.hub_id.as_deref().unwrap_or_default();
     lines.push(match status.connection {
         HubConnection::NotJoined => {
             "Not in a hub. `meridian-next hub join <address>` joins one.".to_owned()
         }
-        HubConnection::Unusable => format!("Not connected to {url}: [hub] can't be used."),
         HubConnection::Connecting => format!("Connecting to {url}, which goes on by itself."),
         HubConnection::Connected => {
             let since = status.connected_since.unwrap_or_else(unix);
@@ -519,7 +493,7 @@ fn describe_status(standing: &Standing) -> Vec<String> {
         .problems
         .iter()
         .for_each(|it| add_problem(&mut lines, it));
-    if Hash::parse(hub).is_some() {
+    if let Some(hub) = &status.hub_id {
         lines.push(format!("Hub ID:       {hub}"));
     }
     lines.push(format!(
