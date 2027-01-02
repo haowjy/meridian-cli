@@ -552,6 +552,93 @@ fn shared_conversation_stays_on_each_thread_and_lookup_picks_latest() {
         assert_eq!(home.show("p50").handle, "c50");
         assert_eq!(home.show("p51").parent.as_deref(), Some("c50"));
     }
+
+    // Primary p60 starts in c60, observes c61, spawns child p61, then both c60 (p62) and c61 (p63)
+    // are resumed before the first import: p60's own spawn record still binds p60 (and p61's parent) to c60.
+    let dir_r2 = claude_transcript(store.path(), "conv-c60");
+    claude_transcript(store.path(), "conv-c61");
+    append_chat(
+        python.path(),
+        json!({
+            "v": 1, "event": "start", "chat_id": "c60", "kind": "primary", "harness": "claude",
+            "harness_session_id": "conv-c60", "native_store": dir_r2, "spawn_id": "p60",
+            "agent": "lead", "session_instance_id": "i60a", "started_at": "2026-12-24T10:00:00Z"
+        }),
+    );
+    append_chat(
+        python.path(),
+        json!({
+            "v": 1, "event": "start", "chat_id": "c61", "kind": "primary", "harness": "claude",
+            "harness_session_id": "conv-c61", "native_store": dir_r2, "spawn_id": "p60",
+            "agent": "lead", "session_instance_id": "i60b", "started_at": "2026-12-24T10:01:00Z"
+        }),
+    );
+    append_chat(
+        python.path(),
+        json!({
+            "v": 1, "event": "start", "chat_id": "c60", "kind": "primary", "harness": "claude",
+            "harness_session_id": "conv-c60", "native_store": dir_r2, "spawn_id": "p62",
+            "agent": "lead", "session_instance_id": "i60c", "started_at": "2026-12-24T10:04:00Z"
+        }),
+    );
+    append_chat(
+        python.path(),
+        json!({
+            "v": 1, "event": "start", "chat_id": "c61", "kind": "primary", "harness": "claude",
+            "harness_session_id": "conv-c61", "native_store": dir_r2, "spawn_id": "p63",
+            "agent": "lead", "session_instance_id": "i60d", "started_at": "2026-12-24T10:05:00Z"
+        }),
+    );
+    for (sid, cid, ts) in [
+        ("p60", "c60", "2026-12-24T10:00:00Z"),
+        ("p62", "c60", "2026-12-24T10:04:00Z"),
+        ("p63", "c61", "2026-12-24T10:05:00Z"),
+    ] {
+        let sp = python
+            .path()
+            .join("projects")
+            .join(PROJECT)
+            .join("spawns")
+            .join(sid);
+        fs::create_dir_all(&sp).unwrap();
+        fs::write(
+            sp.join("state.json"),
+            json!({
+                "v": 5, "id": sid, "kind": "primary", "chat_id": cid, "harness": "claude",
+                "agent": "lead", "status": "succeeded", "started_at": ts,
+                "launch": {"n": 1}, "terminal": {"exit_code": 0, "finished_at": ts}
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+    let p61 = python
+        .path()
+        .join("projects")
+        .join(PROJECT)
+        .join("spawns/p61");
+    fs::create_dir_all(&p61).unwrap();
+    fs::write(
+        p61.join("state.json"),
+        json!({
+            "v": 5, "id": "p61", "kind": "child", "parent_id": "p60", "harness": "claude",
+            "agent": "helper", "status": "succeeded", "started_at": "2026-12-24T10:02:00Z",
+            "launch": {"n": 1}, "terminal": {"exit_code": 0, "finished_at": "2026-12-24T10:03:00Z"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let resumed = import(&home, python.path());
+    assert_eq!(resumed["new"], 3, "{resumed}");
+    for rebuilt in [false, true] {
+        if rebuilt {
+            home.kill_daemon();
+            home.delete_index();
+        }
+        assert_eq!(home.show("p60").handle, "c60");
+        assert_eq!(home.show("p61").parent.as_deref(), Some("c60"));
+    }
 }
 
 #[test]

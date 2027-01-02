@@ -24,10 +24,12 @@
   and read (`Thread::load`). Reports that a journal no longer names stay in `answers/` and are never seen. A kill between two of these steps
   leaves a whole thread, and the next daemon or the next import does the rest.
 - **One table gives each record its handle before anything is written** (`import/table.rs`), and parents, forks and sources go through it. A
-  handle never changes again. **Names stay:** what an imported thread is called (its handle or an `old_id`) stays its own in that project, also
-  when Python has deleted all of it and the scan no longer sees it; a new record takes an old ID only if nobody has it, with one exception: a
-  session's own ID (a chat's `c…`, a spawn's `p…`) goes before another thread's alias. An ID that two projects used stays with the session that
-  was used last; the other gets a new one. **No old ID is claimed in `machine/ids/`** (Python reads those claims and would find its own old IDs
+  handle never changes again. **Names stay, settled in four steps** (each where nobody has the ID yet, independent of whether a session runs):
+  1. the ID a session is known by (a chat's `c…`, a spawn's `p…`), first for threads brought by an earlier import;
+  2. the other IDs (`old_ids`) an earlier import gave (also when Python has deleted the session);
+  3. every spawn's ID to the session that has that spawn's own record (earlier primary spawns included);
+  4. what a chat was called besides, by who was used last.
+  An ID that two projects used stays with the session that was used last; the other gets a new one. **No old ID is claimed in `machine/ids/`** (Python reads those claims and would find its own old IDs
   ambiguous); `state/id-floor` (`ids.rs`) keeps newly allocated IDs above every imported ID, also when Rust's home is another folder than
   Python's. A parent must be strictly older than its spawn, so there can be no cycle.
 - **The handle that a person gives goes through `Daemon::resolve`** (`daemon/named.rs`), which says what an old ID means: first
