@@ -7,7 +7,7 @@ and `chat_start.rs` do this.
 
 - **A login shell and Mars run only for what isn't refused already** (`Daemon::may_begin`, `Daemon::woken`). Both are asked
   again after them, since an answer from before an `await` is old.
-- **What the agent is held to is worked out anew at each start, in `daemon/policy.rs` alone** (`hold`, called by `Launching::new`): from the profile
+- **What the agent is held to is worked out anew at each start, in `daemon/policy.rs` alone** (`hold`, called by `Daemon::clear`): from the profile
   as Mars gave it to this conversation (`Recipe::policy_hash`), the settings, what was chosen by hand and the most that whoever starts it may give.
   It goes into `inputs/` as an engine's `Policy` (`Recipe::held_to_hash`), and shim, chat client and hook read it there. One that can't be read is
   no agent that is held to nothing: the start fails, and the hook refuses each call.

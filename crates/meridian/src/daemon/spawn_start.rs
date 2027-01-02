@@ -3,7 +3,7 @@
 
 use super::Daemon;
 use super::briefing;
-use super::clearance::{Cleared, Launching, Seen};
+use super::clearance::Cleared;
 use super::converse::first_message;
 use super::environment::Environment;
 use super::fork::Copied;
@@ -53,19 +53,12 @@ impl Daemon {
         let handoff = self.handoff(asked, &new.from, &project).await?;
         let prepared = self.prepare(&asked.caller, (project, place), &task, new, handoff, env);
         let prepared = prepared.await?;
-        let look = async |asked: &mut Asked| {
-            if let Some(answer) = self.repeated(asked)? {
-                return Ok(Seen::Answer(answer));
-            }
-            Ok(Seen::Launch(
-                self.launching(&asked.caller, &prepared, &task)?,
-                (),
-            ))
-        };
-        match self.clear(asked, look).await? {
-            Seen::Answer(answer) => Ok(answer),
-            Seen::Launch(cleared, ()) => self.begin_or_show(asked, &task, prepared, cleared).await,
+        self.identify_again(asked)?;
+        if let Some(answer) = self.repeated(asked)? {
+            return Ok(answer);
         }
+        let cleared = self.clear_spawn(asked, &prepared, &task)?;
+        self.begin_or_show(asked, &task, prepared, cleared).await
     }
 
     /// What takes a while and leaves no trace: everything that a new spawn needs from its project and Mars.
@@ -154,12 +147,12 @@ impl Daemon {
     }
 
     /// What a new spawn is started by, as things stand now.
-    pub fn launching(
+    pub fn clear_spawn(
         &self,
-        caller: &Caller,
+        asked: &Asked,
         prepared: &Prepared,
         task: &Task,
-    ) -> io::Result<Launching> {
+    ) -> io::Result<Cleared> {
         let Prepared {
             project,
             place,
@@ -174,7 +167,8 @@ impl Daemon {
             }
             Source::Copy(copied) => copied.recipe.harness,
         };
-        let (task_dir, limits) = self.may_begin(caller, project, place, task, Some(harness))?;
+        let (task_dir, limits) =
+            self.may_begin(&asked.caller, project, place, task, Some(harness))?;
         let mut texts = Texts::default();
         let (recipe, before) = match source {
             Source::Copy(copied) => (copied.recipe_within(limits), Some(&copied.before)),
@@ -200,7 +194,7 @@ impl Daemon {
                 (recipe, None)
             }
         };
-        Launching::new((recipe, texts), before, project, env)
+        self.clear(asked, (recipe, texts), before, project, env)
     }
 
     /// What was asked for of this machine: with `--dry-run` only what it comes to.
