@@ -335,17 +335,41 @@ impl<'a> Table<'a> {
                 }
             }
         }
-        // Skipped records (running or unreadable store) keep their own ID for reporting and id-floor without stealing known names.
-        for record in &mut self.records {
-            if matches!(record.fate, Fate::Runs | Fate::Unseen) && record.ids.is_empty() {
-                let own = if record.is_chat() {
-                    record.chat_id().or_else(|| record.spawn_id())
-                } else {
-                    record.spawn_id().or_else(|| record.chat_id())
-                };
-                if let Some(id) = own {
-                    record.ids.push(id.to_owned());
+        // Tier 3: skipped records (running or unreadable store) take only vacant IDs so they never steal known names,
+        // while still resolving handles for child spawns that name them as parent or source.
+        for at in 0..self.records.len() {
+            if !matches!(self.records[at].fate, Fate::Runs | Fate::Unseen) {
+                continue;
+            }
+            let record = &mut self.records[at];
+            let own = if record.is_chat() {
+                record.chat_id().or_else(|| record.spawn_id())
+            } else {
+                record.spawn_id().or_else(|| record.chat_id())
+            };
+            let chat = record.chat_id().map(str::to_owned);
+            let spawn = record.spawn.map(|it| it.id.clone());
+            let earlier = record.chat.map_or(&[][..], |it| &it.spawn_ids);
+            let extra = record.extra_spawns.iter().map(|it| (*it).to_owned());
+            let all: Vec<String> = own
+                .map(str::to_owned)
+                .into_iter()
+                .chain(chat)
+                .chain(spawn)
+                .chain(earlier.iter().rev().cloned())
+                .chain(extra)
+                .collect();
+            for id in all {
+                let key = (record.project, id.clone());
+                if let Entry::Vacant(free) = self.by_id.entry(key) {
+                    free.insert(Owner::Record(at));
+                    record.ids.push(id);
                 }
+            }
+            if record.ids.is_empty()
+                && let Some(id) = own
+            {
+                record.ids.push(id.to_owned());
             }
         }
         for record in &mut self.records {
