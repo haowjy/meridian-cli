@@ -132,7 +132,6 @@ struct FoundFile {
 impl Run<'_> {
     fn walk(&mut self, root: PathBuf, shown: &Path) -> io::Result<()> {
         let links = ignored(&root.join(".kgignore"))?;
-        let mermaid = ignored(&root.join(".mermaidignore"))?;
         // `./page.md` is `page.md`.
         let shown: PathBuf = match shown == Path::new(".") {
             true => PathBuf::new(),
@@ -165,8 +164,7 @@ impl Run<'_> {
                 }
                 self.add(path.clone(), shown, |check| match check {
                     Check::Links => is_page(&path) && !is_ignored(links.as_ref(), &path),
-                    Check::Mermaid => !is_ignored(mermaid.as_ref(), &path),
-                    Check::Guides => true,
+                    Check::Mermaid | Check::Guides => true,
                 });
             }
         }
@@ -262,15 +260,13 @@ impl Run<'_> {
     /// `before`: how many lines of the file are above its first one.
     fn check_diagram(&mut self, text: &str, shown: &Path, before: usize) {
         self.report.diagrams += 1;
-        for problem in mermaid::check(text) {
-            // What is wrong with all of it is told at its fence.
-            let line = (before + problem.line).max(1);
+        if let Some(message) = mermaid::check(text) {
             self.find(
                 Check::Mermaid,
-                problem.severity,
+                Severity::Error,
                 shown,
-                Some(line),
-                problem.message,
+                Some(before.max(1)),
+                message,
             );
         }
     }

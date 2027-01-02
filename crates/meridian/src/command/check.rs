@@ -21,15 +21,13 @@ usage:
   current one). Finds, each with its file and line:
   - links:    links to files that aren't there (headings and URLs aren't checked), [[wikilinks]] (not supported; use a
               Markdown link), Git conflict markers, and open `> [!FLAG]` blocks
-  - mermaid:  diagrams of no known type or with a block left open, and what often renders wrongly. A line in the diagram,
-              `%% mermaid-check-ignore [<rule>]`, allows that for all of it, and `%% mermaid-check-ignore-next-line [<rule>]`
-              for the next line
+  - mermaid:  diagrams of no known type, or with a block or `%%{` directive left open
   - guides:   broken links in AGENTS.md and .context/CONTEXT.md, and a .context/ without its CONTEXT.md or AGENTS.md
   Exits with 1 if there are errors.
 
   --strict    warnings are errors too. Broken links outside of guides are warnings
 
-  A .kgignore or .mermaidignore in a directory you name leaves files out of `links` or `mermaid`, as a .gitignore does.",
+  A .kgignore in a directory you name leaves files out of `links`, as a .gitignore does.",
         parse: |args, common| parse(args, common, None),
     },
     Entry {

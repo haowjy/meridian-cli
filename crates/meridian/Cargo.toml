@@ -34,7 +34,7 @@ hmac = "0.13"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
-# `.kgignore` and `.mermaidignore` are read as `.gitignore` is. Mars brings it in any case.
+# `.kgignore` is read as `.gitignore` is. Mars brings it in any case.
 ignore = "0.4"
 mars-schema = "0.56.0"
 meridian-engine = { path = "../meridian-engine" }

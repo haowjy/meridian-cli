@@ -15,10 +15,7 @@ Two lines of text, then [a page](gone.md), [another](other%20page.md#part),
 
 ```mermaid
 flowchart TD
-  A --> end
-  style A fill:#fff
-  %% mermaid-check-ignore-next-line
-  A---ob
+  A --> B
 ```
 
     loop over x
@@ -70,14 +67,12 @@ fn every_mistake_is_found_on_its_line() {
         "warning: page.md:4 [links] Broken link: gone.md",
         "warning: page.md:5 [links] Broken link: gone.png",
         "warning: page.md:5 [links] Wikilinks aren't supported; use a Markdown link: [[a wikilink]]",
-        "warning: page.md:9 [mermaid] a lowercase `end`",
-        "warning: page.md:10 [mermaid] `style A` has `fill:`",
-        "error: page.md:18 [mermaid] a block isn't closed",
-        "warning: page.md:23 [links] A flag",
-        "error: page.md:25 [links] Git conflict",
-        "error: page.md:26 [links] Git conflict",
-        "error: page.md:27 [links] Git conflict",
-        "7 errors, 7 warnings (",
+        "error: page.md:15 [mermaid] a block isn't closed",
+        "warning: page.md:20 [links] A flag",
+        "error: page.md:22 [links] Git conflict",
+        "error: page.md:23 [links] Git conflict",
+        "error: page.md:24 [links] Git conflict",
+        "7 errors, 5 warnings (",
     ];
     assert_eq!(found.len(), expected.len(), "{said}");
     for (found, expected) in found.iter().zip(expected) {
