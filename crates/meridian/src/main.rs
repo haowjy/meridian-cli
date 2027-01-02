@@ -292,8 +292,14 @@ impl Program {
                 let code = reply.code;
                 if !reply.text.is_empty() {
                     let mut out = io::stdout().lock();
-                    writeln!(out, "{}", reply.text)?;
-                    out.flush()?;
+                    match writeln!(out, "{}", reply.text).and_then(|()| out.flush()) {
+                        // Its reader had enough, as `head` does. A report that it may have missed stays unconfirmed, and comes again.
+                        // 141 is what a shell makes of a program that SIGPIPE ended.
+                        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
+                            return Ok(ExitCode::from(141));
+                        }
+                        written => written?,
+                    }
                 }
                 reply.note.iter().for_each(|it| aside(it));
                 reply.confirm().await;
