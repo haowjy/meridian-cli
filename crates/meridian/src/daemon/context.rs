@@ -1,26 +1,29 @@
 //! What a project keeps for its agents outside of Meridian: its contexts, and in two of those its work items and its standing orders.
 //! Only read here, and git is never run: a repository that was never cloned is said to be missing.
 
+use super::briefing::work_link;
 use super::launch::check_work;
 use super::requests::{Asked, invalid};
 use super::room::{Rest, Room};
 use super::settings::Project;
 use super::{Daemon, Shared};
+use crate::config::load::{CompiledConfig, EnvStanding};
 use crate::config::schema::{
-    Access, ContextConfig, ContextPlace, ContextSource, FileSource, Layer, MeridianConfig,
-    PathWords, place_context,
+    Access, ContextConfig, ContextPlace, ContextSource, Layer, MeridianConfig, PathWords,
+    place_context,
 };
 use crate::files;
 use crate::git::{Linked, is_checkout};
-use crate::limits::refused;
+use crate::limits::{Audience, refused};
+use crate::platform;
 use crate::transport::{error, usual_home};
 use crate::wire::{StandingFile, StandingOrders, WorkItem, WorkList};
 use meridian_engine::plain_path;
 use serde::Deserialize;
-use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tokio::task::spawn_blocking;
 
 /// Where Meridian keeps the repositories that it cloned: in this home, and then in the usual one, which clones them for all
@@ -77,9 +80,9 @@ fn plain_remote(remote: &str) -> &str {
 
 /// The contexts that count for whoever asks, and what finding them takes.
 struct Contexts {
-    config: MeridianConfig,
-    /// The layer of each setting. Absent where all of them are the user's.
-    provenance: Option<BTreeMap<String, Vec<FileSource>>>,
+    settings: Arc<CompiledConfig>,
+    /// Without those of the project.
+    only_users: bool,
     /// Meridian's home.
     home: PathBuf,
     /// The project's.
@@ -100,13 +103,9 @@ pub struct ContextFolder {
 impl Contexts {
     /// Those that count for what starts in the project.
     fn of(project: &Project) -> Self {
-        let mut config = project.config.effective_config.clone();
-        config
-            .context
-            .retain(|name, _| project.config.lets_into(name));
         Self {
-            config,
-            provenance: Some(project.config.provenance.clone()),
+            settings: project.config.clone(),
+            only_users: false,
             home: project.home.clone(),
             root: project.root.clone(),
             project_id: project.id.clone(),
@@ -116,15 +115,39 @@ impl Contexts {
     /// A caller that is held could name any repository in its project's own files, so for one only the user's
     /// count.
     fn for_caller(asked: &Asked, project: &Project) -> Self {
-        let all = Self::of(project);
-        match asked.caller.is_held() {
-            true => Self {
-                config: project.config.user_config.clone(),
-                provenance: None,
-                ..all
-            },
-            false => all,
+        Self {
+            only_users: asked.caller.is_held(),
+            ..Self::of(project)
         }
+    }
+
+    fn config(&self) -> &MeridianConfig {
+        match self.only_users {
+            true => &self.settings.user_config,
+            false => &self.settings.effective_config,
+        }
+    }
+
+    /// `Err` where there is none, with what the user has to do about it if they can.
+    fn get(&self, name: &str) -> Result<&ContextConfig, Option<String>> {
+        let context = self.config().context.get(name).ok_or(None)?;
+        if self.only_users || self.settings.lets_into(name) {
+            return Ok(context);
+        }
+        let place = self
+            .root
+            .as_deref()
+            .map(|it| format!(" in {}", plain_path(it).display()));
+        let place = place.unwrap_or_default();
+        let confirm = format!("`{} config confirm`{place}", Audience::Person.program());
+        Err(Some(match self.settings.project_folders.standing {
+            EnvStanding::Declined => {
+                format!("[context.{name}] was declined ({confirm} asks again)")
+            }
+            _ => format!(
+                "[context.{name}] waits for the user to confirm this project's settings ({confirm})"
+            ),
+        }))
     }
 
     /// The real directory that a context's path leads to. `field` is the setting that says so. `Err` says why
@@ -134,10 +157,8 @@ impl Contexts {
         if remote.is_none() && context.source == ContextSource::Git {
             return Err("it has no `remote`".to_owned());
         }
-        let is_users = self.provenance.as_ref().is_none_or(|it| {
-            let sources = it.get(field).into_iter().flatten();
-            sources.last().is_some_and(|it| it.layer == Layer::User)
-        });
+        let sources = self.settings.provenance.get(field).into_iter().flatten();
+        let is_users = self.only_users || sources.last().is_some_and(|it| it.layer == Layer::User);
         let os_home = std::env::home_dir();
         let words = PathWords {
             project_id: Some(&self.project_id),
@@ -171,7 +192,7 @@ impl Contexts {
     }
 
     fn clone_of(&self, remote: &str) -> Result<PathBuf, String> {
-        let mut own = self.config.git.iter();
+        let mut own = self.config().git.iter();
         let is_it = |url: &str| plain_remote(url).eq_ignore_ascii_case(plain_remote(remote));
         if let Some((_, path)) = own.find(|(url, _)| is_it(url)) {
             return Ok(path.clone());
@@ -222,8 +243,12 @@ fn read_work(directory: &Path) -> io::Result<Option<WorkItem>> {
 
 fn list_work(contexts: &Contexts, done: bool) -> WorkList {
     let mut list = WorkList::default();
-    let Some(context) = contexts.config.context.get("work") else {
-        return list;
+    let context = match contexts.get("work") {
+        Ok(context) => context,
+        Err(why) => {
+            list.warnings.extend(why);
+            return list;
+        }
     };
     let (field, path) = match done {
         true => ("context.work.archive", &context.archive),
@@ -265,8 +290,9 @@ fn list_work(contexts: &Contexts, done: bool) -> WorkList {
 
 /// By its directory's name, which is all that a thread has of it. An active one counts over an archived one.
 fn find_work(contexts: &Contexts, dir_name: &str) -> Result<WorkItem, String> {
-    let context = contexts.config.context.get("work");
-    let context = context.ok_or("this project has no [context.work]")?;
+    let context = contexts.get("work");
+    let context = context
+        .map_err(|why| why.unwrap_or_else(|| "this project has no [context.work]".to_owned()))?;
     let places = [
         ("context.work.path", &context.path),
         ("context.work.archive", &context.archive),
@@ -294,8 +320,9 @@ fn find_work(contexts: &Contexts, dir_name: &str) -> Result<WorkItem, String> {
 }
 
 fn read_standing(contexts: &Contexts, agent: Option<&str>, orders: &mut StandingOrders) {
-    let Some(context) = contexts.config.context.get("standing") else {
-        return;
+    let context = match contexts.get("standing") {
+        Ok(context) => context,
+        Err(why) => return orders.warnings.extend(why),
     };
     let path = context.path.as_deref().unwrap_or(".");
     let root = match contexts.find(context, "context.standing.path", path) {
@@ -341,7 +368,10 @@ impl Project {
         self.contexts.get_or_init(|| {
             let contexts = Contexts::of(self);
             let (mut found, mut missing) = (Vec::new(), Vec::new());
-            for (name, context) in &contexts.config.context {
+            for name in contexts.config().context.keys() {
+                let Ok(context) = contexts.get(name) else {
+                    continue;
+                };
                 // A whole clone may be one.
                 let path = context.path.as_deref();
                 let path = path.or_else(|| context.clone_remote().map(|_| "."));
@@ -427,6 +457,10 @@ impl Daemon {
         };
         let (agent, own_work, is_chat) = caller.map(own).unwrap_or_default();
         let name = asked.caller.handle().map(str::to_owned);
+        let own_link = name
+            .as_deref()
+            .filter(|_| is_thread)
+            .map(|handle| work_link(&project, handle));
         let root = project.root.as_ref();
         let mut orders = StandingOrders {
             project: root.and_then(|it| Some(it.file_name()?.to_string_lossy().into_owned())),
@@ -445,7 +479,14 @@ impl Daemon {
             read_standing(&contexts, agent.as_deref(), &mut orders);
             if let Some(name) = work {
                 match find_work(&contexts, &name) {
-                    Ok(work) => orders.work = Some(work),
+                    Ok(mut found) => {
+                        if let Some(link) =
+                            own_link.filter(|it| platform::is_link(&found.work_dir, it))
+                        {
+                            found.work_dir = link;
+                        }
+                        orders.work = Some(found);
+                    }
                     Err(problem) if is_asked_for => {
                         let problem = format!("work item {name}: {problem}");
                         return Err(error(io::ErrorKind::NotFound, problem));

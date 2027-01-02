@@ -73,6 +73,9 @@ pub enum HarnessEvent {
         id: String,
         tool: String,
         detail: Value,
+        /// What of `detail` is shown in its place ([`shown_command`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
     },
     /// `allow`, `deny` or `withdrawn`. `answered` where a person was asked too, and nothing says whose answer
     /// counted.
@@ -90,6 +93,8 @@ pub enum HarnessEvent {
     PermissionRefused {
         tool: String,
         detail: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
         why: String,
         /// As in `permission.closed`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -193,8 +198,14 @@ impl HarnessEvent {
                 *detail = detail.as_deref().map(scrubbed);
             }
             Self::HarnessExited { error, .. } => *error = error.as_deref().map(scrubbed),
-            Self::PermissionRefused { detail, why, .. } => {
+            Self::PermissionRefused {
+                detail,
+                summary,
+                why,
+                ..
+            } => {
                 scrub(detail);
+                *summary = summary.as_deref().map(scrubbed);
                 *why = scrubbed(why);
             }
             // Below the CLI's own fields is what the tool is to be called with, which a person must see to allow it.
@@ -319,4 +330,19 @@ fn scrubbed(text: &str) -> String {
         rest = next;
     }
     shown
+}
+
+/// A request to run a command, as it is shown to whoever decides. Of anything else they are shown all of the request: a part of it could
+/// hide what they allow. So it is none where the request has a field that isn't in `minor`, as with a tool of another kind that calls one
+/// of its arguments `command`, or a command that is to run outside of the sandbox.
+pub fn shown_command(input: &Value, minor: &[&str], reason: Option<&str>) -> Option<String> {
+    let command = input["command"].as_str().filter(|it| !it.is_empty())?;
+    let mut others = input.as_object()?.iter().filter(|it| it.0 != "command");
+    if others.any(|(name, value)| !value.is_null() && !minor.contains(&name.as_str())) {
+        return None;
+    }
+    Some(match reason {
+        Some(reason) => format!("{command} ({reason})"),
+        None => command.to_owned(),
+    })
 }

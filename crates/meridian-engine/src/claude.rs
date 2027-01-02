@@ -9,7 +9,7 @@ use crate::contract::{
     LaunchRequest, NewInstructions, Owed, Phase, Readiness, SessionMode, Surroundings, Timer,
     Usage, cancelled, failed, text, text_if_any,
 };
-use crate::events::HarnessEvent;
+use crate::events::{HarnessEvent, shown_command};
 use crate::policy::{Approval, Policy};
 use crate::transcript::Conversations;
 use serde_json::{Map, Value, json};
@@ -42,6 +42,8 @@ pub(crate) const CONFIG_VARIABLE: &str = "CLAUDE_CONFIG_DIR";
 /// How long after its background work Claude may start the execution that answers it. Seen: 1.7 s.
 const QUIET_MS: u64 = 5_000;
 const INTERRUPT_LIMIT_MS: u64 = 30_000;
+/// What a request to run a command may have without all of it being shown. Not `dangerouslyDisableSandbox`, which Claude's own screen names.
+const MINOR: &[&str] = &["description", "timeout", "run_in_background"];
 const USAGE: [&str; 4] = [
     "input_tokens",
     "output_tokens",
@@ -337,9 +339,12 @@ impl ClaudeAdapter {
                 let call = text(line, "/tool_use_id").and_then(|id| self.tools.get(id));
                 // The rest tells the model what to do about it.
                 let why = text(line, "/message").and_then(|it| it.split(". ").next());
+                let input = call.map_or(Value::Null, |it| it.input.clone());
+                let summary = shown_command(&input, MINOR, None);
                 out.events.push(HarnessEvent::PermissionRefused {
                     tool: text(line, "/tool_name").unwrap_or("a tool").into(),
-                    detail: call.map_or(Value::Null, |it| it.input.clone()),
+                    detail: input,
+                    summary,
                     why: why.unwrap_or("Claude refused it").into(),
                     tool_id: text(line, "/tool_use_id").map(str::to_owned),
                 });
@@ -522,6 +527,10 @@ impl ClaudeAdapter {
         let subtype = text(request, "/subtype").unwrap_or("untyped");
         if let ("can_use_tool", Some(tool)) = (subtype, text(request, "/tool_name")) {
             self.permissions.insert(id.into(), request.clone());
+            let reason =
+                text(request, "/decision_reason").or_else(|| text(request, "/description"));
+            let input = &request["input"];
+            let summary = shown_command(input, MINOR, reason).or_else(|| Some(input.to_string()));
             out.events.push(HarnessEvent::PermissionOpened {
                 id: id.into(),
                 tool: tool.into(),
@@ -530,6 +539,7 @@ impl ClaudeAdapter {
                     "description": request["description"],
                     "tool_use_id": request["tool_use_id"],
                 }),
+                summary,
             });
             return;
         }

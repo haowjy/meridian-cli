@@ -1,26 +1,59 @@
 //! `config show`, `get`, `confirm` and `reload`.
 
 use super::args::{Args, absolute, here};
-use super::{Action, Commands, Common, DONE, Reply, action, question};
+use super::{Action, Common, DONE, Entry, Reply, action, question};
 use crate::confirm::confirm;
 use crate::listing;
 use meridian::wire::ClientRequest;
 use serde_json::json;
 
-pub const COMMANDS: Commands = Commands {
-    usage: "  meridian-next config show [--all]
-      Every setting here: its value, where that comes from, and when a change of it applies.
+pub const COMMANDS: &[Entry] = &[
+    Entry {
+        name: "config show",
+        summary: "show effective configuration and provenance",
+        usage: "\
+usage:
+  meridian-next config show [--all]
+
+  Show effective settings, where each value comes from, and when changes apply.
+  --all    the idle settings of every harness too",
+        parse: parse_show,
+    },
+    Entry {
+        name: "config get",
+        summary: "get a single configuration value",
+        usage: "\
+usage:
   meridian-next config get <key>
+
+  Print the effective value of one configuration key.",
+        parse: parse_get,
+    },
+    Entry {
+        name: "config confirm",
+        summary: "review and confirm project [env] and folder settings",
+        usage: "\
+usage:
   meridian-next config confirm
-      Look at the variables and folders that this project's meridian.toml gives its agents, which count only once its
-      user has agreed. It shows them and asks, so it needs a terminal. For a person only.
+
+  Review and confirm `[env]`, `[workspace]` and `[context]` entries from this project's meridian.toml, which count only
+  once its user has agreed. Interactive (requires a terminal; person only).",
+        parse: parse_confirm,
+    },
+    Entry {
+        name: "config reload",
+        summary: "reload configuration files",
+        usage: "\
+usage:
   meridian-next config reload [--dry-run] [--force]
-      Read the files again, which otherwise happens within seconds. With a mistake in them the settings
-      stay as they were. It confirms nothing. --dry-run only checks. --force has spawns whose prompt cache is
-      still warm start by the new settings too, next time; nothing that runs is ended.
-",
-    parse: &[("config show", parse_show), ("config get", parse_get), ("config confirm", parse_confirm), ("config reload", parse_reload)],
-};
+
+  Re-read configuration files, which otherwise happens within seconds (invalid files keep previous settings; confirms
+  nothing).
+  --dry-run    validate without applying
+  --force      have warm spawns rebuild their profile on next start (running spawns continue; person only)",
+        parse: parse_reload,
+    },
+];
 
 fn parse_show(mut args: Args, _: &mut Common) -> Result<Action, String> {
     let request = ClientRequest::ConfigShow {

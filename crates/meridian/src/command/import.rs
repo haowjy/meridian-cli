@@ -1,24 +1,32 @@
 //! `import`.
 
 use super::args::{Args, absolute};
-use super::{Action, Commands, Common, question};
+use super::{Action, Common, Entry, question};
 use crate::listing;
 use meridian::transport::python_home;
 use meridian::wire::ClientRequest;
 
-pub const COMMANDS: Commands = Commands {
-    usage: "  meridian-next import [--python-home <dir>]
-      Bring over the chats and spawns that Python Meridian ran, from ~/.meridian or $MERIDIAN_HOME, or from <dir>. After that they are in
-      `spawn list` and are shown by `spawn show`, with their reports, and `session log` reads them. Nothing of Python Meridian's is
-      changed, and it can go on running. Run it again whenever you like: it brings what is new and what has changed since.
-      Each keeps its ID, such as p1234 or c567. Where two projects used the same one, the session used last keeps it and
-      the other gets a new one; inside its own project the old one still means it.
-      A session is left behind when its CLI has deleted the conversation and there is no spawn record of it either.
-      `spawn show` with the ID of one says what it was.
-      They can't be continued or forked here yet, nor used with --from. `spawn show` says how to resume one in its CLI.
+pub const COMMANDS: &[Entry] = &[Entry {
+    name: "import",
+    summary: "bring over the chats and spawns of Python Meridian",
+    usage: "\
+usage:
+  meridian-next import [--python-home <dir>]
+
+  Bring over the chats and spawns that Python Meridian ran, with their reports. They are then in `spawn list`, `spawn show`
+  and `session log`. Python Meridian's own files aren't changed, and it can go on running. Run this again at any time to
+  bring over what is new or has changed.
+
+  Each session keeps its ID, such as p1234 or c567. Where two projects used the same ID, the session used last keeps it and
+  the other gets a new one. Inside its own project, the old ID still means it.
+  A session is left behind when its CLI has deleted the conversation and there is no spawn record of it either.
+  `spawn show` with its ID says what it was.
+  They can't be continued or forked here yet, nor used with --from. `spawn show` says how to resume one in its CLI.
+
+  --python-home <dir>   where Python Meridian keeps its state (default: $MERIDIAN_HOME, else ~/.meridian)
 ",
-    parse: &[("import", parse)],
-};
+    parse,
+}];
 
 fn parse(mut args: Args, _: &mut Common) -> Result<Action, String> {
     let given = args.value("--python-home")?;

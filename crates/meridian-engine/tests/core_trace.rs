@@ -729,6 +729,7 @@ impl Replay {
                 id: QUESTION.into(),
                 tool: "Bash".into(),
                 detail: Value::Null,
+                summary: None,
             },
             "PermissionClosed" => closed(),
             "Background" => Event::BackgroundChanged {

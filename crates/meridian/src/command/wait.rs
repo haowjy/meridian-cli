@@ -2,7 +2,7 @@
 
 use super::args::Args;
 use super::thread::{describe, thread_json, thread_text};
-use super::{Action, Commands, Common, DONE, FAILED, Reply, UNFINISHED, action};
+use super::{Action, Common, DONE, Entry, FAILED, Reply, UNFINISHED, action};
 use crate::client::{Client, program, unexpected};
 use meridian::plain::aside;
 use meridian::transport::{ClientStream, Connection, random_id};
@@ -15,18 +15,20 @@ use std::time::{Duration, Instant};
 /// As a shell has it of a program that Ctrl-C ended.
 const INTERRUPTED: i32 = 130;
 
-pub const COMMANDS: Commands = Commands {
-    usage: "  meridian-next spawn wait [<handle>] [--timeout <seconds>]
-      Wait for the report of what it is working on now, by default `timeouts.wait_seconds`, 1800. Without a
-      handle: for every report that you are owed. A spawn, or a chat in anything but agy, is given the reports of the spawns
-      it started by itself, once its turn has ended, so waiting is for when you need one before you go on. That starts a
-      turn, also when the prompt cache has expired. A report that you got from here doesn't come again. When the time is up it
-      returns with exit code 3. It cancels nothing and can be repeated. For a spawn on another machine all of this is
-      the same. It also returns, once for each spawn and with exit code 3, when nothing has come from that machine for `timeouts.remote_unreachable_seconds`, 600:
-      the spawn isn't over then, and `spawn show` says why and what to do.
-",
-    parse: &[("spawn wait", parse)],
-};
+pub const COMMANDS: &[Entry] = &[Entry {
+    name: "spawn wait",
+    summary: "wait for a spawn's report (or all owed reports)",
+    usage: "\
+usage:
+  meridian-next spawn wait [<handle>] [--timeout <seconds>] [--machine <machine>]
+
+  Wait for a spawn's report (without a handle: every report owed to you). A spawn, or a chat in anything but agy, gets
+  the reports of its spawns by itself once its turn has ended, so wait only for one you need before you go on.
+  A report received here is not delivered again.
+  Default timeout: `timeouts.wait_seconds` (1800s). Exits 3 on timeout, or once for a spawn whose machine was unreachable
+  for `timeouts.remote_unreachable_seconds` (600s). Neither ends the spawn; wait again, or see `spawn show`.",
+    parse,
+}];
 
 fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
     let timeout = args.value("--timeout")?.map(|value| value.parse());

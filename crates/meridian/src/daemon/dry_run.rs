@@ -29,15 +29,14 @@ impl Daemon {
         }: Prepared,
         mut cleared: Cleared,
     ) -> io::Result<ClientResponse> {
-        let work = self.work_of(asked, task.work.clone())?;
-        let work_dir_name = work.or_else(|| handoff.work());
-        warnings.append(&mut cleared.warnings);
-        warnings.append(&mut cleared.policy_notes);
-        let thread = self.dry_thread(&project.id);
         let copied = match source {
             Source::Copy(copied) => Some(copied),
             Source::New(..) => None,
         };
+        let work_dir_name = self.work_for(asked, task, copied.as_deref(), &handoff)?;
+        warnings.append(&mut cleared.warnings);
+        warnings.append(&mut cleared.policy_notes);
+        let thread = self.dry_thread(&project.id);
         let recipe = cleared.recipe();
         let given = give(&project, &thread.handle, work_dir_name.as_deref(), recipe)?;
         let opening = opening(&thread.handle, &asked.caller, &given, &recipe.places);

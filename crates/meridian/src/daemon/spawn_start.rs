@@ -203,6 +203,18 @@ impl Daemon {
         }
     }
 
+    /// The work item of a spawn to be: as asked, else that of what it copies, of the caller, or of what it goes on from.
+    pub fn work_for(
+        &self,
+        asked: &Asked,
+        task: &Task,
+        copied: Option<&Copied>,
+        handoff: &Handoff,
+    ) -> io::Result<Option<String>> {
+        let wanted = task.work.clone().or_else(|| copied?.work.clone());
+        Ok(self.work_of(asked, wanted)?.or_else(|| handoff.work()))
+    }
+
     /// Have the spawn on disk before anything of it runs. `report_to` when it is another machine's, which gets its report.
     pub fn begin(
         self: &Rc<Self>,
@@ -218,15 +230,14 @@ impl Daemon {
         mut cleared: Cleared,
         report_to: Option<ReportTo>,
     ) -> io::Result<ClientResponse> {
-        let work = self.work_of(asked, task.work.clone())?;
-        let work_dir_name = work.or_else(|| handoff.work());
-        warnings.append(&mut cleared.warnings);
-        warnings.append(&mut cleared.policy_notes);
-        let thread = self.next_thread(&project.id, 'p')?;
         let copied = match source {
             Source::Copy(copied) => Some(copied),
             Source::New(..) => None,
         };
+        let work_dir_name = self.work_for(asked, task, copied.as_deref(), &handoff)?;
+        warnings.append(&mut cleared.warnings);
+        warnings.append(&mut cleared.policy_notes);
+        let thread = self.next_thread(&project.id, 'p')?;
         let handle = thread.handle.clone();
         let thread = Rc::new(RefCell::new(thread));
         let attempt = self.next_attempt(&thread);

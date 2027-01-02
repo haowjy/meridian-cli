@@ -109,12 +109,7 @@ pub fn is_kept_from(asked: &Asked, line: &Value) -> bool {
 /// Enough of a tool's arguments to know them by, for a refusal that is kept as long as its assignment.
 pub fn shortened(mut detail: Value) -> Value {
     match &mut detail {
-        Value::String(text) => {
-            if let Some((end, _)) = text.char_indices().nth(SHORT_CHARS) {
-                text.truncate(end);
-                text.push('…');
-            }
-        }
+        Value::String(text) => shorten(text),
         Value::Array(items) => items.iter_mut().for_each(|it| *it = shortened(it.take())),
         Value::Object(fields) => fields
             .values_mut()
@@ -122,6 +117,13 @@ pub fn shortened(mut detail: Value) -> Value {
         _ => {}
     }
     detail
+}
+
+pub fn shorten(text: &mut String) {
+    if let Some((end, _)) = text.char_indices().nth(SHORT_CHARS) {
+        text.truncate(end);
+        text.push('…');
+    }
 }
 
 /// The person's answer.

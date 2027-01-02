@@ -257,6 +257,7 @@ fn args(request: &LaunchRequest) -> Vec<OsString> {
 
 struct AgyAdapter {
     mode: SessionMode,
+    approval: Approval,
     link: Link,
     native_id: Option<String>,
     /// Written, and no execution carries it yet.
@@ -295,6 +296,7 @@ impl AgyAdapter {
     fn new(request: &LaunchRequest) -> Self {
         Self {
             mode: request.mode.clone(),
+            approval: request.policy.approval,
             link: Link::Starting { awaited: false },
             native_id: None,
             sending: None,
@@ -386,7 +388,7 @@ impl AgyAdapter {
                     (name, false)
                 });
                 if !running && !std::mem::replace(ended, true) {
-                    if let Some(refused) = refusal(index, name, &step["tool_info"]) {
+                    if let Some(refused) = refusal(index, name, &step["tool_info"], self.approval) {
                         execution.is_refused = true;
                         out.events.push(refused);
                     }
@@ -448,7 +450,8 @@ impl AgyAdapter {
                     out.events.push(HarnessEvent::PermissionRefused {
                         tool: detail.clone().unwrap_or_else(|| "a tool".into()),
                         detail: Value::Null,
-                        why: NOT_ALLOWED.into(),
+                        summary: None,
+                        why: not_allowed(self.approval).into(),
                         tool_id: None,
                     });
                 }
@@ -577,10 +580,18 @@ impl CliAdapter for AgyAdapter {
 }
 
 const NOT_ALLOWED: &str = "Antigravity's settings don't allow it, and it asks nobody";
+const MODEL_REFUSED: &str = "Antigravity's model refused it, and it asks nobody";
+
+fn not_allowed(approval: Approval) -> &'static str {
+    match approval {
+        Approval::Auto => MODEL_REFUSED,
+        Approval::Open | Approval::Confirm => NOT_ALLOWED,
+    }
+}
 
 /// Of a tool that didn't run. Only its error's text tells a refusal from another error: after one by a rule the execution
 /// goes on, and the result has no `denied_actions`.
-fn refusal(index: u64, tool: &str, info: &Value) -> Option<HarnessEvent> {
+fn refusal(index: u64, tool: &str, info: &Value, approval: Approval) -> Option<HarnessEvent> {
     let error = text(info, "/error/message")?;
     if !error.starts_with("permission check failed") {
         return None;
@@ -589,11 +600,12 @@ fn refusal(index: u64, tool: &str, info: &Value) -> Option<HarnessEvent> {
     let what = named.find_map(|it| info["parameters"][it].as_str());
     let why = match error.contains("deny rule") {
         true => "a deny rule in Antigravity's settings",
-        false => NOT_ALLOWED,
+        false => not_allowed(approval),
     };
     Some(HarnessEvent::PermissionRefused {
         tool: tool.into(),
         detail: json!(what),
+        summary: None,
         why: why.into(),
         tool_id: Some(index.to_string()),
     })

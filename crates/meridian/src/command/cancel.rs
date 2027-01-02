@@ -4,34 +4,51 @@ use super::args::Args;
 use super::start::read_named;
 use super::thread::thread_text;
 use super::wait::Waiting;
-use super::{Action, Commands, Common, DONE, Reply, UNFINISHED, action, done};
+use super::{Action, Common, DONE, Entry, Reply, UNFINISHED, action, done};
 use meridian::wire::{ClientRequest, ThreadState, WaitEnd, duration};
 use std::time::Duration;
 
 /// What a cancel can take: 30 seconds to close, and cleaning up after.
 const CANCEL_WAIT: Duration = Duration::from_secs(60);
 
-pub const COMMANDS: Commands = Commands {
-    usage: "  meridian-next spawn cancel <handle> [--give-up]
-      End it and every spawn below it, and wait until they are gone. One on a machine that is away is cancelled
-      once that is back. --give-up ends it here now. It may run on there: `spawn show` says until when.
-  meridian-next spawn done [<handle>]
-      Let it finish with its turn, without waiting for its own spawns, which are cancelled, for background commands or for
-      what `spawn rearm` named. Without a handle: you yourself.
-  meridian-next spawn rearm [<handle>] --reason <text> | --reason-file <path> [--long]
-      Keep a spawn open past the end of its turn, for something that Meridian can't see: `spawn rearm --reason \"waiting
-      for CI\" --long`. Your own spawns and background commands keep you open without it. Without a handle: you
-      yourself. Once you have had nothing to do for 270 seconds you are asked, with your reason, whether you are done. With
-      --long that comes after `timeouts.child_idle_seconds`, 1800. A message that comes meanwhile changes nothing about
-      it. The answer to the question ends the spawn, unless you run this again. --reason-file - reads stdin. `spawn show`
-      has the reason.
-",
-    parse: &[
-        ("spawn cancel", parse_cancel),
-        ("spawn done", parse_done),
-        ("spawn rearm", parse_rearm),
-    ],
-};
+pub const COMMANDS: &[Entry] = &[
+    Entry {
+        name: "spawn cancel",
+        summary: "stop a spawn and its child spawns",
+        usage: "\
+usage:
+  meridian-next spawn cancel <handle> [--give-up] [--machine <machine>]
+
+  End a spawn and every spawn below it, waiting until they exit. One on a machine that is away is cancelled once
+  that is back.
+  --give-up    end it here now all the same (it may still run there; `spawn show` says until when)",
+        parse: parse_cancel,
+    },
+    Entry {
+        name: "spawn done",
+        summary: "let a spawn finish without waiting for children or rearm",
+        usage: "\
+usage:
+  meridian-next spawn done [<handle>] [--machine <machine>]
+
+  Let a spawn finish with its turn (default: yourself), without waiting for its own spawns, which are cancelled, for
+  background commands, or for what `spawn rearm` named.",
+        parse: parse_done,
+    },
+    Entry {
+        name: "spawn rearm",
+        summary: "keep a spawn open past its turn with a reason",
+        usage: "\
+usage:
+  meridian-next spawn rearm [<handle>] --reason <text> | --reason-file <path> [--long] [--machine <machine>]
+
+  Keep a spawn open past its turn for something Meridian can't see (default: yourself; its own spawns and background
+  commands keep it open without this): `meridian-next spawn rearm --reason \"waiting for CI\" --long`
+  After 270s idle (--long: `timeouts.child_idle_seconds`, 1800s) you are asked once, with your reason, whether you are
+  done. Your answer ends the spawn, unless you run this again. --reason-file - reads stdin.",
+        parse: parse_rearm,
+    },
+];
 
 fn parse_cancel(mut args: Args, _: &mut Common) -> Result<Action, String> {
     let give_up = args.flag("--give-up");

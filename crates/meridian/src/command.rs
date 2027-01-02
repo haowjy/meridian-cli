@@ -29,11 +29,12 @@ use std::pin::Pin;
 use std::time::Duration;
 pub use thread::{describe, how_to_continue, would_start};
 
-/// What one module here has: its commands and their part of the usage.
-pub struct Commands {
-    usage: &'static str,
-    /// Each by its words.
-    parse: &'static [(&'static str, Parse)],
+/// One command or subcommand: its words, one-line summary, full help text, and parser.
+pub struct Entry {
+    pub name: &'static str,
+    pub summary: &'static str,
+    pub usage: &'static str,
+    pub parse: Parse,
 }
 
 /// Reads what follows a command's words. An error is wrong usage.
@@ -44,23 +45,13 @@ pub type Action = Box<dyn for<'a> FnOnce(&'a mut Client, bool) -> Doing<'a>>;
 type Doing<'a> = Pin<Box<dyn Future<Output = io::Result<Reply>> + 'a>>;
 
 /// All of them, as the usage has them. An agent can give each through its `meridian` tool too.
-const ALL: &[Commands] = &[
+const ALL: &[&[Entry]] = &[
     spawn::COMMANDS,
     lists::COMMANDS,
     show::COMMANDS,
     wait::COMMANDS,
     message::COMMANDS,
     cancel::COMMANDS,
-    Commands {
-        usage: "
-  Another machine that is trusted here (`hub list`) can be asked too: `spawn list --machine <machine>`. Its
-  spawns are <machine>/<handle>, such as desk/p42, as `live` lists them,
-  for spawn show, wait, cancel and done, message and attach. While it runs a spawn that you started from here,
-  its name there means that spawn; once that has ended, it means what that machine has by it.
-
-",
-        parse: &[],
-    },
     work::COMMANDS,
     config::COMMANDS,
     session::COMMANDS,
@@ -68,8 +59,71 @@ const ALL: &[Commands] = &[
     schema::COMMANDS,
 ];
 
-pub fn usage() -> String {
-    ALL.iter().map(|it| it.usage).collect()
+fn all_entries() -> impl Iterator<Item = &'static Entry> {
+    ALL.iter().flat_map(|it| it.iter())
+}
+
+fn summary_line(entry: &Entry) -> String {
+    format!("  meridian-next {:<18} {}\n", entry.name, entry.summary)
+}
+
+/// The command that these arguments begin with. `spawn show` is no spawn.
+pub fn named(args: &[String]) -> Option<&'static Entry> {
+    let is_it = |entry: &&Entry| {
+        let length = entry.name.split(' ').count();
+        args.len() >= length && entry.name.split(' ').eq(&args[..length])
+    };
+    all_entries()
+        .filter(is_it)
+        .max_by_key(|entry| entry.name.len())
+}
+
+/// One line per command, for top-level `-h`.
+pub fn summary_lines() -> String {
+    all_entries().map(summary_line).collect()
+}
+
+/// Scoped help for `<command> [subcommand] -h`. Returns `None` for top-level `-h`.
+pub fn help_for(args: &[String]) -> Option<String> {
+    let words: Vec<&str> = args
+        .iter()
+        .take_while(|it| !it.starts_with('-'))
+        .map(String::as_str)
+        .collect();
+    if words.is_empty() {
+        return None;
+    }
+    if let Some(entry) = named(args) {
+        let mut text = entry.usage.trim_end().to_owned();
+        let prefix = format!("{} ", entry.name);
+        let subs: Vec<_> = all_entries()
+            .filter(|it| it.name.starts_with(&prefix))
+            .collect();
+        if !subs.is_empty() {
+            text += "\n\nSubcommands (`meridian-next <command> -h`):\n";
+            for sub in subs {
+                text += &summary_line(sub);
+            }
+            text.pop();
+        }
+        return Some(text);
+    }
+    let prefix = format!("{} ", words.join(" "));
+    let group: Vec<_> = all_entries()
+        .filter(|it| it.name.starts_with(&prefix))
+        .collect();
+    match group.as_slice() {
+        [] => None,
+        [only] => Some(only.usage.trim_end().to_owned()),
+        many => {
+            let mut text = String::from("Subcommands (`meridian-next <command> -h`):\n");
+            for entry in many {
+                text += &summary_line(entry);
+            }
+            text.pop();
+            Some(text)
+        }
+    }
 }
 
 /// Goes last, for the commands listed before it.
@@ -127,14 +181,7 @@ impl Reply {
 
 impl Command {
     pub fn parse(mut args: Vec<String>, preferences: &Preferences) -> Result<Self, String> {
-        let is_it = |(name, _): &&(&str, Parse)| {
-            let length = name.split(' ').count();
-            args.len() >= length && name.split(' ').eq(&args[..length])
-        };
-        let found = ALL.iter().flat_map(|it| it.parse).filter(is_it);
-        // `spawn show` is no spawn.
-        let found = found.max_by_key(|(name, _)| name.len());
-        let Some((name, parse)) = found else {
+        let Some(entry) = named(&args) else {
             return Err(match args.first().map(String::as_str) {
                 Some("work") => "it is `work list`",
                 Some("session") => "it is `session log`",
@@ -143,9 +190,10 @@ impl Command {
             }
             .to_owned());
         };
+        let (name, parse) = (entry.name, entry.parse);
         let mut args = Args::new(args.split_off(name.split(' ').count()));
         // It asks a person, so only who runs it says that a program reads it.
-        let prefers_json = preferences.json && *name != "config confirm";
+        let prefers_json = preferences.json && name != "config confirm";
         let json = args.flag("--json") || prefers_json;
         let mut common = Common {
             machine: args.value("--machine")?,

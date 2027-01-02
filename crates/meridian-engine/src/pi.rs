@@ -560,6 +560,7 @@ impl PiAdapter {
             id: id.into(),
             tool: method.into(),
             detail: line.clone(),
+            summary: None,
         });
         let question = Question {
             method: method.into(),

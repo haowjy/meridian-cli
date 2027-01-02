@@ -11,6 +11,7 @@ nothing of a conversation.
   its parent's recipe, `Recipe::fork`, and a note ahead of its task. A request holds a new spawn, a continued one or a
   fork as a variant of `SpawnFrom`, each with only the fields that it allows, so it can't give a fork another recipe.
 - **A fork works where its parent does and may start what its parent may, no deeper and no more open** (`Copied::recipe_within`).
+- **A fork is on its parent's work item unless `--work` names another** (`Copied::work`), also when somebody on another item starts it.
 - **A fork takes its parent's `Recipe` whole**, so a field that you add to `Recipe` is frozen with it. Whatever changes
   the beginning of the prompt loses the provider's cache, and with it what a fork is for. So all that is the fork's own
   goes into its first message, and an option that would change that beginning is refused (`FIXED_IN_A_FORK`).

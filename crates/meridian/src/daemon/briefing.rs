@@ -175,7 +175,8 @@ pub fn opening(handle: &str, caller: &Caller, given: &Given, places: &Places) ->
     };
     let mut text = format!(
         "[Meridian] You are {handle}, a spawn. {who} started you on this task and gets your last message as your report. \
-         Say in it what you did and decided, which files changed, what you checked and what came out, and what is left open."
+         Say in it what you did and decided, which files changed, what you checked and what came out, and what is left open. \
+         Your newest message is the report, so if woken again restate what still holds, and never send your report by `meridian message`."
     );
     if let Some(reply) = caller.reply() {
         text += &format!(" Before that ask {whose} only for what you can't go on without: {reply}");
@@ -255,6 +256,11 @@ pub fn links_of(project: &Project) -> PathBuf {
     of_project.join("sessions")
 }
 
+/// A link to the work item that a thread has now, which stays as it is when that changes.
+pub fn work_link(project: &Project, handle: &str) -> PathBuf {
+    plain_path(&links_of(project).join(handle).join("work"))
+}
+
 /// What the next process of a thread gets. `work_dir_name` is that of its work item. Nothing is on disk before [`WorkLink::publish`].
 ///
 /// Python Meridian makes links of the same name, for threads with other IDs (`ids.rs`), and looks at no directory there that has none of
@@ -265,10 +271,9 @@ pub fn give(
     work_dir_name: Option<&str>,
     recipe: &Recipe,
 ) -> io::Result<Given> {
-    let links = links_of(project).join(handle);
     let task_dir = plain_path(&recipe.places.task_dir);
     let work = WorkLink {
-        link: plain_path(&links.join("work")),
+        link: work_link(project, handle),
         target: work_dir_name.and_then(|it| project.work_dir(it)),
     };
     let root = project.root.as_deref().map(plain_path);

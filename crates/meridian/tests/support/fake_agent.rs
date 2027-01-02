@@ -169,6 +169,7 @@ impl Agent {
                 id,
                 tool: "Write".to_owned(),
                 detail: serde_json::json!({ "path": "/etc/hosts" }),
+                summary: Some("/etc/hosts".to_owned()),
             });
         }
         let commands = |name| self.options.values(name).filter(|_| !is_told);

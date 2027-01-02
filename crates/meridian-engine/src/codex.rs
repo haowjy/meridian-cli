@@ -10,7 +10,7 @@ use crate::contract::{
     LaunchRequest, NewInstructions, Owed, Phase, Readiness, SessionMode, Surroundings, Usage,
     cancelled, failed, text, text_if_any, withdrawn,
 };
-use crate::events::{HarnessEvent, recorded_payload};
+use crate::events::{HarnessEvent, recorded_payload, shown_command};
 use crate::policy::{Approval as Asks, Policy};
 use crate::transcript::Conversations;
 pub(crate) use approvals::Approval;
@@ -764,6 +764,7 @@ impl CodexAdapter {
                     out.events.push(HarnessEvent::PermissionRefused {
                         tool: text(action, "/type").unwrap_or("a tool").into(),
                         detail: action.clone(),
+                        summary: shown_command(action, &["type", "source", "cwd"], None),
                         why: why.unwrap_or("Codex's own review refused it").into(),
                         tool_id: text(params, "/targetItemId").map(str::to_owned),
                     });
@@ -940,10 +941,12 @@ impl CodexAdapter {
                 .and_then(|item| execution.and_then(|it| it.file_changes.get(item)).cloned());
             detail["changes"] = changes.unwrap_or_else(|| "unknown: Codex didn't say".into());
         }
+        let summary = kind.shown(params);
         out.events.push(HarnessEvent::PermissionOpened {
             id: id.clone(),
             tool: kind.tool(params).into(),
             detail,
+            summary,
         });
         let permission = Permission {
             rpc_id: rpc_id.clone(),
