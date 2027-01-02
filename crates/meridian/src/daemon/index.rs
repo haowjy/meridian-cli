@@ -19,7 +19,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// In the file's name, so a new version starts a new file.
-const VERSION: u32 = 16;
+const VERSION: u32 = 17;
 
 const SCHEMA: &str = "
 CREATE TABLE threads (
@@ -99,8 +99,7 @@ CREATE TABLE imports (
     chat TEXT,
     spawn TEXT,
     hash TEXT NOT NULL,
-    is_untouched INTEGER NOT NULL,
-    reports INTEGER NOT NULL
+    is_untouched INTEGER NOT NULL
 ) WITHOUT ROWID;
 -- The chats that TUIs have on their screens, each by the thread its TUI was started for. Not a column of
 -- the chat's: that thread's journal says it, and may be indexed before the chat's own.
@@ -238,7 +237,6 @@ pub struct ImportRow<'a> {
     pub spawn: Option<&'a str>,
     pub hash: &'a str,
     pub is_untouched: bool,
-    pub reports: usize,
 }
 
 /// A thread that an ID may mean.
@@ -566,22 +564,18 @@ impl Index {
 
     /// Every thread there is, for an import.
     pub fn every_thread(&self) -> io::Result<Vec<Known>> {
-        let query = "SELECT handle, project, native_id, chat, spawn, hash, is_untouched, reports
+        let query = "SELECT handle, project, chat, spawn, hash, is_untouched
             FROM threads LEFT JOIN imports USING (handle)
             WHERE journal_offset > 0 OR status = 'unreadable'";
         let mut query = self.database.prepare(query).map_err(failed)?;
         let rows = query.query_map([], |row| {
-            let native_id: Option<String> = row.get(2)?;
-            let has_conversation = native_id.is_some();
-            let imported = match row.get::<_, Option<String>>(5)? {
+            let imported = match row.get::<_, Option<String>>(4)? {
                 None => None,
                 Some(hash) => Some(KnownImport {
-                    chat: row.get(3)?,
-                    spawn: row.get(4)?,
+                    chat: row.get(2)?,
+                    spawn: row.get(3)?,
                     hash,
-                    is_untouched: row.get(6)?,
-                    has_conversation,
-                    reports: row.get(7)?,
+                    is_untouched: row.get(5)?,
                 }),
             };
             Ok(Known {
@@ -688,7 +682,7 @@ impl Index {
             done.map_err(failed)?;
         }
         if let Some(it) = &thread.imported {
-            let statement = "INSERT OR REPLACE INTO imports VALUES (?, ?, ?, ?, ?, ?)";
+            let statement = "INSERT OR REPLACE INTO imports VALUES (?, ?, ?, ?, ?)";
             let mut statement = self.database.prepare_cached(statement).map_err(failed)?;
             let done = statement.execute(params![
                 thread.handle,
@@ -696,7 +690,6 @@ impl Index {
                 it.spawn,
                 it.hash,
                 it.is_untouched,
-                it.reports,
             ]);
             done.map_err(failed)?;
         }

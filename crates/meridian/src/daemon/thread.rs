@@ -514,7 +514,6 @@ impl Thread {
                     spawn: it.spawn.as_deref(),
                     hash: &it.hash,
                     is_untouched: it.lines == state.lines,
-                    reports: state.assignments.iter().map(|it| it.answers.len()).sum(),
                 }),
                 debts,
                 shows,

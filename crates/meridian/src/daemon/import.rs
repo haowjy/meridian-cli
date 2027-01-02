@@ -74,8 +74,6 @@ pub struct KnownImport {
     pub hash: String,
     /// Its journal has no other line than the import's.
     pub is_untouched: bool,
-    pub has_conversation: bool,
-    pub reports: usize,
 }
 
 /// A journal that is whole on disk, and still to be put in its place.
@@ -252,10 +250,15 @@ impl Importer {
                 report.unchanged += 1;
                 return Ok(None);
             }
-            let lost_it = known.has_conversation && !made.has_conversation;
-            if lost_it || made.reports < known.reports {
-                report.kept += 1;
-                return Ok(None);
+            let current = place_of(&self.home, &prepared).join("journal.jsonl");
+            match fs::read(&current) {
+                Ok(old) if !journal::keeps_everything(&old, &made.lines)? => {
+                    report.kept += 1;
+                    return Ok(None);
+                }
+                Ok(_) => {}
+                Err(why) if why.kind() == io::ErrorKind::NotFound => {}
+                Err(why) => return Err(why),
             }
         }
         match known {

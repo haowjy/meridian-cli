@@ -3,9 +3,11 @@
 use super::table::{Conversation, Record, Table};
 use super::{Gone, Imported};
 use crate::config::load::is_shared_project;
-use crate::daemon::state::{Answer, Created, Entry, Fact, Message, Outcome, ProcessEnd, Purpose};
+use crate::daemon::state::{
+    Answer, Created, Entry, Fact, Message, Outcome, ProcessEnd, Purpose, State as ThreadState,
+};
 use crate::python::{Launch, Spawn, State};
-use crate::transport::hash;
+use crate::transport::{error, hash};
 use meridian_engine::events::HarnessEvent;
 use std::io;
 
@@ -15,10 +17,51 @@ const DEEPEST: u32 = 3;
 pub struct Journal {
     pub hash: String,
     pub lines: Vec<u8>,
-    pub reports: usize,
     /// Each by the name of its file in `answers/`, where two reports with the same text are one.
     pub answers: Vec<(String, String)>,
-    pub has_conversation: bool,
+}
+
+/// Whether `new_bytes` keeps every launch, outcome, report, conversation and spawn ID that `old_bytes` has.
+pub fn keeps_everything(old_bytes: &[u8], new_bytes: &[u8]) -> io::Result<bool> {
+    let old = read_state(old_bytes)?;
+    let new = read_state(new_bytes)?;
+    if old.native_id.is_some() && new.native_id != old.native_id {
+        return Ok(false);
+    }
+    if let Some(old_spawn) = old.imported.as_ref().and_then(|it| it.spawn.as_deref()) {
+        let new_spawn = new.imported.as_ref().and_then(|it| it.spawn.as_deref());
+        let kept = new_spawn.is_some()
+            && (new_spawn == Some(old_spawn) || new.old_ids.iter().any(|it| it == old_spawn));
+        if !kept {
+            return Ok(false);
+        }
+    }
+    for old_a in &old.assignments {
+        let Some(new_a) = new.assignments.iter().find(|it| it.id == old_a.id) else {
+            return Ok(false);
+        };
+        if old_a.outcome.is_some() && new_a.outcome != old_a.outcome {
+            return Ok(false);
+        }
+        if new_a.answers.len() < old_a.answers.len() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn read_state(bytes: &[u8]) -> io::Result<ThreadState> {
+    let whole = bytes
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(0, |at| at + 1);
+    let mut state = ThreadState::default();
+    for line in bytes[..whole].split_inclusive(|byte| *byte == b'\n') {
+        let entry: Entry = serde_json::from_slice(line)
+            .map_err(|why| error(io::ErrorKind::InvalidData, why.to_string()))?;
+        state.apply(entry);
+    }
+    Ok(state)
 }
 
 /// The same record always gives the same bytes, or each import would write everything anew.
@@ -77,7 +120,6 @@ pub fn write<'a>(
         }
         Conversation::None => None,
     };
-    let has_conversation = conversation.is_some();
     // It is filled in below.
     created.imported = Some(Box::new(imported));
     let mut facts = vec![Fact::ThreadCreated(Box::new(created))];
@@ -85,7 +127,6 @@ pub fn write<'a>(
     lines.add(record.created_ms(), facts);
 
     let mut answers = Vec::new();
-    let mut reports = 0;
     for launch in launches {
         let from = launch.parent_id.as_ref();
         let from = from.map_or_else(
@@ -112,7 +153,6 @@ pub fn write<'a>(
         let report = launch.read_report(problems);
         let (outcome, reason) = outcome(launch, report.is_some());
         if let Some(report) = report {
-            reports += 1;
             let file = format!("{}.md", &hash(&report)[..32]);
             facts.push(Fact::Answer(Answer {
                 file: file.clone(),
@@ -163,9 +203,7 @@ pub fn write<'a>(
     Ok(Journal {
         hash,
         lines,
-        reports,
         answers,
-        has_conversation,
     })
 }
 
