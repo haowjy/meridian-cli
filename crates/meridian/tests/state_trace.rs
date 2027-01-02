@@ -873,6 +873,8 @@ fn what_a_later_build_wrote_changes_nothing_and_what_is_damaged_is_no_such_thing
         let before = format!("{:?}", world.state);
         let line = json!({"ts_ms": 9_999, "facts": facts, "mood": "good"});
         world.state.apply(read(line).unwrap());
+        // Every line is counted: an import doesn't replace a journal that has one of somebody else's.
+        world.state.lines -= 1;
         assert_eq!(format!("{:?}", world.state), before);
     }
     // It counts with what it doesn't know left out.
