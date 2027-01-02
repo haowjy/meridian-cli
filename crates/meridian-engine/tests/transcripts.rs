@@ -1,7 +1,7 @@
 //! The numbers of turns and items are cited in people's notes, so each CLI's reader keeps them. The conversations are made up.
 
 use meridian_engine::adapter::{HarnessKind, conversations};
-use meridian_engine::transcript::{Builder, Content, Kept, Step};
+use meridian_engine::transcript::{Builder, Content, Kept, Missing, Step};
 use serde_json::{Value, json};
 
 /// A line for each item: its number, and what it says.
@@ -34,7 +34,7 @@ fn read(cli: HarnessKind, lines: &[Value], unfinished: &str) -> Vec<String> {
     };
     let mut builder = Builder::new(&mut tell);
     read(std::fs::File::open(&path).unwrap(), &mut builder).unwrap();
-    assert_eq!(builder.finish(), Vec::<String>::new(), "{}", cli.name());
+    assert_eq!(builder.finish(), Missing::default(), "{}", cli.name());
     said
 }
 
@@ -83,18 +83,30 @@ fn every_cli_s_conversation_has_the_same_numbers() {
     let call = |id: &str, command: &str| json!({"type": "toolCall", "id": id, "name": "bash", "arguments": {"command": command}});
     let result = |id: &str, text: &str| json!({"role": "toolResult", "toolCallId": id, "content": [{"type": "text", "text": text}]});
     let mut pi = vec![
-        json!({"type": "session", "id": "x", "version": 3}),
+        json!({"type": "session", "id": "x", "version": 3, "cwd": "/"}),
         json!({"type": "message", "id": "1", "parentId": null, "message": {"role": "user", "content": "Which files?"}}),
-        pi(9, 1, json!({"role": "assistant", "content": "Taken back."})),
-        pi(2, 1, json!({"role": "assistant", "content": "I look."})),
+        pi(
+            9,
+            1,
+            json!({"role": "assistant", "provider": "x", "model": "x", "content": "Taken back."}),
+        ),
+        pi(
+            2,
+            1,
+            json!({"role": "assistant", "provider": "x", "model": "x", "content": "I look."}),
+        ),
         pi(
             3,
             2,
-            json!({"role": "assistant", "content": [call("1", "ls"), call("2", "pwd")]}),
+            json!({"role": "assistant", "provider": "x", "model": "x", "content": [call("1", "ls"), call("2", "pwd")]}),
         ),
         pi(4, 3, result("2", "/")),
         pi(5, 4, result("1", "a b")),
-        pi(6, 5, json!({"role": "assistant", "content": "Two files."})),
+        pi(
+            6,
+            5,
+            json!({"role": "assistant", "provider": "x", "model": "x", "content": "Two files."}),
+        ),
     ];
     pi.push(
         json!({"type": "compaction", "id": "7", "parentId": "6", "summary": "It was about files."}),

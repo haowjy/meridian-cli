@@ -374,6 +374,10 @@ pub enum ClientRequest {
         /// Absent for the latest.
         assignment: Option<String>,
     },
+    /// Which threads on this machine have this conversation, by the ID that its CLI gave it. **Only what reads a conversation asks for it.**
+    /// What does something to a thread is told that one's own ID: it could reach another one by this.
+    #[serde(rename = "thread.of_conversation")]
+    ThreadsOf { native_id: String },
     /// Answered once these assignments have their reports, or, to a person, a permission request is open.
     #[serde(rename = "spawn.wait")]
     Wait {
@@ -1047,6 +1051,9 @@ pub enum ClientResponse {
     },
     Stopping,
     Threads(ThreadList),
+    ThreadsOf {
+        handles: Vec<String>,
+    },
     Work(WorkList),
     Standing(StandingOrders),
     ConfigReloaded(ConfigReloaded),

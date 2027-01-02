@@ -8,7 +8,6 @@
 use super::deliver::Owed;
 use super::import::{Known, KnownImport};
 use super::state::{Debt, RequestRecord};
-use crate::transport::error;
 use crate::wire::{Relation, SpawnView};
 use crate::{platform, stores};
 use meridian_engine::adapter::HarnessKind;
@@ -935,8 +934,8 @@ impl Index {
         rows.collect::<Result<_, _>>().map_err(failed)
     }
 
-    /// By what its CLI calls its conversation. Only what runs here: another machine's have IDs of their own there.
-    pub fn resolve_native(&self, id: &str) -> io::Result<Option<String>> {
+    /// Only of what runs here: another machine's have IDs of their own there.
+    pub fn with_conversation(&self, native_id: &str) -> io::Result<Vec<String>> {
         // By the index, which begins with the harness.
         let harnesses = HarnessKind::ALL.map(|it| format!("'{}'", it.name()));
         let query = format!(
@@ -944,17 +943,11 @@ impl Index {
             harnesses.join(", ")
         );
         let mut query = self.database.prepare_cached(&query).map_err(failed)?;
-        let found = query.query_map([id], |row| row.get(0)).map_err(failed)?;
-        let mut found: Vec<String> = found.collect::<Result<_, _>>().map_err(failed)?;
-        // A copy of a CLI's directory has the same IDs.
-        if found.len() > 1 {
-            let problem = format!(
-                "{id} is the conversation of {}. Name one of them",
-                found.join(" and ")
-            );
-            return Err(error(io::ErrorKind::InvalidInput, problem));
-        }
-        Ok(found.pop())
+        let found = query.query_map([native_id], |row| row.get(0));
+        found
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
     }
 }
 

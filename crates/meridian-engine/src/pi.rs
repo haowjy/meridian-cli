@@ -57,7 +57,7 @@ const QUOTA: [&str; 11] = [
 ];
 
 const ACCOUNT_VARIABLE: &str = "PI_CODING_AGENT_DIR";
-pub(crate) const SESSIONS_VARIABLE: &str = "PI_CODING_AGENT_SESSION_DIR";
+const SESSIONS_VARIABLE: &str = "PI_CODING_AGENT_SESSION_DIR";
 
 pub(crate) struct Pi;
 

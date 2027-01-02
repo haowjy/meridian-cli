@@ -3,7 +3,8 @@
 use crate::transcript::lines::{Fields, each_object};
 use crate::transcript::text::{body_of, input_of, is_truthy, some, text_of, tool};
 use crate::transcript::{
-    Builder, Conversations, Kept, Message, Speaker, entries_of, is_space, squeezed, stem_of, strip,
+    Builder, Conversations, Kept, Message, Speaker, entries_of, is_space, is_uuid, squeezed,
+    stem_of, strip,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -13,27 +14,24 @@ use std::path::{Path, PathBuf};
 
 pub static CONVERSATIONS: Conversations = Conversations {
     kept: Kept::InFiles {
-        find,
-        all,
-        begins_with: |line| line.get("sessionId").is_some_and(Value::is_string),
+        files,
         id_of: stem_of,
+        // The file of what was typed has the first too.
+        begins_with: |line| {
+            let is_text = |name| line.get(name).is_some_and(Value::is_string);
+            is_text("sessionId") && is_text("type")
+        },
+        id_in: |line| line.get("sessionId")?.as_str(),
         read,
     },
+    gives: is_uuid,
     readable,
 };
 
-fn find(store: &Path, id: &str) -> io::Result<Vec<PathBuf>> {
-    let projects = entries_of(vec![store.join("projects")])?;
-    let files = projects.iter().map(|it| it.join(format!("{id}.jsonl")));
-    Ok(files.filter(|it| it.is_file()).collect())
-}
-
-fn all(store: &Path) -> io::Result<Vec<String>> {
-    let files = entries_of(entries_of(vec![store.join("projects")])?)?;
-    let files = files
-        .iter()
-        .filter(|it| it.extension().is_some_and(|it| it == "jsonl"));
-    Ok(files.filter_map(|it| stem_of(it)).collect())
+fn files(store: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut files = entries_of(entries_of(vec![store.join("projects")])?)?;
+    files.retain(|it| it.extension().is_some_and(|it| it == "jsonl"));
+    Ok(files)
 }
 
 fn wants(name: &str, line: &Fields) -> bool {
@@ -41,11 +39,12 @@ fn wants(name: &str, line: &Fields) -> bool {
     let is_any_of = |kinds: &[&str]| kind.is_none_or(|it| kinds.contains(&it));
     match name {
         "type" => true,
-        "message" => is_any_of(&["assistant", "user"]),
+        "message" | "tool_use_result" => is_any_of(&["assistant", "user"]),
         "isMeta" | "isSynthetic" | "isCompactSummary" | "origin" => is_any_of(&["user"]),
         "attachment" => is_any_of(&["attachment"]),
         "data" => is_any_of(&["progress"]),
-        "subtype" | "content" | "text" | "summary" | "handoff" => is_any_of(&["system"]),
+        "content" | "text" => is_any_of(&["assistant", "user", "system"]),
+        "subtype" | "summary" | "handoff" => is_any_of(&["system"]),
         _ => false,
     }
 }
@@ -133,13 +132,6 @@ fn messages(kind: &str, line: &Fields) -> Vec<Message> {
         ),
     };
     let said = |text| some(text).map(|text| Message::Said { by, text });
-    let content = line.get("message").and_then(|it| it.get("content"));
-    let Some(Value::Array(blocks)) = content else {
-        return content
-            .and_then(|it| said(text_of(it)))
-            .into_iter()
-            .collect();
-    };
     let message = |block: &Value| match block["type"].as_str() {
         Some("tool_use") if is_agents => {
             let input = block.get("input");
@@ -163,7 +155,24 @@ fn messages(kind: &str, line: &Fields) -> Vec<Message> {
         Some("text") => said(text_of(&block["text"])),
         _ => said(text_of(block)),
     };
-    blocks.iter().filter_map(message).collect()
+    let messages = |content: &Value| -> Vec<_> {
+        match content {
+            Value::Array(blocks) => blocks.iter().filter_map(message).collect(),
+            text => said(text_of(text)).into_iter().collect(),
+        }
+    };
+    let whole = line.get("message");
+    let content = whole.and_then(|it| it.get("content"));
+    // The others are where older versions had it.
+    let text = whole.filter(|it| it.is_string());
+    let places = [content, line.get("content"), text.or(line.get("text"))];
+    let mut found = places.into_iter().flatten().map(messages);
+    let found = found.find(|it| !it.is_empty()).unwrap_or_default();
+    let result = line.get("tool_use_result").map(text_of).and_then(some);
+    match result.filter(|_| found.is_empty() && !is_agents) {
+        Some(text) => vec![Message::Result { id: None, text }],
+        None => found,
+    }
 }
 
 fn id_in(block: &Value, name: &str) -> Option<String> {

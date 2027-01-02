@@ -7,7 +7,8 @@ use serde_json::{Map, Value};
 use std::io;
 
 pub static CONVERSATIONS: Conversations = Conversations {
-    kept: Kept::InDatabase { has, all, read },
+    kept: Kept::InDatabase { has, ids, read },
+    gives: |id| id.starts_with("ses_"),
     readable: str::to_owned,
 };
 
@@ -21,19 +22,18 @@ fn tables(database: &dyn Database) -> io::Result<Vec<String>> {
 }
 
 fn has(database: &dyn Database, id: &str) -> io::Result<bool> {
-    let mut is_there = false;
-    if tables(database)?.iter().any(|it| it == "session_v2") {
-        let query = "SELECT id FROM session_v2 WHERE id = ?";
-        database.rows(query, &[id], &mut |_| is_there = true)?;
-    }
-    Ok(is_there)
+    Ok(!sessions(database, "WHERE id = ?", &[id])?.is_empty())
 }
 
-fn all(database: &dyn Database) -> io::Result<Vec<String>> {
+fn ids(database: &dyn Database) -> io::Result<Vec<String>> {
+    sessions(database, "", &[])
+}
+
+fn sessions(database: &dyn Database, which: &str, values: &[&str]) -> io::Result<Vec<String>> {
     let mut ids = Vec::new();
     if tables(database)?.iter().any(|it| it == "session_v2") {
-        let query = "SELECT id FROM session_v2";
-        database.rows(query, &[], &mut |row| {
+        let query = format!("SELECT id FROM session_v2 {which}");
+        database.rows(&query, values, &mut |row| {
             ids.extend(row[0].map(str::to_owned));
         })?;
     }

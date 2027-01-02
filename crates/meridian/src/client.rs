@@ -249,4 +249,12 @@ impl Client {
             other => Err(unexpected(&other)),
         }
     }
+
+    pub async fn threads_of(&self, native_id: &str) -> io::Result<Vec<String>> {
+        let native_id = native_id.to_owned();
+        match self.ask(ClientRequest::ThreadsOf { native_id }).await? {
+            ClientResponse::ThreadsOf { handles } => Ok(handles),
+            other => Err(unexpected(&other)),
+        }
+    }
 }

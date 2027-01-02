@@ -1,9 +1,7 @@
 //! What a turn and an item look like to a reader.
 
 use super::{Item, Turn};
-use meridian_engine::transcript::{
-    Content, Role, Speaker, ToolCall, is_space, preview, squeezed, strip,
-};
+use meridian_engine::transcript::{Content, Role, ToolCall, is_space, preview, squeezed, strip};
 
 /// The most of a call that is on one line.
 pub const LINE: usize = 200;
@@ -27,11 +25,6 @@ impl Readable {
             }
         }
         short
-    }
-
-    fn all_of<'a>(&self, items: impl Iterator<Item = &'a Item>) -> Vec<String> {
-        let texts = items.map(|it| self.of(it.text()));
-        texts.filter(|it| !it.is_empty()).collect()
     }
 }
 
@@ -68,52 +61,42 @@ pub fn count(count: usize, one: &str) -> String {
 
 /// `expand` is the command that shows all of it.
 pub fn turn(turn: &Turn, readable: &Readable, expand: &str) -> String {
-    let said_by = |by: Speaker| {
-        let of = turn.items.iter();
-        of.filter(move |it| matches!(it.content, Content::Said { by: it, .. } if it == by))
+    let texts: Vec<_> = turn.items.iter().map(|it| readable.of(it.text())).collect();
+    let says_something = |at: usize| !texts[at].is_empty();
+    let shown = turn.shown(says_something);
+    // Of this kind, how many aren't shown.
+    let hidden = |role: &str| {
+        let is_hidden = |at: &usize| {
+            turn.items[*at].role_name() == role && says_something(*at) && !shown.contains(at)
+        };
+        (0..texts.len()).filter(is_hidden).count()
     };
-    let notes = || {
-        let of = turn.items.iter();
-        of.filter(|it| matches!(it.content, Content::Note(_)))
+    let tools = turn.tools();
+    let names_calls = shown.is_empty() && !tools.is_empty();
+    let hidden = [
+        (hidden("assistant"), "earlier message"),
+        (if names_calls { 0 } else { tools.len() }, "tool call"),
+        (hidden("injected"), "injected message"),
+        (hidden("annotation"), "annotation"),
+    ];
+    let said = match turn.role {
+        Role::Setup => readable.of(turn.setup()),
+        _ if names_calls => calls(&tools),
+        _ => {
+            let shown = shown.iter().map(|it| texts[*it].as_str());
+            shown.collect::<Vec<_>>().join("\n\n")
+        }
     };
-    let mut notes = readable.all_of(notes());
-    let mut injected = readable.all_of(said_by(Speaker::Injected));
-    let mut hidden = Vec::new();
-    let mut names_calls = false;
     let label = match turn.role {
         Role::Setup if turn.segment > 0 => "compaction summary",
         Role::Setup => "system prompt",
         role => super::role_name(role),
     };
-    let shown = match turn.role {
-        Role::Setup => readable.of(turn.setup()),
-        Role::User => readable.all_of(said_by(Speaker::User)).join("\n\n"),
-        Role::Injected => std::mem::take(&mut injected).join("\n\n"),
-        Role::Assistant => {
-            let mut texts = readable.all_of(said_by(Speaker::Assistant));
-            let last = texts.pop();
-            let tools = turn.tools();
-            match last {
-                Some(last) => {
-                    hidden.push((texts.len(), "earlier message"));
-                    hidden.push((tools.len(), "tool call"));
-                    last
-                }
-                None if !tools.is_empty() => {
-                    names_calls = true;
-                    calls(&tools)
-                }
-                None => std::mem::take(&mut notes).join("\n\n"),
-            }
-        }
-    };
-    hidden.push((injected.len(), "injected message"));
-    hidden.push((notes.len(), "annotation"));
     let hidden = hidden.into_iter().filter(|it| it.0 > 0);
     let hidden: Vec<_> = hidden.map(|(many, one)| count(many, one)).collect();
     let mut lines = vec![format!("[{}] {label}", turn.number)];
-    if !shown.is_empty() {
-        lines.push(shown);
+    if !said.is_empty() {
+        lines.push(said);
     }
     if !hidden.is_empty() {
         lines.push(format!("({}: {expand})", hidden.join(", ")));
@@ -148,18 +131,16 @@ pub fn raw(place: &str, item: &Item, is_whole: bool) -> String {
     lines.join("\n")
 }
 
-/// One of a turn's.
+/// One of a turn's. Its result is what [`outcome`] says.
 pub fn item(place: &str, item: &Item, readable: &Readable) -> String {
     let result = item.result.as_deref();
     match &item.content {
         Content::Call { tool, .. } => {
             let line = format!("[{place}] {}", call(tool, Some(LINE)));
-            let outcome = result.and_then(|it| outcome(tool, it, readable));
-            outcome.map_or(line.clone(), |it| format!("{line}\n  {it}"))
+            result.map_or(line.clone(), |it| format!("{line}\n  {it}"))
         }
         Content::Output => {
-            let first = first_line(result.unwrap_or_default(), readable);
-            let first = first.unwrap_or_else(|| "(no output)".to_owned());
+            let first = result.unwrap_or("(no output)");
             format!("[{place}] (tool output): {first}")
         }
         _ => said(place, item, readable),
@@ -220,8 +201,11 @@ fn first_line(text: &str, readable: &Readable) -> Option<String> {
     Some(preview(line, RESULT))
 }
 
-/// How a call went, where its line should say so.
-fn outcome(tool: &ToolCall, result: &str, readable: &Readable) -> Option<String> {
+/// What the line of a call says of its result, if anything. Of one without a call, how it begins.
+pub fn outcome(content: &Content, result: &str, readable: &Readable) -> Option<String> {
+    let Content::Call { tool, .. } = content else {
+        return first_line(result, readable);
+    };
     match tool.name.as_str() {
         "bash" => {
             let result = readable.of(result);

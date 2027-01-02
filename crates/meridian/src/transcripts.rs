@@ -1,15 +1,18 @@
-//! Finds a conversation in what its CLI keeps, and opens it for the reader that the engine has for that CLI. **Nothing here writes**:
-//! it is all the CLI's own, which may be writing it now, so a database is read in one short transaction and never locked.
+//! Finds a conversation in what its CLI keeps, and opens it for the reader that the engine has for that CLI. **Nothing here changes what
+//! is kept**: it is all the CLI's own, which may be writing it now, so a database is read in one short transaction that keeps nobody from
+//! writing. SQLite itself may put its `-shm` and `-wal` beside a database that no program has open, as it can't read one with a WAL without.
+//! (`immutable=1` would do without, and read a wrong state as soon as somebody writes.)
+//!
+//! It all blocks: walking through a store takes some milliseconds, and a database may be busy.
 
 use crate::files;
 use crate::stores;
 use crate::transport::error;
 use meridian_engine::adapter::{HarnessKind, Surroundings, conversations, store_variables};
-use meridian_engine::transcript::{
-    Builder, Conversations, Database, Kept, Step, head, is_native_id,
-};
+use meridian_engine::transcript::{Builder, Conversations, Database, Kept, Missing, Step, head};
 use meridian_engine::{HOME_VARIABLE, plain_path};
 use rusqlite::{Connection, OpenFlags, params_from_iter};
+use serde_json::{Map, Value};
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, ErrorKind};
@@ -40,12 +43,13 @@ pub fn is_readable(cli: HarnessKind) -> bool {
 
 /// `None` where that store has no such conversation.
 pub fn find(cli: HarnessKind, store: &Path, id: &str) -> io::Result<Option<Transcript>> {
-    let Some(how) = conversations(cli).filter(|_| is_native_id(id)) else {
+    let Some(how) = conversations(cli) else {
         return Ok(None);
     };
     let kept_in = match &how.kept {
-        Kept::InFiles { find, .. } => {
-            let files = find(store, id).map_err(|why| cannot_read(store, &why))?;
+        Kept::InFiles { .. } => {
+            let files = how.files_of(store, id);
+            let files = files.map_err(|why| cannot_read(store, &why))?;
             // One that a link leads to as well is one, and one that was deleted just now is none.
             let files = files.iter().filter_map(|it| it.canonicalize().ok());
             let mut files: Vec<_> = files.map(|it| plain_path(&it)).collect();
@@ -59,6 +63,14 @@ pub fn find(cli: HarnessKind, store: &Path, id: &str) -> io::Result<Option<Trans
                 return Err(several(id, &files));
             }
             let file = files::open(&path).map_err(|why| cannot_read(&path, &why))?;
+            let lines = head(&file).map_err(|why| cannot_read(&path, &why))?;
+            if let Some(own) = begins(how, &lines).flatten().filter(|it| it != id) {
+                let problem = format!(
+                    "{} is named for the conversation {id}, and says that it is {own}. To read it all the same: --file",
+                    path.display()
+                );
+                return Err(error(ErrorKind::InvalidData, problem));
+            }
             KeptIn::File(path, file)
         }
         Kept::InDatabase { has, .. } => {
@@ -80,25 +92,29 @@ pub fn find(cli: HarnessKind, store: &Path, id: &str) -> io::Result<Option<Trans
     }))
 }
 
-/// The IDs of every conversation in this store. For whoever looks for thousands: [`find`] goes through the store each time.
+/// The IDs of all conversations in this store. For whoever looks for many: [`find`] goes through the store each time.
 pub fn all(cli: HarnessKind, store: &Path) -> io::Result<HashSet<String>> {
     let Some(how) = conversations(cli) else {
         return Ok(HashSet::new());
     };
     let ids = match &how.kept {
-        Kept::InFiles { all, .. } => all(store),
+        Kept::InFiles { files, id_of, .. } => {
+            files(store).map(|it| it.iter().filter_map(|it| id_of(it)).collect())
+        }
         Kept::InDatabase { .. } if !store.is_file() => Ok(Vec::new()),
-        Kept::InDatabase { all, .. } => Snapshot::open(store).and_then(|it| all(&it)),
+        Kept::InDatabase { ids, .. } => Snapshot::open(store).and_then(|it| ids(&it)),
     };
     let ids = ids.map_err(|why| cannot_read(store, &why))?;
     Ok(ids.into_iter().collect())
 }
 
-/// In the store of every CLI, as this program's environment says where that is.
+/// In the store of every CLI that gives such IDs, as this program's environment says where that is.
 pub fn find_anywhere(id: &str) -> io::Result<Option<Transcript>> {
     let mut all = Vec::new();
     for cli in HarnessKind::ALL {
-        if let Some(store) = own_store(cli)? {
+        if conversations(cli).is_some_and(|it| (it.gives)(id))
+            && let Some(store) = own_store(cli)?
+        {
             all.extend(find(cli, &store, id)?);
         }
     }
@@ -127,24 +143,21 @@ pub fn own_store(cli: HarnessKind) -> io::Result<Option<PathBuf>> {
 /// Of a file that a person named, whoever's it is.
 pub fn open(path: &Path) -> io::Result<Transcript> {
     let file = files::open(path).map_err(|why| cannot_read(path, &why))?;
-    let beginning = head(&file).map_err(|why| cannot_read(path, &why))?;
+    let lines = head(&file).map_err(|why| cannot_read(path, &why))?;
     let mut read = Vec::new();
     for cli in HarnessKind::ALL {
         let Some(how) = conversations(cli) else {
             continue;
         };
-        let Kept::InFiles {
-            begins_with, id_of, ..
-        } = &how.kept
-        else {
+        let Kept::InFiles { id_of, .. } = &how.kept else {
             continue;
         };
         read.push(cli.name());
-        if beginning.iter().any(begins_with) {
+        if let Some(own) = begins(how, &lines) {
             let stem = || path.file_stem().unwrap_or_default().to_string_lossy();
             return Ok(Transcript {
                 cli,
-                id: id_of(path).unwrap_or_else(|| stem().into_owned()),
+                id: id_of(path).or(own).unwrap_or_else(|| stem().into_owned()),
                 kept_in: KeptIn::File(path.to_owned(), file),
                 how,
             });
@@ -156,6 +169,18 @@ pub fn open(path: &Path) -> io::Result<Transcript> {
         read.join(", ")
     );
     Err(error(ErrorKind::InvalidData, problem))
+}
+
+/// Absent for a file that isn't this CLI's by its first lines, and else with the ID that is in them, if one is.
+fn begins(how: &Conversations, lines: &[Map<String, Value>]) -> Option<Option<String>> {
+    let Kept::InFiles {
+        begins_with, id_in, ..
+    } = &how.kept
+    else {
+        return None;
+    };
+    let first = lines.iter().find(|it| begins_with(it))?;
+    Some(id_in(first).map(str::to_owned))
 }
 
 impl Transcript {
@@ -171,8 +196,8 @@ impl Transcript {
         self.how.readable
     }
 
-    /// As far as it is written now. Returns what a reader has to know of what is missing.
-    pub fn read(self, tell: &mut dyn FnMut(Step)) -> io::Result<Vec<String>> {
+    /// As far as it is written now.
+    pub fn read(self, tell: &mut dyn FnMut(Step)) -> io::Result<Missing> {
         let path = self.path().to_owned();
         let mut builder = Builder::new(tell);
         let read = match (&self.how.kept, self.kept_in) {

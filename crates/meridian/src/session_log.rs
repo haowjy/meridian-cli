@@ -12,6 +12,7 @@ use page::{Bounds, Page, Place, USUAL, Window, name, select};
 use render::{LINE, Readable};
 use serde_json::{Value, json};
 use std::io;
+use std::ops::Range;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
@@ -48,6 +49,7 @@ pub struct Known {
 
 struct Item {
     content: Content,
+    /// As much of it as this view shows ([`Turns`]).
     result: Option<String>,
 }
 
@@ -59,6 +61,16 @@ struct Turn {
     /// The messages of the segment that it is made of. 0 where it is of none.
     first_message: usize,
     last_message: usize,
+}
+
+impl Known {
+    /// Of one that Meridian knows nothing of.
+    pub fn labelled(label: &'static str) -> Self {
+        Self {
+            label: Some(label),
+            ..Self::default()
+        }
+    }
 }
 
 impl Item {
@@ -132,20 +144,18 @@ impl Turn {
         tools.filter(is_one).collect()
     }
 
-    /// The items that stand for it on a page of turns.
-    fn shown(&self) -> Vec<(usize, &Item)> {
-        let has = |role: &'static str| {
-            let items = self.items.iter().enumerate();
-            let items = items.filter(move |(_, it)| it.role_name() == role);
-            items.filter(|(_, it)| !strip(it.text()).is_empty())
-        };
+    /// The items that stand for it on a page of turns, in either form: the last thing that its agent said, or all that somebody else did.
+    /// None where there are only calls.
+    fn shown(&self, says_something: impl Fn(usize) -> bool) -> Vec<usize> {
+        let by = |role| (0..self.items.len()).filter(move |at| self.items[*at].role_name() == role);
+        let by = |role| by(role).filter(|at| says_something(*at));
         match self.role {
-            Role::Setup => has("system").collect(),
-            Role::User => has("user").collect(),
-            Role::Injected => has("injected").collect(),
-            Role::Assistant => match has("assistant").next_back() {
+            Role::Setup => by("system").collect(),
+            Role::User => by("user").collect(),
+            Role::Injected => by("injected").collect(),
+            Role::Assistant => match by("assistant").next_back() {
                 Some(last) => vec![last],
-                None if self.tools().is_empty() => has("annotation").collect(),
+                None if self.tools().is_empty() => by("annotation").collect(),
                 None => Vec::new(),
             },
         }
@@ -165,33 +175,64 @@ impl Turn {
     }
 
     fn summary_json(&self) -> Value {
-        let shown = self.shown();
-        let texts: Vec<_> = shown.iter().map(|(_, it)| it.text()).collect();
+        let shown = self.shown(|at| !strip(self.items[at].text()).is_empty());
+        let shown = shown.iter().map(|at| (*at, &self.items[*at]));
+        let texts: Vec<_> = shown.clone().map(|(_, it)| it.text()).collect();
         let content = match self.role {
             Role::Setup => self.setup().to_owned(),
             _ if texts.is_empty() => render::calls(&self.tools()),
             _ => texts.join("\n\n"),
         };
-        let items = shown.iter();
-        let items = items.map(|(at, it)| it.json((self.number, at + 1), true, false, false));
+        let items = shown.map(|(at, it)| it.json((self.number, at + 1), true, false, false));
         self.json(&content, items.collect())
     }
 }
 
-/// A conversation as far as this view of it needs. What tools were given and gave back can be hundreds of megabytes, so that is kept only of
-/// the turn that is shown.
-#[derive(Default)]
+/// A conversation as far as this view of it needs. **What tools were given and gave back can be hundreds of megabytes**, so nothing of it is
+/// kept but what is shown, also while the turn that was asked for hasn't come yet.
 struct Turns {
     all: Vec<Turn>,
-    /// What tools gave is wanted of this one, or of the last where there is none so late.
-    whole: Option<usize>,
+    view: View,
+    is_raw: bool,
+    readable: Readable,
 }
 
 impl Turns {
-    fn is_whole(&self, turn: usize) -> bool {
-        // In place of an empty first one, the next is shown.
-        self.whole
-            .is_some_and(|it| turn == it || (it == 0 && turn == 1))
+    /// Whether this is what was asked for, as far as is known by now. In place of one that comes after the last, that one is shown, and in place
+    /// of an empty turn 0 the next.
+    fn is_wanted(&self, turn: usize, item: usize) -> bool {
+        let (wanted, wanted_item) = match self.view {
+            View::Turn(turn) => (turn, None),
+            View::Item(turn, item) => (turn, Some(item.max(1))),
+            _ => return false,
+        };
+        let is_last = turn + 1 == self.all.len();
+        let is_turn = turn == wanted
+            || is_last && turn < wanted
+            || turn == 1 && wanted == 0 && self.all[0].items.is_empty();
+        let is_last = item == self.all[turn].items.len();
+        is_turn && wanted_item.is_none_or(|it| item == it || is_last && item < it)
+    }
+
+    /// Let go of these if they aren't what was asked for.
+    fn forget_unwanted(&mut self, turn: usize, items: Range<usize>) {
+        for item in items {
+            if !self.is_wanted(turn, item) {
+                let item = &mut self.all[turn].items[item - 1];
+                item.result = None;
+                if let Content::Call { tool, .. } = &mut item.content {
+                    tool.input = None;
+                }
+            }
+        }
+    }
+
+    fn forget_unwanted_turn(&mut self, turn: usize) {
+        self.forget_unwanted(turn, 1..self.all[turn].items.len() + 1);
+    }
+
+    fn shows_one_item(&self) -> bool {
+        matches!(self.view, View::Item(..))
     }
 
     fn take(&mut self, step: Step) {
@@ -201,14 +242,6 @@ impl Turns {
                 segment,
                 role,
             } => {
-                if let Some(last) = number.checked_sub(1).filter(|it| !self.is_whole(*it)) {
-                    for item in &mut self.all[last].items {
-                        item.result = None;
-                        if let Content::Call { tool, .. } = &mut item.content {
-                            tool.input = None;
-                        }
-                    }
-                }
                 self.all.push(Turn {
                     number,
                     segment,
@@ -217,19 +250,22 @@ impl Turns {
                     first_message: 0,
                     last_message: 0,
                 });
+                if let Some(before) = number.checked_sub(1) {
+                    self.forget_unwanted_turn(before);
+                }
             }
             Step::Item {
-                turn,
+                turn: number,
+                item,
                 message,
                 mut content,
-                ..
             } => {
                 if let Content::Call { tool, .. } = &mut content
-                    && self.whole.is_none()
+                    && !self.shows_one_item()
                 {
                     tool.input = None;
                 }
-                let turn = &mut self.all[turn];
+                let turn = &mut self.all[number];
                 if turn.first_message == 0 {
                     turn.first_message = message;
                 }
@@ -238,16 +274,28 @@ impl Turns {
                     content,
                     result: None,
                 });
+                self.forget_unwanted(number, item.saturating_sub(1).max(1)..item + 1);
+                // What it says is known only now.
+                if number == 0 && self.all.len() > 1 {
+                    self.forget_unwanted_turn(1);
+                }
             }
             Step::Result {
-                turn,
+                turn: number,
                 item,
                 message,
                 text,
             } => {
-                let turn = &mut self.all[turn];
+                let is_wanted = self.is_wanted(number, item);
+                let is_whole = self.is_raw || self.shows_one_item();
+                let turn = &mut self.all[number];
                 turn.last_message = turn.last_message.max(message);
-                turn.items[item - 1].result = self.whole.map(|_| text);
+                let item = &mut turn.items[item - 1];
+                item.result = match (is_wanted, is_whole) {
+                    (false, _) => None,
+                    (true, true) => Some(text),
+                    (true, false) => render::outcome(&item.content, &text, &self.readable),
+                };
             }
         }
     }
@@ -261,27 +309,26 @@ pub fn show(
     as_json: bool,
 ) -> io::Result<String> {
     let mut turns = Turns {
-        whole: match asked.view {
-            View::Turn(turn) | View::Item(turn, _) => Some(turn),
-            _ => None,
-        },
-        ..Turns::default()
+        all: Vec::new(),
+        view: asked.view,
+        is_raw: asked.is_raw,
+        readable: Readable(transcript.readable()),
     };
-    let readable = Readable(transcript.readable());
     let source = match asked.is_file {
         true => "file".to_owned(),
         false => format!("{} transcript", transcript.cli.name()),
     };
     let id = transcript.id.clone();
-    let hints = transcript.read(&mut |step| turns.take(step))?;
+    let missing = transcript.read(&mut |step| turns.take(step))?;
     let log = Log {
         turns: turns.all,
-        readable,
+        readable: turns.readable,
         source,
         id,
-        hints,
+        hints: missing.hints(),
         asked,
         known,
+        as_json,
     };
     let shown = match asked.view {
         View::Turns | View::User => log.turns(),
@@ -289,10 +336,7 @@ pub fn show(
         View::Turn(turn) => log.items(turn),
         View::Item(turn, item) => log.item(turn, item),
     };
-    Ok(match as_json {
-        true => log.json(shown).to_string(),
-        false => log.text(shown),
-    })
+    Ok(log.written(shown))
 }
 
 struct Log<'a> {
@@ -303,24 +347,31 @@ struct Log<'a> {
     hints: Vec<String>,
     asked: &'a Asked,
     known: Known,
+    as_json: bool,
 }
 
-/// A page, before it is written in either form.
+/// What is on a page, in the form that was asked for.
+enum Body {
+    Text(Vec<String>),
+    Json(Vec<Value>),
+}
+
+/// A page, before it is put together.
 struct Shown {
     /// The title and what is right below it.
     head: Vec<String>,
-    blocks: Vec<String>,
+    body: Body,
     foot: Option<String>,
     showing: String,
     focus: Option<usize>,
-    entries: Vec<Value>,
     earlier: Option<String>,
     later: Option<String>,
     /// The page has its limit.
     is_limited: bool,
 }
 
-/// Renders each unit once, though the size of a page is asked for before its text.
+/// Renders each unit once, though the size of a page is asked for before its text. The size is that of the text in both forms, so a page has
+/// the same turns in both.
 struct Rendered<F> {
     texts: Vec<Option<String>>,
     render: F,
@@ -330,28 +381,23 @@ struct Rendered<F> {
 }
 
 impl<F: Fn(usize) -> String> Rendered<F> {
-    fn text(&mut self, at: usize) -> String {
-        let text = &mut self.texts[at];
-        text.get_or_insert_with(|| (self.render)(at)).clone()
-    }
-
     fn size(&mut self, at: usize) -> usize {
-        match self.is_limited {
-            true => self.text(at).len() + self.gap,
-            false => 0,
+        if !self.is_limited {
+            return 0;
         }
+        let text = self.texts[at].get_or_insert_with(|| (self.render)(at));
+        text.len() + self.gap
     }
 
-    fn page(
-        &mut self,
-        places: &[Place],
-        window: &Window,
-        usual: Option<usize>,
-    ) -> (Page, Vec<String>) {
+    fn page(&mut self, places: &[Place], window: &Window, usual: Option<usize>) -> Page {
         // The instructions aren't what somebody wants who asks for the newest.
-        let page = select(places, window, usual, (1, 0), |at| self.size(at));
-        let texts = (page.start..page.end).map(|at| self.text(at)).collect();
-        (page, texts)
+        select(places, window, usual, (1, 0), |at| self.size(at))
+    }
+
+    fn texts(mut self, page: &Page) -> Vec<String> {
+        let texts = (page.start..page.end)
+            .map(|at| self.texts[at].take().unwrap_or_else(|| (self.render)(at)));
+        texts.collect()
     }
 }
 
@@ -360,6 +406,13 @@ impl Log<'_> {
         match self.asked.is_file {
             true => &self.id,
             false => &self.asked.name,
+        }
+    }
+
+    fn body(&self, text: impl FnOnce() -> Vec<String>, json: impl FnOnce() -> Vec<Value>) -> Body {
+        match self.as_json {
+            true => Body::Json(json()),
+            false => Body::Text(text()),
         }
     }
 
@@ -478,7 +531,7 @@ impl Log<'_> {
             gap: "\n\n".len(),
             is_limited: !asked.is_whole,
         };
-        let (page, blocks) = rendered.page(&places, &held, Some(USUAL));
+        let page = rendered.page(&places, &held, Some(USUAL));
         let focus = page.focus.map(|it| places[it].0);
         if note.is_none()
             && is_users
@@ -515,11 +568,13 @@ impl Log<'_> {
         let also = "Also: --user (only the user's messages) · --tools (tool calls)";
         Shown {
             head,
-            blocks,
+            body: self.body(
+                || rendered.texts(&page),
+                || shown.iter().map(|it| it.summary_json()).collect(),
+            ),
             foot: (!is_users).then(|| also.to_owned()),
             showing,
             focus,
-            entries: shown.iter().map(|it| it.summary_json()).collect(),
             earlier,
             later,
             is_limited: !asked.is_whole,
@@ -548,7 +603,7 @@ impl Log<'_> {
             gap: "\n".len(),
             is_limited: !asked.is_whole,
         };
-        let (page, lines) = rendered.page(&places, &window, None);
+        let page = rendered.page(&places, &window, None);
         let (earlier, later) = self.around(&window, &page, &places, name, None);
         let shown = &all[page.start..page.end];
         let showing = range(&places[page.start..page.end], name);
@@ -557,26 +612,30 @@ impl Log<'_> {
             false => format!("Tool calls in {}, items {showing}", self.label()),
         }];
         title.extend(ways(&earlier, &later));
-        let entries = shown
-            .chunk_by(|one, next| one.0.0 == next.0.0)
-            .map(|items| {
+        let entries = || {
+            let turns = shown.chunk_by(|one, next| one.0.0 == next.0.0);
+            let entries = turns.map(|items| {
                 let turn = &self.turns[items[0].0.0];
                 let items = items.iter();
                 let items = items.map(|(at, it, _)| it.json(*at, !asked.is_whole, false, false));
                 turn.json("", items.collect())
             });
+            entries.collect()
+        };
+        let lines = || {
+            vec![match shown.is_empty() {
+                true => "(no tool calls)".to_owned(),
+                false => rendered.texts(&page).join("\n"),
+            }]
+        };
         let mut head = vec![title.join(" · ")];
         head.extend(note);
         Shown {
             head,
-            blocks: vec![match lines.is_empty() {
-                true => "(no tool calls)".to_owned(),
-                false => lines.join("\n"),
-            }],
+            body: self.body(lines, entries),
             foot: None,
             showing,
             focus: page.focus.map(|it| places[it].0),
-            entries: entries.collect(),
             earlier,
             later,
             is_limited: !asked.is_whole,
@@ -611,11 +670,13 @@ impl Log<'_> {
         head.extend(note);
         Shown {
             head,
-            blocks: vec![turn.setup().to_owned()],
+            body: self.body(
+                || vec![turn.setup().to_owned()],
+                || vec![turn.json("", Vec::new())],
+            ),
             foot: None,
             showing: format!("{}.0", turn.number),
             focus: Some(turn.number),
-            entries: vec![turn.json("", Vec::new())],
             earlier: None,
             later: None,
             is_limited: false,
@@ -659,7 +720,7 @@ impl Log<'_> {
             gap: "\n\n".len(),
             is_limited: !asked.is_whole,
         };
-        let (page, blocks) = rendered.page(&places, &held, None);
+        let page = rendered.page(&places, &held, None);
         let item_name = |(_, item): Place| item.to_string();
         let (earlier, later) = self.around(&held, &page, &places, item_name, None);
         let shown = &places[page.start..page.end];
@@ -679,17 +740,19 @@ impl Log<'_> {
         let mut head = vec![self.title(), summary.join(" · "), self.context(turn)];
         head.extend(turn_note.into_iter().chain(item_note));
         let clips = !asked.is_whole && !asked.is_raw;
-        let items = shown.iter().map(|place| {
-            let item = &turn.items[place.1 - 1];
-            item.json(*place, clips, false, asked.is_raw)
-        });
+        let entries = || {
+            let items = shown.iter().map(|place| {
+                let item = &turn.items[place.1 - 1];
+                item.json(*place, clips, false, asked.is_raw)
+            });
+            vec![turn.json("", items.collect())]
+        };
         Shown {
             head,
-            blocks,
+            body: self.body(|| rendered.texts(&page), entries),
             foot: None,
             showing,
             focus: Some(number),
-            entries: vec![turn.json("", items.collect())],
             earlier,
             later,
             is_limited: !asked.is_whole,
@@ -720,15 +783,16 @@ impl Log<'_> {
         let about = format!("Item {place} ({}) · Turn: {whole}", item.role_name());
         let mut head = vec![self.title(), about];
         head.extend(turn_note.into_iter().chain(note));
+        let text = || match asked.is_raw {
+            true => render::raw(&place, item, true),
+            false => render::whole_item(&place, item, &self.readable),
+        };
+        let json = || turn.json("", vec![item.json((number, at), false, true, true)]);
         Shown {
             head,
-            blocks: vec![match asked.is_raw {
-                true => render::raw(&place, item, true),
-                false => render::whole_item(&place, item, &self.readable),
-            }],
+            body: self.body(|| vec![text()], || vec![json()]),
             foot: None,
             focus: Some(number),
-            entries: vec![turn.json("", vec![item.json((number, at), false, true, true)])],
             showing: place,
             earlier: None,
             later: None,
@@ -760,21 +824,13 @@ impl Log<'_> {
         }
     }
 
-    fn text(&self, shown: Shown) -> String {
-        let label = self.known.label.map(|it| format!("{it}\n"));
-        let mut text = label.unwrap_or_default() + &shown.head.join("\n");
-        for block in shown.blocks.iter().chain(&shown.foot) {
-            text += &format!("\n\n{block}");
-        }
-        if !self.hints.is_empty() {
-            text += &format!("\n\n{}", self.hints.join("\n"));
-        }
-        text
-    }
-
-    fn json(&self, shown: Shown) -> Value {
+    fn written(&self, shown: Shown) -> String {
+        let entries = match shown.body {
+            Body::Text(blocks) => return self.text(&shown.head, &blocks, shown.foot),
+            Body::Json(entries) => entries,
+        };
         let setups = self.turns.iter().filter(|it| it.role == Role::Setup);
-        json!({
+        let written = json!({
             "session_id": self.id,
             "requested_ref": (!self.asked.is_file).then_some(&self.asked.name),
             "source": self.source,
@@ -786,13 +842,27 @@ impl Log<'_> {
             "compactions": self.compactions(),
             "showing": shown.showing,
             "focus_index": shown.focus,
-            "entries": shown.entries,
+            "entries": entries,
             "previous_command": shown.earlier,
             "next_command": shown.later,
             "report_command": self.known.report_command,
             "hints": self.hints,
             "truncate": shown.is_limited,
-        })
+        });
+        written.to_string()
+    }
+
+    fn text(&self, head: &[String], blocks: &[String], foot: Option<String>) -> String {
+        let label = self.known.label.map(|it| format!("{it}\n"));
+        let mut text = label.unwrap_or_default() + &head.join("\n");
+        for block in blocks.iter().chain(&foot) {
+            text += "\n\n";
+            text += block;
+        }
+        if !self.hints.is_empty() {
+            text += &format!("\n\n{}", self.hints.join("\n"));
+        }
+        text
     }
 }
 

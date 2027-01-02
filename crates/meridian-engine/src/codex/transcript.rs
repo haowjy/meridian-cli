@@ -3,7 +3,7 @@
 use crate::transcript::lines::{Fields, each_object};
 use crate::transcript::text::{input_of, some, text_of, tool};
 use crate::transcript::{
-    Builder, Conversations, Kept, Message, Speaker, entries_of, stem_of, strip,
+    Builder, Conversations, Kept, Message, Speaker, entries_of, is_uuid, stem_of, strip,
 };
 use serde_json::Value;
 use std::fs::File;
@@ -12,15 +12,23 @@ use std::path::{Path, PathBuf};
 
 pub static CONVERSATIONS: Conversations = Conversations {
     kept: Kept::InFiles {
-        find,
-        all,
+        files,
+        id_of,
         begins_with: |line| {
             let kind = line.get("type").and_then(Value::as_str);
             matches!(kind, Some("session_meta" | "event_msg" | "response_item"))
         },
-        id_of,
+        // The other lines have the IDs of what is in them.
+        id_in: |line| {
+            let is_header = line.get("type")? == "session_meta";
+            line.get("payload")?
+                .get("id")?
+                .as_str()
+                .filter(|_| is_header)
+        },
         read,
     },
+    gives: is_uuid,
     readable: str::to_owned,
 };
 
@@ -33,23 +41,12 @@ fn files(store: &Path) -> io::Result<Vec<PathBuf>> {
     entries_of(days)
 }
 
-fn find(store: &Path, id: &str) -> io::Result<Vec<PathBuf>> {
-    let mut files = files(store)?;
-    files.retain(|it| id_of(it).as_deref() == Some(id));
-    Ok(files)
-}
-
-fn all(store: &Path) -> io::Result<Vec<String>> {
-    Ok(files(store)?.iter().filter_map(|it| id_of(it)).collect())
-}
-
 fn id_of(path: &Path) -> Option<String> {
     let stem = stem_of(path)?;
     let rest = stem.strip_prefix("rollout-")?;
     // `2026-12-31T00-05-07-` comes before it.
     let id = rest.get("2026-12-31T00-05-07-".len()..)?;
-    let is_jsonl = path.extension().is_some_and(|it| it == "jsonl");
-    (is_jsonl && !id.is_empty()).then(|| id.to_owned())
+    (!id.is_empty()).then(|| id.to_owned())
 }
 
 fn read(file: File, builder: &mut Builder) -> io::Result<()> {
@@ -99,15 +96,19 @@ fn messages(item: &Value) -> Vec<Message> {
 fn said(item: &Value) -> Vec<Message> {
     let role = item["role"].as_str().unwrap_or("assistant");
     let texts = match &item["content"] {
-        Value::Array(blocks) => blocks.iter().map(text_of).collect(),
-        content => vec![text_of(content)],
+        Value::Array(blocks) => blocks.iter().map(text_of).filter_map(some).collect(),
+        content => Vec::from_iter(some(text_of(content))),
+    };
+    // Where older versions had it.
+    let texts = match texts.is_empty() {
+        true => Vec::from_iter(some(text_of(&item["text"]))),
+        false => texts,
     };
     // Codex gives its own context in the user's place.
     let is_context = |text: &str| {
         text.starts_with("# AGENTS.md instructions") || text.starts_with("<environment_context>")
     };
-    let texts = texts.into_iter().filter_map(some);
-    let messages = texts.map(|text| Message::Said {
+    let messages = texts.into_iter().map(|text| Message::Said {
         by: match role {
             "user" if is_context(&text) => Speaker::Injected,
             "user" => Speaker::User,

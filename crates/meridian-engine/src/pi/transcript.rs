@@ -6,6 +6,7 @@ use crate::transcript::text::{body_of, input_of, some, text_of, tool};
 use crate::transcript::{
     Builder, Conversations, Kept, Message, Speaker, entries_of, stem_of, strip,
 };
+use serde::de::IgnoredAny;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs::File;
@@ -14,46 +15,43 @@ use std::path::{Path, PathBuf};
 
 pub static CONVERSATIONS: Conversations = Conversations {
     kept: Kept::InFiles {
-        find,
-        all,
-        begins_with: |line| {
-            let id = line.get("id").and_then(Value::as_str);
-            line.get("type") == Some(&json!("session")) && id.is_some_and(|it| !it.is_empty())
-        },
-        id_of: stem_of,
+        files,
+        id_of,
+        begins_with: |line| line.get("type") == Some(&json!("session")) && id_in(line).is_some(),
+        id_in,
         read,
     },
+    gives,
     readable: str::to_owned,
 };
 
-/// Their names without `.jsonl`.
-fn names(store: &Path) -> io::Result<Vec<(PathBuf, String)>> {
+fn files(store: &Path) -> io::Result<Vec<PathBuf>> {
     let is_file = |it: &PathBuf| it.extension().is_some_and(|it| it == "jsonl");
-    let (mut files, projects): (Vec<_>, Vec<_>) = entries_of(vec![store.to_owned()])?
-        .into_iter()
-        .partition(is_file);
+    let entries = entries_of(vec![store.to_owned()])?.into_iter();
+    let (mut files, projects): (_, Vec<_>) = entries.partition(is_file);
     files.extend(entries_of(projects)?.into_iter().filter(is_file));
-    let named = files.into_iter().filter_map(|it| {
-        let name = stem_of(&it)?;
-        Some((it, name))
-    });
-    Ok(named.collect())
+    Ok(files)
 }
 
-fn find(store: &Path, id: &str) -> io::Result<Vec<PathBuf>> {
-    let end = format!("_{id}");
-    let names = names(store)?.into_iter();
-    Ok(names
-        .filter(|(_, name)| name.ends_with(&end))
-        .map(|(file, _)| file)
-        .collect())
+/// The time has no `_`, and an ID may have some.
+fn id_of(path: &Path) -> Option<String> {
+    let name = stem_of(path)?;
+    let (_, id) = name.split_once('_')?;
+    Some(id.to_owned())
 }
 
-/// The time before it has no `_`.
-fn all(store: &Path) -> io::Result<Vec<String>> {
-    let names = names(store)?;
-    let ids = names.iter().filter_map(|(_, name)| name.split_once('_'));
-    Ok(ids.map(|(_, id)| id.to_owned()).collect())
+fn id_in(line: &Fields) -> Option<&str> {
+    line.get("id")?.as_str().filter(|it| !it.is_empty())
+}
+
+/// As Pi takes one from its person.
+fn gives(id: &str) -> bool {
+    let is_plain = |it: char| it.is_ascii_alphanumeric();
+    id.starts_with(is_plain)
+        && id.ends_with(is_plain)
+        && id
+            .chars()
+            .all(|it| is_plain(it) || matches!(it, '-' | '_' | '.'))
 }
 
 /// The entries that it may have, beside a `message`.
@@ -77,61 +75,54 @@ struct Entry {
     length: usize,
 }
 
+/// Python Meridian's search has the same words for what is wrong with a file.
 fn read(mut file: File, builder: &mut Builder) -> io::Result<()> {
     let mut entries: HashMap<String, Entry> = HashMap::new();
     let mut leaf = None;
-    let mut has_header = false;
+    let mut has_header = None;
     each_line(&file, |at, line| {
-        if line.iter().all(u8::is_ascii_whitespace) {
+        if line.iter().all(u8::is_ascii_whitespace) || has_header == Some(false) {
             return Ok(());
         }
-        let is_named =
-            |name: &str, _: &Fields| matches!(name, "type" | "id" | "parentId" | "version");
-        let Some(fields) = object(line, &is_named) else {
+        let Some(fields) = object(line, &|_, _| true) else {
             // One without its end is still in the writing.
-            if line.ends_with(b"\n") {
+            if serde_json::from_slice::<IgnoredAny>(line).is_ok() {
+                builder.miss("unknown_row");
+            } else if line.ends_with(b"\n") {
                 builder.miss("malformed_row");
             }
             return Ok(());
         };
-        let text = |name| fields.get(name).and_then(Value::as_str);
-        let kind = text("type").unwrap_or_default();
-        if !has_header && entries.is_empty() {
-            has_header = kind == "session";
-            if has_header {
-                if !matches!(fields.get("version").and_then(Value::as_u64), Some(3)) {
-                    builder.miss("unsupported_dialect");
-                }
-                return Ok(());
-            }
-            builder.miss("missing_header");
-        }
-        let parent = fields.get("parentId");
-        let (Some(id), Some(Value::String(_) | Value::Null)) = (text("id"), parent) else {
-            builder.miss("invalid_entry");
+        if has_header.is_none() {
+            // Without one, nothing tells what the rest means.
+            has_header = Some(is_header(&fields, builder));
             return Ok(());
-        };
-        if !KNOWN.contains(&kind) {
-            builder.miss("unknown_type");
         }
-        let entry = Entry {
-            parent: text("parentId").map(str::to_owned),
-            at,
-            length: line.len(),
-        };
-        if entries.insert(id.to_owned(), entry).is_some() {
-            builder.miss("duplicate_id");
+        // **One that can't be used is not where the conversation went on.**
+        match entry_in(&fields) {
+            Ok((id, parent)) => {
+                check(&fields, builder);
+                let entry = Entry {
+                    parent: parent.map(str::to_owned),
+                    at,
+                    length: line.len(),
+                };
+                if entries.insert(id.to_owned(), entry).is_some() {
+                    builder.miss("duplicate_id");
+                }
+                leaf = Some(id.to_owned());
+            }
+            Err(what) => builder.miss(what),
         }
-        leaf = Some(id.to_owned());
         Ok(())
     })?;
+    if has_header != Some(true) {
+        builder.miss("missing_header");
+    }
+    check_parents(&entries, builder);
     let mut branch = Vec::new();
-    while let Some(id) = leaf {
-        // Taken out, so that a circle ends.
-        let Some(entry) = entries.remove(&id) else {
-            builder.miss("missing_parent");
-            break;
-        };
+    // Taken out, so that a circle ends.
+    while let Some(entry) = leaf.and_then(|it| entries.remove(&it)) {
         branch.push((entry.at, entry.length));
         leaf = entry.parent;
     }
@@ -145,6 +136,89 @@ fn read(mut file: File, builder: &mut Builder) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+fn is_header(line: &Fields, builder: &mut Builder) -> bool {
+    let field = |name| line.get(name);
+    if field("type") != Some(&json!("session")) {
+        return false;
+    }
+    if !field("id").is_some_and(Value::is_string) || field("cwd").is_none() {
+        builder.miss("invalid_header");
+    }
+    if field("version") != Some(&json!(3)) {
+        builder.miss("unsupported_dialect");
+    }
+    true
+}
+
+/// Its ID and that of the one before it, or what is wrong with it.
+fn entry_in(line: &Fields) -> Result<(&str, Option<&str>), &'static str> {
+    let text = |name| line.get(name).and_then(Value::as_str);
+    let id = match text("type") {
+        Some("leaf") => return Err("unsupported_leaf"),
+        Some(_) => text("id").filter(|it| !it.is_empty()),
+        None => None,
+    };
+    match (id.ok_or("invalid_entry")?, line.get("parentId")) {
+        (id, Some(Value::Null)) => Ok((id, None)),
+        (id, Some(Value::String(parent))) => Ok((id, Some(parent))),
+        _ => Err("invalid_parent"),
+    }
+}
+
+/// What it says, which is read as far as that goes.
+fn check(entry: &Fields, builder: &mut Builder) {
+    let has = |of: &Fields, name| {
+        let text = of.get(name).and_then(Value::as_str);
+        text.is_some_and(|it| !strip(it).is_empty())
+    };
+    match entry
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+    {
+        "message" => {
+            let message = entry.get("message").and_then(Value::as_object);
+            let is_fine = message.is_some_and(|it| {
+                let role = it.get("role").and_then(Value::as_str);
+                role.is_some_and(|role| {
+                    role != "assistant" || has(it, "provider") && has(it, "model")
+                })
+            });
+            if !is_fine {
+                builder.miss("invalid_message");
+            }
+        }
+        "model_change" if !has(entry, "provider") || !has(entry, "modelId") => {
+            builder.miss("invalid_model_change");
+        }
+        kind if !KNOWN.contains(&kind) => builder.miss("unknown_type"),
+        _ => {}
+    }
+}
+
+/// Also of the branches that aren't read.
+fn check_parents(entries: &HashMap<String, Entry>, builder: &mut Builder) {
+    // In which walk each was passed.
+    let mut passed: HashMap<&str, usize> = HashMap::new();
+    for (walk, id) in entries.keys().enumerate() {
+        let mut at = Some(id.as_str());
+        while let Some(id) = at {
+            let Some(entry) = entries.get(id) else {
+                builder.miss("missing_parent");
+                break;
+            };
+            match passed.insert(id, walk) {
+                Some(before) if before == walk => {
+                    builder.miss("cycle");
+                    break;
+                }
+                Some(_) => break,
+                None => at = entry.parent.as_deref(),
+            }
+        }
+    }
 }
 
 fn take(entry: &Fields, builder: &mut Builder) {
@@ -174,6 +248,9 @@ fn take(entry: &Fields, builder: &mut Builder) {
 const MALFORMED: &str = "Malformed Pi message content; rendering is incomplete.";
 
 fn message(message: &Value, builder: &mut Builder) {
+    if !message.is_object() {
+        return builder.leave_out("Malformed Pi message; rendering is incomplete.");
+    }
     let role = message["role"].as_str().unwrap_or_default();
     let by = match role {
         "bashExecution" => {
