@@ -15,7 +15,7 @@ use crate::limits::{Caller, PROJECT_VARIABLE};
 use crate::places::Places;
 use crate::platform;
 use crate::transport::error;
-use meridian_engine::adapter::{HarnessKind, capabilities};
+use meridian_engine::adapter::HarnessKind;
 use meridian_engine::{LaunchMode, plain_path};
 use std::fs;
 use std::io;
@@ -58,7 +58,7 @@ pub fn instructions(recipe: &Recipe, project: &Project, profile: Option<&Profile
     parts.push(where_it_works(recipe));
     parts.extend(folders(&project.contexts().0));
     if recipe.limits.may_spawn {
-        parts.push(spawns(recipe, profile));
+        parts.push(spawns(profile));
     }
     parts.join("\n\n")
 }
@@ -77,15 +77,14 @@ With `$MERIDIAN_SPAWN_ID` set, you're a spawn: work until you're done or need an
          the goal and status of your work item.";
     }
     text += "
-- `meridian live` lists the other sessions in this project, and `meridian message <id> \"<text>\"` sends one a message. A message from \
-     another agent says whose it is, and isn't from your user.";
+- `meridian live` lists the other sessions in this project, and `meridian message <id> \"<text>\"` sends one a message.";
     let skills = profile.map(Profile::skill_directories).unwrap_or_default();
     if !skills.is_empty() {
         let skills = skills.iter();
         let skills: Vec<_> = skills.map(|it| shown(&it.join("<skill>"))).collect();
         text += &format!(
             "
-- The skills whose text you have here are loaded. The files that one names, such as `resources/`, are in {}.",
+- The files that a skill names, such as `resources/`, are in {}.",
             skills.join(" or ")
         );
     }
@@ -96,27 +95,28 @@ With `$MERIDIAN_SPAWN_ID` set, you're a spawn: work until you're done or need an
 fn where_it_works(recipe: &Recipe) -> String {
     let Places { task_dir, cwd } = &recipe.places;
     let is_chat = recipe.mode == LaunchMode::NativeTui;
-    let (named, named_cwd) = match is_chat {
-        true => (shown(task_dir), shown(cwd)),
-        false => (
-            format!("named in your first message, and `${TASK_DIR_VARIABLE}` holds it"),
-            format!(
-                "the project's root (`${PROJECT_VARIABLE}`) if set, otherwise your task directory"
-            ),
-        ),
+    let named = match is_chat {
+        true => shown(task_dir),
+        false => format!("named in your first message, and `${TASK_DIR_VARIABLE}` holds it"),
     };
     let mut text = format!(
         "# Where you work
 
-Your task directory is {named}. What you read, change, build, test and commit is there, unless your task names another place. \
-         Notes of the work go to `${WORK_DIR_VARIABLE}`, the directory of your work item, if that is set."
+Your task directory is {named}. What you read, change, build, test and commit is there, unless your task names another place."
     );
+    // A spawn's first message names it.
+    if is_chat {
+        text += &format!(
+            " Notes of the work go to `${WORK_DIR_VARIABLE}`, the directory of your work item, if that is set."
+        );
+    }
     if !is_chat || task_dir != cwd {
         text += &match is_chat {
-            true => format!(" Your shell and tools start elsewhere, in {named_cwd}. So:"),
-            false => format!(
-                " Your shell and tools start in {named_cwd}, which may be another directory. If it is:"
+            true => format!(
+                " Your shell and tools start elsewhere, in {}. So:",
+                shown(cwd)
             ),
+            false => " Your shell and tools may start in another directory. If they do:".to_owned(),
         };
         text += &format!(
             "
@@ -138,14 +138,12 @@ fn folders(contexts: &[ContextFolder]) -> Option<String> {
     (!each.is_empty()).then(|| {
         format!(
             "# The project's folders
-
-These paths are from the start of the conversation. Use the variables for their current locations, if set.
 {each}"
         )
     })
 }
 
-fn spawns(recipe: &Recipe, profile: Option<&Profile>) -> String {
+fn spawns(profile: Option<&Profile>) -> String {
     let agents = profile.map(Profile::subagents).unwrap_or_default();
     let who = match agents {
         [] => "`meridian mars agents list` shows the available agents.".to_owned(),
@@ -154,7 +152,7 @@ fn spawns(recipe: &Recipe, profile: Option<&Profile>) -> String {
             agents.join(", ")
         ),
     };
-    let mut text = format!(
+    format!(
         "# Spawns
 
 Unless `meridian standing` says you can't spawn, start another agent with its task in a file:
@@ -163,20 +161,10 @@ Unless `meridian standing` says you can't spawn, start another agent with its ta
 
 - {who} `meridian spawn -h` has the other options, among them `--model`, `--task-dir`, `--from` for an account of another session's work, \
          and `--fork` for a copy of a conversation.
-- A fresh spawn knows nothing of this conversation. Give it the goal, what is decided and why, the files that matter, what it may change, and what done \
-         looks like. Leave open what it should judge for itself: given a list of problems to look for, it finds only those.
-- Write the file with your file tool or a quoted heredoc. In double quotes the shell runs what is in backquotes.
+- Write that file with your file tool or a quoted heredoc, or your shell may run parts of the text.
 - It works while you do. With nothing else to do, end your turn. Its report wakes you or comes with the user's next prompt. Only if you need \
-         the report in this turn, run `meridian spawn wait <id>`, and read its whole output.
-- `meridian spawn show <id>` prints how one stands and what it reported, `meridian message <id> \"<text>\"` adds to its task, and \
-         `meridian spawn cancel <id>` stops it with all that it started."
-    );
-    if capabilities(recipe.harness).reports_background {
-        text += "
-
-To wait for anything else, run it in the background with a `timeout` that covers it and end your turn. You are woken when it finishes.";
-    }
-    text
+         the report in this turn, run `meridian spawn wait <id>`, and read its whole output."
+    )
 }
 
 /// What a spawn is told ahead of its task. A fork or a takeover replaces what the previous assignment said.
@@ -286,10 +274,6 @@ pub fn give(
     let root = project.root.as_deref().map(plain_path);
     let is_spawn = recipe.mode != LaunchMode::NativeTui;
     let mut variables = vec![("MERIDIAN_CHAT_ID".to_owned(), handle.to_owned())];
-    // Python Meridian's plugin, which Mars lays into projects, then does nothing. It would write into that Meridian's home.
-    if recipe.harness == HarnessKind::Agy {
-        variables.push(("_MERIDIAN_AGY_RUNNER".to_owned(), "1".to_owned()));
-    }
     if is_spawn {
         variables.push(("MERIDIAN_SPAWN_ID".to_owned(), handle.to_owned()));
     }

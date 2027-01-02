@@ -122,9 +122,6 @@ pub struct HarnessCapabilities {
     pub forks_apart: bool,
     pub can_join_mid_execution: bool,
     pub supports_permissions: bool,
-    /// Whether it says that work goes on after an execution, as `background.changed`. Of a CLI that doesn't,
-    /// silence tells nothing.
-    pub reports_background: bool,
     pub takes_skills: bool,
     pub takes_extensions: bool,
     /// Whether it is a protocol that many programs speak, so that a launch has to name one and may describe

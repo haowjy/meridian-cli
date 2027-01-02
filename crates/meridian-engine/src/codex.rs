@@ -98,7 +98,6 @@ impl Harness for Codex {
             can_join_mid_execution: true,
             supports_permissions: true,
             // A command that it left running may go on.
-            reports_background: false,
             takes_skills: false,
             takes_extensions: false,
             needs_program: false,

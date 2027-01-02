@@ -101,7 +101,6 @@ impl Harness for Pi {
             // Only an extension asks: Pi has none of its own.
             supports_permissions: true,
             // A command that it left running may go on.
-            reports_background: false,
             takes_skills: true,
             takes_extensions: true,
             needs_program: false,

@@ -90,7 +90,6 @@ impl Harness for Claude {
             forks_apart: false,
             can_join_mid_execution: true,
             supports_permissions: true,
-            reports_background: true,
             takes_skills: false,
             takes_extensions: false,
             needs_program: false,

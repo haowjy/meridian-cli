@@ -73,7 +73,6 @@ impl Harness for Agy {
             can_join_mid_execution: false,
             supports_permissions: false,
             // Its execution lasts until that work is done and answered, so none goes on after one.
-            reports_background: true,
             takes_skills: false,
             takes_extensions: false,
             needs_program: false,
