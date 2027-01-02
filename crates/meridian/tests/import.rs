@@ -860,3 +860,80 @@ fn primary_chat_with_several_spawns_is_one_thread() {
     }
     assert_eq!(home.show("p5").handle, "p5");
 }
+
+/// As Python would: in the same conversation and directory, as the agent is now, and with no more rights than it had.
+#[test]
+fn an_old_session_goes_on_here() {
+    let home = Home::new();
+    let python = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let root = home.work.path().canonicalize().unwrap();
+    let task = tempfile::tempdir().unwrap();
+    let task = task.path().canonicalize().unwrap();
+    home.define_agent(
+        &root,
+        "---\nsubagents: [other]\n---\nYou are as you are now.",
+    );
+    let day = store.path().join("sessions/2026/12/20");
+    fs::create_dir_all(&day).unwrap();
+    let id = "01a2bd7d-0242-7a90-a0b5-a77a683c2577";
+    let first = json!({
+        "timestamp": "2026-12-20T10:00:00Z", "type": "session_meta", "payload": { "id": id, "cwd": root },
+    });
+    let transcript = day.join(format!("rollout-2026-12-20T10-00-00-{id}.jsonl"));
+    fs::write(transcript, format!("{first}\n")).unwrap();
+    let project = python.path().join("projects").join(PROJECT);
+    fs::create_dir_all(project.join("policies")).unwrap();
+    let policy = json!({
+        "agent": "helper",
+        "agent_profile": { "name": "helper", "path": root.join("helper.md"), "mode": "subagent" },
+        "execution_policy": { "approval": "auto" },
+    });
+    fs::write(project.join("policies/then.json"), policy.to_string()).unwrap();
+    append_chat(
+        python.path(),
+        json!({
+            "v": 1, "event": "start", "chat_id": "c5", "kind": "child", "harness": "codex",
+            "harness_session_id": id, "native_store": store.path().join("sessions"), "spawn_id": "p5",
+            "session_instance_id": "i5", "started_at": "2026-12-20T10:00:00Z",
+        }),
+    );
+    record(python.path(), "p5", 1, "Before.");
+    let spawn = project.join("spawns/p5/state.json");
+    let mut state: Value = serde_json::from_slice(&fs::read(&spawn).unwrap()).unwrap();
+    for (name, value) in [
+        ("harness", json!("codex")),
+        ("harness_session_id", json!(id)),
+        ("chat_id", json!("c5")),
+        ("session_instance_id", json!("i5")),
+        ("launch_policy_hash", json!("then")),
+        ("control_root", json!(root)),
+        ("execution_cwd", json!(root)),
+        ("task_cwd", json!(task)),
+    ] {
+        state[name] = value;
+    }
+    fs::write(&spawn, state.to_string()).unwrap();
+    assert_eq!(import(&home, python.path())["new"], 1);
+
+    let args = ["spawn", "--continue", "p5", "--prompt", "Go on."];
+    let mut go_on = home.command(&[&args[..], &["--program", spawning::AGENT]].concat());
+    let output = home::said_by(go_on.env("CODEX_HOME", store.path()));
+    let (said, notes) = (home::text(&output.stdout), home::text(&output.stderr));
+    assert!(said.contains("You are as you are now."), "{said}{notes}");
+    let journal = fs::read_to_string(threads(&home).join("p5/journal.jsonl")).unwrap();
+    let lines = journal
+        .lines()
+        .map(|it| serde_json::from_str::<Value>(it).unwrap());
+    let facts = lines.flat_map(|it| it["facts"].as_array().unwrap().clone());
+    let mut started = facts.filter(|it| it["type"] == "process.started");
+    let recipe = started.next_back().unwrap()["recipe"].take();
+    assert_eq!(recipe["resume"], id);
+    assert_eq!(recipe["task_dir"], json!(task));
+    assert_eq!(recipe["limits"]["approval"], "auto");
+    assert_eq!(recipe["limits"]["remaining_depth"], 0);
+    let link = home.state().with_file_name("projects").join(PROJECT);
+    let link = link.join("sessions/c5/task").canonicalize();
+    assert_eq!(link.unwrap(), task);
+    assert_eq!(import(&home, python.path())["continued_here"], 1);
+}

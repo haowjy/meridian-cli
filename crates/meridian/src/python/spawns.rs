@@ -1,6 +1,7 @@
 //! `spawns/<ID>/`: a spawn's row in `state.json`, and what each of its launches left. A row of version 3 has one launch, in the spawn's own
 //! directory; later ones say in `launch` which is the last, and the earlier ones have a row of their own in `launches/<n>/launch.json`.
 
+use super::policy::{Policy, PolicyRef, or_default};
 use super::{runs, time};
 use crate::transport::names_in;
 use serde::Deserialize;
@@ -29,6 +30,7 @@ pub struct Spawn {
     pub task_cwd: Option<String>,
     pub execution_cwd: Option<String>,
     pub account: Option<String>,
+    pub policy: Option<PolicyRef>,
     /// In order. The last one is never missing.
     pub launches: Vec<Launch>,
     pub runs: bool,
@@ -74,6 +76,10 @@ pub enum State {
 }
 
 impl Spawn {
+    pub fn chats(&self) -> impl Iterator<Item = &String> {
+        [&self.chat_id, &self.current_chat_id].into_iter().flatten()
+    }
+
     pub fn last(&self) -> &Launch {
         self.launches.last().expect("it is never missing")
     }
@@ -139,6 +145,10 @@ struct Row {
     started_at: Option<String>,
     #[serde(default)]
     terminal: Option<Terminal>,
+    #[serde(default)]
+    launch_policy_hash: Option<String>,
+    #[serde(default, deserialize_with = "or_default")]
+    launch_policy_snapshot: Option<Box<Policy>>,
     #[serde(default)]
     launch: Option<LaunchRef>,
 }
@@ -248,6 +258,7 @@ fn read_one(own: &Path, problems: &mut Vec<String>) -> io::Result<Option<Spawn>>
         task_cwd: some(row.task_cwd),
         execution_cwd: some(row.execution_cwd),
         account: some(row.claude_config_dir),
+        policy: PolicyRef::of(row.launch_policy_hash, row.launch_policy_snapshot),
         launches,
         runs: !has_ended && runs(row.runner_pid, row.runner_created_at_epoch),
     }))

@@ -130,6 +130,7 @@ impl Daemon {
         mut delivery: Delivery,
     ) -> io::Result<ClientResponse> {
         let thread = self.thread(handle)?;
+        self.must_not_run_in_python(&thread).await?;
         let changed = thread.borrow().changed.clone();
         let mut readied: Option<Readied> = None;
         loop {
@@ -193,7 +194,7 @@ impl Daemon {
             return Err(self.not_running(asked, &borrowed, delivery, why, how));
         }
         if state.is_chat() {
-            state.must_be_ours()?;
+            state.recipe_to_go_on()?;
             if state.native_id.is_none()
                 && let Some(shown) = process.shown.as_ref().map(|it| &it.thread)
             {
@@ -591,7 +592,14 @@ impl Daemon {
             successors,
         });
         let recipe = cleared.recipe();
-        let given = briefing::give(&ready.project, handle, work.as_deref(), recipe)?;
+        let old_chat = thread.borrow().state.old_chat();
+        let given = briefing::give(
+            &ready.project,
+            handle,
+            old_chat.as_deref(),
+            work.as_deref(),
+            recipe,
+        )?;
         let mut notice = thread.borrow().notice(&ready.leftovers)?;
         if changed {
             let mut opening = briefing::opening(handle, caller, &given, &recipe.places);
@@ -602,6 +610,10 @@ impl Daemon {
                 opening += &format!("\n\n{other}");
             }
             notice = Some(opening);
+        } else {
+            let place = briefing::place_notice(&recipe.places);
+            let parts: Vec<_> = place.into_iter().chain(notice).collect();
+            notice = (!parts.is_empty()).then(|| parts.join("\n\n"));
         }
         let start = Start {
             facts,

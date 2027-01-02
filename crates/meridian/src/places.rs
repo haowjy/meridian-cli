@@ -10,11 +10,15 @@ use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// Of one process. Its thread's next ones have the same.
+/// Of one process. Its thread's next ones have the same two paths.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Places {
+    /// The thread's own. [`Self::works_in`] says where this process works.
     pub task_dir: PathBuf,
     pub cwd: PathBuf,
+    /// The task directory couldn't be found when this process started, so it works in `cwd`. Each start looks again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub task_dir_gone: bool,
 }
 
 /// The one place that picks where a CLI starts. In a project that is its root, whatever the agent works on: skills, agents
@@ -81,15 +85,30 @@ impl Places {
             let problem = format!("{why}, and this project is there. Put it back first");
             error(io::ErrorKind::InvalidInput, problem)
         })?;
-        Ok(Self { task_dir, cwd })
+        Ok(Self {
+            task_dir,
+            cwd,
+            task_dir_gone: false,
+        })
     }
 
-    /// Before another process of the thread, or of a copy: its agent was told of these two and is told nothing new.
-    pub fn must_be_there(&self) -> io::Result<()> {
-        for path in [&self.task_dir, &self.cwd] {
+    pub fn works_in(&self) -> &Path {
+        match self.task_dir_gone {
+            true => &self.cwd,
+            false => &self.task_dir,
+        }
+    }
+
+    /// Before another process of the thread, or of a copy. **Without its task directory it works in `cwd`**, where its CLI finds the
+    /// conversation, and its agent is told (`briefing::place_notice`). It never works where another thing has taken a path's place.
+    pub fn settle(&mut self) -> io::Result<()> {
+        // Not through a link: one that leads nowhere is still in its place.
+        let task_dir = self.task_dir.symlink_metadata();
+        self.task_dir_gone = task_dir.is_err_and(|it| it.kind() == io::ErrorKind::NotFound);
+        for path in [&*self.cwd, self.works_in()] {
             look_again_at(path).map_err(|why| {
                 let problem = format!(
-                    "{why}, and this conversation still goes by that path. Put it back, or start a new spawn or chat"
+                    "{why}, and this conversation still goes by that path. Put it back, or start a new session from this one with `--from`, in another directory"
                 );
                 error(io::ErrorKind::InvalidInput, problem)
             })?;
