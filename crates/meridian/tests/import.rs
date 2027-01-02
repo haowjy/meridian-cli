@@ -930,7 +930,7 @@ fn an_old_session_goes_on_here() {
     let recipe = started.next_back().unwrap()["recipe"].take();
     assert_eq!(recipe["resume"], id);
     assert_eq!(recipe["task_dir"], json!(task));
-    assert_eq!(recipe["limits"]["approval"], "auto");
+    assert_eq!(recipe["approval_override"], "auto");
     assert_eq!(recipe["limits"]["remaining_depth"], 0);
     let link = home.state().with_file_name("projects").join(PROJECT);
     let link = link.join("sessions/c5/task").canonicalize();

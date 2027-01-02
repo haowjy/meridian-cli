@@ -17,8 +17,8 @@ use meridian::places::Places;
 use meridian::wire::Fate;
 use meridian::wire::{CommandKind, Status};
 use meridian_engine::LaunchMode;
+use meridian_engine::adapter::HarnessKind;
 use meridian_engine::adapter::Readiness;
-use meridian_engine::adapter::{Approval, HarnessKind};
 use meridian_engine::core::{EngineCore, Input, MessageState as Told, ProcessState};
 use meridian_engine::events::HarnessEvent as Event;
 use proptest::prelude::*;
@@ -762,7 +762,6 @@ fn recipe() -> Recipe {
         Limits {
             may_spawn: true,
             remaining_depth: 1,
-            approval: Approval::Open,
         },
     )
 }

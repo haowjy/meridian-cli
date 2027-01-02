@@ -11,6 +11,7 @@ use super::state::Recipe;
 use crate::files;
 use crate::shim;
 use crate::wire::{ClientResponse, Task, WouldStart};
+use meridian_engine::adapter::Policy;
 use std::io;
 use std::path::{Path, PathBuf};
 use tokio::task::spawn_blocking;
@@ -73,9 +74,7 @@ impl Daemon {
             conversation_of: copied.map(|it| it.parent),
             prompt: Some(prompt),
             warnings,
-            effort: policy.effort,
-            approval: policy.approval,
-            ..would_start(recipe, (program, args), project.root, length)
+            ..would_start(recipe, policy, (program, args), project.root, length)
         })))
     }
 }
@@ -83,6 +82,7 @@ impl Daemon {
 /// What the recipe says of it.
 pub fn would_start(
     recipe: Recipe,
+    policy: Policy,
     (program, args): (PathBuf, Vec<String>),
     project_root: Option<PathBuf>,
     instructions_bytes: usize,
@@ -96,8 +96,8 @@ pub fn would_start(
         cwd: recipe.places.cwd,
         project_root,
         agent: recipe.agent,
-        effort: None,
-        approval: recipe.limits.approval,
+        effort: policy.effort,
+        approval: policy.approval,
         may_spawn: recipe.limits.may_spawn,
         work: None,
         conversation_of: None,

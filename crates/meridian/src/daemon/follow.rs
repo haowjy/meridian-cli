@@ -2,7 +2,7 @@
 
 use super::control::may_control;
 use super::describe::Reader;
-use super::permissions::{Attending, is_kept_from};
+use super::permissions::Attending;
 use super::requests::Asked;
 use super::room::{Rest, Room};
 use super::thread::{LogReader, PIECE, Thread};
@@ -99,9 +99,6 @@ impl Daemon {
                             let number = line["line"].as_u64().unwrap_or(0);
                             if number > last.line {
                                 last.line = number;
-                                if is_kept_from(asked, &line) {
-                                    continue;
-                                }
                                 let proc_num = last.proc_num;
                                 if is_long {
                                     let rest = Rest::of(&asked.caller);

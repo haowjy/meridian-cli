@@ -154,14 +154,7 @@ pub const RULES: Rules = Rules {
                 ),
                 (
                     "commands",
-                    &[
-                        "check",
-                        "command",
-                        "confirm",
-                        "listing",
-                        "sent",
-                        "session_log",
-                    ],
+                    &["check", "command", "listing", "sent", "session_log"],
                 ),
                 ("asking the daemon", &["client"]),
                 ("asking a person", &["person", "review"]),

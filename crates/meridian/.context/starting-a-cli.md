@@ -8,14 +8,14 @@ and `chat_start.rs` do this.
 - **A login shell and Mars run only for what isn't refused already** (`Daemon::may_begin`, `Daemon::woken`). Both are asked
   again after them, since an answer from before an `await` is old.
 - **What the agent is held to is worked out anew at each start, in `daemon/policy.rs` alone** (`hold`, called by `Daemon::clear`): from the profile
-  as Mars gave it to this conversation (`Recipe::policy_hash`), the settings, what was chosen by hand and the most that whoever starts it may give.
+  as Mars gave it to this conversation (`Recipe::policy_hash`), the settings and what was chosen by hand.
   It goes into `inputs/` as an engine's `Policy` (`Recipe::held_to_hash`), and shim, chat client and hook read it there. One that can't be read is
   no agent that is held to nothing: the start fails, and the hook refuses each call.
 - **With a profile the effort is what Mars says, also where it names none** (`policy::hold`): Mars was told of `--effort` and a chat's settings,
   and moves it to a level that the model has. `agy` refuses one that isn't the one in the model's name.
 - **What a CLI can't be held to is said at a new start, a takeover and with a new profile** (`Cleared::policy_notes`), not with each message
   that wakes it.
-- **The hook `meridian hook <cli> pre-tool-use <file>` asks no daemon and answers only to refuse** (`hook::decide`). Every CLI lets a call run
+- **The hook `meridian hook <cli> pre-tool-use <file>` asks no daemon, and answers only to refuse or to have the person asked** (`hook::decide`). Every CLI lets a call run
   whose hook is late, so it refuses by itself after `DECIDES_WITHIN_SECS`. Its words are in the settings of running CLIs, so a later build
   has to take them too.
 - **`Daemon::clear` asks the owner about `[env]` and the project's folders, and nothing foresees that** (`unanswered` in `daemon/confirmed.rs`). The error becomes a

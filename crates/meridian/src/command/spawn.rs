@@ -37,8 +37,8 @@ usage:
   --from [<handle>]            start fresh, briefed on a session's status, report, work item and directory (no
                                conversation copy; default: yours; repeatable). First source's explicit agent,
                                harness, model and effort carry over unless overridden; naming another -a puts its
-                               profile above what the source had (--agent \"\" for none). Its --approval carries over
-                               only if stricter and none is set here. Another project or machine passes only references
+                               profile above what the source had (--agent \"\" for none). Another project or
+                               machine passes only references
   -p, --prompt <text>          task prompt
   --prompt-file <path>         read prompt from file (- for stdin)
   -f, --file <path>            attach file (text up to 100 KiB inline, else by path; repeatable; relative to cwd, not
@@ -48,8 +48,7 @@ usage:
   --effort <level>             none, minimal, low, medium, high, xhigh, max, or auto for the harness's own (default:
                                agent's own)
   --approval <mode>            open (asks nothing), auto (CLI's model decides), or confirm (person decides in
-                               `attach`). Default: agent's own, else open. Never more open than the agent that
-                               starts it; pi and opencode only run open
+                               `attach`). Default: agent's own, else open. pi and opencode only run open
   --yolo                       same as --approval open
   --program <path>             override the harness binary
   --arg <argument>             extra CLI argument (repeatable)

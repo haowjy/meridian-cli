@@ -12,7 +12,6 @@ use crate::places::Places;
 use crate::python::{Chat, Launch, Policies, Policy, Spawn, State};
 use crate::transport::{error, hash};
 use meridian_engine::LaunchMode;
-use meridian_engine::adapter::Approval;
 use meridian_engine::events::HarnessEvent;
 use std::io;
 
@@ -125,9 +124,8 @@ pub fn write<'a>(
     let at_birth = Limits {
         may_spawn: depth > 0,
         remaining_depth: depth,
-        approval: Approval::Open,
     };
-    let mut created = Created::new(handle.to_owned(), project.to_owned(), at_birth);
+    let mut created = Created::new(handle.to_owned(), project.to_owned(), depth);
     describe(record, &mut created);
     created.parent = parent;
     created.forked_from = forked_from;

@@ -199,11 +199,13 @@ impl Server {
         let meridian = self.launch.daemon_image.to_str();
         let meridian = meridian.ok_or_else(|| io::Error::other("a path isn't UTF-8"))?;
         let harness = self.launch.harness;
+        let (policy, policy_hook) = policy(&self.launch, crate::files::read)?;
         let file = self.launch.system_prompt_file.as_ref();
         let telling = Telling {
             instructions: file.map(fs::read_to_string).transpose()?,
             agent: self.launch.agent.clone(),
             name: self.launch.instructions_name.clone(),
+            policy: policy.clone(),
             ..Telling::default()
         };
         let token = self.launch.env.iter();
@@ -215,7 +217,6 @@ impl Server {
             token: token.1.clone(),
         };
         let secret_hash = hash(&secret);
-        let (policy, policy_hook) = policy(&self.launch, crate::files::read)?;
         let plan = plan_tui_server(&TuiServerRequest {
             kind: harness,
             secret_sha256: &secret_hash,

@@ -13,10 +13,8 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::PathBuf;
 
-/// What an agent does without asking. **The stricter one is the lesser**, so `min` of two holds to both.
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
+/// What an agent does without asking.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Approval {
     /// It asks the person, in the way that the CLI has for that.
@@ -78,6 +76,14 @@ pub struct Policy {
     /// Patterns of shell commands: `git stash *`, which is also `git stash` alone.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub denied_commands: Vec<String>,
+    /// As `denied_tools`, and before one of these it asks, in an open agent too. Only of a CLI that can ([`crate::adapter::asks`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub asked_tools: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub asked_commands: Vec<String>,
+    /// For OpenCode, in its own words: what the profile comes to there, its author's overrides included.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub opencode_rules: Vec<OpenCodeRule>,
     /// Where the agent works beside the directory that the CLI starts in. In `auto` and `confirm` they save a question and are no
     /// fence; in Claude they also open a worktree for its own sandbox.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -86,6 +92,14 @@ pub struct Policy {
     /// commit, an agent in a sandbox has to write there.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub repositories: Vec<PathBuf>,
+}
+
+/// One of OpenCode's rules, as its session takes it. Of those that match the last counts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenCodeRule {
+    pub action: String,
+    pub resource: String,
+    pub effect: String,
 }
 
 /// The program that decides on a call ([`crate::adapter::decide`]), which gets the CLI's name and the policy's file.
@@ -121,10 +135,17 @@ pub struct Call {
     pub command: Option<String>,
 }
 
-/// How a CLI is told that a call may not run. To let it run, the hook ends without a word: any other answer would have a say in the
-/// person's own permissions.
+/// What the policy has against a call, for the agent or for whoever is asked.
 #[derive(Debug, PartialEq, Eq)]
-pub enum HookRefusal {
+pub enum Objection {
+    Denies(String),
+    Asks(String),
+}
+
+/// How a CLI is told that a call may not run, or not unasked. To let it run, the hook ends without a word: any other answer would have a
+/// say in the person's own permissions.
+#[derive(Debug, PartialEq, Eq)]
+pub enum HookAnswer {
     /// By this on its standard output.
     Print(String),
     /// By its ending with 2 and this on standard error.
@@ -181,20 +202,27 @@ impl Policy {
             .filter(|it| it.contains('('))
     }
 
-    /// Why this call may not run, for the agent.
-    pub fn refuses(&self, call: &Call) -> Option<String> {
+    /// The tools that it asks about have rules of the CLI's own, which no other hook gets past.
+    pub fn objects(&self, call: &Call) -> Option<Objection> {
         if self.whole_tools().any(|it| it == call.tool) {
-            return Some(format!("{BLOCKED}this agent may not use {}", call.tool));
+            let why = format!("{BLOCKED}this agent may not use {}", call.tool);
+            return Some(Objection::Denies(why));
         }
         let command = call.command.as_deref()?;
-        let segments: Vec<_> = segments(command);
-        let denied = self
-            .denied_commands
-            .iter()
-            .find(|pattern| segments.iter().any(|segment| matches(pattern, segment)))?;
-        Some(format!(
-            "{BLOCKED}this agent may not run `{denied}`. Attempted: {command}"
-        ))
+        let segments = segments(command);
+        let among = |patterns: &[String]| {
+            let is_one = |it: &&String| segments.iter().any(|segment| matches(it, segment));
+            patterns.iter().find(is_one).cloned()
+        };
+        if let Some(denied) = among(&self.denied_commands) {
+            return Some(Objection::Denies(format!(
+                "{BLOCKED}this agent may not run `{denied}`. Attempted: {command}"
+            )));
+        }
+        let asked = among(&self.asked_commands)?;
+        Some(Objection::Asks(format!(
+            "this agent's profile has it ask before `{asked}`"
+        )))
     }
 }
 

@@ -38,7 +38,7 @@ use hyper_util::rt::TokioIo;
 use meridian_engine::adapter::Telling;
 use meridian_engine::adapter::opencode_tui::{
     Asks, FromTui, REST_LIMIT_MS, Rest, Said, ask_for_session, choose_model, conversation,
-    from_tui, grant, has_ticket, instruct, read_session, refusal,
+    from_tui, grant, has_ticket, instruct, read_session, refusal, set_rules,
 };
 use meridian_engine::events::HarnessEvent;
 use serde_json::Value;
@@ -202,7 +202,10 @@ impl Link {
         let add = || async {
             match &session.parent {
                 Some(parent) => self.hold_subagent(native_id, parent).await,
-                None => self.add(native_id, telling, comes).await?,
+                None => {
+                    self.add(native_id, telling, comes, session.permissions)
+                        .await?;
+                }
             }
             Ok::<_, io::Error>(session.parent.is_some())
         };
@@ -263,7 +266,8 @@ impl Link {
                 Some(parent) => self.hold_subagent(native_id, parent).await,
                 None => {
                     let telling = self.daemon.telling(native_id).await?;
-                    self.add(native_id, telling, Comes::Older).await?;
+                    self.add(native_id, telling, Comes::Older, session.permissions)
+                        .await?;
                 }
             }
             Ok(session.parent.is_some())
@@ -275,8 +279,19 @@ impl Link {
         }
     }
 
-    /// It has its instructions and is in the log once this returns.
-    async fn add(&self, native_id: &str, telling: Telling, comes: Comes) -> io::Result<()> {
+    /// It has its rules and instructions and is in the log once this returns.
+    async fn add(
+        &self,
+        native_id: &str,
+        telling: Telling,
+        comes: Comes,
+        permissions: Option<Value>,
+    ) -> io::Result<()> {
+        if let Some(ask) = set_rules(native_id, permissions.as_ref(), &telling.policy) {
+            self.server
+                .must(ask, "take the rules for its tools")
+                .await?;
+        }
         if let Some(ask) = instruct(native_id, &telling) {
             self.server.must(ask, "take its instructions").await?;
         }

@@ -17,11 +17,11 @@ use crate::LaunchMode;
 use crate::contract::{
     AdapterStep, ChatClient, CliAdapter, Connection, Harness, HarnessCapabilities, HttpFailure,
     HttpLine, HttpRequest, HttpServer, LaunchError, LaunchPlan, LaunchRequest, NewInstructions,
-    Owed, Phase, Readiness, SessionMode, StreamState, Surroundings, Usage, all_of, cancelled,
-    failed, text, withdrawn,
+    Owed, Phase, Readiness, SessionMode, StreamState, Surroundings, Usage, cancelled,
+    compaction_limit, failed, text, withdrawn,
 };
 use crate::events::{HarnessEvent, recorded_payload};
-use crate::policy::Policy;
+use crate::policy::{OpenCodeRule, Policy};
 use crate::transcript::Conversations;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,6 +35,7 @@ const INTERRUPT_LIMIT_MS: u64 = 30_000;
 
 /// Our own requests' IDs. Those about a message end in its ID, and an answer's in the request's.
 const OPEN: &str = "open";
+const RULES: &str = "open:rules";
 const INSTRUCTIONS: &str = "open:instructions";
 const LEFTOVERS: &str = "open:leftovers";
 const LEFTOVERS_AGAIN: &str = "open:leftovers-again";
@@ -166,18 +167,46 @@ impl Harness for OpenCode {
         Ok(plan)
     }
 
+    fn asks(&self) -> bool {
+        true
+    }
+
     /// The TUI has no option for an effort.
     fn leaves_open(&self, policy: &Policy, mode: LaunchMode) -> Vec<String> {
         let effort = (mode == LaunchMode::NativeTui)
             .then(|| policy.effort.as_ref().map(|it| format!("the effort {it}")))
             .flatten();
-        effort.into_iter().chain(all_of(policy)).collect()
+        let any = |is_it: fn(&OpenCodeRule) -> bool| policy.opencode_rules.iter().any(is_it);
+        let opened = any(|it| it.effect != "deny").then(|| {
+            "what OpenCode's own settings deny, where the profile allows it or has it ask: the profile's rules count last"
+                .to_owned()
+        });
+        let saved = any(|it| it.effect == "ask").then(|| {
+            "a question of the profile's about what was saved as \"Always allow\" in this project"
+                .to_owned()
+        });
+        let changed = any(|it| it.action == "shell" && it.resource != "*" && it.effect != "allow");
+        let changed = changed.then(|| {
+            "the profile's rules for single commands where a plugin changes the command first: OpenCode checks what the plugin made of it"
+                .to_owned()
+        });
+        let limit = compaction_limit(policy);
+        effort
+            .into_iter()
+            .chain(limit)
+            .chain(opened)
+            .chain(saved)
+            .chain(changed)
+            .collect()
     }
 
     fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter> {
         Box::new(OpenCodeAdapter::new(request))
     }
 }
+
+/// Meridian's in a chat, as the model and the rules name it: the server (`tui/opencode/tool.rs`) and its one tool.
+pub(crate) const TOOL: &str = "meridian-next-chat_meridian";
 
 pub(crate) fn provider_and_model(model: &str) -> Option<(&str, &str)> {
     let (provider, model) = model.split_once('/')?;
@@ -687,6 +716,16 @@ impl OpenCodeAdapter {
         if id == OPEN {
             return self.on_session(reply, out);
         }
+        if id == RULES {
+            if let Reply::Status(204, _) = reply {
+                return self.go_on(out);
+            }
+            let why = format!(
+                "the rules for its tools weren't taken: {}",
+                reply.describe()
+            );
+            return self.give_up("handshake_failed", &why, out);
+        }
         if id == INSTRUCTIONS {
             return match reply {
                 Reply::Status(204, _) => {
@@ -765,6 +804,16 @@ impl OpenCodeAdapter {
             let shown = json!({ "session": self.directory, "asked": asked });
             out.report("session in another directory", &shown);
         }
+        // A session keeps its rules, and a fork has its parent's.
+        let held = reply.data().map(|data| &data["permissions"]);
+        let policy = &self.request.policy;
+        let Some(ask) = set_rules(&self.session_id, held, policy, RULES.into()) else {
+            return self.go_on(out);
+        };
+        self.send(vec![ask], out);
+    }
+
+    fn go_on(&mut self, out: &mut AdapterStep) {
         match &self.request.mode {
             SessionMode::Fresh => self.instruct(out),
             _ => self.call(LEFTOVERS, "GET", self.path("/inbox"), None, out),
@@ -1326,7 +1375,7 @@ impl OpenCodeAdapter {
             id: id.into(),
             tool: tool.into(),
             detail: asked.clone(),
-            summary: None,
+            summary: asked_about(asked),
         });
         let fields = asked["fields"].as_array().cloned().unwrap_or_default();
         let ask = Ask {
@@ -1979,6 +2028,46 @@ fn event_id(event: &Value) -> Option<&str> {
 
 fn native_message(id: &str) -> String {
     format!("{MESSAGE_PREFIX}{id}")
+}
+
+/// The commands, files or addresses that a permission is asked for. A form has none.
+fn asked_about(asked: &Value) -> Option<String> {
+    let resources = asked["resources"].as_array()?.iter();
+    let resources: Vec<_> = resources.filter_map(Value::as_str).collect();
+    Some(resources.join(", ")).filter(|it| !it.is_empty())
+}
+
+/// Put the policy's rules into the session, unless it already has them. OpenCode answers 204.
+///
+/// **A profile that denies all it doesn't name still leaves its agent Meridian's tool in a chat.** What it says behind that rule,
+/// of the tool too, counts as ever.
+pub(crate) fn set_rules(
+    session_id: &str,
+    held: Option<&Value>,
+    policy: &Policy,
+    id: String,
+) -> Option<HttpRequest> {
+    let mut ours = policy.opencode_rules.clone();
+    let is_rest = |it: &OpenCodeRule| it.action == "*" && it.effect == "deny";
+    if let Some(at) = ours.iter().rposition(is_rest) {
+        let tool = OpenCodeRule {
+            action: TOOL.into(),
+            resource: "*".into(),
+            effect: "allow".into(),
+        };
+        ours.insert(at + 1, tool);
+    }
+    let ours = json!(ours);
+    let none = json!([]);
+    if *held.filter(|it| !it.is_null()).unwrap_or(&none) == ours {
+        return None;
+    }
+    Some(HttpRequest {
+        id,
+        method: "PATCH".into(),
+        path: format!("/api/session/{}", encoded(session_id)),
+        body: Some(json!({ "permissions": ours })),
+    })
 }
 
 /// Put ours into the session, or take away what an earlier process put there. OpenCode answers 204, also where there is none.

@@ -24,8 +24,7 @@ mod what_is_known;
 
 use home::{Home, LIMIT, first_log, handle_in, kill, output_of, shim_of, text};
 use machines::{Relay, machine, trusting, until};
-use meridian::limits::Claim;
-use meridian::wire::{ClientRequest, ClientResponse, Status};
+use meridian::wire::Status;
 use serde_json::{Value, json};
 use serving::Hub;
 use std::io::Write;
@@ -604,55 +603,6 @@ fn a_spawn_there_says_that_it_waits_for_somebody_and_that_it_goes_on() {
     reconnect(&[&laptop, &desk]);
     until("that it goes on", || !is_waiting());
     laptop.output(&["spawn", "cancel", "p1"]);
-}
-
-#[test]
-fn only_the_person_here_hears_of_what_a_spawn_there_asks_for_and_answers_it() {
-    let hub = Hub::start();
-    let [laptop, desk] = two(&hub);
-    install_agent_with(&desk, &["--permission"]);
-    let child = ["spawn", "--bg", "--harness", "fake", "--prompt", "two"];
-    let child = [&child[..], &DESK].concat();
-    let gate = laptop.file("gate");
-    let look = |handle: &str| json!(["spawn", "show", handle, "--json"]).to_string();
-    let attach = json!(["attach", "p2"]).to_string();
-    let (child, looks, there) = (json!(child).to_string(), look("p2"), look("desk/p2"));
-    let mut args = vec!["spawn", "--bg", "--harness", "fake", "--program", AGENT];
-    args.extend(["--prompt", "one", "--arg", "--hold-until", "--arg"]);
-    args.push(gate.to_str().unwrap());
-    let wait = json!(["spawn", "wait", "p2", "--timeout", "3", "--json"]).to_string();
-    for it in [&child, &wait, &looks, &there, &attach] {
-        args.extend(["--arg", "--run-meridian", "--arg", it]);
-    }
-    let lead = laptop.run(&args);
-    let _person = laptop.attend_on("p2", &desk);
-    let is_none = "\"permissions\":[]";
-    laptop.wait_until(&lead, |it| count(&it.unfinished_text, is_none) == 3);
-    let said = laptop.show(&lead).unfinished_text;
-    assert!(!said.contains("/etc/hosts"), "{said}");
-
-    // What its agent isn't told, this machine knows all the same.
-    let open = laptop.show("p2").permissions;
-    assert_eq!(open.len(), 1);
-    let allow = ClientRequest::Answer {
-        handle: "p2".to_owned(),
-        request_id: open[0].id.clone(),
-        allow: true,
-        message: None,
-    };
-    let answer = laptop.ask(Claim::Owner, None, allow);
-    assert!(matches!(answer, ClientResponse::Done), "{answer:?}");
-    let ended = laptop.end("p2");
-    assert!(ended.report.contains("[allowed]"), "{ended:?}");
-    // Its agent was attached all the while.
-    let attached = laptop.wait_until(&lead, |it| it.unfinished_text.contains(" [allowed]"));
-    let said = attached.unfinished_text;
-    assert!(
-        !said.contains("asks to use") && !said.contains("[allow]"),
-        "{said}"
-    );
-    std::fs::write(gate, "").unwrap();
-    laptop.output(&["spawn", "cancel", &lead]);
 }
 
 /// Each is known to this machine in another way: by being refused, from the hub, and by itself.

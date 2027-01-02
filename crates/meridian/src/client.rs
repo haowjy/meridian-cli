@@ -5,7 +5,6 @@ use meridian::config::load::{CompiledConfig, load, resolve_project_root};
 use meridian::config::schema::{OutputFormat, ReadBy};
 use meridian::image::Image;
 use meridian::limits::{Audience, Claim, Origin};
-use meridian::plain::aside;
 use meridian::transport::{ClientStream, Connection, Home, error, random_id};
 use meridian::wire::{
     BUILD, ClientHello, ClientRequest, ClientResponse, EnvReview, Opening, Refusal, SpawnFrom,
@@ -120,9 +119,8 @@ impl Client {
         }
     }
 
-    /// Ask its person about this and have the answer kept, by this machine also where what starts is to run on another one. `None` when
-    /// the files say something else by now: then there is no answer to that.
-    pub async fn settle(&self, shown: &EnvReview) -> io::Result<Option<bool>> {
+    /// Ask its person about this and have the answer kept, by this machine also where what starts is to run on another one.
+    pub async fn settle(&self, shown: &EnvReview) -> io::Result<bool> {
         let counts = review::ask(shown)?;
         let here = Self {
             origin: self.origin.clone(),
@@ -131,19 +129,11 @@ impl Client {
         };
         let answer = ClientRequest::ConfigConfirm {
             place: shown.place.clone(),
-            seen: shown.seen.clone(),
             counts,
         };
-        match here.ask_surely(answer).await {
-            Ok(ClientResponse::Done) => Ok(Some(counts)),
-            Ok(other) => Err(unexpected(&other)),
-            Err(why) if code_of(&why) == "changed_meanwhile" => {
-                aside(
-                    "The files have changed since they were shown, so your answer isn't kept. This looks at them again.\n",
-                );
-                Ok(None)
-            }
-            Err(why) => Err(why),
+        match here.ask_surely(answer).await? {
+            ClientResponse::Done => Ok(counts),
+            other => Err(unexpected(&other)),
         }
     }
 

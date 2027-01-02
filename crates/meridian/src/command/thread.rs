@@ -265,10 +265,12 @@ pub fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> 
             };
         lines.push(format!("It asks to use {what}"));
         lines.push(format!(
-            "  Whoever is attached answers with /allow {id} or /deny {id}: {program} attach {handle}"
+            "  A person who is attached answers with /allow {id} or /deny {id}: {program} attach {handle}"
         ));
     }
-    lines.extend(state.refusals.iter().map(RefusedTool::to_string));
+    if state.report.is_empty() {
+        lines.extend(state.refusals.iter().map(RefusedTool::to_string));
+    }
     let was_unattended = |it: &RefusedTool| it.by == RefusedBy::Nobody;
     if state.refusals.iter().any(was_unattended) {
         let (place, handle) = match state.ended {

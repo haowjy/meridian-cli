@@ -91,7 +91,7 @@ fn args(request: &TuiRequest) -> Result<Vec<String>, &'static str> {
             "what this chat may do without asking is said with --approval, so Claude's own options for that can't be given",
         );
     }
-    if !policy.denied_commands.is_empty() && policy_hook.is_none() {
+    if claude_policy::needs_hook(policy) && policy_hook.is_none() {
         return Err("nothing would hold this Claude to what its agent may do");
     }
     let is_settings = |arg: &String| arg == "--settings" || arg.starts_with("--settings=");
