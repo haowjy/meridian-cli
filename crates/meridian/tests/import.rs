@@ -203,3 +203,203 @@ fn another_import_brings_what_changed_and_keeps_what_went_on_here() {
     assert_eq!(fs::read_to_string(&journal).unwrap(), went_on);
     assert!(contents(python.path()) == before);
 }
+
+/// Write a minimal Claude transcript so the importer treats the conversation as present.
+fn claude_transcript(store: &Path, native_id: &str) -> PathBuf {
+    let dir = store.join("projects").join("-tmp-work");
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(format!("{native_id}.jsonl"));
+    let line = json!({
+        "type": "user",
+        "uuid": "u1",
+        "timestamp": "2026-12-20T10:00:00Z",
+        "message": {"role": "user", "content": "hello"}
+    });
+    fs::write(&file, format!("{line}\n")).unwrap();
+    dir
+}
+
+fn append_chat(python: &Path, row: Value) {
+    let path = python.join("projects").join(PROJECT).join("sessions.jsonl");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut text = fs::read_to_string(&path).unwrap_or_default();
+    text.push_str(&row.to_string());
+    text.push('\n');
+    fs::write(&path, text).unwrap();
+}
+
+#[test]
+fn reimport_keeps_history_when_records_shrink() {
+    let home = Home::new();
+    let python = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let native_dir = claude_transcript(store.path(), "conv-p6");
+
+    // Failed child p6 with surviving transcript and no report.
+    append_chat(
+        python.path(),
+        json!({
+            "v": 1, "event": "start", "chat_id": "c6", "kind": "child", "harness": "claude",
+            "harness_session_id": "conv-p6", "native_store": native_dir, "spawn_id": "p6",
+            "session_instance_id": "i6", "started_at": "2026-12-20T10:00:00Z"
+        }),
+    );
+    let p6 = python
+        .path()
+        .join("projects")
+        .join(PROJECT)
+        .join("spawns/p6");
+    fs::create_dir_all(&p6).unwrap();
+    fs::write(
+        p6.join("state.json"),
+        json!({
+            "v": 5, "id": "p6", "kind": "child", "chat_id": "c6", "session_instance_id": "i6",
+            "harness": "claude", "harness_session_id": "conv-p6", "agent": "helper",
+            "status": "failed", "started_at": "2026-12-20T10:00:00Z", "launch": {"n": 1},
+            "terminal": {"exit_code": 1, "finished_at": "2026-12-20T10:01:00Z", "error": "boom"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // Child p7 with launch 1 report.
+    record(python.path(), "p7", 1, "First of p7");
+
+    let first = import(&home, python.path());
+    assert_eq!(first["new"], 2, "{first}");
+    let p6_show = home.show("p6");
+    assert_eq!(format!("{:?}", p6_show.status), "Failed");
+    assert_eq!(p6_show.exit_code, Some(1));
+    assert_eq!(home.show("p7").report, "First of p7");
+
+    // Prune p6's spawn dir, and on p7 add launch 2 while deleting launch 1's report.
+    fs::remove_dir_all(&p6).unwrap();
+    record(python.path(), "p7", 2, "Second of p7");
+    fs::remove_file(
+        python
+            .path()
+            .join("projects")
+            .join(PROJECT)
+            .join("spawns/p7/launches/1/report.md"),
+    )
+    .unwrap();
+
+    let second = import(&home, python.path());
+    assert_eq!(second["kept"], 2, "{second}");
+    assert_eq!(second["updated"], 0, "{second}");
+    let p6_after = home.show("p6");
+    assert_eq!(format!("{:?}", p6_after.status), "Failed");
+    assert_eq!(p6_after.exit_code, Some(1));
+    assert_eq!(home.show("p7").report, "First of p7");
+}
+
+#[test]
+fn shared_conversation_stays_on_each_thread_and_lookup_picks_latest() {
+    let home = Home::new();
+    let python = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let native_dir = claude_transcript(store.path(), "conv-shared");
+
+    append_chat(
+        python.path(),
+        json!({
+            "v": 1, "event": "start", "chat_id": "c1", "kind": "primary", "harness": "claude",
+            "harness_session_id": "conv-shared", "native_store": native_dir,
+            "agent": "older-agent", "session_instance_id": "i1",
+            "started_at": "2026-12-20T10:00:00Z"
+        }),
+    );
+    append_chat(
+        python.path(),
+        json!({
+            "v": 1, "event": "start", "chat_id": "c2", "kind": "primary", "harness": "claude",
+            "harness_session_id": "conv-shared", "native_store": native_dir,
+            "agent": "newer-agent", "session_instance_id": "i2",
+            "started_at": "2026-12-21T10:00:00Z"
+        }),
+    );
+
+    let report = import(&home, python.path());
+    assert_eq!(report["new"], 2, "{report}");
+    assert_eq!(home.show("c1").native_id.as_deref(), Some("conv-shared"));
+    assert_eq!(home.show("c2").native_id.as_deref(), Some("conv-shared"));
+    let log = home.run(&["session", "log", "conv-shared", "--json"]);
+    let log: Value = serde_json::from_str(&log).unwrap();
+    assert_eq!(log["spawn_agent"], "newer-agent", "{log}");
+}
+
+#[test]
+fn primary_chat_with_several_spawns_is_one_thread() {
+    let home = Home::new();
+    let python = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let native_dir = claude_transcript(store.path(), "conv-chat");
+
+    append_chat(
+        python.path(),
+        json!({
+            "v": 1, "event": "start", "chat_id": "c1", "kind": "primary", "harness": "claude",
+            "harness_session_id": "conv-chat", "native_store": native_dir, "spawn_id": "p1",
+            "agent": "first-agent", "session_instance_id": "i1",
+            "started_at": "2026-12-20T10:00:00Z"
+        }),
+    );
+    let p1 = python
+        .path()
+        .join("projects")
+        .join(PROJECT)
+        .join("spawns/p1");
+    fs::create_dir_all(&p1).unwrap();
+    fs::write(
+        p1.join("state.json"),
+        json!({
+            "v": 5, "id": "p1", "kind": "primary", "chat_id": "c1", "harness": "claude",
+            "harness_session_id": "conv-chat", "agent": "first-agent", "status": "succeeded",
+            "started_at": "2026-12-20T10:00:00Z", "launch": {"n": 1},
+            "terminal": {"exit_code": 0, "finished_at": "2026-12-20T10:05:00Z"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let first = import(&home, python.path());
+    assert_eq!(first["new"], 1, "{first}");
+    assert_eq!(home.show("c1").agent.as_deref(), Some("first-agent"));
+
+    // Start a second primary spawn p2 for the same chat c1, leaving p1's record on disk.
+    append_chat(
+        python.path(),
+        json!({
+            "v": 1, "event": "start", "chat_id": "c1", "kind": "primary", "harness": "claude",
+            "harness_session_id": "conv-chat", "native_store": native_dir, "spawn_id": "p2",
+            "agent": "second-agent", "session_instance_id": "i2",
+            "started_at": "2026-12-21T10:00:00Z"
+        }),
+    );
+    let p2 = python
+        .path()
+        .join("projects")
+        .join(PROJECT)
+        .join("spawns/p2");
+    fs::create_dir_all(&p2).unwrap();
+    fs::write(
+        p2.join("state.json"),
+        json!({
+            "v": 5, "id": "p2", "kind": "primary", "chat_id": "c1", "harness": "claude",
+            "harness_session_id": "conv-chat", "agent": "second-agent", "status": "succeeded",
+            "started_at": "2026-12-21T10:00:00Z", "launch": {"n": 1},
+            "terminal": {"exit_code": 0, "finished_at": "2026-12-21T10:05:00Z"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let second = import(&home, python.path());
+    assert_eq!(second["new"], 0, "{second}");
+    assert_eq!(second["updated"], 1, "{second}");
+    for id in ["c1", "p1", "p2"] {
+        let shown = home.show(id);
+        assert_eq!(shown.handle, "c1");
+        assert_eq!(shown.agent.as_deref(), Some("second-agent"));
+    }
+}
