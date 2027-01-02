@@ -45,7 +45,8 @@ What holds for a chat in any CLI, and what is Codex's alone. OpenCode has [a pag
 ## The prompt that a chat is started with
 
 - **It is a held message, as the account of a `--from` is** (`HeldMessage::first`), so both come in one turn, and a chat that is killed before
-  that has it when it is opened again. **Never make it an argument of the CLI**: others can read it in `ps`, and a `pkill -f` that finds its
+  that has it when it is opened again. A chat opened on a spawn takes no first prompt: it has no conversation of its own to receive one,
+  and the spawn has a separate journal. **Never make it an argument of the CLI**: others can read it in `ps`, and a `pkill -f` that finds its
   pattern in the prompt kills the chat.
 - **Who begins that turn depends on the CLI** (`FirstTurn` in the engine). The client does, once the conversation is on the screen, and the turn then
   counts as the person's: without that no report would come after it. `agy` has no conversation before somebody writes, so it is started with a line of ours

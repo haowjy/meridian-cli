@@ -651,6 +651,12 @@ impl Daemon {
         }
         self.must_be_free(handle)?;
         let is_chat = state.is_chat();
+        if !is_chat && request.prompt.is_some() {
+            let program = Audience::Person.program();
+            return Err(invalid(format!(
+                "{handle} is a spawn. To give it a prompt, use `{program} spawn --continue {handle} -p <text>`. To open it here, use `{program} attach --tui {handle}` and type there"
+            )));
+        }
         let native_id = match is_chat {
             // Absent when its TUI never got as far as one, where the harness names it.
             true => state.native_id.clone(),
