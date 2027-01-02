@@ -74,7 +74,7 @@ const ALL: &[&[Entry]] = &[
     skills::COMMANDS,
 ];
 
-const OLD: &[&[OldName]] = &[old::SPAWN];
+const OLD: &[&[OldName]] = &[old::SPAWN, check::OLD];
 
 fn all_entries() -> impl Iterator<Item = &'static Entry> {
     ALL.iter().flat_map(|it| it.iter())
