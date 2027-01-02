@@ -1123,6 +1123,9 @@ pub enum ClientResponse {
         told_by: Option<String>,
         /// The conversation may not go by them yet.
         is_changed: bool,
+        /// The file with what its agent is held to, as in [`ShimLaunch::policy_file`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        policy: Option<PathBuf>,
     },
     /// While attached. `line` is a [`LogLine`], perhaps from a newer shim than the daemon.
     Line {

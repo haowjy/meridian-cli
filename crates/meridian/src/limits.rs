@@ -4,7 +4,7 @@
 //! This keeps agents inside what they were given. It is no defence against a program that means to get out:
 //! one that sheds its environment is taken for the owner.
 
-use crate::places::{Place, Places};
+use crate::places::Place;
 use crate::platform;
 use crate::transport::{HOME_VARIABLE, error, hash};
 use meridian_engine::adapter::{HarnessKind, ToolCaller};
@@ -523,14 +523,7 @@ impl Caller {
 
     /// The most that a dormant thread gets when the caller wakes it: never more than at its birth, nor, when the caller asks for work,
     /// more than a new spawn of the caller's. A note asks for none.
-    pub fn waking(
-        &self,
-        at_birth: Limits,
-        places: &Places,
-        note: bool,
-        max_depth: u32,
-    ) -> io::Result<Limits> {
-        places.must_be_there()?;
+    pub fn waking(&self, at_birth: Limits, note: bool, max_depth: u32) -> io::Result<Limits> {
         if self.limits()?.is_none() {
             return Ok(at_birth);
         }

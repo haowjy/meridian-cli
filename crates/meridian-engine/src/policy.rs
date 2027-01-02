@@ -88,7 +88,7 @@ pub struct Policy {
     pub asked_tools: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub asked_commands: Vec<String>,
-    /// For OpenCode: the ordered rules from Mars (`tools.opencode_permission`), which include any author overrides.
+    /// For OpenCode, in its own words: what the profile comes to there, its author's overrides included.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub opencode_rules: Vec<OpenCodeRule>,
     /// Where the agent works beside the directory that the CLI starts in. In `auto` and `confirm` they save a question and are no
@@ -121,12 +121,12 @@ impl Default for Policy {
     }
 }
 
-/// One rule of OpenCode's permission list, as Mars built it, in the order OpenCode's last-match rule reads it.
+/// One of OpenCode's rules, as its session takes it. Of those that match the last counts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenCodeRule {
-    pub permission: String,
-    pub pattern: String,
     pub action: String,
+    pub resource: String,
+    pub effect: String,
 }
 
 /// The program that decides on a call ([`crate::adapter::decide`]), which gets the CLI's name and the policy's file.

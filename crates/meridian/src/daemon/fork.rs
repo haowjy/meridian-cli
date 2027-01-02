@@ -97,9 +97,17 @@ impl Daemon {
         let env = env.read().await?;
         let profile = {
             let project = project.with_variables(&asked.caller, &env)?;
-            let last = (copied.recipe, false);
-            self.profile_again(&last, &project, LaunchMode::Contained, &options, &env)
-                .await?
+            let is_due = copied.recipe.policy_hash.is_none();
+            let last = (copied.recipe, is_due);
+            self.profile_again(
+                &copied.parent,
+                &last,
+                &project,
+                LaunchMode::Contained,
+                &options,
+                &env,
+            )
+            .await?
         };
         self.identify_again(asked)?;
         if let Some(answer) = self.repeated(asked)? {
@@ -131,7 +139,7 @@ impl Daemon {
         };
         let copied = self.copied(asked, parent, options)?;
         let project = self.project_of(&self.thread(parent)?)?;
-        let place = Place::Saved(copied.recipe.places.task_dir.clone());
+        let place = Place::Saved(copied.recipe.places.works_in().to_owned());
         Ok((copied, project, place))
     }
 
@@ -160,7 +168,7 @@ impl Daemon {
                 ),
             }));
         }
-        state.must_be_ours()?;
+        let recipe = state.recipe_to_go_on()?.clone();
         let native_id = state.native_id.clone().ok_or_else(|| {
             invalid(format!(
                 "{handle} hasn't got as far as a conversation, so there is nothing to fork"
@@ -171,7 +179,7 @@ impl Daemon {
             terminal: None,
             resume: None,
             fork: Some(native_id),
-            ..state.recipe_to_go_on()?.clone()
+            ..recipe
         };
         let cli = recipe.harness;
         if let Some(other) = options.harness.filter(|it| *it != cli) {
@@ -189,7 +197,7 @@ impl Daemon {
             moves = task_dir != recipe.places.task_dir;
             recipe.places.task_dir = task_dir;
         }
-        recipe.places.must_be_there()?;
+        recipe.places.settle()?;
         let execution = state.process.execution.as_ref();
         let calls = execution.is_some_and(|it| !it.tools.is_empty());
         let calling = match asked.caller.handle() == Some(handle) || calls {

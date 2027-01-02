@@ -372,15 +372,18 @@ is gone or crashes. A hook that takes too long is worse: each CLI then lets the 
   - Our hook is in the directory with its instructions, which counts as a workspace: its sandbox would let the agent change the hook. A deny rule
     for `write_file(<directory>)` closes it, for the shell too. `agy` runs it beside the person's hooks, and only it can refuse
     `run_workflow` and `invoke_subagent`: `permissions.deny` doesn't know them.
-- **OpenCode** has ordered rules (`permissions`, each with an action, a resource and an effect), and the last that matches counts (`opencode::rules`,
-  from Mars's `tools.opencode_permission`; Mars 0.57 still emits OpenCode 1 names like `bash` and `task`, which OpenCode 2's session API doesn't
-  alias, so `opencode::rules` maps them to OpenCode 2's `shell`, `edit` and `subagent`). Both spawns and chats put them in the session, where they
+- **OpenCode** has ordered rules (`permissions`, each with an action, a resource and an effect), and the last that matches counts. Ours are Mars's
+  `tools.opencode_permission`, which the daemon puts into `Policy::opencode_rules` under OpenCode 2's names: Mars 0.57 still says `bash` and `task`, and the
+  session API takes those with 204 and then holds nobody to them. Both spawns and chats put them in the session, where they
   come after all others — including any `agents.<name>.permissions` in `opencode.json` — and hold for subagents too. The session keeps them and a
-  fork takes them along, so each opening compares them and puts ours there.
+  fork takes them along, so each opening compares them and puts ours there (`opencode::set_rules`).
+  - **They are the conversation's, whichever chat shows it**: one chat has those of several agents (`Telling::policy`), and what it puts
+    there stays after it, for a bare OpenCode too. A subagent takes those that its parent had when it began, and keeps them.
   - Its rules see a command only after the person's plugins: `git stash *` didn't match once their plugin had made it `rtk git stash list`. A rule
     covering the whole shell (`*`) still matches; for specific command patterns, `leaves_open` says so.
-  - Ours come after the person's own, so what they deny and a profile has it ask before is asked. Nothing of ours allows anything unless the profile's
-    Mars rules do.
+  - Ours come after the person's own, so what they deny and a profile allows is allowed, and what it asks before is asked. OpenCode's own agent files do
+    the same. `leaves_open` says so.
+  - A profile that denies all it doesn't name (`*`) would take Meridian's tool from a chat as well, so `set_rules` lets that through right behind that rule.
 
 **A profile's `ask` stays a question where the CLI can be held to it in an open agent** (`Harness::asks`), and is a denial anywhere else, which the start says.
 
@@ -595,7 +598,7 @@ What each CLI does with another text for a conversation that is there, by `crate
   replaces theirs. The variable may mix OpenCode's old and new forms, so ours goes under `mcp.servers` whatever else is in it. What
   the agent's shell runs gets the variable too.
 - **OpenCode's rules can't say "allow, unless the person denies it"**: the last one that matches counts, an agent's own come after all others, and a `policy` can
-  only forbid. So there is no rule for our tool, and the shim answers `permission.asked` for it. The TUI was never
+  only forbid. So there is no rule for our tool unless a profile closes all that it doesn't name, and the shim answers `permission.asked` for it. The TUI was never
   seen to show the question. A tool that is denied isn't offered to the model at all.
 - **OpenCode gives a tool call twelve hours**, and `mcp.*.timeout.execution` changes that. A server that isn't there within two seconds of the first prompt is
   left out of that turn. One that dies in a call gives the model the reason, and is started again for the next.

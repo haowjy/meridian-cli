@@ -117,8 +117,11 @@ impl Daemon {
                 }
                 // As for a spawn, refuse before asking Mars and check again after it answers.
                 self.continued_chat(asked, thread, &request, &project, None, false)?;
+                self.must_not_run_in_python(thread).await?;
+                let handle = thread.borrow().handle.clone();
                 let last = thread.borrow().state.recipe_to_renew()?;
                 let profile = self.profile_again(
+                    &handle,
                     &last,
                     &project,
                     LaunchMode::NativeTui,
@@ -309,7 +312,7 @@ impl Daemon {
         let (instructions_changed, remaining_depth) =
             (cleared.instructions_changed, recipe.limits.remaining_depth);
         warnings.extend(where_a_chat_works(recipe));
-        let clone = synced_clone(&self.home.root, &recipe.places.task_dir);
+        let clone = synced_clone(&self.home.root, recipe.places.works_in());
         warnings.extend(
             clone.map(|it| format!("no spawn of this chat starts there: {}", instead_of(&it))),
         );
@@ -386,8 +389,17 @@ impl Daemon {
             Runs::Here(Box::new(recipe.clone())),
         );
         let has_server = process.has_server();
-        let given = give(project, &handle, work_dir_name.as_deref(), recipe)?;
-        given.work.publish()?;
+        let old_chat = continued
+            .as_ref()
+            .and_then(|it| it.borrow().state.old_chat());
+        let given = give(
+            project,
+            &handle,
+            old_chat.as_deref(),
+            work_dir_name.as_deref(),
+            recipe,
+        )?;
+        given.links.publish()?;
         let given = given.variables;
         let (tui_attempt_id, record_path) = tui_attempt(&thread.borrow(), &process);
         let answer = ChatLaunch {
@@ -418,6 +430,10 @@ impl Daemon {
             false => (None, cleared.into_parts(&thread.borrow())?.0),
         };
         let kept = asked.record(&ClientResponse::ChatLaunch(answer.clone()))?;
+        // Ahead of the start, which makes this its last process. Without the start, the next one says it anew.
+        if let Some(continued) = &continued {
+            continued.borrow_mut().hold_place_notice(&recipe.places)?;
+        }
         let mut facts = Vec::new();
         let mut shown = None;
         if is_new {

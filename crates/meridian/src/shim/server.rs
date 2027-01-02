@@ -22,8 +22,7 @@ use crate::limits::{TOKEN_VARIABLE, for_itself};
 use crate::transport::{Home, hash, random_id};
 use crate::wire::{CommandKind, LogEvent, SERVER_COMMANDS, ShimCommand, ShimLaunch, ShimOf};
 use meridian_engine::adapter::{
-    Telling, TuiConnection, TuiServerRequest, codex_tui, opencode_tui, plan_tui_server,
-    tui_server_port,
+    Telling, TuiConnection, TuiServerRequest, codex_tui, plan_tui_server, tui_server_port,
 };
 use meridian_engine::{
     AttemptSpec, DEFAULT_GRACE, EngineError, ExitOutcome, LaunchMode, RunningCli, start_cli,
@@ -200,11 +199,13 @@ impl Server {
         let meridian = self.launch.daemon_image.to_str();
         let meridian = meridian.ok_or_else(|| io::Error::other("a path isn't UTF-8"))?;
         let harness = self.launch.harness;
+        let (policy, policy_hook) = policy(&self.launch, crate::files::read)?;
         let file = self.launch.system_prompt_file.as_ref();
         let telling = Telling {
             instructions: file.map(fs::read_to_string).transpose()?,
             agent: self.launch.agent.clone(),
             name: self.launch.instructions_name.clone(),
+            policy: policy.clone(),
             ..Telling::default()
         };
         let token = self.launch.env.iter();
@@ -216,7 +217,6 @@ impl Server {
             token: token.1.clone(),
         };
         let secret_hash = hash(&secret);
-        let (policy, policy_hook) = policy(&self.launch, crate::files::read)?;
         let plan = plan_tui_server(&TuiServerRequest {
             kind: harness,
             secret_sha256: &secret_hash,
@@ -341,10 +341,8 @@ impl Server {
                 let server = Rc::new(opencode::Server::new(port, &server)?);
                 server.is_ready().await;
                 let client = opencode::Client::start(home, shim, server.clone());
-                let rules = opencode_tui::rules(&held.policy);
-                let link = opencode::Link::new(
-                    name, server, &secret, telling, rules, daemon, record, client,
-                )?;
+                let link =
+                    opencode::Link::new(name, server, &secret, telling, daemon, record, client)?;
                 let link = Rc::new(link);
                 link.listen().await?;
                 if let Some(native_id) = &self.launch.resume {

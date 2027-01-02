@@ -138,10 +138,10 @@ impl Daemon {
             instructions_changed,
         });
         facts.push(Fact::Message(start.message));
-        let work = start.given.work;
-        work.retire_if_changed()?;
+        let links = start.given.links;
+        links.retire_if_changed()?;
         thread.borrow_mut().record_request(facts, start.request)?;
-        let launch = match work.publish() {
+        let launch = match links.publish() {
             Ok(()) => {
                 self.starting.update(|count| count + 1);
                 Some(launch)

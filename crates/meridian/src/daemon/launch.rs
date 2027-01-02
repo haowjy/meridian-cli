@@ -22,7 +22,6 @@ use crate::mars::{
     self, ForMeridian, Inherited, LaunchBundle, LaunchBundleArgs, MarsError, for_meridian,
     harnesses_that, models_equivalent, run_launch_bundle,
 };
-use crate::places::Places;
 use crate::transport::{error, hash};
 use crate::wire::{LaunchOptions, now_ms};
 use meridian_engine::adapter::{
@@ -371,9 +370,21 @@ fn agent_of(options: &LaunchOptions, recipe: &Recipe) -> (Option<String>, bool) 
     (agent, is_other)
 }
 
+pub fn works_elsewhere(recipe: &Recipe) -> Option<String> {
+    let places = &recipe.places;
+    places.task_dir_gone.then(|| {
+        let (gone, cwd) = (plain_path(&places.task_dir), plain_path(&places.cwd));
+        format!(
+            "its task directory {} can't be found, so it works in {}, and its agent is told so",
+            gone.display(),
+            cwd.display()
+        )
+    })
+}
+
 /// For a chat's person, before it starts, when its CLI starts elsewhere than it works.
 pub fn where_a_chat_works(recipe: &Recipe) -> Option<String> {
-    let Places { task_dir, cwd } = &recipe.places;
+    let (task_dir, cwd) = (recipe.places.works_in(), &*recipe.places.cwd);
     if task_dir == cwd {
         return None;
     }
@@ -525,22 +536,18 @@ impl Daemon {
         self.must_be_free(&thread.handle)?;
         let state = &thread.state;
         let mut recipe = state.recipe_to_go_on()?.clone();
+        recipe.places.settle()?;
         let config = &project.config.effective_config;
         let (mode, note) = match how {
             ResumeAs::Chat => (LaunchMode::NativeTui, false),
             ResumeAs::Spawn { note } => {
                 check_headless(config, recipe.harness)?;
-                project.check_spawn_directory(&recipe.places.task_dir)?;
+                project.check_spawn_directory(recipe.places.works_in())?;
                 (LaunchMode::Contained, note)
             }
         };
         recipe.mode = mode;
-        let most = caller.waking(
-            state.at_birth(),
-            &recipe.places,
-            note,
-            config.spawn.max_depth,
-        )?;
+        let most = caller.waking(state.at_birth(), note, config.spawn.max_depth)?;
         recipe.limits = Limits {
             may_spawn: recipe.limits.may_spawn,
             ..most
@@ -550,10 +557,12 @@ impl Daemon {
         Ok((recipe, texts))
     }
 
-    /// The profile that the next process of a conversation with this recipe needs anew, also a copy's: where it `is_due`, after `config
-    /// reload --force`, or for other `options`. `mode` is that of the next process. Everything else stays, above all the harness.
+    /// The profile that the next process of a conversation with this recipe needs anew, also a copy's: where it `is_due` (after
+    /// `config reload --force`, or because Mars was never asked for this thread, as for a session of Python Meridian's), or for
+    /// other `options`. `mode` is that of the next process. Everything else stays, above all the harness.
     pub async fn profile_again(
         &self,
+        handle: &str,
         (recipe, is_due): &(Recipe, bool),
         project: &Project,
         mode: LaunchMode,
@@ -614,7 +623,17 @@ impl Daemon {
             (mode, recipe.harness_chosen),
             env,
         );
-        let profile = profile.await?;
+        let profile = profile.await.map_err(|why| match why.kind() {
+            // Mars's own refusal, of which most are an agent or a skill that isn't there any more.
+            io::ErrorKind::Other if !is_other_agent => error(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "{why}. {handle} goes on only as what it is: bring that back, or start a new session from it with an agent \
+                     that is there: `spawn --from {handle} --agent NAME`"
+                ),
+            ),
+            _ => why,
+        })?;
         let routing = &profile.bundle.routing;
         let says = profile.bundle.execution_policy.effort.as_deref();
         // Another name for the model and effort it has is no reason to give up its cache. Some models have the effort in the CLI's name for

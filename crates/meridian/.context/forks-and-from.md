@@ -5,14 +5,14 @@ nothing of a conversation.
 
 ## Forks
 
-- **A session that was imported from Python Meridian can't be continued, forked or used with `--from` yet.** `State::must_be_ours` is
-  the one place that refuses it ([importing.md](importing.md)).
 - **New and forked spawns begin on one path** (`Daemon::begin`). A fork differs in what it is given (`daemon/fork.rs`):
   its parent's recipe with what was named for it over that (`launch::apply` on `LaunchOptions`, as for an ended thread that goes on), `Recipe::fork`,
   and a note ahead of its task. A request holds a new spawn, a continued one or a fork as a variant of `SpawnFrom`, with one `LaunchOptions`.
 - **Without words to the contrary a fork works where its parent does and may start what its parent may, and no deeper**
   (`Copied::recipe_within`). `--task-dir` changes where it works, and never where its CLI starts, as most CLIs find a session only from there.
   `--approval` counts as it is given.
+- **A fork has its parent's instructions and rules.** Where the parent has none yet, as a session of Python Meridian's that nothing here went on with
+  ([importing.md](importing.md)), Mars is asked for the fork alone (`Daemon::profile_again`): the parent's journal stays as the import wrote it.
 - **A fork is on its parent's work item unless `--work` names another** (`Copied::work`), also when somebody on another item starts it.
 - **A fork keeps all of its parent's `Recipe` that nobody names another for.** What changes the beginning of the prompt loses the
   provider's cache: another model, or other instructions, which come with another agent, a skill or a system prompt. That is for whoever

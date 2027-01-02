@@ -379,6 +379,9 @@ pub struct Telling {
     pub told_by: Option<String>,
     /// The conversation goes on, and may go by others.
     pub is_changed: bool,
+    /// What its agent is held to, where a conversation keeps that itself, as in OpenCode. Codex's server has one for all
+    /// ([`codex::Held`]).
+    pub policy: Policy,
 }
 
 /// What the server behind a TUI is started with. It has secrets, so it is never printed.

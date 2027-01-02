@@ -266,7 +266,7 @@ impl Daemon {
             .and_then(|it| it.before.instructions_held.clone());
         facts.extend(held.map(|name| Fact::InstructionsHeld { name }));
         let recipe = cleared.recipe();
-        let given = briefing::give(&project, &handle, created_work.as_deref(), recipe)?;
+        let given = briefing::give(&project, &handle, None, created_work.as_deref(), recipe)?;
         let opening = briefing::opening(&handle, &asked.caller, &given, &recipe.places);
         let introduction = introduction(&handle, opening, copied.as_deref(), &handoff);
         let mut message = first_message(
