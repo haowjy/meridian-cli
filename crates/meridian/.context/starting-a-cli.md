@@ -41,7 +41,7 @@ and `chat_start.rs` do this.
 ## What a conversation goes by
 
 - **Which instructions a conversation has is journaled with its thread** (`State::instructions_held`, by the name in
-  `inputs/`), and `State::may_lack` alone says from that whether the next process has to give them anew. Unknown counts
+  `inputs/`), and `Recipe::may_miss_in` alone says from that whether the next process has to give them anew. Unknown counts
   as lacking, so a kill between giving them and the record gives them twice and never not at all.
 - **To have none is known like any other text**, under an empty name (`Recipe::instructions`), and an agent is told when its
   instructions are taken away. Never take an absent name for that: it means that nobody knows.

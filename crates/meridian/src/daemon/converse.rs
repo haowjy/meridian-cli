@@ -13,8 +13,7 @@ use super::deliver::{LONGEST, MOST_IN_CHAT};
 use super::describe::Reader;
 use super::environment::Environment;
 use super::held::HeldMessage;
-use super::instructions::price;
-use super::launch::{Overrides, Profile, ResumeAs, Texts, must_be_takeable};
+use super::launch::{Overrides, Profile, ResumeAs, Texts, must_be_takeable, price};
 use super::openings::{Opening, OpeningKind};
 use super::process::Start;
 use super::requests::{Asked, invalid};
@@ -571,12 +570,10 @@ impl Daemon {
             .as_ref()
             .map(Profile::warnings)
             .unwrap_or_default();
-        let is_renewed = cleared.instructions_changed;
         warnings.extend(price(
             &thread.borrow().state,
             cleared.recipe(),
             &ready.project,
-            is_renewed,
         ));
         warnings.append(&mut cleared.warnings);
         if is_takeover || ready.profile.is_some() {

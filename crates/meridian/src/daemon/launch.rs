@@ -11,8 +11,8 @@
 use super::briefing;
 use super::policy::Rules;
 use super::requests::{Asked, invalid};
-use super::settings::Project;
-use super::state::{CallerRecord, Recipe};
+use super::settings::{Project, cache_ttl_ms};
+use super::state::{CallerRecord, Recipe, State};
 use super::thread::Thread;
 use super::{Daemon, Shared};
 use crate::config::load::place_in_project;
@@ -24,8 +24,10 @@ use crate::mars::{
 };
 use crate::places::Places;
 use crate::transport::{error, hash};
-use crate::wire::{ChatStartRequest, Continued, NewSpawn};
-use meridian_engine::adapter::{Approval, HarnessKind, refuses_message, tui_takes_instructions};
+use crate::wire::{ChatStartRequest, Continued, NewSpawn, now_ms};
+use meridian_engine::adapter::{
+    Approval, HarnessKind, NewInstructions, capabilities, refuses_message, tui_takes_instructions,
+};
 use meridian_engine::{LaunchMode, plain_path};
 use std::fs;
 use std::io;
@@ -586,6 +588,20 @@ impl Daemon {
         let caller = self.calling_thread(asked)?;
         Ok(caller.and_then(|it| it.borrow().state.work_dir_name.clone()))
     }
+}
+
+/// What a thread's next process costs whoever starts it by this recipe, where that has other instructions.
+pub fn price(state: &State, recipe: &Recipe, project: &Project) -> Option<String> {
+    let last = state.process.recipe()?;
+    let harness = recipe.harness;
+    let ttl_ms = cache_ttl_ms(Some(&project.config.effective_config), harness.name());
+    let reads_again = last.system_prompt_hash != recipe.system_prompt_hash
+        && capabilities(harness).new_instructions != NewInstructions::Added
+        && recipe.resume.is_some()
+        && state.cold_at(ttl_ms) > now_ms();
+    reads_again.then(|| {
+        "this session's instructions have changed, so its first turn reads the whole conversation again at full price".to_owned()
+    })
 }
 
 /// Whether going on with this model changes nothing, by any of the names that the thread's own has.

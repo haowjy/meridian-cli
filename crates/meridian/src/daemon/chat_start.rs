@@ -8,9 +8,8 @@ use super::converse::{conversation, only_showed};
 use super::dry_run::{length_of_instructions, would_start};
 use super::from::{Chosen, Handoff};
 use super::held::HeldMessage;
-use super::instructions::price;
 use super::launch::{
-    Overrides, Profile, ResumeAs, Texts, check_work, give_instructions, where_a_chat_works,
+    Overrides, Profile, ResumeAs, Texts, check_work, give_instructions, price, where_a_chat_works,
 };
 use super::plugins;
 use super::process::{SERVER_ENDED, tui_attempt};
@@ -322,12 +321,7 @@ impl Daemon {
             Some(thread) => thread.borrow().state.work_dir_name.clone(),
             None => work.or_else(|| handoff.work()),
         };
-        warnings.extend(price(
-            &before.borrow().state,
-            recipe,
-            project,
-            instructions_changed,
-        ));
+        warnings.extend(price(&before.borrow().state, recipe, project));
         let handle = thread.borrow().handle.clone();
         let (proc_num, attempt_id, _) = self.next_attempt(&thread);
         let follow = self.to_follow(&thread.borrow(), proc_num, recipe)?;
