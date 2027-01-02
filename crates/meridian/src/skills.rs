@@ -33,6 +33,12 @@ pub const SKILLS: &[Skill] = &[
         files: files!("handoff__meridian": "SKILL.md"),
     },
     Skill {
+        name: "md-validation__meridian",
+        when: "when checking Markdown links, guides or Mermaid diagrams before committing them",
+        for_leads: false,
+        files: files!("md-validation__meridian": "SKILL.md"),
+    },
+    Skill {
         name: "messaging__meridian",
         when: "when another session needs a message, one arrives, or a send fails",
         for_leads: false,
