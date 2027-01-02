@@ -286,6 +286,9 @@ impl LaunchRequest {
     }
 }
 
+/// Of every CLI that takes them as an argument.
+const SETTINGS_OPTION: &str = "--settings";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchPlan {
     pub program: PathBuf,
@@ -298,6 +301,21 @@ pub struct LaunchPlan {
     pub connection: Connection,
     /// For [`crate::AttemptSpec`].
     pub own_files: Option<OwnFiles>,
+}
+
+impl LaunchPlan {
+    /// To show to somebody. What the person's own files have is left out, as their logins may be in there.
+    pub fn shown_args(&self) -> Vec<String> {
+        let mut is_settings = false;
+        let args = self.args.iter().map(|it| {
+            let was_settings = std::mem::replace(&mut is_settings, it == SETTINGS_OPTION);
+            match was_settings {
+                true => "<settings>".to_owned(),
+                false => it.to_string_lossy().into_owned(),
+            }
+        });
+        args.collect()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -5,7 +5,7 @@ use crate::listing;
 use meridian::limits::Audience;
 use meridian::wire::{
     Awaited, ChatReports, HELD_DAYS, HeldUp, LastMessage, RefusedBy, RefusedTool, RunsOn, Status,
-    ThreadState, WaitEnd, duration,
+    ThreadState, WaitEnd, WouldStart, duration,
 };
 use serde_json::{Value, json};
 use std::io;
@@ -26,6 +26,59 @@ fn at_home(state: &ThreadState) -> (String, &str) {
         (Some(machine), Some((_, handle))) => (format!("On {machine}: "), handle),
         _ => (String::new(), &state.handle),
     }
+}
+
+/// A line for a person to read. It is no promise that their shell would take it.
+fn command_line(words: impl IntoIterator<Item = String>) -> String {
+    let is_plain = |it: char| it.is_alphanumeric() || "-_./=:,@+%".contains(it);
+    let words = words
+        .into_iter()
+        .map(|it| match it.is_empty() || !it.chars().all(is_plain) {
+            true => format!("'{}'", it.replace('\'', "'\\''")),
+            false => it,
+        });
+    words.collect::<Vec<_>>().join(" ")
+}
+
+/// For `--dry-run`.
+pub fn would_start(it: &WouldStart, json: bool) -> io::Result<String> {
+    if json {
+        return Ok(serde_json::to_string(it)?);
+    }
+    let path = |it: &PathBuf| listing::shown_path(it);
+    let by_harness = || "the harness's own choice".to_owned();
+    let size = |bytes: usize| format!("{bytes} bytes");
+    let mut lines = vec!["Nothing was started. This would start:".to_owned()];
+    let about = [
+        ("Harness", Some(it.harness.name().to_owned())),
+        ("Agent", it.agent.clone()),
+        ("Model", Some(it.model.clone().unwrap_or_else(by_harness))),
+        ("Effort", Some(it.effort.clone().unwrap_or_else(by_harness))),
+        ("Approval", Some(it.approval.to_string())),
+        ("May start spawns", (!it.may_spawn).then(|| "no".to_owned())),
+        ("Conversation of", it.conversation_of.clone()),
+        ("Work item", it.work.clone()),
+        ("Project", it.project_root.as_ref().map(path)),
+        ("Works in", Some(path(&it.task_dir))),
+        (
+            "Its CLI starts in",
+            (it.cwd != it.task_dir).then(|| path(&it.cwd)),
+        ),
+        ("Instructions", Some(size(it.instructions_bytes))),
+        (
+            "First prompt",
+            it.prompt
+                .as_ref()
+                .map(|it| format!("{}, whole with --json", size(it.len()))),
+        ),
+    ];
+    let about = about.into_iter().filter_map(|(what, it)| Some((what, it?)));
+    lines.extend(about.map(|(what, it)| format!("{what}: {it}")));
+    let program = it.program.display().to_string();
+    let words = std::iter::once(program).chain(it.args.iter().cloned());
+    lines.push(format!("Command: {}", command_line(words)));
+    lines.extend(it.warnings.iter().map(|it| format!("Warning: {it}")));
+    Ok(lines.join("\n"))
 }
 
 pub fn describe(state: &ThreadState) -> String {

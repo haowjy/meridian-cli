@@ -730,6 +730,9 @@ pub struct Task {
     pub work: Option<String>,
     /// A continued spawn keeps its own.
     pub description: Option<String>,
+    /// Do all but start it, and answer with [`WouldStart`]. An older build refuses it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dry_run: bool,
 }
 
 /// What a spawn begins from. Each says only what it may choose.
@@ -848,6 +851,40 @@ pub struct ChatStartRequest {
     /// What its person says first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    /// As in [`Task`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dry_run: bool,
+}
+
+/// What a start comes to, of which nothing has started. **No secret is in it**: no variable's value, and nothing of what the person's
+/// own files have.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct WouldStart {
+    #[schemars(with = "String")]
+    pub harness: HarnessKind,
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    /// Where the CLI starts.
+    pub cwd: PathBuf,
+    /// Where the agent works.
+    pub task_dir: PathBuf,
+    pub project_root: Option<PathBuf>,
+    pub agent: Option<String>,
+    /// Absent where the harness chooses.
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    #[schemars(with = "String")]
+    pub approval: Approval,
+    pub may_spawn: bool,
+    pub work: Option<String>,
+    /// The session whose conversation it goes on with or begins as a copy of.
+    pub conversation_of: Option<String>,
+    /// What it is given first, with what Meridian says before it.
+    pub prompt: Option<String>,
+    /// How long its instructions are, which are in a file that `args` names or that Meridian hands over otherwise.
+    pub instructions_bytes: usize,
+    /// Also which rules of its profile the harness can't be held to.
+    pub warnings: Vec<String>,
 }
 
 /// Where a chat's CLI runs. Only lists show it, so of what isn't known here nothing is lost that a chat needs.
@@ -1027,6 +1064,7 @@ pub enum ClientResponse {
     Accepted(Accepted),
     Held(HeldBack),
     ChatLaunch(ChatLaunch),
+    WouldStart(Box<WouldStart>),
     ChatExited {
         /// The chat that was on the screen last.
         shown_handle: String,

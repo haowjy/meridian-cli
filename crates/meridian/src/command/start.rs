@@ -47,6 +47,8 @@ pub struct Start {
     pub task_dir: Option<String>,
     pub work: Option<String>,
     pub prompt: Prompt,
+    /// Only what it would come to.
+    pub dry_run: bool,
 }
 
 impl Start {
@@ -58,6 +60,7 @@ impl Start {
             from: args.sources(),
             harness: parse_harness(args)?,
             agent: args.value("--agent")?,
+            dry_run: args.flag("--dry-run"),
             skills: args.skills()?,
             task_dir: args.value("--task-dir")?,
             work: args.value("--work")?,

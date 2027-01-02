@@ -1,7 +1,6 @@
 //! How a new spawn begins: what it needs from its project and from Mars, what is said against it, and its first line on
 //! disk. A fork (`fork.rs`) and another machine's start (`run_for.rs`) begin here too.
 
-use super::Daemon;
 use super::clearance::{Cleared, Launching, Seen};
 use super::converse::first_message;
 use super::environment::Environment;
@@ -14,6 +13,7 @@ use super::process::Start;
 use super::requests::{Asked, invalid};
 use super::settings::Project;
 use super::state::{Created, Fact, Recipe, ReportTo};
+use super::{Daemon, Shared};
 use crate::limits::{Caller, Limits};
 use crate::places::{Place, Places};
 use crate::wire::{Accepted, ClientResponse, NewSpawn, Task};
@@ -40,6 +40,15 @@ pub enum Source {
     Copy(Box<Copied>),
 }
 
+/// A spawn that only has to be written down and started.
+pub struct Ready {
+    pub thread: Shared,
+    /// As [`Daemon::next_attempt`] has it.
+    pub attempt: (u32, String, String),
+    pub start: Start,
+    pub accepted: Accepted,
+}
+
 impl Daemon {
     pub async fn new_spawn(
         self: &Rc<Self>,
@@ -63,7 +72,7 @@ impl Daemon {
         };
         match self.clear(asked, look).await? {
             Seen::Answer(answer) => Ok(answer),
-            Seen::Launch(cleared, ()) => self.begin(asked, &task, prepared, cleared, None),
+            Seen::Launch(cleared, ()) => self.begin_or_show(asked, &task, prepared, cleared).await,
         }
     }
 
@@ -197,9 +206,47 @@ impl Daemon {
         Launching::new((recipe, texts), before, project, env)
     }
 
+    /// What was asked for of this machine: with `--dry-run` only what it comes to.
+    pub async fn begin_or_show(
+        self: &Rc<Self>,
+        asked: &Asked,
+        task: &Task,
+        prepared: Prepared,
+        cleared: Cleared,
+    ) -> io::Result<ClientResponse> {
+        match task.dry_run {
+            true => {
+                let ready = self.ready_to_begin(asked, task, prepared, cleared, None)?;
+                self.spawn_to_be(ready).await
+            }
+            false => self.begin(asked, task, prepared, cleared, None),
+        }
+    }
+
     /// Have the spawn on disk before anything of it runs. `report_to` when it is another machine's, which gets its report.
     pub fn begin(
         self: &Rc<Self>,
+        asked: &Asked,
+        task: &Task,
+        prepared: Prepared,
+        cleared: Cleared,
+        report_to: Option<ReportTo>,
+    ) -> io::Result<ClientResponse> {
+        let Ready {
+            thread,
+            attempt,
+            start,
+            accepted,
+        } = self.ready_to_begin(asked, task, prepared, cleared, report_to)?;
+        self.start_process(thread.clone(), attempt, start)?;
+        let handle = accepted.handle.clone();
+        self.threads.borrow_mut().insert(handle, thread);
+        Ok(ClientResponse::Accepted(accepted))
+    }
+
+    /// Nothing of it is on disk yet.
+    fn ready_to_begin(
+        &self,
         asked: &Asked,
         task: &Task,
         Prepared {
@@ -211,7 +258,7 @@ impl Daemon {
         }: Prepared,
         mut cleared: Cleared,
         report_to: Option<ReportTo>,
-    ) -> io::Result<ClientResponse> {
+    ) -> io::Result<Ready> {
         let work = self.work_of(asked, task.work.clone())?;
         let work_dir_name = work.or_else(|| handoff.work());
         warnings.append(&mut cleared.warnings);
@@ -233,7 +280,6 @@ impl Daemon {
             note: false,
             warnings,
         };
-        let response = ClientResponse::Accepted(accepted);
         let created = Created {
             parent: asked.caller.parent_name(),
             work_dir_name,
@@ -264,10 +310,13 @@ impl Daemon {
             facts,
             cleared,
             message,
-            request: asked.record(&response)?,
+            request: asked.record(&ClientResponse::Accepted(accepted.clone()))?,
         };
-        self.start_process(thread.clone(), attempt, start)?;
-        self.threads.borrow_mut().insert(handle, thread);
-        Ok(response)
+        Ok(Ready {
+            thread,
+            attempt,
+            start,
+            accepted,
+        })
     }
 }

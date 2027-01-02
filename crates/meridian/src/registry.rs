@@ -137,7 +137,7 @@ pub static OPERATIONS: &[OperationSpec] = &[
     asked_for_by(
         "spawn",
         op::Spawn,
-        &["accepted", "unconfirmed"],
+        &["accepted", "would_start", "unconfirmed"],
     )
     .by(CallerPolicy::MaySpawn)
     .by_the_log(),
@@ -196,7 +196,7 @@ pub static OPERATIONS: &[OperationSpec] = &[
     asked_for_by(
         "chat",
         op::ChatStart,
-        &["chat_launch", "unconfirmed"],
+        &["chat_launch", "would_start", "unconfirmed"],
     )
     .by(PERSON_STARTS_CHATS),
     internal(op::ChatStarted, &["done"])

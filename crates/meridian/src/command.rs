@@ -25,7 +25,7 @@ pub use start::{How, Reading, Start};
 use std::io;
 use std::pin::Pin;
 use std::time::Duration;
-pub use thread::{describe, how_to_continue};
+pub use thread::{describe, how_to_continue, would_start};
 
 /// What one module here has: its commands and their part of the usage.
 pub struct Commands {

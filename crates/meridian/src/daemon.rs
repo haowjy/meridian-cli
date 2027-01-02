@@ -12,6 +12,7 @@ mod converse;
 mod courier;
 mod deliver;
 mod describe;
+mod dry_run;
 mod environment;
 mod follow;
 mod fork;
@@ -411,6 +412,16 @@ impl Daemon {
             }
             next += 1;
         }
+    }
+
+    /// Nothing was started under its handle, so the next one gets that.
+    fn take_back(&self, handle: &str) {
+        let last = match handle.starts_with('p') {
+            true => &self.last_spawn,
+            false => &self.last_chat,
+        };
+        let number = handle[1..].parse::<u64>().expect("it was given a number");
+        last.set(number - 1);
     }
 
     fn load(&self, found: &Found) -> io::Result<Option<Shared>> {

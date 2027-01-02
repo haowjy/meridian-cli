@@ -61,7 +61,7 @@ impl Texts {
     /// The rules of a profile by this name: of one that comes with this launch, or that was kept in `inputs`. **Without those that it
     /// is to be held to nothing starts.**
     pub fn rules(&self, name: &str, inputs: Option<&Path>) -> io::Result<Rules> {
-        let new = self.0.iter().find(|it| hash(it) == name).cloned();
+        let new = self.named(name).cloned();
         let kept = || {
             let inputs = inputs.ok_or(io::ErrorKind::NotFound)?;
             fs::read_to_string(inputs.join(name))
@@ -75,6 +75,11 @@ impl Texts {
             );
             error(io::ErrorKind::InvalidData, problem)
         })
+    }
+
+    /// Of one that isn't kept yet.
+    pub fn named(&self, name: &str) -> Option<&String> {
+        self.0.iter().find(|it| hash(it) == name)
     }
 
     pub fn keep(&self, thread: &Thread) -> io::Result<()> {

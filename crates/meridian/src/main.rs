@@ -56,6 +56,8 @@ usage:
                                    the root of the project that you are in, for a linked worktree the main checkout,
                                    and its agent is told where to work
       --work <name>                the work item it is part of; by default that of the first --from
+      --dry-run [--json]           start nothing, and print what would start: harness, model, effort, approval, directories and the
+                                   CLI's command, and which rules of the agent's profile that CLI can't be held to
       --continue <handle>          go on with an ended chat, in its directory. With -p it goes on at once
       --from <handle>              start a new chat whose agent is told, with your first prompt, where the work of this
                                    session stands: a chat's or a spawn's, or several with more than one --from. What it
@@ -201,7 +203,8 @@ fn in_runtime(command: impl Future<Output = io::Result<ExitCode>>) -> io::Result
 }
 
 enum Program {
-    Chat(Box<ChatStartRequest>),
+    /// And whether what it would start is to be told in JSON.
+    Chat(Box<ChatStartRequest>, bool),
     Attach {
         handle: String,
         machine: Option<String>,
@@ -215,9 +218,9 @@ enum Program {
 fn parse(mut args: Vec<String>, preferences: &Preferences) -> Result<Program, String> {
     let words: Vec<&str> = args.iter().map(String::as_str).take(2).collect();
     match words[..] {
-        [] => Ok(Program::Chat(parse_chat(Args::new(args))?)),
-        [option, ..] if option.starts_with('-') => Ok(Program::Chat(parse_chat(Args::new(args))?)),
-        ["chat", ..] => Ok(Program::Chat(parse_chat(Args::new(args.split_off(1)))?)),
+        [] => parse_chat(Args::new(args)),
+        [option, ..] if option.starts_with('-') => parse_chat(Args::new(args)),
+        ["chat", ..] => parse_chat(Args::new(args.split_off(1))),
         ["attach", ..] => {
             let mut args = Args::new(args.split_off(1));
             let machine = args.value("--machine")?;
@@ -228,7 +231,7 @@ fn parse(mut args: Vec<String>, preferences: &Preferences) -> Result<Program, St
                     Some(machine) => format!("{machine}/{handle}"),
                     None => handle,
                 });
-                return Ok(Program::Chat(request));
+                return Ok(Program::Chat(request, false));
             }
             let [handle] = args.positional("one handle")?;
             Ok(Program::Attach { handle, machine })
@@ -247,9 +250,9 @@ impl Program {
     async fn run(self) -> io::Result<ExitCode> {
         let mut client = Client::from_environment()?;
         match self {
-            Self::Chat(request) => {
-                client.asks_person = person::is_here();
-                chat::chat(&client, *request, environment()).await
+            Self::Chat(request, json) => {
+                client.asks_person = !json && person::is_here();
+                chat::chat(&client, *request, environment(), json).await
             }
             Self::Attach { handle, machine } => {
                 client.machine = machine;
@@ -272,7 +275,7 @@ impl Program {
     }
 }
 
-fn parse_chat(mut args: Args) -> Result<Box<ChatStartRequest>, String> {
+fn parse_chat(mut args: Args) -> Result<Program, String> {
     if args.value("--machine")?.is_some() {
         return Err(
             "a chat runs in this terminal; start it on the other machine itself".to_owned(),
@@ -291,7 +294,11 @@ fn parse_chat(mut args: Args) -> Result<Box<ChatStartRequest>, String> {
         );
     }
     let start = Start::read(&mut args, "chat", false)?;
+    let json = args.flag("--json");
     let [] = args.positional("only options")?;
+    if json && !start.dry_run {
+        return Err("a chat takes this terminal, so --json goes only with --dry-run".to_owned());
+    }
     if start.harness == Some(HarnessKind::Fake) && start.how.program.is_none() {
         return Err("--harness fake needs a --program".to_owned());
     }
@@ -313,7 +320,8 @@ fn parse_chat(mut args: Args) -> Result<Box<ChatStartRequest>, String> {
     }
     (request.resume, request.agent, request.skills) = (start.resume, start.agent, start.skills);
     (request.harness, request.from, request.work) = (start.harness, start.from, start.work);
-    Ok(request)
+    request.dry_run = start.dry_run;
+    Ok(Program::Chat(request, json))
 }
 
 /// What a chat may be given anew each time that it is opened.
@@ -335,6 +343,7 @@ fn chat_request(how: How) -> Result<Box<ChatStartRequest>, String> {
         from: Vec::new(),
         work: None,
         prompt: None,
+        dry_run: false,
     }))
 }
 

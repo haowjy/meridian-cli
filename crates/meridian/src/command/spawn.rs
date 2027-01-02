@@ -2,6 +2,7 @@
 
 use super::args::{Args, absolute};
 use super::start::{How, Reading, Start, read_named};
+use super::thread::would_start;
 use super::wait::Waiting;
 use super::{Action, Commands, Common, DONE, Reply, action, environment, say_warnings};
 use crate::client::{Client, unexpected};
@@ -59,6 +60,9 @@ pub const COMMANDS: Commands = Commands {
                                    again later, as by a message once it has ended, the spawn goes without
       --work <name>                the work item it is part of; by default yours
       --desc <text>                what it is for, in one line, for the lists
+      --dry-run                    start nothing, and print what would start: harness, model, effort, approval, directories and the
+                                   CLI's command, and which rules of the agent's profile that CLI can't be held to. --json has
+                                   the whole first prompt too. For a new spawn or a fork on this machine
       --bg                         return at once; --no-bg, which is the default, waits for the report. A spawn gets the report by itself once its turn has ended,
                                    and so does a chat, or with its person's next prompt. A person, or a chat in
                                    agy, gets it with `spawn wait`
@@ -179,6 +183,7 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
         task_dir,
         work,
         prompt,
+        dry_run,
     } = start;
     let How {
         program,
@@ -236,6 +241,7 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
             prompt: String::new(),
             work,
             description,
+            dry_run,
         },
         from,
         env,
@@ -259,7 +265,13 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
             for_tool,
             ..reading
         })?;
-        let mut accepted = accepted(client, ClientRequest::Spawn(request)).await?;
+        let mut accepted = match client.ask(ClientRequest::Spawn(request)).await? {
+            ClientResponse::Accepted(accepted) => accepted,
+            ClientResponse::WouldStart(it) => {
+                return Ok(Reply::new(would_start(&it, json)?, json, DONE));
+            }
+            other => return Err(unexpected(&other)),
+        };
         if !only_now.is_empty() {
             accepted.warnings.push(format!(
                 "--env isn't kept: {} has {} for now, and not if it is started again later, as by a message once it has ended",
@@ -269,13 +281,6 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
         }
         follow(client, accepted, background, json).await
     }))
-}
-
-async fn accepted(client: &Client, request: ClientRequest) -> io::Result<Accepted> {
-    match client.ask(request).await? {
-        ClientResponse::Accepted(accepted) => Ok(accepted),
-        other => Err(unexpected(&other)),
-    }
 }
 
 /// What is said of one that has started, and its report unless it runs in the background.

@@ -43,7 +43,10 @@ pub enum MarsError {
 impl fmt::Display for MarsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotInstalled => write!(f, "mars is not installed"),
+            Self::NotInstalled => write!(
+                f,
+                "mars is not installed: it is neither beside this program nor on the PATH"
+            ),
             Self::Bundle(err) => write!(f, "{err}"),
             Self::Refused(message) => {
                 let message = message.trim();

@@ -581,8 +581,9 @@ tool that can write too. To allow only one command, write an allowlist: `'*': de
 guard a cooperative agent against mistakes; they are not a boundary against an agent trying to
 break out.
 
-**In `meridian-next`**, the rewrite that isn't released yet, none of these four fields is applied yet: an agent
-runs with what your own settings for the CLI let it do. The start warns you and names the fields that it leaves out.
+**In `meridian-next`**, the rewrite that isn't released yet, `approval` and the tools and commands that `tools` denies
+hold. `sandbox` and `network` don't yet, `ask` counts as `deny`, and a list of the only tools it may use isn't applied.
+`meridian-next spawn -a NAME --prompt x --dry-run` names each rule that the harness can't be held to, and starts nothing.
 
 To change a package's agent for your project without editing it, put the same keys in an
 overlay:

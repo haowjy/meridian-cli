@@ -434,6 +434,20 @@ impl Daemon {
                 code,
                 signal,
             } => self.chat_exited(&handle, proc_num, code, signal).await,
+            ClientRequest::Spawn(SpawnRequest { task, from, .. })
+                if task.dry_run
+                    && (asked.runs_on.is_some() || matches!(from, SpawnFrom::Continued(_))) =>
+            {
+                let why = match from {
+                    SpawnFrom::Continued(_) => {
+                        "an ended spawn goes on by what it has, which `spawn show` names"
+                    }
+                    _ => "another machine settles a start by its own files. Give the command there",
+                };
+                Err(invalid(format!(
+                    "--dry-run shows a new spawn or a fork on this machine: {why}. Nothing was started"
+                )))
+            }
             ClientRequest::Spawn(SpawnRequest { task, from, env }) => {
                 let env = Environment::of(&asked.caller, env);
                 match (from, &asked.runs_on) {

@@ -11,7 +11,7 @@
 mod agy;
 
 use crate::client::{Client, unexpected};
-use crate::command::how_to_continue;
+use crate::command::{how_to_continue, would_start};
 use meridian::config::schema::{KEY_CATALOG, ReadBy};
 use meridian::ignore_interrupts;
 use meridian::image::Image;
@@ -38,6 +38,7 @@ pub async fn chat(
     client: &Client,
     mut request: ChatStartRequest,
     env: Vec<(String, String)>,
+    json: bool,
 ) -> io::Result<ExitCode> {
     let home = Home::from_environment()?;
     let harness = match &request.resume {
@@ -61,6 +62,10 @@ pub async fn chat(
     }
     let mut launch = match client.ask(ClientRequest::ChatStart(request)).await? {
         ClientResponse::ChatLaunch(launch) => launch,
+        ClientResponse::WouldStart(it) => {
+            println!("{}", plain(&would_start(&it, json)?));
+            return Ok(ExitCode::SUCCESS);
+        }
         other => return Err(unexpected(&other)),
     };
     for warning in &launch.warnings {

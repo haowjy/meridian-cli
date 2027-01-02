@@ -121,6 +121,6 @@
       "crates/meridian/src/daemon/deliver.rs#Daemon::next_step": "596739901c410f81ffc24bc988556cc229b405dbbb1102acf194b100344c05d7"
     },
     "fingerprint": "1442d7b22b211c4399ff79cc2b49e25cd6a840a28c4ed78449ea2e030b0729fb",
-    "specFingerprint": "a5200e84020e8df374776d1eab41c4e969420dd4b4bbfd67072dff1660e3e4b4"
+    "specFingerprint": "b7f20c2ddcb6bcfc9d17d5e0b2535451827e93eff688c19fd0e854d667f19cb0"
   }
 }

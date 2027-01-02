@@ -3,6 +3,7 @@
 
 use super::clearance::{Before, Cleared, Launching, Seen};
 use super::converse::{conversation, only_showed};
+use super::dry_run::About;
 use super::from::{Chosen, Handoff};
 use super::held::HeldMessage;
 use super::instructions::price;
@@ -187,14 +188,12 @@ impl Daemon {
                     None => Begun::New(handoff, request.work.take()),
                 };
                 let prompt = request.prompt.take();
-                self.start_chat(
-                    asked,
-                    begun,
-                    project,
-                    (warnings, prompt),
-                    native_id,
-                    cleared,
-                )?
+                let dry_run = request.dry_run;
+                let (warnings, started) = ((warnings, prompt, dry_run), native_id);
+                match self.start_chat(asked, begun, project, warnings, started, cleared)? {
+                    ClientResponse::ChatLaunch(launch) => launch,
+                    answer => return Ok(answer),
+                }
             }
         };
         self.complete(launch, project).await
@@ -289,10 +288,10 @@ impl Daemon {
         asked: &Asked,
         begun: Begun,
         project: &Project,
-        (mut warnings, prompt): (Vec<String>, Option<String>),
+        (mut warnings, prompt, dry_run): (Vec<String>, Option<String>, bool),
         native_id: Option<String>,
         mut cleared: Cleared,
-    ) -> io::Result<ChatLaunch> {
+    ) -> io::Result<ClientResponse> {
         let (continued, handoff, work) = match begun {
             Begun::Continued(thread) => (Some(thread), Handoff::default(), None),
             Begun::New(handoff, work) => (None, handoff, work),
@@ -326,6 +325,15 @@ impl Daemon {
         let handle = thread.borrow().handle.clone();
         let (proc_num, attempt_id, _) = self.next_attempt(&thread);
         let follow = self.to_follow(&thread.borrow(), proc_num, recipe)?;
+        // It has an address only once it runs.
+        let server =
+            (capabilities(recipe.harness).chat_client == ChatClient::ServersShim).then(|| {
+                TuiServer {
+                    url: "<its server>",
+                    secret_variable: tui_secret_variable(recipe.harness)
+                        .unwrap_or(PROXY_SECRET_VARIABLE),
+                }
+            });
         let plan = self.plan_chat(
             &thread.borrow(),
             recipe,
@@ -334,7 +342,7 @@ impl Daemon {
             PlannedFor {
                 policy: &cleared.policy,
                 own_dir: follow.as_ref().map(|it| &*it.directory),
-                server: None,
+                server: server.filter(|_| dry_run),
                 has_prompt: prompt.is_some(),
             },
         );
@@ -346,6 +354,34 @@ impl Daemon {
             )),
             None => problem,
         })?;
+        if dry_run {
+            let held = handoff.held(
+                prompt.as_ref().map_or(0, String::len),
+                std::iter::repeat(String::new()),
+            );
+            let texts = held.iter().map(HeldMessage::shown).chain(prompt);
+            let texts = Vec::from_iter(texts).join(
+                "
+
+",
+            );
+            if follow.is_some() {
+                warnings.push(format!(
+                    "{} gets --settings too, with what your own settings file allows, which is read when it starts",
+                    recipe.harness.name()
+                ));
+            }
+            let about = About {
+                thread: &thread.borrow(),
+                is_new,
+                work: work.or_else(|| handoff.work()),
+                conversation_of: continued.as_ref().map(|it| it.borrow().handle.clone()),
+                prompt: Some(texts).filter(|it| !it.is_empty()),
+                warnings,
+            };
+            let plan = (recipe.program.clone().unwrap_or(plan.program), plan.args);
+            return self.chat_to_be(about, project, plan, cleared);
+        }
         let process = ProcessState::new(
             proc_num,
             attempt_id.clone(),
@@ -435,7 +471,7 @@ impl Daemon {
             self.starting.update(|count| count + 1);
         }
         spawn_local(self.clone().supervise_chat(thread, proc_num, server));
-        Ok(answer)
+        Ok(ClientResponse::ChatLaunch(answer))
     }
 
     fn own_path(&self) -> io::Result<&str> {
