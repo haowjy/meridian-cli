@@ -6,6 +6,18 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.46.12] - 2027-01-02
+
+### Added
+- `meridian-next` takes the short options of today's `meridian`, and a chat's first prompt: `-a`, `-m`, `-p`, `-s`, `-f`, `-C`, `--prompt-file`, `--work`, `--yolo`, and `--env` for spawns. A chat no longer needs the word `chat`.
+- `--dry-run` for `meridian-next` chats and spawns prints what would start and which rules of the profile the CLI can't be held to, and starts nothing.
+- `meridian-next spawn rearm --reason "..." [--long]` keeps a spawn open while it waits for something that Meridian can't see, such as a CI run.
+
+### Changed
+- `meridian-next spawn done` needs no ID inside a spawn, and says that it took the request. Ctrl-C while waiting for a spawn says that the spawn runs on, and how to wait again or cancel.
+- `meridian-next` uses the Mars beside its own program before the one on `PATH`.
+- Antigravity (`agy`): when the model chooses `compact-now`, Meridian clears the input box, types `/compact` and presses Enter without reading the screen first, so a change in `agy`'s wording can't stop it.
+
 ## [0.46.11] - 2027-01-02
 
 ### Added
