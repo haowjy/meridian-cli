@@ -117,6 +117,10 @@ pub struct Recipe {
     /// As they were asked for, without what they bring along: that may be something else the next time that Mars is asked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<String>,
+    /// Agents that this session may start, as resolved from its profile and skills at launch.
+    /// Empty means all model-invocable ones; `None` only for sessions from before this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagents: Option<Vec<String>>,
     /// What it came to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
@@ -186,6 +190,7 @@ impl Recipe {
             cache_ttl_seconds: None,
             agent: None,
             skills: Vec::new(),
+            subagents: Some(Vec::new()),
             effort: None,
             effort_override: None,
             approval_override: None,
@@ -1094,6 +1099,13 @@ impl State {
             // What its profile says only that machine knows.
             Runs::There(_) => self.at_birth(),
         })
+    }
+
+    pub fn subagents(&self) -> Option<&[String]> {
+        match self.process.runs.as_ref()? {
+            Runs::Here(recipe) => recipe.subagents.as_deref(),
+            Runs::There(_) => None,
+        }
     }
 
     pub fn apply(&mut self, entry: Entry) {

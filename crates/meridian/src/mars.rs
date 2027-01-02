@@ -6,18 +6,18 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use crate::image::Image;
+use crate::transport::Home;
 use mars_schema::agent::{self, AgentMode};
 pub use mars_schema::launch_bundle::LaunchBundle;
 use mars_schema::launch_bundle::LaunchBundleError;
 use mars_schema::ordered::OrderedValue;
 use meridian_engine::LaunchMode;
 
-/// The harnesses that Mars routes to. It takes no other name.
-const HARNESSES: [&str; 5] = ["claude", "codex", "pi", "opencode", "agy"];
-
-/// Those of Mars's that this holds for.
+/// Those of the harnesses that Mars routes to that this holds for. It takes no other name, and we have some that it doesn't know.
 pub fn harnesses_that(is_so: impl Fn(&str) -> bool) -> Vec<String> {
-    let found = HARNESSES.into_iter().filter(|it| is_so(it));
+    let all = mars_schema::harness::ALL.iter().map(|it| it.as_str());
+    let found = all.filter(|it| is_so(it));
     found.map(str::to_owned).collect()
 }
 
@@ -194,6 +194,20 @@ pub fn beside(meridian: &Path) -> PathBuf {
     all.find(|it| it.is_file()).unwrap_or_else(|| "mars".into())
 }
 
+/// Mars for whoever runs this program, still without arguments.
+pub fn for_caller() -> Command {
+    // It makes nothing on disk: this may be all that is ever run of Meridian's.
+    let home = Home::environment_root().and_then(|root| Home::find(&root));
+    let own = home.and_then(|home| Ok(Image::own(&home)?.path));
+    let own = own.or_else(|_| std::env::current_exe());
+    let mut mars = Command::new(own.map_or_else(|_| "mars".into(), |it| beside(&it)));
+    // Else Mars writes files for a project without Meridian, and hooks that go around it.
+    if std::env::var_os("MERIDIAN_MANAGED").is_none() {
+        mars.env("MERIDIAN_MANAGED", "1");
+    }
+    mars
+}
+
 /// Run `mars build launch-bundle` using `caller_env` (never the daemon's own environment)
 /// and parse the returned bundle strictly with `mars_schema::launch_bundle::read`.
 pub fn run_launch_bundle(
@@ -283,7 +297,7 @@ fn run_mars_command(
 }
 
 /// The first error in what it printed, else whatever it said.
-fn refusal(stdout: &str, stderr: &str) -> String {
+pub fn refusal(stdout: &str, stderr: &str) -> String {
     let printed: serde_json::Value = serde_json::from_str(stdout).unwrap_or_default();
     let diagnostics = printed["diagnostics"].as_array();
     let said = |it: &serde_json::Value| it["message"].as_str().map(str::to_owned);

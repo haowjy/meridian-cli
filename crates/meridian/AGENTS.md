@@ -38,19 +38,24 @@ that asks a question and says the answer is its arguments and `question!` (`comm
 
 1. `command/<name>.rs`, and for a new file its `mod` and its line in `ALL`, both in `command.rs`. For a new `work` or `config` command,
    update the hint for an unknown subcommand in `Command::parse` too.
-2. `WITH_VALUE` in `command/args.rs` for a new option that takes a value, or `MAY_HAVE_VALUE` if the value is optional. A short form or another name
-   for one goes into `ALSO` there. An option that both a chat and a spawn take is read in `command/start.rs`. One of Python Meridian's that isn't
+2. `ALSO` in `command/args.rs` for a short form or another name of an option. Whether an option takes a value is said only where the command reads it
+   (`Args::value`, `optional_value` or `flag`). An option that both a chat and a spawn take is read in `command/start.rs`. One of Python Meridian's that isn't
    built is in `NOT_HERE`, with what to use instead: an agent that learned it there can't ask.
-3. `listing.rs`, for what a new kind of answer looks like to a person.
-4. `daemon/briefing.rs`, if agents should know of it without looking: that text is all that they are told of Meridian's commands.
+3. `OLD` in `command.rs`, where Python Meridian called it something else that agents use (`command/old.rs`). An old name has a parser of its own, so that it can
+   print what they take out of it, and goes one release later.
+4. `listing.rs`, for what a new kind of answer looks like to a person.
+5. `daemon/briefing.rs`, if agents should know of it without looking: that text is all that they are told of Meridian's commands.
+6. `skills/`, if agents need judgment that `-h` has no room for, or a guide there names what you change. `src/skills.rs` has them in the program, and says for each
+   when to read it, which is what `briefing.rs` tells every agent. They are separate from Python Meridian's in `src/meridian/mars/skills/`, which go with it: nearly
+   all that those say of commands, sandboxes and harnesses is otherwise here.
 
 **An operation of the daemon**, if none does what the command needs, is a variant of `ClientRequest` with its name (`wire.rs`; `target_mut` too if it is about a
 thread), its row and its sample in `registry.rs`, and an arm in `Daemon::perform` (`daemon/requests.rs`) that calls the module whose subject it is. A new kind of
 answer is a variant of `ClientResponse`.
 
 So a new command with an operation of its own touches its module and `command.rs`, `wire.rs`, `registry.rs` and `daemon/requests.rs`, beside the code that does the
-work. The compiler checks the dispatch arm and the test of `registry.rs` checks the rows and samples. Neither checks that the
-command is in `ALL`, that its options take values or that `target_mut` names its thread.
+work. The compiler checks the dispatch arm and the test of `registry.rs` checks the rows and samples. Clippy says of a
+command that isn't in `ALL` that its `COMMANDS` is never used. Nothing checks that `target_mut` names its thread.
 
 **A command that reads much reads it itself.** The daemon is one thread, so it only says where something is: `session log` asks it which
 CLI, store and ID a session has (`spawn.show`), finds and opens that in `transcripts.rs`, and makes its page in `session_log.rs`. All that touches the CLI's files is

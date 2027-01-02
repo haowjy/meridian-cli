@@ -1071,6 +1071,8 @@ impl Thread {
             task_dir: state.task_dir.clone(),
             cwd: state.cwd.clone(),
             runs_on: None,
+            may_spawn: None,
+            subagents: None,
         })
     }
 }

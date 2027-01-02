@@ -1,20 +1,18 @@
 //! `check`, and the three commands of Python Meridian that it is made of.
 
 use super::args::Args;
-use super::{Action, Common, DONE, Entry, FAILED, Reply, action, say_warnings};
+use super::{Action, Common, DONE, Entry, FAILED, OldName, Reply, action};
 use crate::check::{Check, Severity, run};
-use crate::client::program;
 use crate::listing;
 use meridian_engine::plain_path;
 use serde_json::json;
 use std::io;
 use std::path::PathBuf;
 
-pub const COMMANDS: &[Entry] = &[
-    Entry {
-        name: "check",
-        summary: "check links, Mermaid diagrams and guides",
-        usage: "\
+pub const COMMANDS: &[Entry] = &[Entry {
+    name: "check",
+    summary: "check links, Mermaid diagrams and guides",
+    usage: "\
 usage:
   meridian-next check [<path>...] [--strict]
 
@@ -29,36 +27,23 @@ usage:
   --strict    warnings are errors too. Broken links outside of guides are warnings
 
   A .kgignore in a directory you name leaves files out of `links`, as a .gitignore does.",
-        parse: |args, common| parse(args, common, None),
-    },
-    Entry {
-        name: "kg check",
-        summary: "old name for the links part of `check`",
-        usage: "\
-usage:
-  meridian-next kg check [<path>...] [--strict]
+    parse: |args, common| parse(args, common, None),
+}];
 
-  Only what `meridian-next check` finds about links. Use that instead.",
+pub const OLD: &[OldName] = &[
+    OldName {
+        name: "kg check",
+        instead: "check [<path>...] [--strict]",
         parse: |args, common| parse(args, common, Some(Check::Links)),
     },
-    Entry {
+    OldName {
         name: "mermaid check",
-        summary: "old name for the Mermaid part of `check`",
-        usage: "\
-usage:
-  meridian-next mermaid check [<path>...] [--strict]
-
-  Only what `meridian-next check` finds about Mermaid diagrams. Use that instead.",
+        instead: "check [<path>...] [--strict]",
         parse: |args, common| parse(args, common, Some(Check::Mermaid)),
     },
-    Entry {
+    OldName {
         name: "qi check",
-        summary: "old name for the guides part of `check`",
-        usage: "\
-usage:
-  meridian-next qi check [<path>...] [--strict]
-
-  Only what `meridian-next check` finds about AGENTS.md and .context/. Use that instead.",
+        instead: "check [<path>...] [--strict]",
         parse: |args, common| parse(args, common, Some(Check::Guides)),
     },
 ];
@@ -74,15 +59,7 @@ fn parse(mut args: Args, common: &mut Common, only: Option<Check>) -> Result<Act
     if is_default {
         paths.push(".".into());
     }
-    Ok(action(async move |client, json| {
-        let replaced = only.map(|_| {
-            let program = program();
-            format!(
-                "`{program} check` does this and two more checks at once, and replaces this command"
-            )
-        });
-        let replaced: Vec<_> = replaced.into_iter().collect();
-        let warnings = say_warnings(client, &replaced, json);
+    Ok(action(async move |_, json| {
         let checks = only.map_or(Check::ALL.to_vec(), |it| vec![it]);
         let asked = checks.clone();
         // Other calls of the tool go on meanwhile.
@@ -103,12 +80,8 @@ fn parse(mut args: Args, common: &mut Common, only: Option<Check>) -> Result<Act
             false => DONE,
         };
         let text = match json {
-            true => {
-                let mut answer = json!(report);
-                answer["warnings"] = json!(replaced);
-                answer.to_string()
-            }
-            false => warnings + &listing::findings(&report, &checks, in_dir.as_deref()),
+            true => json!(report).to_string(),
+            false => listing::findings(&report, &checks, in_dir.as_deref()),
         };
         Ok(Reply::new(text, json, code))
     }))
