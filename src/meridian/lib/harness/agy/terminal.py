@@ -127,16 +127,12 @@ def _require_compact_box(screen: str) -> None:
     lines = _screen_lines(screen)
     if (prompt := _prompt_lines(lines)) is not None:
         box, end = prompt
-        # The active suggestion must be /compact as well as the exact text in the box.
-        for index in range(end + 3, len(lines)):
-            if lines[index].lstrip() == "↑/↓ Navigate · enter Select · tab Complete":
-                if (
-                    box == ("/compact",)
-                    and lines[index - 1] == ""
-                    and lines[index - 2].lstrip().startswith("> /compact  ")
-                ):
-                    return
-                break
+        # Enter runs the menu's active row, so it must be /compact too. Don't match the
+        # key hint under the menu: agy rewords it between versions.
+        if box == ("/compact",) and any(
+            line.lstrip().startswith("> /compact  ") for line in lines[end + 1 :]
+        ):
+            return
     raise TerminalUnavailable("agy did not show exactly /compact before Enter")
 
 
