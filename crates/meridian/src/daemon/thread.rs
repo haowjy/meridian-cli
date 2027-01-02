@@ -3,6 +3,7 @@
 use super::deliver::Owed;
 use super::held::HeldMessage;
 use super::index::{Found, Index, Summary};
+use super::permissions::Attendance;
 use super::room::{Rest, Room};
 use super::state::{
     Answer, Assignment, Debt, Entry, Fact, MessageState, Outcome, Position, ProcessEnd,
@@ -113,6 +114,7 @@ pub struct Thread {
     /// By process: wakes the task that serves its shim's connection. A new connection replaces it.
     pub connections: BTreeMap<u32, Rc<Notify>>,
     pub changed: Rc<Notify>,
+    pub attendance: Attendance,
 }
 
 impl Thread {
@@ -138,6 +140,7 @@ impl Thread {
             given_up: BTreeMap::new(),
             connections: BTreeMap::new(),
             changed: Rc::default(),
+            attendance: Attendance::default(),
         }
     }
 
@@ -223,11 +226,6 @@ impl Thread {
     pub fn process_file(&self, proc_num: u32, extension: &str) -> PathBuf {
         let name = format!("{proc_num}.{extension}");
         self.directory.join("procs").join(name)
-    }
-
-    /// Perhaps with a journal that can't be read, or none yet.
-    pub fn is_on_disk(&self) -> bool {
-        self.directory.exists()
     }
 
     /// Never one that a power loss left a file of.
@@ -570,7 +568,7 @@ impl Thread {
                 self.rereading = None;
                 return Ok(false);
             };
-            let line = serde_json::from_slice::<LogLine>(line);
+            let line = log_for_state(line);
             if self.rereading.is_some() {
                 self.rereading = Some(log.offset);
                 if log.offset <= read.offset {
@@ -815,12 +813,9 @@ impl Thread {
                 others.push(format!("(Another reply: {place})"));
             }
         }
-        let declined = assignment.declined.iter();
-        let journal = self.journal_path();
-        others.extend(declined.map(|what| {
-            let what = room.fit(what, &journal);
-            format!("(Permission declined: {what})")
-        }));
+        // An agent reads this, so it has nothing of what was refused, nor anybody's words.
+        let refusals = assignment.refusals.iter();
+        others.extend(refusals.map(|it| format!("(Not allowed: {}, {})", it.tool, it.by.cause())));
         let running = assignment.running.iter();
         others.extend(running.map(|spawn| format!("(Still running: {spawn})")));
         if !others.is_empty() {
@@ -969,6 +964,11 @@ impl Thread {
         for permission in &mut permissions {
             room.fit_value(&mut permission.detail, &self.log_path());
         }
+        let mut refusals = found.map_or(Vec::new(), |it| it.refusals.clone());
+        for refusal in &mut refusals {
+            room.fit_value(&mut refusal.detail, &self.log_path());
+            refusal.why = (refusal.why.take()).map(|why| room.fit(&why, &self.journal_path()));
+        }
         // Of what another machine was given, only that one can say this.
         let mut undelivered = match state.process.remote() {
             Some(_) => Vec::new(),
@@ -1007,6 +1007,7 @@ impl Thread {
             exit_code: exit.and_then(|it| it.code),
             exit_signal: exit.and_then(|it| it.signal),
             permissions,
+            refusals,
             waiting_for: if settled {
                 Vec::new()
             } else {
@@ -1101,6 +1102,69 @@ fn is_kept(event: &HarnessEvent) -> bool {
             | HarnessEvent::UnknownMessage { .. }
             | HarnessEvent::Unknown
     )
+}
+
+fn log_for_state(line: &[u8]) -> serde_json::Result<LogLine> {
+    use serde::de::{
+        DeserializeSeed, IgnoredAny, IntoDeserializer, MapAccess, Visitor,
+        value::MapAccessDeserializer,
+    };
+    use serde::{Deserialize, Deserializer};
+
+    #[derive(Deserialize)]
+    struct StateLine {
+        line: u64,
+        ts_ms: u64,
+        #[serde(deserialize_with = "event")]
+        event: LogEvent,
+    }
+
+    // Skip feed-only fields before the internally tagged enum buffers the map. This works
+    // even when the log puts a payload before its type, without a second pass or a second enum.
+    struct WithoutToolPayload<M>(M);
+    impl<'de, M: MapAccess<'de>> MapAccess<'de> for WithoutToolPayload<M> {
+        type Error = M::Error;
+
+        fn next_key_seed<K: DeserializeSeed<'de>>(
+            &mut self,
+            key: K,
+        ) -> Result<Option<K::Value>, M::Error> {
+            while let Some(name) = self.0.next_key::<std::borrow::Cow<'de, str>>()? {
+                if matches!(name.as_ref(), "input" | "result") {
+                    self.0.next_value::<IgnoredAny>()?;
+                } else {
+                    return key.deserialize(name.into_deserializer()).map(Some);
+                }
+            }
+            Ok(None)
+        }
+
+        fn next_value_seed<V: DeserializeSeed<'de>>(
+            &mut self,
+            value: V,
+        ) -> Result<V::Value, M::Error> {
+            self.0.next_value_seed(value)
+        }
+    }
+
+    fn event<'de, D: Deserializer<'de>>(reader: D) -> Result<LogEvent, D::Error> {
+        struct StateEvent;
+        impl<'de> Visitor<'de> for StateEvent {
+            type Value = LogEvent;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an event object")
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<LogEvent, M::Error> {
+                LogEvent::deserialize(MapAccessDeserializer::new(WithoutToolPayload(map)))
+            }
+        }
+        reader.deserialize_map(StateEvent)
+    }
+
+    let StateLine { line, ts_ms, event } = serde_json::from_slice(line)?;
+    Ok(LogLine { line, ts_ms, event })
 }
 
 /// The whole lines of a log, from a byte on. The last may be half written, and is then left alone.

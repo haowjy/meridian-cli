@@ -63,12 +63,14 @@ schema v1):
 | `guardrail` | "Load before acting in sensitive areas." | safety boundaries |
 | `mode-shift` | "Change how you operate when loaded." | on-demand shifts in activity |
 | `checkpoint` | "Load at decision points to verify before continuing." | phase gates |
+| `method` | "Working method to follow while loaded; principles override it." | ad-hoc procedures and scaffolds for current models |
 | `reference` (default) | none | operational how-to |
 
-Principles come first, then guardrails, then everything else. Any other value is
-accepted, gets a bare heading, and sorts with `reference`. Pick the type whose line holds
-for the skill. (`metadata.mode: primary` is only for Meridian's own built-in skills, to
-show their trigger to primary/lead sessions only.)
+Principles come first, then guardrails, then `mode-shift`, `checkpoint`, and `method`,
+then `reference` and any other value. Any other value is accepted, gets a bare heading,
+and sorts with `reference`. Pick the type whose line holds for the skill.
+(`metadata.mode: primary` is only for Meridian's own built-in skills, to show their
+trigger to primary/lead sessions only.)
 
 ## Other Behavior
 

@@ -52,6 +52,7 @@ pub fn brief(event: &Event) -> Option<String> {
         Event::MessageSaved { ids: saved } => format!("saved {}", ids(saved)),
         Event::PermissionOpened { tool, .. } => format!("asks {tool}"),
         Event::PermissionClosed { decision, .. } => format!("closed {decision}"),
+        Event::PermissionRefused { tool, .. } => format!("refuses {tool}"),
         Event::BackgroundChanged { running } => format!("background {running}"),
         Event::ExecutionCompleted { text } => format!("completed {text}"),
         Event::ExecutionCancelled { interrupt_id, .. } => {

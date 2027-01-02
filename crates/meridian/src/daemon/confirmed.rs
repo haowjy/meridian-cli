@@ -14,7 +14,6 @@
 
 use super::Daemon;
 use super::requests::Asked;
-use super::settings::Project;
 use crate::config::load::{CompiledConfig, EnvStanding};
 use crate::git::PROJECT_FILE;
 use crate::transport::{hash, replace_private};
@@ -113,9 +112,9 @@ fn listed<'a>(names: impl ExactSizeIterator<Item = &'a str>) -> String {
 
 /// The variables of this project that wait for its owner to look at them, by name, and how they do that. For everyone, so without
 /// the values.
-pub fn open_env(project: &Project) -> Option<String> {
-    let root = plain_path(project.root.as_ref()?);
-    let env = &project.config.project_env;
+pub fn open_env(root: Option<&Path>, config: &CompiledConfig) -> Option<String> {
+    let root = plain_path(root?);
+    let env = &config.project_env;
     env.is_open().then(|| {
         format!(
             "these variables in `[env]` of {} don't count until the user has looked at them: {}. `meridian-next config confirm` in {} \

@@ -24,7 +24,8 @@ mod what_is_known;
 
 use home::{Home, LIMIT, first_log, handle_in, kill, output_of, shim_of, text};
 use machines::{Relay, machine, trusting, until};
-use meridian::wire::Status;
+use meridian::limits::Claim;
+use meridian::wire::{ClientRequest, ClientResponse, Status};
 use serde_json::{Value, json};
 use serving::Hub;
 use std::io::Write;
@@ -498,6 +499,7 @@ fn what_only_that_machine_can_do_it_does_for_the_spawn_here() {
 
     let asks = start("two", &["--permission"]);
     let handle = laptop.run(&[&asks[..], &["--bg"]].concat());
+    let person = laptop.attend_on(&handle, &desk);
     let asking = laptop.wait_until(&handle, |it| !it.permissions.is_empty());
     let mut attach = laptop.command(&["attach", &handle]);
     let attach = attach.stdin(Stdio::piped()).stdout(Stdio::piped());
@@ -506,6 +508,7 @@ fn what_only_that_machine_can_do_it_does_for_the_spawn_here() {
     writeln!(attach.stdin.take().unwrap(), "/allow {id}").unwrap();
     output_of(attach);
     assert_eq!(laptop.end(&handle).status, Status::Ok);
+    drop(person);
 
     // Without waiting for its own spawn.
     install_agent(&desk);
@@ -527,8 +530,12 @@ fn attach_stays_while_the_hub_is_away_and_goes_on_where_it_was() {
     let [laptop, desk] = two(&hub);
     let asks = start("ours", &["--permission"]);
     let ours = laptop.run(&[&asks[..], &["--bg"]].concat());
+    // Whoever is attached from here is gone for longer than what it asks for waits.
+    let _person = desk.attend("p2");
+    laptop.wait_until(&ours, |it| !it.permissions.is_empty());
     let own = ["spawn", "--bg", "--harness", "fake", "--program", AGENT];
     let own = desk.run(&[&own[..], &["--prompt", "its own", "--arg", "--permission"]].concat());
+    let _other = desk.attend(&own);
     let own = format!("desk/{own}");
     let attached = [(&*ours, "ours"), (&*own, "its own")].map(|(handle, prompt)| {
         let asking = laptop.wait_until(handle, |it| !it.permissions.is_empty());
@@ -566,11 +573,10 @@ fn a_spawn_there_says_that_it_waits_for_somebody_and_that_it_goes_on() {
     let mut hub = Hub::start();
     let [laptop, desk] = two(&hub);
     let asks = start("one", &["--permission", "--hold-ms", "600000"]);
-    let output = laptop.output(&[&asks[..], &["--json"]].concat());
-    assert_eq!(output.status.code(), Some(3), "{output:?}");
-    let waited: Value = serde_json::from_str(&text(&output.stdout)).unwrap();
-    assert_eq!(waited["wait"], "permission", "{waited}");
-    let request = waited["permissions"][0]["id"].as_str().unwrap();
+    laptop.run(&[&asks[..], &["--bg"]].concat());
+    let _person = desk.attend("p2");
+    let asking = desk.wait_until("p2", |it| !it.permissions.is_empty());
+    let request = &asking.permissions[0].id;
     let allow = |home: &Home, handle: &str| {
         let mut attach = home.command(&["attach", handle]);
         let mut attach = attach
@@ -587,7 +593,7 @@ fn a_spawn_there_says_that_it_waits_for_somebody_and_that_it_goes_on() {
         let rows = laptop.json(&["spawn", "list"]);
         rows["spawns"][0]["waiting_permission"] == true
     };
-    assert!(is_waiting());
+    until("that it waits", is_waiting);
     let table = desk.run(&["spawn", "list"]);
     assert!(table.contains("[for laptop]"), "{table}");
     // Somebody answers it on desk while the two can't hear each other.
@@ -609,27 +615,42 @@ fn only_the_person_here_hears_of_what_a_spawn_there_asks_for_and_answers_it() {
     let child = [&child[..], &DESK].concat();
     let gate = laptop.file("gate");
     let look = |handle: &str| json!(["spawn", "show", handle, "--json"]).to_string();
-    let answer = json!(["spawn", "answer", "p2", "1.9", "--allow", "--json"]).to_string();
+    let attach = json!(["attach", "p2"]).to_string();
     let (child, looks, there) = (json!(child).to_string(), look("p2"), look("desk/p2"));
     let mut args = vec!["spawn", "--bg", "--harness", "fake", "--program", AGENT];
     args.extend(["--prompt", "one", "--arg", "--hold-until", "--arg"]);
     args.push(gate.to_str().unwrap());
     let wait = json!(["spawn", "wait", "p2", "--timeout", "3", "--json"]).to_string();
-    for it in [&child, &wait, &looks, &there, &answer] {
+    for it in [&child, &wait, &looks, &there, &attach] {
         args.extend(["--arg", "--run-meridian", "--arg", it]);
     }
     let lead = laptop.run(&args);
-    laptop.wait_until(&lead, |it| it.unfinished_text.contains("only a person may"));
+    let _person = laptop.attend_on("p2", &desk);
+    let is_none = "\"permissions\":[]";
+    laptop.wait_until(&lead, |it| count(&it.unfinished_text, is_none) == 3);
     let said = laptop.show(&lead).unfinished_text;
-    assert_eq!(count(&said, "\"permissions\":[]"), 3, "{said}");
     assert!(!said.contains("/etc/hosts"), "{said}");
 
     // What its agent isn't told, this machine knows all the same.
     let open = laptop.show("p2").permissions;
     assert_eq!(open.len(), 1);
-    laptop.run(&["spawn", "answer", "p2", &open[0].id, "--allow"]);
+    let allow = ClientRequest::Answer {
+        handle: "p2".to_owned(),
+        request_id: open[0].id.clone(),
+        allow: true,
+        message: None,
+    };
+    let answer = laptop.ask(Claim::Owner, None, allow);
+    assert!(matches!(answer, ClientResponse::Done), "{answer:?}");
     let ended = laptop.end("p2");
     assert!(ended.report.contains("[allowed]"), "{ended:?}");
+    // Its agent was attached all the while.
+    let attached = laptop.wait_until(&lead, |it| it.unfinished_text.contains(" [allowed]"));
+    let said = attached.unfinished_text;
+    assert!(
+        !said.contains("asks to use") && !said.contains("[allow]"),
+        "{said}"
+    );
     std::fs::write(gate, "").unwrap();
     laptop.output(&["spawn", "cancel", &lead]);
 }
@@ -798,6 +819,7 @@ impl Home {
     fn backed_up(&self) -> tempfile::TempDir {
         let copy = tempfile::tempdir().unwrap();
         copy_into(&self.state(), &copy.path().join("state"));
+        copy_into(&self.ids(), &copy.path().join("ids"));
         copy
     }
 
@@ -821,6 +843,14 @@ impl Home {
             }
         }
         copy_into(&copy.path().join("state"), &self.state());
+        std::fs::remove_dir_all(self.ids()).unwrap();
+        copy_into(&copy.path().join("ids"), &self.ids());
+    }
+
+    fn ids(&self) -> PathBuf {
+        let ids = self.root.path().join("machine/ids");
+        std::fs::create_dir_all(&ids).unwrap();
+        ids
     }
 }
 
@@ -829,8 +859,11 @@ fn copy_into(from: &Path, to: &Path) {
     std::fs::set_permissions(to, from.metadata().unwrap().permissions()).unwrap();
     for entry in std::fs::read_dir(from).unwrap().map(Result::unwrap) {
         let to = to.join(entry.file_name());
-        match entry.file_type().unwrap().is_dir() {
+        let kind = entry.file_type().unwrap();
+        match kind.is_dir() {
             true => copy_into(&entry.path(), &to),
+            // An ID's claim, of which only the name counts here.
+            false if kind.is_symlink() => drop(std::fs::File::create(to).unwrap()),
             // The daemon works on meanwhile, and what it writes has another name until it is whole.
             false => match std::fs::copy(entry.path(), to) {
                 Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => {}

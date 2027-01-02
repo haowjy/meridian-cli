@@ -51,8 +51,9 @@ usage:
                                    were asked for by name for the first one count here too, unless you name others, and it
                                    works in the same directory: `meridian-next --from c12`
   meridian-next attach <handle>
-      Watch a spawn. Each line typed is a message; /interrupt ends its reply, /allow <id> and /deny <id>
-      answer a permission request. One on another machine is <machine>/<handle>.
+      Watch a spawn. Each line typed is a message; /interrupt ends its reply. What it asks permission for waits while you
+      are attached: /allow <id> [<answer>], also with your answer to a question of its, or /deny <id> [<why>]. Once nobody
+      has been for 5 seconds, it is declined. One on another machine is <machine>/<handle>.
   meridian-next attach --tui <handle> [--model <name>] [--program <path>] [--arg <argument>]
       Go on with a spawn's conversation yourself, in the harness's own screen, which this terminal then shows. Only
       while the spawn doesn't work: it never interrupts one. Messages for the spawn come there until you leave it, and
@@ -72,7 +73,8 @@ const END_OF_USAGE: &str = "
 A chat exits with its program's code, or with 128 and the number of the signal that ended it. `mars` exits with its own
 code, or with 127 if it isn't installed.
 Exit codes: 0 done, 1 failed, cancelled or refused, 2 wrong usage, 3 not finished yet.
-State is kept in $MERIDIAN_NEXT_HOME, or ~/.meridian-next without it.";
+State is kept in $MERIDIAN_NEXT_HOME, else in $MERIDIAN_HOME, which Python Meridian can share, and without
+either in ~/.meridian-next.";
 
 fn usage() -> String {
     let commands = format!(
@@ -225,7 +227,7 @@ impl Program {
             }
             Self::Attach { handle, machine } => {
                 client.machine = machine;
-                attach::attach(client, handle, environment()).await
+                attach::attach(client, handle, environment(), person::is_here()).await
             }
             Self::StopDaemon { json } => stop_daemon(&client, json).await,
             Self::Command(command) => {

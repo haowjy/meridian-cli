@@ -42,7 +42,7 @@ impl Log {
         Some(match event {
             Event::Enrolled => format!("{who} has joined"),
             Event::Left => format!(
-                "{who} has left. If a copy of its home comes with the same key, it is let in: `meridian-next hub revoke \
+                "{who} has left. It keeps its key, and is let in with it when it joins again: `meridian-next hub revoke \
                  {id}` ends that key"
             ),
             Event::Quarantined => format!(

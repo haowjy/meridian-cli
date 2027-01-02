@@ -3,7 +3,7 @@
 Before you add or change anything that another build may read or write: a fact, a log event, a field or a value on disk or on
 the wire, or a CLI. A build may be older or newer than whoever wrote what it reads.
 
-- **What a home holds is read by every later build**, from `state-version` 10 on (`STATE_VERSION` in `transport.rs`). A home with another
+- **What a home holds is read by every later build**, from `state-version` 11 on (`STATE_VERSION` in `transport.rs`). A home with another
   version than a build reads is refused, and nothing in it changes.
   - **Add freely** a fact, a log event or a field that an earlier build may ignore: it skips what it doesn't know, and then writes on
     below it. A new field is `#[serde(default)]` and left out while it is empty.
@@ -12,15 +12,35 @@ the wire, or a CLI. A build may be older or newer than whoever wrote what it rea
   - **Another CLI needs no higher version, and neither does one that is dropped.** A build reads any CLI's name (`HarnessKind::Unknown`). It
     lists and shows such threads, says that it can't run that CLI, and starts nothing in them. Raise the version only for a CLI whose open
     chat isn't followed from inside its TUI (another `ChatClient` than `InTheTui`): an earlier build would follow the wrong program.
-  - **A file that is written whole again loses what its writer doesn't know** (`machine.json`, all of `hub/`, `confirmed.json`). A field
+  - **A file that is written whole again loses what its writer doesn't know** (all of `hub/`, `confirmed.json`). A field
     there that must not be lost raises that file's own `v`, or `STATE_VERSION` where it has none.
   - What only the index has is no promise. Raise `index::VERSION` when a list shows something new, and it is made again from the journals.
+- **Python Meridian uses the same home at the same time**, and a released one can't be changed after the fact. Each of these is as Python
+  has it, so change it only together with that:
+  - **A thread's ID is a claim in `machine/ids/`** (`ids.rs`), which one program alone can make. Never work an ID out from the index, a
+    directory or a counter: the other program may have given it out.
+  - **`machine.json` is made once and never written again** (`machine.rs`). Python renames a machine there, and keeps the fields that it
+    doesn't know.
+  - **A folder without a committed project ID is called `adhoc.<name>.<hash>`** (`id_of_folder` in `config/load.rs`), also one outside of any
+    project.
+  - **`config.toml` is changed under `locks/user-config.lock`** (`config/edit.rs`).
+
+  Python's own are `projects/`, `context/` and the rest: write nothing there. This program's own are `state/`, `run/`, `secrets/`, `hub/`, `clients/`
+  and `bin/meridian`.
 - **The shim's part of `wire.rs` is a promise once `meridian-next` is released**: what its stdin carries, the
   greeting, the commands and the log's lines. A shim keeps its build while daemons are replaced, so either side may be
   the older one. Add a name; never change or reuse one.
 - **Only the log events in that promise may decide an outcome**, so a build can skip any other that it doesn't know. A
   CLI's shim takes the commands in `COMMANDS`, that of a server only `SERVER_COMMANDS`; check `ShimHello::commands`
   before sending any other.
+- **Tool payloads stay in the feed.** The shim's log can carry a native JSON `input` on `tool.start` and `result` on
+  `tool.end`. Neither is required, including in older logs. The ends share the call's `id` and, for a child call,
+  `subagent` (the native scope that identified it). A preview has `truncated: true`, `original_bytes` and `preview`;
+  see [which payloads can be cut](../../meridian-engine/.context/clis.md#tool-calls-in-the-feed).
+  The journal keeps none of these fields. The state reader skips payloads before the tagged event is decoded,
+  including after restart; forwarding still reads the original line.
+  `meridian-next attach p1` shows short plain-text call summaries, labels subagent calls and shows reported
+  failures. Use `meridian-next attach --tui p1` to open the native conversation for details.
 - **A build refuses a start that it can't read all of**, from a program on its own machine and from another one: `NewSpawn`,
   `ChatStartRequest` and what else a start is made of have `deny_unknown_fields`, and so has every type inside them, as it doesn't reach into those. Leave out a new field there where it has no value
   (`skip_serializing_if`), or an older build refuses every start. One for another machine is journaled as it was asked for (`There::start`): a build that

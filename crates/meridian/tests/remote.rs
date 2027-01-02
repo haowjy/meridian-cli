@@ -315,6 +315,7 @@ fn attach_shows_another_machines_spawn_and_passes_on_what_is_typed() {
     let hub = Hub::start();
     let [laptop, desk] = trusting(&hub);
     desk.start("one", &["--permission", "--hold-ms", "300"]);
+    let _person = desk.attend("p1");
     let asking = desk.wait_until("p1", |it| !it.permissions.is_empty());
     let mut attach = laptop.command(&["attach", "desk/p1"]);
     let attach = attach.stdin(Stdio::piped()).stdout(Stdio::piped());

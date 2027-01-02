@@ -34,7 +34,14 @@ from meridian.lib.core.permission_policy import (
     network_policy_element,
     rule_element,
 )
+from meridian.lib.core.tools import ToolAction, ToolRule
 from meridian.lib.harness.agy.state import user_settings_path
+from meridian.lib.harness.agy.user_settings import agy_tool_hook_settings
+from meridian.lib.harness.projections.tool_extension_policy import (
+    ExtensionPolicy,
+    native_rules_hook_policy,
+)
+from meridian.lib.harness.user_settings import user_settings_problem
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
 from meridian.lib.launch.permissions import meridian_tool_report
 
@@ -54,6 +61,8 @@ class AgyPermissions:
     lines: tuple[ReportLine, ...]
     unsandboxed: bool
     cli_args: tuple[str, ...]
+    # The carried shell rules again, for the user-level PreToolUse hook (``user_settings.py``).
+    tool_hook: ExtensionPolicy | None = None
 
 
 class AgyLaunchSpec(ResolvedLaunchSpec):
@@ -99,7 +108,7 @@ def _split_settings_arg(args: tuple[str, ...]) -> tuple[str | None, tuple[str, .
 def _read_settings(source: str, *, inline: bool, cwd: Path) -> dict[str, object]:
     """A settings document: inline JSON (``--settings`` value) or the file at ``source``."""
 
-    text = source if inline else (cwd / Path(source).expanduser()).read_text()
+    text = source if inline else (cwd / Path(source).expanduser()).read_text("utf-8-sig")
     doc: object = json.loads(text)
     if not isinstance(doc, dict):
         raise ValueError("not a JSON object")
@@ -251,6 +260,43 @@ def _network_line(policy: PermissionPolicy) -> ReportLine:
     )
 
 
+def _hook_checks(rule: ToolRule, *, interactive: bool) -> bool:
+    """Whether the ``PreToolUse`` hook checks a carried rule too.
+
+    An interactive ask stays agy's alone: a later hook's ``allow`` drops a plain ``ask``, and
+    ``force_ask`` takes agy's "always allow" choices away.
+    """
+
+    return (
+        rule.capability == "bash"
+        and rule.pattern is not None
+        and (rule.action == "deny" or (rule.action == "ask" and not interactive))
+    )
+
+
+def _attaches_to_server(args: tuple[str, ...]) -> bool:
+    flags = (arg.lstrip("-").partition("=") for arg in args if arg.startswith("-"))
+    return any(name == "server" and value != "false" for name, _, value in flags)
+
+
+def rules_shared_server_unhooks(spec: ResolvedLaunchSpec) -> tuple[str, ...]:
+    """The denied commands only agy's own rules hold because the person passed ``--server``.
+
+    The server's hooks don't get the launch's environment, so ours does nothing there. A
+    ``sharedServer`` setting needs no such care: the launch overrides it (``STANDALONE_ENV``).
+    """
+
+    if not _attaches_to_server(spec.extra_args):
+        return ()
+    return tuple(
+        rule_element(rule)
+        for rule in spec.permission_policy.rules
+        if rule.covered_by is None
+        and rule.native_permission
+        and _hook_checks(rule, interactive=spec.interactive)
+    )
+
+
 def _merge_settings(
     doc: dict[str, object],
     carried: dict[str, list[str]],
@@ -347,6 +393,11 @@ def compile_agy_permissions(
     lines = [line for line in decided if line is not None]
 
     carried: dict[str, list[str]] = {"deny": [], "ask": []}
+    hooked: list[tuple[str, str, ToolAction]] = []
+    unhooked = rules_shared_server_unhooks(spec)
+    hook_note = "a PreToolUse hook also checks the command before another hook changes it"
+    if unhooked or user_settings_problem(agy_tool_hook_settings()) is not None:
+        hook_note = "only agy's own rules hold it, after your hooks have changed the command"
     for rule in policy.rules:
         permissions = list(rule.native_permission)
         if rule.covered_by is not None or rule.action == "allow" or not permissions:
@@ -362,11 +413,15 @@ def compile_agy_permissions(
                 ReportLine(rule_element(rule), "unsupported", "your --settings cannot be read")
             )
             continue
+        checked = _hook_checks(rule, interactive=spec.interactive)
+        if checked and rule.pattern is not None and not unhooked:
+            hooked.append((f"bash({rule.pattern})", rule.pattern, rule.action))
         lines.append(
             ReportLine(
                 rule_element(rule),
                 "partial" if action != rule.action else "native",
                 f"--settings permissions.{action}: {', '.join(permissions)}"
+                + (f"; {hook_note}" if checked else "")
                 + (
                     "; ask becomes deny headless so the turn can continue"
                     if action != rule.action
@@ -440,7 +495,12 @@ def compile_agy_permissions(
     if settings is not None:
         flags += ["--settings", settings]
     return AgyPermissions(
-        settings, extra_args, tuple(lines), unsandboxed=unsandboxed, cli_args=tuple(flags)
+        settings,
+        extra_args,
+        tuple(lines),
+        unsandboxed=unsandboxed,
+        cli_args=tuple(flags),
+        tool_hook=native_rules_hook_policy(hooked, interactive=spec.interactive),
     )
 
 

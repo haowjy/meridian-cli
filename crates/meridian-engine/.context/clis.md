@@ -37,6 +37,29 @@ In there, by the conversation's ID (`transcript.rs` of each CLI):
 
 Not seen from outside: Pi's `sessionDir` setting and `--session-dir`, and a wrapper program that sets one of the variables itself.
 
+## Tool calls in the feed
+
+Both ends use the harness's call ID. Only a child of the followed conversation contributes child calls;
+its tools don't split the parent's text. Input or result may be absent if the CLI doesn't provide it,
+and a CLI killed during a call may never send the end.
+
+Child call tracking ends at Claude's idle boundary, at a Codex child turn or thread end, and at an
+OpenCode child execution boundary. After a gap, OpenCode keeps in-flight child calls only for sessions
+still reported active; it cannot recover missed child tool events from the parent's transcript.
+
+| CLI | Input and output | Native transcript compared to the stream |
+| --- | --- | --- |
+| Claude | `tool_use.input` and matching `tool_result.content`; the child stream identifies its parent tool call. | The long shell result was already a persisted-output notice in JSONL and stream, not the complete shell output. The native sidecar holds the rest. |
+| Codex | Tool item fields: e.g. `command`, `changes`, `arguments`, and `aggregatedOutput` with `exitCode` for a command. Child tool items follow a known child thread. | The rollout's `item_completed` held the same full command output as `item/completed`. |
+| Antigravity | `tool_info.parameters` and `tool_info.output` or `tool_info.error`, paired by step index. An invocation can identify a child with `subagent_info`, but its own calls aren't in the parent stream. An edit may give only the file path, with no result. | The long command came as a preview pointing to a separate native file. The parent stream does not have the complete tool record. |
+| OpenCode | The name comes from `session.tool.input.started`, the finished input from `session.tool.called`, and the result from `session.tool.success` or `session.tool.failed`. On a missed stream, the main transcript's tool part gives the same call ID, input and result. A known child has its own events, but the catch-up transcript only covers the main session. | The native database's tool part matched the stream's `content`, including OpenCode's own long shell preview. |
+| Pi | RPC `args` and `result`, paired by `toolCallId`. Pi has no built-in subagent tool with a child stream. | RPC had additional structured output that was not in the session JSONL. |
+
+Meridian previews Codex command output and OpenCode success content only, up to 16 KiB of UTF-8 text
+or compact JSON. This leaves ordinary command outputs in the feed while avoiding a second copy of long
+outputs already recoverable in the native transcript. The preview marks the original byte count. Other
+payloads are kept as received; the CLI itself may already have shortened them.
+
 ## Claude
 
 - **A message that starts an execution goes to Claude as `priority: "later"`**, or one Claude starts by itself
@@ -60,6 +83,10 @@ Not seen from outside: Pi's `sessionDir` setting and `--session-dir`, and a wrap
 - **Which model a fork without `--model` runs on isn't settled**: the last one of the conversation in one run, the
   configured one in another. A fork is given its parent's. Nobody tells Meridian of a `/model` in the TUI, so a fork of
   such a chat runs on the model that the chat began with, and its cache is cold.
+- **What Claude refuses by itself comes as `system/permission_denied`**, with a `message` whose first sentence is the reason and
+  the rest advice to the model (2.1.358). Our own denial of a `can_use_tool` raises none, so nothing is reported twice.
+- **`AskUserQuestion` comes as `can_use_tool` too**, and `updatedInput.answers` takes any words for each question. Allowed
+  without them, the model is told that the person didn't answer.
 
 ### A mod in a person's Claude
 
@@ -136,6 +163,8 @@ What `clients/claude/register.ts` rests on, 2.1.358:
   again: the turn that would take it says whether it did.
 - **Codex's request to allow a file change names only its item.** The paths and the diff came before in that item
   (`item/started`), and the adapter puts them into the request's detail as `changes`.
+- **Codex's answers to most approvals have no room for words**, so the reason of a denial goes as a `turn/steer` just before
+  it. The turn waits for the answer, so the model reads both together.
 
 ## Pi
 
@@ -203,7 +232,9 @@ What `clients/pi/meridian-next.ts` rests on, 1.12.0:
 - **`agy` exits after an interrupt and after every result but `SUCCESS`.** Its adapter isn't
   ready for another message from then on, because `agy` would lose it.
 - **`agy` lists a denied action in every later `result` of the process**, once for each kind. So only a new entry, or
-  an execution that ends on a tool the model never answered, was denied.
+  an execution that ends on a tool the model never answered, was denied. That ends the execution, so its agent can't go on.
+  What a deny rule of the settings refuses is in no such list, and the agent goes on: only the text of the tool's error, `permission
+  check failed`, tells it (1.6.7).
 
 - **`agy` forks only as `agy acp`** (`session/fork`), which saves the fork without a message or a model call. A plain
   `agy --conversation` then resumes it. Nothing of the conversation is cached.

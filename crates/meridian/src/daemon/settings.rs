@@ -4,17 +4,18 @@
 use super::confirmed::open_env;
 use super::requests::{Asked, invalid};
 use super::state::{Created, Fact};
-use super::{Daemon, PROJECT, Shared};
-use crate::config::load::{CompiledConfig, EnvStanding, ReloadError, load, resolve_project_root};
+use super::{Daemon, Shared};
+use crate::config::load::{
+    CompiledConfig, EnvStanding, ReloadError, load, resolve_project_identity, resolve_project_root,
+};
 use crate::config::schema::{ConfigWarning, MeridianConfig, ReadBy, Secrecy, key_meta};
 use crate::config::snapshot::{ConfigRow, config_row, config_rows};
 use crate::git::PROJECT_FILE;
 use crate::limits::{Caller, is_variable};
-use crate::places::Place;
 use crate::transport::error;
 use crate::wire::{
     ClientResponse, ConfigNotice, ConfigReloaded, ConfigSetting, ConfigShown, EnvReview,
-    ForcedRebuild, ThreadState, now_ms,
+    ForcedRebuild, now_ms,
 };
 use meridian_engine::adapter::{HarnessKind, capabilities};
 use std::io;
@@ -38,16 +39,6 @@ pub struct Project {
 }
 
 impl Project {
-    fn new(root: Option<PathBuf>, config: Arc<CompiledConfig>) -> Self {
-        let identity = config.project_identity.as_ref();
-        Self {
-            id: identity.map_or(PROJECT.to_owned(), |it| it.id.clone()),
-            shared: identity.is_some_and(|it| it.shared),
-            root,
-            config,
-        }
-    }
-
     /// With the `MERIDIAN_*` variables of the environment that something is to be started with.
     pub fn with_variables(self, caller: &Caller, env: &[(String, String)]) -> io::Result<Self> {
         let variable = |name: &str| {
@@ -58,19 +49,6 @@ impl Project {
         let config = config.with_variables(ReadBy::Launch, caller.is_owner(), variable);
         let config = config.map_err(|problem| invalid(problem.to_string()))?;
         Ok(Self { config, ..self })
-    }
-
-    /// Whether this thread belongs to the same project as what works in `place` of this one. **Having no project is nothing that
-    /// two threads share**, though they have the same ID by it: outside of any, the directory stands for it.
-    pub fn is_of(&self, place: &Place, thread: &ThreadState) -> bool {
-        match (&self.root, &thread.project_root) {
-            (Some(_), Some(_)) => self.id == thread.project,
-            (None, None) if thread.machine.is_none() => {
-                let here = place.look();
-                here.is_ok_and(|it| thread.task_dir == Some(it))
-            }
-            _ => false,
-        }
     }
 
     /// A thread that begins in it, with so many levels of spawns below it.
@@ -118,19 +96,19 @@ fn notice(warning: &ConfigWarning, caller: &Caller) -> ConfigNotice {
 }
 
 /// Why the project's own variables don't count, where they don't.
-fn env_notice(project: &Project) -> Option<ConfigNotice> {
-    let is_declined = project.config.project_env.standing == EnvStanding::Declined;
+fn env_notice(root: Option<&Path>, config: &CompiledConfig) -> Option<ConfigNotice> {
+    let is_declined = config.project_env.standing == EnvStanding::Declined;
     let declined = || {
         "none of the project's own variables counts, as the user has said. `meridian-next config confirm` asks again".to_owned()
     };
     let (code, message) = match is_declined {
         true => ("declined_env", declined()),
-        false => ("unconfirmed_env", open_env(project)?),
+        false => ("unconfirmed_env", open_env(root, config)?),
     };
     Some(ConfigNotice {
         code: code.to_owned(),
         key: "env".to_owned(),
-        path: project.root.as_ref().map(|it| it.join(PROJECT_FILE)),
+        path: root.map(|it| it.join(PROJECT_FILE)),
         message,
     })
 }
@@ -176,13 +154,19 @@ impl Daemon {
     /// The project of a directory, with its configuration as the files have it now. For whoever asks, that is
     /// [`project_for`](Self::project_for).
     pub fn project_at(&self, directory: &Path) -> io::Result<Project> {
-        self.project_in(resolve_project_root(directory))
-    }
-
-    /// The project with this root.
-    pub fn project_in(&self, root: Option<PathBuf>) -> io::Result<Project> {
+        let root = resolve_project_root(directory);
         let config = self.configuration(root.as_deref())?;
-        Ok(Project::new(root, config))
+        // Outside of any project each directory stands for itself, as for Python Meridian.
+        let identity = match &config.project_identity {
+            Some(identity) => identity.clone(),
+            None => resolve_project_identity(directory, None),
+        };
+        Ok(Project {
+            id: identity.id,
+            shared: identity.shared,
+            root,
+            config,
+        })
     }
 
     /// The project that a thread began in, or none, wherever whoever asks is. Take it once for each request.
@@ -371,7 +355,7 @@ impl Daemon {
             .last_reload_error(root.as_deref())
             .map(ToString::to_string);
         let notices = config.warnings.iter().map(|it| notice(it, caller));
-        let project = Project::new(root.clone(), config.clone());
+        let about_env = env_notice(root.as_deref(), &config);
         let mut above = root.iter().flat_map(|it| it.ancestors());
         Ok(ConfigShown {
             generation: config.generation,
@@ -381,7 +365,7 @@ impl Daemon {
                 .map(Path::to_owned),
             project_root: root,
             last_reload_error: problem,
-            warnings: notices.chain(env_notice(&project)).collect(),
+            warnings: notices.chain(about_env).collect(),
             settings: rows
                 .map(|row| setting(row, caller))
                 .collect::<io::Result<_>>()?,
