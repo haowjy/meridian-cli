@@ -175,7 +175,7 @@ pub const RULES: Rules = Rules {
                 ),
                 ("reading for an agent", &["files"]),
                 ("connections and the home", &["transport"]),
-                ("text for a terminal", &["plain"]),
+                ("texts", &["plain", "skills"]),
                 ("shim lock and detaching", &["lib"]),
                 ("system", &["platform"]),
             ],

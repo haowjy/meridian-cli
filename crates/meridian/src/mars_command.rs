@@ -5,17 +5,16 @@
 //! permissions and sandbox apply to the shell and not to that tool. `spawn subagents` runs it for that tool too, as `agents list` only reads.
 
 use crate::client::program;
-use meridian::image::Image;
 use meridian::limits::PROJECT_VARIABLE;
+use meridian::mars::for_caller;
 use meridian::plain::{aside, plain};
 use meridian::run_instead;
-use meridian::transport::Home;
 use meridian_engine::plain_path;
 use serde_json::Value;
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{ExitCode, Stdio};
 
 /// As a shell says that a command isn't there, or can't be run. A hook of Claude's that exits with 2 would block what it is
 /// about.
@@ -23,7 +22,7 @@ const NOT_FOUND: u8 = 127;
 const NOT_RUN: u8 = 126;
 
 pub fn run(args: Vec<OsString>) -> ExitCode {
-    let mut mars = mars();
+    let mut mars = for_caller();
     if let Some(Elsewhere { here, project }) = elsewhere(&args) {
         let (here, shown) = (plain_path(&here), project.display());
         aside(&plain(&format!(
@@ -49,21 +48,6 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
     code.into()
 }
 
-/// Mars for this caller, still without arguments.
-pub fn mars() -> Command {
-    // It makes nothing on disk: this may be all that is ever run of Meridian's.
-    let home = Home::environment_root().and_then(|root| Home::find(&root));
-    let own = home.and_then(|home| Ok(Image::own(&home)?.path));
-    let own = own.or_else(|_| std::env::current_exe());
-    let mut mars =
-        Command::new(own.map_or_else(|_| "mars".into(), |it| meridian::mars::beside(&it)));
-    // Else Mars writes files for a project without Meridian, and hooks that go around it.
-    if std::env::var_os("MERIDIAN_MANAGED").is_none() {
-        mars.env("MERIDIAN_MANAGED", "1");
-    }
-    mars
-}
-
 struct Elsewhere {
     here: PathBuf,
     /// The session's.
@@ -84,7 +68,7 @@ fn elsewhere(args: &[OsString]) -> Option<Elsewhere> {
     if real(&here).starts_with(real(&project)) {
         return None;
     }
-    let mut mars = mars();
+    let mut mars = for_caller();
     let asked = mars.args(["--json", "list"]).stdin(Stdio::null()).output();
     let said: Value = serde_json::from_slice(&asked.ok()?.stdout).unwrap_or_default();
     (said["root"]["kind"] != "project").then_some(Elsewhere { here, project })

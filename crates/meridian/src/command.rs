@@ -11,6 +11,7 @@ mod old;
 mod schema;
 mod session;
 mod show;
+mod skills;
 mod spawn;
 mod start;
 mod subagents;
@@ -68,6 +69,7 @@ const ALL: &[&[Entry]] = &[
     session::COMMANDS,
     import::COMMANDS,
     schema::COMMANDS,
+    skills::COMMANDS,
 ];
 
 const OLD: &[&[OldName]] = &[old::SPAWN];

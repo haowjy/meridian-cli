@@ -18,6 +18,7 @@ mod python;
 pub mod registry;
 pub mod service;
 pub mod shim;
+pub mod skills;
 pub mod stores;
 pub mod transcripts;
 pub mod transport;

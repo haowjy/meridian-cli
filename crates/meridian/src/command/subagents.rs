@@ -4,11 +4,10 @@
 use super::args::Args;
 use super::{Action, Common, DONE, Entry, Reply, action, say_warnings};
 use crate::client::{Client, program};
-use crate::mars_command::mars;
 use meridian::config::load::{load, resolve_project_root};
 use meridian::config::schema::ReadBy;
 use meridian::limits::{Audience, Claim, PROJECT_VARIABLE};
-use meridian::mars::{harnesses_that, refusal};
+use meridian::mars::{for_caller, harnesses_that, refusal};
 use meridian::transport::{Home, error};
 use meridian_engine::adapter::HarnessKind;
 use serde::{Deserialize, Serialize};
@@ -206,7 +205,7 @@ async fn installed(client: &Client) -> io::Result<Agents> {
     let spawn = &config.effective_config.spawn;
     let is_out = |name: &str| HarnessKind::named(name).is_none() || spawn.denies_headless(name);
 
-    let mut mars = mars();
+    let mut mars = for_caller();
     mars.arg("--root").arg(project.unwrap_or(here));
     mars.args(["agents", "list", "--json"]);
     for harness in harnesses_that(is_out) {

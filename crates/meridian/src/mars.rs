@@ -6,6 +6,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use crate::image::Image;
+use crate::transport::Home;
 use mars_schema::agent::{self, AgentMode};
 pub use mars_schema::launch_bundle::LaunchBundle;
 use mars_schema::launch_bundle::LaunchBundleError;
@@ -190,6 +192,20 @@ pub fn beside(meridian: &Path) -> PathBuf {
     let all = meridians.into_iter().flatten();
     let mut all = all.filter_map(|it| Some(it.parent()?.join(name)));
     all.find(|it| it.is_file()).unwrap_or_else(|| "mars".into())
+}
+
+/// Mars for whoever runs this program, still without arguments.
+pub fn for_caller() -> Command {
+    // It makes nothing on disk: this may be all that is ever run of Meridian's.
+    let home = Home::environment_root().and_then(|root| Home::find(&root));
+    let own = home.and_then(|home| Ok(Image::own(&home)?.path));
+    let own = own.or_else(|_| std::env::current_exe());
+    let mut mars = Command::new(own.map_or_else(|_| "mars".into(), |it| beside(&it)));
+    // Else Mars writes files for a project without Meridian, and hooks that go around it.
+    if std::env::var_os("MERIDIAN_MANAGED").is_none() {
+        mars.env("MERIDIAN_MANAGED", "1");
+    }
+    mars
 }
 
 /// Run `mars build launch-bundle` using `caller_env` (never the daemon's own environment)

@@ -45,6 +45,9 @@ that asks a question and says the answer is its arguments and `question!` (`comm
    print what they take out of it, and goes one release later.
 4. `listing.rs`, for what a new kind of answer looks like to a person.
 5. `daemon/briefing.rs`, if agents should know of it without looking: that text is all that they are told of Meridian's commands.
+6. `skills/`, if agents need judgment that `-h` has no room for, or a guide there names what you change. `src/skills.rs` has them in the program, and says for each
+   when to read it, which is what `briefing.rs` tells every agent. They are separate from Python Meridian's in `src/meridian/mars/skills/`, which go with it: nearly
+   all that those say of commands, sandboxes and harnesses is otherwise here.
 
 **An operation of the daemon**, if none does what the command needs, is a variant of `ClientRequest` with its name (`wire.rs`; `target_mut` too if it is about a
 thread), its row and its sample in `registry.rs`, and an arm in `Daemon::perform` (`daemon/requests.rs`) that calls the module whose subject it is. A new kind of
