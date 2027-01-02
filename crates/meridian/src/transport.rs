@@ -84,7 +84,7 @@ pub const START_LIMIT: Duration = Duration::from_secs(60);
 const ASK_AGAIN: Duration = Duration::from_millis(5);
 
 const LONGEST_LINE: usize = 4 << 20;
-const TOO_LONG: &str = "longer than the 4 MiB that one request or answer may have";
+const TOO_LONG: &str = "longer than the 4 MiB that one request or answer may have. A lower --limit makes a list shorter";
 
 pub fn error(kind: io::ErrorKind, message: impl Into<String>) -> io::Error {
     io::Error::new(kind, message.into())
