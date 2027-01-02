@@ -350,6 +350,7 @@ is gone or crashes. A hook that takes too long is worse: each CLI then lets the 
 
 - **Claude**: exit code 2 refuses, any other failure lets the call run. Our hook is in the one `--settings` that counts, beside the
   person's hooks, which stay. `--disallowedTools` holds with `--dangerously-skip-permissions` too.
+  Unless `[harness.claude] allow_native_subagents` is true, it also denies Claude's own Explore, Plan and general-purpose agents.
 - **Codex leaves out a hook that it doesn't trust, without a word.** It trusts one whose hash it was given, which we compute as it does. A
   new version may do that in another way, so the launch asks `hooks/list` and doesn't start unless ours is there and runs.
   - The hook sees no tool that runs at the provider, and not `update_plan`. A setting takes those away (`SWITCHES`).

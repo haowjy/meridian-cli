@@ -195,6 +195,10 @@ pub fn hold(
     recipe.limits.approval = approval;
     let mut policy = Policy {
         approval,
+        allow_native_subagents: config
+            .harness
+            .get(name)
+            .is_some_and(|it| it.allow_native_subagents),
         ..Policy::default()
     };
     if !holds(cli, approval) {
