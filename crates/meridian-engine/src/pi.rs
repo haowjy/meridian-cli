@@ -279,13 +279,23 @@ impl PiAdapter {
             }
             "tool_execution_start" => {
                 let (id, name) = tool(line);
-                out.events.push(HarnessEvent::ToolStart { id, name });
+                out.events.push(HarnessEvent::ToolStart {
+                    id,
+                    name,
+                    subagent: None,
+                    input: line.get("args").cloned(),
+                });
             }
             "tool_execution_end" => {
                 let (id, name) = tool(line);
                 let is_error = line["isError"] == true;
-                out.events
-                    .push(HarnessEvent::ToolEnd { id, name, is_error });
+                out.events.push(HarnessEvent::ToolEnd {
+                    id,
+                    name,
+                    is_error,
+                    subagent: None,
+                    result: line.get("result").cloned(),
+                });
             }
             "compaction_start" => self.compact(true),
             "compaction_end" => {
@@ -695,6 +705,7 @@ impl CliAdapter for PiAdapter {
         out.events.push(HarnessEvent::PermissionClosed {
             id: id.into(),
             decision: if allowed { "allow" } else { "deny" }.into(),
+            tool_id: None,
         });
         self.finish(out)
     }

@@ -43,7 +43,6 @@ pub fn is_of_wait(intent: &str) -> bool {
 pub struct Wanted {
     pub of: Vec<Awaited>,
     pub timeout_ms: Option<u64>,
-    pub through_permissions: bool,
     pub takes: bool,
 }
 
@@ -241,7 +240,7 @@ impl Daemon {
             });
         }
         self.permit(asked)?;
-        let (reason, because) = self.wait(asked, wanted).await?;
+        let (reason, because) = self.wait(wanted).await?;
         self.admit(asked)?;
         let (states, left) = self.fitting(asked, &wanted.of, because)?;
         let mut out_of_reach = Vec::new();
@@ -338,11 +337,7 @@ impl Daemon {
     }
 
     /// Until all of them are over, or something else of one is to be told: which one, by its place among them.
-    async fn wait(
-        self: &Rc<Self>,
-        asked: &Asked,
-        wanted: &Wanted,
-    ) -> io::Result<(WaitEnd, Option<usize>)> {
+    async fn wait(self: &Rc<Self>, wanted: &Wanted) -> io::Result<(WaitEnd, Option<usize>)> {
         let threads = wanted.of.iter().map(|it| self.thread(&it.handle));
         let threads: Vec<Shared> = threads.collect::<io::Result<_>>()?;
         let changed: Vec<Rc<Notify>> = threads
@@ -395,12 +390,6 @@ impl Daemon {
                     continue;
                 }
                 are_over = false;
-                let is_asked = !wanted.through_permissions
-                    && asked.caller.is_owner()
-                    && !thread.permissions().is_empty();
-                if is_asked {
-                    return Ok((WaitEnd::Permission, Some(at)));
-                }
                 // Whoever waits again knows it.
                 if thread.is_out_of_reach() && !was_told {
                     return Ok((WaitEnd::Unreachable, Some(at)));

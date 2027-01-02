@@ -358,7 +358,11 @@ impl Model {
         self.answers.clear();
         for id in std::mem::take(&mut self.permissions) {
             let decision = "withdrawn".into();
-            out.events.push(Event::PermissionClosed { id, decision });
+            out.events.push(Event::PermissionClosed {
+                id,
+                decision,
+                tool_id: None,
+            });
         }
         for mail in &mut self.mail {
             let id = mail.id.clone();
@@ -733,6 +737,8 @@ impl Replay {
             "CheckWork" => Event::ToolStart {
                 id: "tool".into(),
                 name: "Bash".into(),
+                subagent: None,
+                input: None,
             },
             "Unfamiliar" => Event::UnknownMessage {
                 kind: "new".into(),
@@ -834,6 +840,7 @@ fn closed() -> Event {
     Event::PermissionClosed {
         id: QUESTION.into(),
         decision: "withdrawn".into(),
+        tool_id: None,
     }
 }
 

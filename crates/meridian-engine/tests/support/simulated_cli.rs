@@ -94,7 +94,11 @@ impl Cli {
                 assert!(self.asking.remove(id), "{id} is not open");
                 let decision = if *allow { "allow" } else { "deny" }.into();
                 let id = id.clone();
-                Some(Event::PermissionClosed { id, decision })
+                Some(Event::PermissionClosed {
+                    id,
+                    decision,
+                    tool_id: None,
+                })
             }
             Action::Prepare { id } if std::mem::take(&mut self.refuses_next) => {
                 let (id, reason) = (id.clone(), "no such model".into());
@@ -172,6 +176,8 @@ impl Cli {
             Move::UseTool if self.in_execution => out.push(Event::ToolStart {
                 id: format!("tool-{}", self.number()),
                 name: "Bash".into(),
+                subagent: None,
+                input: None,
             }),
             Move::Ask if self.in_execution => {
                 let id = format!("ask-{:03}", self.number());
@@ -208,7 +214,11 @@ impl Cli {
     fn withdraw(&mut self, out: &mut Vec<Event>) {
         out.extend(self.asking.pop_first().map(|id| {
             let decision = "withdrawn".into();
-            Event::PermissionClosed { id, decision }
+            Event::PermissionClosed {
+                id,
+                decision,
+                tool_id: None,
+            }
         }));
     }
 

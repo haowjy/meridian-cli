@@ -106,6 +106,7 @@ fn a_spawn_that_works_is_left_alone() {
         "--arg",
         "--permission",
     ]);
+    let _person = home.attend("p1");
     home.wait_until("p1", |it| !it.permissions.is_empty());
     let before = record(&home);
     refused_with("waits for an answer");

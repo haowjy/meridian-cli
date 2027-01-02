@@ -54,6 +54,7 @@ fn asks(desk: &Home, args: &[&str]) {
 
 /// None of these reaches what the thread is on now, or tells of it.
 fn nothing_passes(desk: &Home, laptop: &Hand, there: &str, check: impl Fn(&str, ClientResponse)) {
+    let _person = desk.attend(there);
     desk.wait_until(there, |it| !it.permissions.is_empty());
     let before = desk.said(there);
     for request in all_about(K) {

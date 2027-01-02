@@ -175,10 +175,9 @@ pub static OPERATIONS: &[OperationSpec] = &[
         .remotely(RemoteScope::Read)
         .looks()
         .by_the_log(),
-    asked_for_by("spawn answer", op::Answer, &["done"])
+    asked_for_by("attach", op::Answer, &["done"])
         .by(CallerPolicy::Owner(
-            "only a person may answer a permission request. They answer with `meridian-next spawn answer` or `attach`, \
-             and unanswered it is declined after 4 minutes",
+            "only a person may answer a permission request, in `meridian-next attach`. While none is attached it is declined",
         ))
         .remotely(RemoteScope::Control)
         .by_the_log(),

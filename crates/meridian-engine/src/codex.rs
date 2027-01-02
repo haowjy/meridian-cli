@@ -7,7 +7,7 @@ use crate::contract::{
     LaunchRequest, NewInstructions, Owed, Phase, Readiness, SessionMode, Surroundings, Usage,
     cancelled, failed, text, text_if_any, withdrawn,
 };
-use crate::events::HarnessEvent;
+use crate::events::{HarnessEvent, recorded_payload};
 pub(crate) use approvals::Approval;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -31,6 +31,7 @@ const PARENT: &str = "engine:parent";
 const THREAD: &str = "engine:thread";
 const NEW_INSTRUCTIONS: &str = "engine:new-instructions";
 const INTERRUPT: &str = "engine:interrupt";
+const REASON: &str = "engine:reason";
 
 const USAGE: [&str; 4] = [
     "inputTokens",
@@ -40,7 +41,7 @@ const USAGE: [&str; 4] = [
 ];
 
 const TOOLS: &str = "mcpToolCall commandExecution fileChange webSearch dynamicToolCall \
-    collabAgentToolCall imageView imageGeneration sleep";
+    collabAgentToolCall subAgentActivity imageView imageGeneration sleep";
 
 const QUOTA: &str = "usageLimitExceeded apiKeySpendLimitExceeded projectSpendLimitExceeded \
     organizationSpendLimitExceeded gatewaySpendLimitExceeded";
@@ -57,7 +58,7 @@ const IGNORED: &str = "error warning configWarning deprecationNotice guardianWar
     item/plan/delta item/reasoning/summaryPartAdded item/commandExecution/outputDelta \
     item/commandExecution/terminalInteraction item/fileChange/outputDelta \
     item/fileChange/patchUpdated item/mcpToolCall/progress item/autoApprovalReview/started \
-    item/autoApprovalReview/completed mcpServer/startupStatus/updated account/updated \
+    mcpServer/startupStatus/updated account/updated \
     account/rateLimits/updated app/list/updated skills/changed remoteControl/status/changed \
     model/rerouted model/verification model/safetyBuffering/updated";
 
@@ -118,6 +119,7 @@ impl Harness for Codex {
             link: Link::New,
             sending: None,
             execution: None,
+            subagents: BTreeMap::new(),
             total,
             permissions: BTreeMap::new(),
             phase: Phase::default(),
@@ -180,6 +182,7 @@ struct CodexAdapter {
     link: Link,
     sending: Option<Sending>,
     execution: Option<Execution>,
+    subagents: BTreeMap<String, Tools>,
     /// The conversation's count so far, a fork's with its parent's. Unknown after a resume or a fork until
     /// Codex says it.
     total: Option<Usage>,
@@ -235,7 +238,7 @@ struct Execution {
     /// By item, field and place in it, how many bytes of a text are told.
     texts: BTreeMap<(String, &'static str, u64), usize>,
     /// Whether each is told as ended.
-    tools: BTreeMap<String, bool>,
+    tools: Tools,
     /// By item, the paths and the diff of each file. A request to allow them names only the item.
     file_changes: BTreeMap<String, Value>,
     /// A part of the execution that couldn't be read.
@@ -262,29 +265,93 @@ impl Execution {
         out.stream(whole.get(*told..), field != "text");
         *told = whole.len().max(*told);
     }
+}
 
-    fn on_tool(
+#[derive(Default)]
+struct Tools(BTreeMap<String, (String, bool)>);
+
+impl Tools {
+    fn report(
         &mut self,
-        id: String,
         kind: &str,
         item: &Value,
         ended: bool,
+        subagent: Option<&str>,
         out: &mut AdapterStep,
     ) {
+        let Some(id) = text(item, "/id") else {
+            return;
+        };
+        if kind == "subAgentActivity" && item["kind"] != "started" {
+            return;
+        }
         let name = match (text(item, "/server"), text(item, "/tool")) {
             (Some(server), Some(tool)) => format!("mcp__{server}__{tool}"),
             (None, Some(tool)) => tool.into(),
             _ => kind.into(),
         };
-        let told_ended = self.tools.entry(id.clone()).or_insert_with(|| {
-            let (id, name) = (id.clone(), name.clone());
-            out.events.push(HarnessEvent::ToolStart { id, name });
-            false
+        let (name, told_ended) = self.0.entry(id.into()).or_insert_with(|| {
+            let input = match kind {
+                "commandExecution" => item.get("command"),
+                "fileChange" => item.get("changes"),
+                "webSearch" => item.get("query"),
+                "collabAgentToolCall" => item.get("prompt"),
+                "imageView" => item.get("path"),
+                "imageGeneration" => item.get("inputImages"),
+                "sleep" => item.get("durationMs"),
+                "subAgentActivity" => None,
+                _ => item.get("arguments"),
+            };
+            out.events.push(HarnessEvent::ToolStart {
+                id: id.into(),
+                name: name.clone(),
+                subagent: subagent.map(str::to_owned),
+                input: input.filter(|it| !it.is_null()).cloned(),
+            });
+            (name, false)
         });
         if ended && !std::mem::replace(told_ended, true) {
-            let is_error = matches!(text(item, "/status"), Some("failed" | "declined"));
-            out.events
-                .push(HarnessEvent::ToolEnd { id, name, is_error });
+            let is_error = item["success"] == false
+                || matches!(text(item, "/status"), Some("failed" | "declined"));
+            let result = match kind {
+                "commandExecution" => {
+                    let output = item.get("aggregatedOutput").filter(|it| !it.is_null());
+                    let exit = item.get("exitCode").filter(|it| !it.is_null());
+                    (output.is_some() || exit.is_some()).then(|| {
+                        let mut result = serde_json::Map::new();
+                        if let Some(output) = output {
+                            result.insert("aggregatedOutput".into(), recorded_payload(output));
+                        }
+                        if let Some(exit) = exit {
+                            result.insert("exitCode".into(), exit.clone());
+                        }
+                        Value::Object(result)
+                    })
+                }
+                "fileChange" => item.get("status").cloned(),
+                "mcpToolCall" => item
+                    .get("error")
+                    .filter(|it| !it.is_null())
+                    .or_else(|| item.get("result"))
+                    .cloned(),
+                "dynamicToolCall" => item.get("contentItems").cloned(),
+                "collabAgentToolCall" => item.get("agentsStates").cloned(),
+                "webSearch" => item.get("results").cloned(),
+                "imageGeneration" => item
+                    .get("failure")
+                    .filter(|it| !it.is_null())
+                    .or_else(|| item.get("savedPath"))
+                    .cloned(),
+                "subAgentActivity" => item.get("agentThreadId").cloned(),
+                _ => None,
+            };
+            out.events.push(HarnessEvent::ToolEnd {
+                id: id.into(),
+                name: name.clone(),
+                is_error,
+                subagent: subagent.map(str::to_owned),
+                result: result.filter(|it| !it.is_null()),
+            });
         }
     }
 }
@@ -336,7 +403,8 @@ impl CodexAdapter {
             PARENT => self.on_parent(result, error, out),
             THREAD => self.on_thread(result, error, out),
             NEW_INSTRUCTIONS => self.on_told(error, out),
-            INTERRUPT => {}
+            // Without the reason the agent still learns that it was declined.
+            INTERRUPT | REASON => {}
             _ => {
                 let is_refusal =
                     failure.is_some_and(|error| REFUSALS.iter().any(|code| error["code"] == *code));
@@ -564,7 +632,54 @@ impl CodexAdapter {
         let Link::Ready(thread_id) = &self.link else {
             return;
         };
-        if text(params, "/threadId").is_some_and(|id| id != thread_id) {
+        let of = text(params, "/threadId").unwrap_or(thread_id);
+        if of != thread_id && !self.subagents.contains_key(of) {
+            return;
+        }
+        if matches!(method, "item/started" | "item/completed") {
+            let item = &params["item"];
+            match text(item, "/type") {
+                Some("subAgentActivity") if item["kind"] == "started" => {
+                    if let Some(child) =
+                        text(item, "/agentThreadId").filter(|child| *child != thread_id)
+                    {
+                        self.subagents.entry(child.into()).or_default();
+                    }
+                }
+                Some("collabAgentToolCall")
+                    if method == "item/completed" && item["tool"] == "spawnAgent" =>
+                {
+                    for child in item["receiverThreadIds"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                    {
+                        if child != thread_id {
+                            self.subagents.entry(child.into()).or_default();
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if of != thread_id {
+            if matches!(method, "turn/completed" | "thread/closed") {
+                self.subagents.remove(of);
+                return;
+            }
+            let tools = self.subagents.get_mut(of).expect("a known subagent");
+            match method {
+                "item/started" | "item/completed" => {
+                    let item = &params["item"];
+                    if let Some(kind) = text(item, "/type")
+                        .filter(|kind| TOOLS.split_whitespace().any(|it| it == *kind))
+                    {
+                        tools.report(kind, item, method == "item/completed", Some(of), out);
+                    }
+                }
+                _ => {}
+            }
             return;
         }
         match method {
@@ -595,6 +710,19 @@ impl CodexAdapter {
             "serverRequest/resolved" => {
                 let resolved = &params["requestId"];
                 self.withdraw(|_, permission| permission.rpc_id == *resolved, out);
+            }
+            // Marked as unstable in Codex's schema, so nothing depends on any of it.
+            "item/autoApprovalReview/completed" => {
+                if text(params, "/review/status") == Some("denied") {
+                    let action = &params["action"];
+                    let why = text(params, "/review/rationale");
+                    out.events.push(HarnessEvent::PermissionRefused {
+                        tool: text(action, "/type").unwrap_or("a tool").into(),
+                        detail: action.clone(),
+                        why: why.unwrap_or("Codex's own review refused it").into(),
+                        tool_id: text(params, "/targetItemId").map(str::to_owned),
+                    });
+                }
             }
             _ => out.report_unless(IGNORED, method, line),
         }
@@ -667,7 +795,7 @@ impl CodexAdapter {
                     let changes = item["changes"].clone();
                     execution.file_changes.insert(id.clone(), changes);
                 }
-                execution.on_tool(id, kind, item, ended, out);
+                execution.tools.report(kind, item, ended, None, out);
             }
             _ => {}
         }
@@ -949,11 +1077,26 @@ impl CliAdapter for CodexAdapter {
         let Some(asked) = self.permissions.remove(id) else {
             return out;
         };
+        // Its answer to most of these has no room for words. The turn waits for the answer, so what joins it before that is
+        // there when the agent goes on.
+        if let (false, Some(why)) = (allow, message)
+            && self.is_of_the_running_turn(&asked.params)
+        {
+            let tool = asked.kind.tool(&asked.params);
+            let said = format!("[Meridian] What you asked for ({tool}) was declined: {why}");
+            let params = json!({
+                "threadId": asked.params["threadId"],
+                "expectedTurnId": asked.params["turnId"],
+                "input": [{ "type": "text", "text": said }],
+            });
+            self.call(REASON, "turn/steer", params, &mut out);
+        }
         let result = asked.kind.answer(&asked.params, allow, message);
         out.write(json!({ "jsonrpc": "2.0", "id": asked.rpc_id, "result": result }));
         out.events.push(HarnessEvent::PermissionClosed {
             id: id.into(),
             decision: if allow { "allow" } else { "deny" }.into(),
+            tool_id: text(&asked.params, "/itemId").map(str::to_owned),
         });
         self.finish(out)
     }

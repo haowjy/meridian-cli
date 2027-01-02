@@ -42,12 +42,23 @@ pub enum HarnessEvent {
         reasoning: bool,
     },
     #[serde(rename = "tool.start")]
-    ToolStart { id: String, name: String },
+    ToolStart {
+        id: String,
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subagent: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input: Option<Value>,
+    },
     #[serde(rename = "tool.end")]
     ToolEnd {
         id: String,
         name: String,
         is_error: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subagent: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result: Option<Value>,
     },
     /// `input_tokens` leaves out what the cache read or wrote, whatever the CLI's own count does.
     #[serde(rename = "response.completed")]
@@ -66,7 +77,24 @@ pub enum HarnessEvent {
     /// `allow`, `deny` or `withdrawn`. `answered` where a person was asked too, and nothing says whose answer
     /// counted.
     #[serde(rename = "permission.closed")]
-    PermissionClosed { id: String, decision: String },
+    PermissionClosed {
+        id: String,
+        decision: String,
+        /// The call that it was for, by its ID in `tool.start`. One that was denied ends as an error without having run.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_id: Option<String>,
+    },
+    /// The CLI refused it by itself, by its settings or its own judgment, and asked nobody. `detail` is what it was to do, as
+    /// far as the CLI says.
+    #[serde(rename = "permission.refused")]
+    PermissionRefused {
+        tool: String,
+        detail: Value,
+        why: String,
+        /// As in `permission.closed`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_id: Option<String>,
+    },
     #[serde(rename = "background.changed")]
     BackgroundChanged { running: bool },
     /// `text` is the CLI's final answer.
@@ -165,6 +193,10 @@ impl HarnessEvent {
                 *detail = detail.as_deref().map(scrubbed);
             }
             Self::HarnessExited { error, .. } => *error = error.as_deref().map(scrubbed),
+            Self::PermissionRefused { detail, why, .. } => {
+                scrub(detail);
+                *why = scrubbed(why);
+            }
             // Below the CLI's own fields is what the tool is to be called with, which a person must see to allow it.
             Self::PermissionOpened {
                 detail: Value::Object(fields),
@@ -174,6 +206,31 @@ impl HarnessEvent {
             _ => {}
         }
         self
+    }
+}
+
+/// Show a preview only for a value that the harness's own transcript keeps.
+/// The marker counts bytes of the complete UTF-8 text (or of compact JSON for a structured value).
+pub(crate) fn recorded_payload(value: &Value) -> Value {
+    const PREVIEW_BYTES: usize = 16 * 1024;
+    match value {
+        Value::String(text) if text.len() > PREVIEW_BYTES => serde_json::json!({
+            "preview": &text[..text.floor_char_boundary(PREVIEW_BYTES)],
+            "truncated": true,
+            "original_bytes": text.len(),
+        }),
+        Value::String(_) => value.clone(),
+        value => {
+            let text = value.to_string();
+            if text.len() > PREVIEW_BYTES {
+                return serde_json::json!({
+                    "preview": &text[..text.floor_char_boundary(PREVIEW_BYTES)],
+                    "truncated": true,
+                    "original_bytes": text.len(),
+                });
+            }
+            value.clone()
+        }
     }
 }
 
