@@ -35,29 +35,49 @@ impl Daemon {
             Some(directory) => self.project_for(asked, directory).ok(),
             None => self.base(asked).ok().and_then(|it| it.project),
         };
-        if let Some(project) = project.map(|it| it.id) {
-            let local = named.iter().find(|it| it.project == project);
-            if let Some(it) = local.filter(|it| it.is_own) {
-                return Ok(Some(it.handle.clone()));
-            }
-            if let Some(why) = left_behind::why_own(&self.home.root, Some(&project), id)? {
-                return Err(why);
+        let local = project
+            .as_ref()
+            .and_then(|project| named.iter().find(|it| it.project == project.id));
+        if let Some(it) = local.filter(|it| it.is_own) {
+            return Ok(Some(it.handle.clone()));
+        }
+        if self.left_behind.borrow().is_none() {
+            *self.left_behind.borrow_mut() = Some(left_behind::names(&self.home.root)?);
+        }
+        let loaded = self.left_behind.borrow();
+        let left = loaded.as_ref().and_then(|it| it.get(id));
+        if let Some(project) = project {
+            let local_left = left.and_then(|it| it.get(&project.id)).copied();
+            if local_left == Some(true) {
+                return Err(left_behind::why(
+                    &self.home.root,
+                    Some(&project.id),
+                    id,
+                    true,
+                )?);
             }
             if let Some(it) = local {
                 return Ok(Some(it.handle.clone()));
             }
-            if let Some(why) = left_behind::why(&self.home.root, Some(&project), id)? {
-                return Err(why);
+            if local_left.is_some() {
+                return Err(left_behind::why(
+                    &self.home.root,
+                    Some(&project.id),
+                    id,
+                    false,
+                )?);
             }
         }
         if by_handle.is_some() {
             return Ok(Some(id.to_owned()));
         }
         if named.is_empty() {
-            return left_behind::why(&self.home.root, None, id)?.map_or(Ok(None), Err);
+            return match left {
+                None => Ok(None),
+                Some(_) => Err(left_behind::why(&self.home.root, None, id, false)?),
+            };
         }
         // Within each project `Index::named` already put the winning thread first (own ID, then most recently used).
-        let left_by_project = left_behind::projects(&self.home.root, id)?;
         let mut per_project = Vec::new();
         for it in &named {
             if per_project
@@ -65,21 +85,27 @@ impl Daemon {
                 .all(|seen: &&super::index::Named| seen.project != it.project)
             {
                 // A left-behind session's own ID outranks another thread's alias in that project.
-                if !it.is_own && left_by_project.get(&it.project).copied().unwrap_or(false) {
+                if !it.is_own
+                    && left
+                        .and_then(|m| m.get(&it.project))
+                        .copied()
+                        .unwrap_or(false)
+                {
                     continue;
                 }
                 per_project.push(it);
             }
         }
-        let left: Vec<_> = left_by_project
-            .into_keys()
-            .filter(|project| per_project.iter().all(|it| it.project != *project))
+        let left_only: Vec<_> = left
+            .into_iter()
+            .flat_map(|m| m.keys())
+            .filter(|project| per_project.iter().all(|it| it.project != **project))
             .collect();
         if per_project.is_empty() {
-            return left_behind::why(&self.home.root, None, id)?.map_or(Ok(None), Err);
+            return Err(left_behind::why(&self.home.root, None, id, false)?);
         }
         if let [only] = &per_project[..]
-            && left.is_empty()
+            && left_only.is_empty()
         {
             return Ok(Some(only.handle.clone()));
         }
@@ -87,7 +113,7 @@ impl Daemon {
             .iter()
             .map(|it| format!("{} in {}", it.handle, it.project))
             .collect();
-        several.extend(left.into_iter().map(|p| format!("left behind in {p}")));
+        several.extend(left_only.into_iter().map(|p| format!("left behind in {p}")));
         Err(invalid(format!(
             "{id} was the ID of sessions in several projects: {}. Name one of them",
             several.join(", ")

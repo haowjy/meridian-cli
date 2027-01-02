@@ -21,7 +21,7 @@ pub struct UserFiles<'a> {
 }
 
 /// `adapter.rs` says which module each one is. Written and read by its name (`unknown.rs`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HarnessKind {
     Claude,
     Codex,
@@ -37,7 +37,7 @@ pub enum HarnessKind {
 }
 
 /// See [`HarnessKind::Unknown`].
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub struct Unknown {
     pub(crate) name: &'static str,
 }

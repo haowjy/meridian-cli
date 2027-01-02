@@ -22,6 +22,8 @@ pub struct Client {
     pub machine: Option<String>,
     /// A person is at the terminal, and this program can ask them something before what they start does.
     pub asks_person: bool,
+    /// Start the daemon if it isn't running. False for a background job that must not resurrect a stopped daemon.
+    pub may_start: bool,
 }
 
 /// The daemon's word for it, where the daemon said it.
@@ -93,6 +95,7 @@ impl Client {
             origin,
             machine: None,
             asks_person: false,
+            may_start: true,
         })
     }
 
@@ -128,6 +131,7 @@ impl Client {
             origin: self.origin.clone(),
             machine: None,
             asks_person: self.asks_person,
+            may_start: self.may_start,
         };
         let answer = ClientRequest::ConfigConfirm {
             place: shown.place.clone(),
@@ -155,7 +159,10 @@ impl Client {
         // An upgrade or a crash takes one more; a daemon that keeps dying is a failure to report.
         for _ in 0..3 {
             match self.ask_once(request.clone(), &key).await {
-                Err(error) if error.kind() == io::ErrorKind::ConnectionReset && !asks_once => {}
+                Err(error)
+                    if error.kind() == io::ErrorKind::ConnectionReset
+                        && !asks_once
+                        && self.may_start => {}
                 Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {
                     return Err(self.unknown_outcome(&mut request));
                 }
@@ -226,7 +233,10 @@ impl Client {
             request,
         }));
         let home = Home::from_environment()?;
-        let mut daemon = home.connect_or_start(&Image::own(&home)?.path).await?;
+        let mut daemon = match self.may_start {
+            true => home.connect_or_start(&Image::own(&home)?.path).await?,
+            false => home.connect().await?,
+        };
         match daemon.send(&opening).await {
             Err(error) if error.kind() == io::ErrorKind::InvalidInput => Err(error),
             // The daemon went away just now, which reading the answer shows.

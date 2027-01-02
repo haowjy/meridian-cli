@@ -49,6 +49,10 @@ fn record(python: &Path, id: &str, launch: u32, report: &str) {
 fn import(home: &Home, python: &Path) -> Value {
     let python = python.to_str().unwrap();
     let report = home.run(&["import", "--python-home", python, "--json"]);
+    // It has started one in the background, which would start the daemon again after the test.
+    while home.run(&["session", "index"]).contains("already") {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     serde_json::from_str(&report).unwrap()
 }
 

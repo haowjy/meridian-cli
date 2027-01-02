@@ -4,10 +4,11 @@
 use crate::transcript::text::{body_of, first_text, input_of, some, text_of, tool};
 use crate::transcript::{Builder, Conversations, Database, Kept, Message, Speaker};
 use serde_json::{Map, Value};
+use std::collections::HashMap;
 use std::io;
 
 pub static CONVERSATIONS: Conversations = Conversations {
-    kept: Kept::InDatabase { has, ids, read },
+    kept: Kept::InDatabase { has, all, read },
     gives: |id| id.starts_with("ses_"),
     readable: str::to_owned,
 };
@@ -22,22 +23,32 @@ fn tables(database: &dyn Database) -> io::Result<Vec<String>> {
 }
 
 fn has(database: &dyn Database, id: &str) -> io::Result<bool> {
-    Ok(!sessions(database, "WHERE id = ?", &[id])?.is_empty())
-}
-
-fn ids(database: &dyn Database) -> io::Result<Vec<String>> {
-    sessions(database, "", &[])
-}
-
-fn sessions(database: &dyn Database, which: &str, values: &[&str]) -> io::Result<Vec<String>> {
-    let mut ids = Vec::new();
+    let mut is_there = false;
     if tables(database)?.iter().any(|it| it == "session_v2") {
-        let query = format!("SELECT id FROM session_v2 {which}");
-        database.rows(&query, values, &mut |row| {
-            ids.extend(row[0].map(str::to_owned));
+        let query = "SELECT id FROM session_v2 WHERE id = ?";
+        database.rows(query, &[id], &mut |_| is_there = true)?;
+    }
+    Ok(is_there)
+}
+
+fn all(database: &dyn Database) -> io::Result<HashMap<String, String>> {
+    let tables = tables(database)?;
+    let has_table = |name: &str| tables.iter().any(|it| it == name);
+    let mut all = HashMap::new();
+    if has_table("session_v2") {
+        // `time_updated` of a session stays when a message of it is written, and the number of its last event doesn't.
+        let last = match has_table("event_sequence") {
+            true => "SELECT seq FROM event_sequence WHERE aggregate_id = s.id",
+            false => "SELECT max(seq) FROM session_message WHERE session_id = s.id",
+        };
+        let query = format!("SELECT id, CAST(({last}) AS TEXT) FROM session_v2 s");
+        database.rows(&query, &[], &mut |row| {
+            if let Some(id) = row[0] {
+                all.insert(id.to_owned(), row[1].unwrap_or_default().to_owned());
+            }
         })?;
     }
-    Ok(ids)
+    Ok(all)
 }
 
 fn read(database: &dyn Database, id: &str, builder: &mut Builder) -> io::Result<()> {

@@ -15,6 +15,7 @@ mod person;
 mod review;
 mod sent;
 mod session_log;
+mod session_search;
 
 use client::{Client, Preferences, code_of, program, usage_here};
 use command::{
@@ -27,6 +28,7 @@ use meridian::wire::{BUILD, ChatStartRequest, LONGEST_FIRST_PROMPT};
 use meridian::{daemon, service, shim};
 use meridian_engine::adapter::HarnessKind;
 use serde_json::json;
+use session_search::fill;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::Path;
@@ -89,7 +91,8 @@ State: $MERIDIAN_NEXT_HOME, else $MERIDIAN_HOME, else ~/.meridian-next.";
 
 fn usage() -> String {
     let other = "\
-\x20 meridian-next attach             watch a spawn or take over its TUI
+\x20 meridian-next session index      bring the search index up to date
+  meridian-next attach             watch a spawn or take over its TUI
   meridian-next mars               run mars for this project's agents and skills
   meridian-next daemon             run or stop the daemon
   meridian-next hub                join, leave, list and trust machines in a hub";
@@ -111,6 +114,9 @@ fn help_for(args: &[String]) -> String {
         Some("chat") => usage_here(CHAT_USAGE),
         Some("attach") => usage_here(ATTACH_USAGE),
         Some("daemon") => usage_here(DAEMON_USAGE),
+        Some("session") if args.get(1).map(String::as_str) == Some("index") => {
+            usage_here(fill::USAGE)
+        }
         _ => match command::help_for(args) {
             Some(text) => format!("{}\n\n{JSON_USAGE}\n{EXIT_CODES}", usage_here(&text)),
             None => usage(),
@@ -122,6 +128,9 @@ fn help_for(args: &[String]) -> String {
 fn command_of(args: &[String]) -> String {
     let name = match args.first().map(String::as_str) {
         Some(name @ ("attach" | "daemon" | "hub")) => Some(name),
+        Some("session") if args.get(1).map(String::as_str) == Some("index") => {
+            Some("session index")
+        }
         _ => command::named(args).map(|it| it.name),
     };
     name.map_or(String::new(), |it| format!("{it} "))
@@ -178,6 +187,16 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         ["chat-bridge"] => in_runtime(bridge::run()),
+        // It takes as long as it takes and makes this whole program slow, so it is no command of the agent's `meridian` tool.
+        ["session", "index", ..] => {
+            let mut args = Args::new(args[2..].to_vec());
+            let anew = args.flag(fill::ANEW);
+            let background = args.flag(fill::BACKGROUND);
+            match args.positional("only --anew") {
+                Ok([]) => in_runtime(fill::run(anew, background)),
+                Err(problem) => return misuse(&problem, json, &of),
+            }
+        }
         ["hub", ..] => match Preferences::here()
             .and_then(|it| hub_commands::Command::parse(args[1..].to_vec(), &it))
         {
@@ -263,7 +282,7 @@ fn parse(mut args: Vec<String>, preferences: &Preferences) -> Result<Program, St
             Ok(Program::Attach { handle, machine })
         }
         ["daemon", "stop"] => {
-            let mut args = Args::new(args.split_off(2));
+            let mut args = Args::new(args[2..].to_vec());
             let json = args.flag("--json") || preferences.json;
             let [] = args.positional("nothing more")?;
             Ok(Program::StopDaemon { json })

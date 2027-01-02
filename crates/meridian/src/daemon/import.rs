@@ -151,7 +151,13 @@ impl Daemon {
         }
         let threads = self.index.every_thread()?;
         let root = self.home.root.clone();
-        report.left_behind = blocking(move || left_behind::update(&root, left, &threads)).await?;
+        let (count, left_names) = blocking(move || {
+            let count = left_behind::update(&root, left, &threads)?;
+            Ok::<_, io::Error>((count, left_behind::names(&root)?))
+        })
+        .await?;
+        report.left_behind = count;
+        *self.left_behind.borrow_mut() = Some(left_names);
         self.identify_again(asked)?;
         Ok(ClientResponse::Imported(report))
     }

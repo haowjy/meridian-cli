@@ -151,6 +151,12 @@ pub fn run_as_service(
     Err(command.exec())
 }
 
+/// This program works for nobody who waits.
+pub fn be_low_priority() {
+    // SAFETY: it only concerns this process.
+    unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) };
+}
+
 /// The system asking this program to end, as at a shutdown.
 pub struct Termination(Signal);
 

@@ -1,0 +1,461 @@
+//! `session search`: where something was said, each place with the command that opens it.
+//!
+//! **In one conversation it finds any piece of text**, and reads that conversation to its end. Across conversations it finds words
+//! ([`words`]), in an index that this program only reads ([`index`]) and another process fills ([`fill`]): what isn't in yet is counted in
+//! the answer. Neither says in an error what was searched for, or what was found.
+
+pub mod fill;
+mod index;
+mod units;
+mod words;
+
+use crate::client::{Client, program, unexpected};
+use index::{Index, Known, is_damaged};
+use meridian::stores;
+use meridian::transcripts::{self, INCOMPLETE, Place, Transcript, quoted, stamp_of};
+use meridian::transport::{Home, error};
+use meridian::wire::{ClientRequest, ClientResponse, now_ms};
+use meridian_engine::adapter::HarnessKind;
+use meridian_engine::transcript::squeezed;
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::io::{self, ErrorKind};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+pub use units::Unit;
+use words::Query;
+
+/// Across conversations, without `--limit`.
+const USUAL: usize = 100;
+/// After so long without a complete round, a search starts one to pick up changes made without Meridian.
+const STALE: Duration = Duration::from_secs(60);
+const PREVIEW: usize = 200;
+
+/// Which conversations a search is of: without any of these the project's own.
+#[derive(Debug, Default)]
+pub struct Scope {
+    pub workspace: bool,
+    pub global: bool,
+    pub work: Option<String>,
+}
+
+/// What names a conversation for good.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Key {
+    pub cli: HarnessKind,
+    /// As `stores::recorded` has it.
+    pub store: String,
+    pub id: String,
+}
+
+/// A conversation that Meridian knows of.
+pub struct Kept {
+    pub key: Key,
+    pub handle: String,
+    pub project: String,
+    pub updated_ms: u64,
+    pub alive: bool,
+}
+
+pub struct One {
+    pub name: String,
+    pub is_file: bool,
+}
+
+/// What a search found, for both forms of the answer.
+#[derive(Default)]
+pub struct Found {
+    pub matches: Vec<Match>,
+    pub is_cut: bool,
+    pub total: usize,
+    /// Not in the index, or not as they are now.
+    pub pending: usize,
+    /// Gone or couldn't be read.
+    pub unavailable: usize,
+    /// What else there is to say, such as why the index can't be used.
+    pub warnings: Vec<String>,
+}
+
+pub struct Match {
+    /// The project, or the CLI of one that was named.
+    pub corpus: String,
+    pub chat: String,
+    pub session_id: String,
+    pub source: &'static str,
+    pub unit: Unit,
+    pub preview: String,
+    pub command: String,
+}
+
+/// Everything that a search of this scope covers, each conversation once, the one that was used last first.
+pub async fn conversations(client: &Client, scope: &Scope) -> io::Result<Vec<Kept>> {
+    let mut all: HashMap<Key, Kept> = HashMap::new();
+    let mut stores: HashMap<PathBuf, String> = HashMap::new();
+    let mut after = None;
+    loop {
+        let request = ClientRequest::Conversations {
+            project_root: Some(std::env::current_dir()?),
+            workspace: scope.workspace,
+            global: scope.global,
+            work: scope.work.clone(),
+            after: after.take(),
+        };
+        let list = match client.ask(request).await? {
+            ClientResponse::Conversations(list) => list,
+            other => return Err(unexpected(&other)),
+        };
+        for group in list.groups {
+            // One directory may have been recorded by more than one path.
+            let recorded = || stores::recorded(&group.store);
+            let store = stores.entry(group.store.clone()).or_insert_with(recorded);
+            for it in group.conversations {
+                let key = Key {
+                    cli: group.harness,
+                    store: store.clone(),
+                    id: it.id,
+                };
+                let kept = Kept {
+                    key: key.clone(),
+                    handle: it.handle,
+                    project: group.project.clone(),
+                    updated_ms: it.updated_ms,
+                    alive: it.alive,
+                };
+                // Threads may share one. It goes by the one that was used last, breaking ties as the daemon does.
+                match all.get(&key) {
+                    Some(other)
+                        if (other.updated_ms, &other.handle) >= (kept.updated_ms, &kept.handle) => {
+                    }
+                    _ => drop(all.insert(key, kept)),
+                }
+            }
+        }
+        after = list.next;
+        if after.is_none() {
+            break;
+        }
+    }
+    let mut all: Vec<_> = all.into_values().collect();
+    all.sort_by(|one, other| {
+        let newest = other.updated_ms.cmp(&one.updated_ms);
+        newest.then_with(|| one.handle.cmp(&other.handle))
+    });
+    Ok(all)
+}
+
+/// Any piece of text, in one conversation.
+pub fn in_one(
+    transcript: Transcript,
+    one: &One,
+    text: &str,
+    limit: Option<usize>,
+) -> io::Result<Found> {
+    let text = squeezed(text).to_lowercase();
+    let cli = transcript.cli.name();
+    let mut hits = Vec::new();
+    let summary = units::read(transcript, &mut |unit| {
+        if let Some(at) = piece(&unit.text, &text) {
+            let preview = preview(&unit.text, at);
+            hits.push((
+                Unit {
+                    text: String::new(),
+                    ..unit
+                },
+                preview,
+            ));
+        }
+    })?;
+    hits.sort_by_key(|(unit, _)| (unit.turn, unit.item));
+    let most = limit.unwrap_or(usize::MAX);
+    let is_cut = hits.len() > most;
+    let session_id = summary.id.unwrap_or_default();
+    let of = match one.is_file {
+        true => format!("--file {}", quoted(&one.name)),
+        false => quoted(&one.name),
+    };
+    let matches = hits.into_iter().take(most).map(|(unit, preview)| Match {
+        corpus: format!("{cli} transcript"),
+        chat: match one.is_file {
+            true => session_id.clone(),
+            false => one.name.clone(),
+        },
+        session_id: session_id.clone(),
+        source: cli,
+        command: command(&of, &unit),
+        preview,
+        unit,
+    });
+    Ok(Found {
+        matches: matches.collect(),
+        is_cut,
+        total: 1,
+        warnings: Vec::from_iter(summary.incomplete.then(|| INCOMPLETE.to_owned())),
+        ..Found::default()
+    })
+}
+
+/// Words, in all of these, which come newest first.
+pub fn across(kept: &[Kept], text: &str, limit: Option<usize>) -> io::Result<Found> {
+    let query = Query::read(text).ok_or_else(|| {
+        let problem = "a search across conversations finds words, and there is none in this. Name one session to look for signs in it";
+        error(ErrorKind::InvalidInput, problem)
+    })?;
+    let home = Home::from_environment()?;
+    let limit = limit.unwrap_or(USUAL);
+    let mut found = Found {
+        total: kept.len(),
+        ..Found::default()
+    };
+    match look(&home, kept, &query, limit, &mut found) {
+        Err(why) if is_damaged(&why) => {
+            fill::start(&home, true)?;
+            found.pending = found.total;
+            let warning = format!("{why}. It is being made again");
+            found.warnings.push(warning);
+        }
+        done => done?,
+    }
+    Ok(found)
+}
+
+/// Keeps the plain handle in each hit's `open_command` when `Daemon::resolve` maps it to that thread for this caller,
+/// and falls back to the CLI's own ID where the caller's project gives that handle another meaning.
+pub async fn resolve_open_commands(client: &Client, found: &mut Found) -> io::Result<()> {
+    if found.matches.is_empty() {
+        return Ok(());
+    }
+    let handles: Vec<String> = found
+        .matches
+        .iter()
+        .map(|it| it.chat.clone())
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let exact: HashSet<String> = match client.ask(ClientRequest::Resolve { handles }).await? {
+        ClientResponse::Resolved { handles } => handles.into_iter().collect(),
+        other => return Err(unexpected(&other)),
+    };
+    for hit in &mut found.matches {
+        if !exact.contains(&hit.chat) {
+            hit.command = command(&quoted(&hit.session_id), &hit.unit);
+        }
+    }
+    Ok(())
+}
+
+fn look(
+    home: &Home,
+    kept: &[Kept],
+    query: &Query,
+    limit: usize,
+    found: &mut Found,
+) -> io::Result<()> {
+    if kept.is_empty() {
+        return Ok(());
+    }
+    let state = home.root.join("state");
+    let Some(index) = Index::open(&state)? else {
+        found.pending = kept.len();
+        fill::start(home, false)?;
+        return Ok(());
+    };
+    let mut snapshot = index.search(query, kept, limit.saturating_add(1))?;
+    let (pending, unavailable) = coverage(kept, &snapshot.known);
+    found.pending = pending;
+    found.unavailable = unavailable;
+    let stale = snapshot
+        .checked_ms
+        .is_none_or(|at| now_ms().saturating_sub(at) > STALE.as_millis() as u64);
+    if pending > 0 || stale {
+        fill::start(home, false)?;
+    }
+    found.is_cut = snapshot.hits.len() > limit;
+    snapshot.hits.truncate(limit);
+    found.matches = snapshot
+        .hits
+        .into_iter()
+        .map(|hit| {
+            let kept = &kept[hit.of];
+            Match {
+                corpus: kept.project.clone(),
+                chat: kept.handle.clone(),
+                session_id: kept.key.id.clone(),
+                source: kept.key.cli.name(),
+                preview: preview(&hit.unit.text, hit.at),
+                command: command(&quoted(&kept.handle), &hit.unit),
+                unit: hit.unit,
+            }
+        })
+        .collect();
+    Ok(())
+}
+
+/// Counts those that aren't in the index as they are now (`pending`) and those that couldn't be had (`unavailable`).
+/// Only threads that did something since they were read, or are alive, are checked on disk; outside changes are picked up by a stale refresh.
+fn coverage(kept: &[Kept], known: &HashMap<Key, Known>) -> (usize, usize) {
+    let mut stores: HashMap<(HarnessKind, &str), HashMap<String, Place>> = HashMap::new();
+    let (mut pending, mut unavailable) = (0, 0);
+    for it in kept {
+        let Some(known) = known.get(&it.key) else {
+            pending += 1;
+            continue;
+        };
+        let has_done_something = it.updated_ms > known.seen_ms;
+        let is_behind = if !has_done_something && !it.alive {
+            false
+        } else if known.stamp.is_empty() {
+            has_done_something
+        } else {
+            let stamp = match known.path.is_empty() {
+                false => stamp_of(Path::new(&known.path)),
+                true => {
+                    let (cli, store) = (it.key.cli, Path::new(&it.key.store));
+                    let read = || transcripts::places(cli, store).unwrap_or_default();
+                    let places = stores
+                        .entry((it.key.cli, &it.key.store))
+                        .or_insert_with(read);
+                    places.get(&it.key.id).and_then(Place::stamp)
+                }
+            };
+            stamp.as_ref() != Some(&known.stamp)
+        };
+        if is_behind {
+            pending += 1;
+        } else if known.missing {
+            unavailable += 1;
+        }
+    }
+    (pending, unavailable)
+}
+
+/// The place opens with what was said around it, where a turn is one message, and else alone.
+fn command(of: &str, unit: &Unit) -> String {
+    let Unit { turn, item, .. } = unit;
+    let program = program();
+    match unit.role.as_str() {
+        "user" => format!("{program} session log {of} --around {turn}"),
+        _ => format!("{program} session log {of} --expand {turn}.{item}"),
+    }
+}
+
+/// Where a piece, which is in lower case, is in a text.
+fn piece(text: &str, wanted: &str) -> Option<Range<usize>> {
+    let start = text.to_lowercase().find(wanted)?;
+    words::lowercase_span(text, start..start + wanted.len())
+}
+
+/// What is around the hit, which has brackets.
+fn preview(text: &str, at: Range<usize>) -> String {
+    let (before, hit, after) = (&text[..at.start], &text[at.clone()], &text[at.end..]);
+    let room = PREVIEW.saturating_sub(hit.chars().count());
+    let count = |text: &str| text.chars().take(room).count();
+    let (left, right) = (count(before), count(after));
+    // What one side doesn't need, the other may have.
+    let left = left.min((room / 2).max(room.saturating_sub(right)));
+    let right = right.min(room - left);
+    let start = before.char_indices().rev().take(left).last();
+    let start = start.map_or(before.len(), |it| it.0);
+    let end = after
+        .char_indices()
+        .nth(right)
+        .map_or(after.len(), |it| it.0);
+    let hit_end = hit.char_indices().nth(PREVIEW).map_or(hit.len(), |it| it.0);
+    format!(
+        "{}{}[[{}]]{}{}",
+        if start > 0 { "..." } else { "" },
+        &before[start..],
+        &hit[..hit_end],
+        &after[..end],
+        if end < after.len() || hit_end < hit.len() {
+            "..."
+        } else {
+            ""
+        },
+    )
+}
+
+impl Match {
+    fn json(&self) -> Value {
+        json!({
+            "corpus": self.corpus,
+            "chat_id": self.chat,
+            "session_id": self.session_id,
+            "source": self.source,
+            "entry_ordinal": self.unit.turn,
+            "item": format!("{}.{}", self.unit.turn, self.unit.item),
+            "role": self.unit.role,
+            "content_preview": self.preview,
+            "open_command": self.command,
+        })
+    }
+
+    fn text(&self) -> String {
+        let Unit {
+            turn, item, role, ..
+        } = &self.unit;
+        format!(
+            "\n--- {} :: {} ({} {}) item {turn}.{item} [{role}] ---\n{}\nOpen: {}",
+            self.corpus, self.chat, self.source, self.session_id, self.preview, self.command
+        )
+    }
+}
+
+impl Found {
+    pub fn not_searched(&self) -> usize {
+        self.pending + self.unavailable
+    }
+
+    pub fn is_complete(&self) -> bool {
+        !self.is_cut && self.not_searched() == 0 && self.warnings.is_empty()
+    }
+
+    pub fn written(&self, as_json: bool) -> String {
+        if as_json {
+            let matches: Vec<_> = self.matches.iter().map(Match::json).collect();
+            let written = json!({
+                "matches": matches,
+                "truncated": self.is_cut,
+                "warnings": self.warnings,
+                "sources_total": self.total,
+                "sources_not_searched": self.not_searched(),
+                "sources_pending": self.pending,
+                "sources_unavailable": self.unavailable,
+                "complete": self.is_complete(),
+            });
+            return written.to_string();
+        }
+        let count = self.matches.len();
+        let mut lines = vec![match count {
+            0 => "Session search — no matches".to_owned(),
+            1 => "Session search — 1 match".to_owned(),
+            _ => format!("Session search — {count} matches"),
+        }];
+        if self.is_cut {
+            lines[0] += ", and there are more: raise --limit, or search for less";
+        }
+        let all = transcripts::count(self.total, "session");
+        lines.push(match self.not_searched() {
+            0 => format!("Searched {all}."),
+            _ => {
+                let kinds = [
+                    (self.pending, "not in the index yet, or not as it is now"),
+                    (self.unavailable, "unavailable (gone or can't be read)"),
+                ];
+                let kinds = kinds.iter().filter(|it| it.0 > 0);
+                let kinds: Vec<_> = kinds.map(|it| format!("{} {}", it.0, it.1)).collect();
+                let searched = self.total.saturating_sub(self.not_searched());
+                format!("Searched {searched} of {all}: {}.", kinds.join("; "))
+            }
+        });
+        if self.pending > 0 {
+            lines.push(format!(
+                "The index is being brought up to date: search again in a moment. If it stays so, `{} session index` in a terminal says why.",
+                program()
+            ));
+        }
+        lines.extend(self.warnings.iter().map(|it| format!("Warning: {it}")));
+        lines.extend(self.matches.iter().map(Match::text));
+        lines.join("\n")
+    }
+}

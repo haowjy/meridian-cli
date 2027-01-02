@@ -527,6 +527,26 @@ impl Daemon {
                 let state = self.describe(&thread, None, Reader::Caller(&asked.caller))?;
                 Ok(ClientResponse::Thread(state))
             }
+            ClientRequest::Resolve { handles } => {
+                let mut exact = Vec::new();
+                for handle in handles {
+                    if self.resolve(asked, &handle).ok().flatten().as_deref() == Some(&handle) {
+                        exact.push(handle);
+                    }
+                }
+                Ok(ClientResponse::Resolved { handles: exact })
+            }
+            ClientRequest::Conversations {
+                project_root,
+                workspace,
+                global,
+                work,
+                after,
+            } => {
+                let list =
+                    self.list_conversations(asked, project_root, workspace, global, work, after)?;
+                Ok(ClientResponse::Conversations(list))
+            }
             ClientRequest::Answer {
                 handle,
                 request_id,

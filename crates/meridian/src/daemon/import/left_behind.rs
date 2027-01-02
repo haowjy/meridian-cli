@@ -14,6 +14,9 @@ use std::path::{Path, PathBuf};
 
 const FILE: &str = "left-behind.jsonl";
 
+/// Per left-behind ID, the projects where it was left behind and whether any entry there has it as its own ID.
+pub type Names = HashMap<String, BTreeMap<String, bool>>;
+
 #[derive(Serialize, Deserialize)]
 pub struct LeftBehind {
     project: String,
@@ -142,55 +145,66 @@ pub fn update(home: &Path, found: Vec<LeftBehind>, threads: &[Known]) -> io::Res
     Ok(count)
 }
 
-fn matching(home: &Path, project: Option<&str>, id: &str) -> io::Result<Vec<LeftBehind>> {
+/// Every left-behind ID in `state/left-behind.jsonl`: per ID, the projects where it was left behind and whether it was that session's own ID there.
+pub fn names(home: &Path) -> io::Result<Names> {
     let text = match fs::read_to_string(path(home)) {
-        Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(HashMap::new()),
         text => text?,
     };
-    let quoted = format!("\"{id}\"");
-    // Tens of thousands of lines, so only those are read that have it.
-    let those = text.lines().filter(|it| it.contains(&quoted));
-    let those = those.filter_map(|it| serde_json::from_str::<LeftBehind>(it).ok());
-    let is_it = |it: &LeftBehind| {
-        let is_here = project.is_none_or(|project| it.project == project);
-        is_here && (it.chat.as_deref() == Some(id) || it.spawns.iter().any(|it| it == id))
-    };
-    Ok(those.filter(is_it).collect())
-}
-
-/// Projects where `id` was left behind, and whether any entry there has `id` as its own ID.
-pub fn projects(home: &Path, id: &str) -> io::Result<BTreeMap<String, bool>> {
-    let mut found: BTreeMap<String, bool> = BTreeMap::new();
-    for entry in matching(home, None, id)? {
-        let is_own = entry.own_id() == Some(id);
-        let slot = found.entry(entry.project).or_default();
-        *slot |= is_own;
+    let mut found: Names = HashMap::new();
+    for line in text.lines() {
+        let Ok(entry) = serde_json::from_str::<LeftBehind>(line) else {
+            continue;
+        };
+        let own = entry.own_id();
+        for id in entry.chat.iter().chain(&entry.spawns) {
+            let is_own = own == Some(id.as_str());
+            let slot = found
+                .entry(id.clone())
+                .or_default()
+                .entry(entry.project.clone())
+                .or_default();
+            *slot |= is_own;
+        }
     }
     Ok(found)
 }
 
-/// Like [`why`], but only where `id` is the session's own ID (which outranks another thread's alias in its project).
-pub fn why_own(home: &Path, project: Option<&str>, id: &str) -> io::Result<Option<io::Error>> {
-    let those: Vec<_> = matching(home, project, id)?
-        .into_iter()
-        .filter(|it| it.own_id() == Some(id))
+/// Read the file to say what a left-behind ID was, once [`names`] has settled that the answer is this refusal.
+pub fn why(home: &Path, project: Option<&str>, id: &str, own_only: bool) -> io::Result<io::Error> {
+    let text = match fs::read_to_string(path(home)) {
+        Err(why) if why.kind() == io::ErrorKind::NotFound => String::new(),
+        text => text?,
+    };
+    let quoted = format!("\"{id}\"");
+    // Tens of thousands of lines, so only those are read that have it.
+    let mut those: Vec<_> = text
+        .lines()
+        .filter(|it| it.contains(&quoted))
+        .filter_map(|it| serde_json::from_str::<LeftBehind>(it).ok())
+        .filter(|it| {
+            let is_here = project.is_none_or(|project| it.project == project);
+            let matches = match own_only {
+                true => it.own_id() == Some(id),
+                false => it.chat.as_deref() == Some(id) || it.spawns.iter().any(|s| s == id),
+            };
+            is_here && matches
+        })
         .collect();
-    Ok(explain(those, id))
-}
-
-/// Why an ID that a session of Python Meridian's had means none here: in this project, or in any. `None` where none was called so.
-pub fn why(home: &Path, project: Option<&str>, id: &str) -> io::Result<Option<io::Error>> {
-    let those = matching(home, project, id)?;
-    Ok(explain(those, id))
-}
-
-fn explain(mut those: Vec<LeftBehind>, id: &str) -> Option<io::Error> {
     those.sort_by(|one, other| {
         (other.own_id() == Some(id))
             .cmp(&(one.own_id() == Some(id)))
             .then_with(|| other.last_used.cmp(&one.last_used))
     });
-    let latest = those.first()?;
+    let Some(latest) = those.first() else {
+        let message = format!(
+            "{id} was a session of Python Meridian's, and there was nothing left of it to import"
+        );
+        return Ok(io::Error::new(
+            io::ErrorKind::NotFound,
+            Refusal::new("left_behind", message),
+        ));
+    };
     let cli = &latest.cli;
     let what = match (&latest.session, &latest.store) {
         (Some(session), Some(store)) => format!(
@@ -211,5 +225,5 @@ fn explain(mut those: Vec<LeftBehind>, id: &str) -> Option<io::Error> {
         latest.project, latest.last_used
     );
     let refusal = Refusal::new("left_behind", message);
-    Some(io::Error::new(io::ErrorKind::NotFound, refusal))
+    Ok(io::Error::new(io::ErrorKind::NotFound, refusal))
 }

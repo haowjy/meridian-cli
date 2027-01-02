@@ -1,6 +1,7 @@
 //! What a turn and an item look like to a reader.
 
 use super::{Item, Turn};
+use meridian::transcripts::{Readable, call, count};
 use meridian_engine::transcript::{Content, Role, ToolCall, preview, squeezed};
 
 /// The most of a call that is on one line.
@@ -9,37 +10,6 @@ const RESULT: usize = 240;
 /// Of a turn in which nothing was said, so many calls are named, each by so much.
 const NAMED: usize = 5;
 const NAME: usize = 60;
-
-/// Of the text of a message, by its CLI, and then without needless space.
-pub struct Readable(pub fn(&str) -> String);
-
-impl Readable {
-    pub fn of(&self, text: &str) -> String {
-        let text = (self.0)(&text.replace("\r\n", "\n"));
-        let mut short = String::with_capacity(text.len());
-        let mut breaks = 0;
-        for it in text.trim().chars() {
-            breaks = if it == '\n' { breaks + 1 } else { 0 };
-            if breaks <= 2 {
-                short.push(it);
-            }
-        }
-        short
-    }
-}
-
-/// `verb target`.
-pub fn call(tool: &ToolCall, limit: Option<usize>) -> String {
-    let about = match limit {
-        Some(limit) => preview(&tool.body, limit),
-        None => squeezed(&tool.body),
-    };
-    match (tool.name.as_str(), about.is_empty()) {
-        ("stdin", _) => "(stdin)".to_owned(),
-        (name, true) => name.to_owned(),
-        (name, false) => format!("{name} {about}"),
-    }
-}
 
 /// The calls of a turn in which nothing was said.
 pub fn calls(items: &[&Item]) -> String {
@@ -52,11 +22,6 @@ pub fn calls(items: &[&Item]) -> String {
         named.push(format!("+{} more", items.len() - NAMED));
     }
     named.join(" · ")
-}
-
-pub fn count(count: usize, one: &str) -> String {
-    let more = if count == 1 { "" } else { "s" };
-    format!("{count} {one}{more}")
 }
 
 /// `expand` is the command that shows all of it.

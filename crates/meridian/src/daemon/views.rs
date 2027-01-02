@@ -7,7 +7,10 @@ use super::settings::cache_ttl_ms;
 use super::state::Debt;
 use crate::config::load::CompiledConfig;
 use crate::machine;
-use crate::wire::{IdleSummary, SpawnView, Status, ThreadList, ThreadSummary, now_ms, utc};
+use crate::wire::{
+    ConversationGroup, ConversationList, IdleSummary, SpawnView, Status, ThreadList, ThreadSummary,
+    now_ms, utc,
+};
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
 use std::io;
@@ -120,6 +123,60 @@ impl Daemon {
             limit,
         })?;
         Ok(self.thread_list(&scope, rows, Some(count)))
+    }
+
+    /// A page of those that are kept here, by handle.
+    pub fn list_conversations(
+        &self,
+        asked: &Asked,
+        project_root: Option<PathBuf>,
+        workspace: bool,
+        global: bool,
+        work: Option<String>,
+        after: Option<String>,
+    ) -> io::Result<ConversationList> {
+        /// An answer of so many is half as long as one may be.
+        const PAGE: usize = 15_000;
+        let directory = project_root.as_deref().or(asked.directory.as_deref());
+        let own = match directory {
+            Some(directory) => Some(self.project_for(asked, directory)?),
+            None => self.base(asked)?.project,
+        };
+        let mut projects: Vec<String> = Vec::new();
+        if !global && let Some(own) = &own {
+            projects.push(own.id.clone());
+            if workspace {
+                // One that is gone has its threads in another project, which isn't known any more.
+                let folders = own.config.effective_config.workspace.values();
+                let folders = folders.filter_map(|it| it.path.as_deref());
+                for folder in folders.filter(|it| it.is_dir()) {
+                    projects.push(self.project_at(folder)?.id);
+                }
+            }
+        }
+        let rows = self.index.list_conversations(
+            &projects,
+            work.as_deref(),
+            after.as_deref().unwrap_or_default(),
+            PAGE,
+        )?;
+        let next = (rows.len() == PAGE).then(|| rows[PAGE - 1].conversation.handle.clone());
+        let mut groups: Vec<ConversationGroup> = Vec::new();
+        let mut places = HashMap::new();
+        for row in rows {
+            let key = (row.harness.name(), row.store.clone(), row.project.clone());
+            let at = *places.entry(key).or_insert_with(|| {
+                groups.push(ConversationGroup {
+                    harness: row.harness,
+                    store: row.store.into(),
+                    project: row.project_root.unwrap_or(row.project),
+                    conversations: Vec::new(),
+                });
+                groups.len() - 1
+            });
+            groups[at].conversations.push(row.conversation);
+        }
+        Ok(ConversationList { groups, next })
     }
 
     /// Which spawns whoever asks was given a report of, of which nobody can tell whether it arrived.

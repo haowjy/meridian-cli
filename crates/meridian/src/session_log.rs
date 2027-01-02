@@ -6,11 +6,11 @@ pub mod page;
 mod render;
 
 use crate::client::program;
-use meridian::transcripts::Transcript;
+use meridian::transcripts::{INCOMPLETE, Readable, Transcript, call, count, quoted, role_of};
 use meridian::transport::error;
-use meridian_engine::transcript::{Content, Role, Speaker, Step, ToolCall, preview};
+use meridian_engine::transcript::{Content, Role, Step, ToolCall, preview};
 use page::{Page, Place, USUAL, Window, name, select};
-use render::{LINE, Readable};
+use render::LINE;
 use serde_json::{Value, json};
 use std::io::{self, ErrorKind};
 
@@ -81,16 +81,7 @@ impl Item {
     }
 
     fn role_name(&self) -> &'static str {
-        match &self.content {
-            Content::Setup(_) => "system",
-            Content::Said { by, .. } => match by {
-                Speaker::User => "user",
-                Speaker::Injected => "injected",
-                Speaker::Assistant | Speaker::Unseen => "assistant",
-            },
-            Content::Call(_) | Content::Output => "tool",
-            Content::Note(_) => "annotation",
-        }
+        role_of(&self.content)
     }
 
     fn tool(&self) -> Option<&ToolCall> {
@@ -103,7 +94,7 @@ impl Item {
     fn json(&self, place: Place, clips: bool, has_input: bool, has_result: bool) -> Value {
         let tool = self.tool();
         let content = match &self.content {
-            Content::Call(tool) => format!("[tool: {}]", render::call(tool, Some(120))),
+            Content::Call(tool) => format!("[tool: {}]", call(tool, Some(120))),
             _ => self.text().to_owned(),
         };
         json!({
@@ -316,7 +307,7 @@ pub fn show(
     let summary = transcript.read(&mut |step| turns.take(step))?;
     let id = summary.id.unwrap_or_default();
     let hints = if summary.incomplete {
-        vec!["Part of this conversation couldn't be read.".to_owned()]
+        vec![INCOMPLETE.to_owned()]
     } else {
         Vec::new()
     };
@@ -526,7 +517,7 @@ impl Log<'_> {
         });
         let shown = &turns[paged.page.start..paged.page.end];
         let mut summary = vec![
-            render::count(self.turns.len(), "turn"),
+            count(self.turns.len(), "turn"),
             match shown.is_empty() {
                 true => "nothing to show".to_owned(),
                 false => format!("showing {}", paged.showing),
@@ -684,7 +675,7 @@ impl Log<'_> {
         };
         let mut summary = vec![
             format!("Turn {number} ({})", role_name(turn.role)),
-            render::count(last, "item"),
+            count(last, "item"),
             match shown.is_empty() {
                 true => "nothing to show".to_owned(),
                 false => format!("showing {showing}"),
@@ -827,19 +818,5 @@ fn range(places: &[Place], place_name: impl Fn(Place) -> String) -> String {
     match (places.first(), places.last()) {
         (Some(first), Some(last)) => format!("{}-{}", place_name(*first), place_name(*last)),
         _ => "0-0".to_owned(),
-    }
-}
-
-/// For a shell, also of a path with spaces.
-fn quoted(word: &str) -> String {
-    let is_plain = |it: char| it.is_ascii_alphanumeric() || "@%+=:,./_-".contains(it);
-    match word.is_empty()
-        || !word
-            .chars()
-            .all(|it| is_plain(it) || cfg!(windows) && it == '\\')
-    {
-        true if cfg!(windows) => format!("\"{word}\""),
-        true => format!("'{}'", word.replace('\'', "'\"'\"'")),
-        false => word.to_owned(),
     }
 }

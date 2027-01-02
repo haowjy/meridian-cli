@@ -12,6 +12,7 @@ pub(crate) mod text;
 
 pub use lines::head;
 use serde_json::{Map, Value};
+use std::collections::HashMap;
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -41,8 +42,8 @@ pub enum Kept {
     /// All in one database, which is the store itself.
     InDatabase {
         has: fn(&dyn Database, &str) -> io::Result<bool>,
-        /// The ID of every one.
-        ids: fn(&dyn Database) -> io::Result<Vec<String>>,
+        /// The ID of every one, with something that is another as soon as the conversation has changed.
+        all: fn(&dyn Database) -> io::Result<HashMap<String, String>>,
         read: fn(&dyn Database, &str, &mut Builder) -> io::Result<()>,
     },
 }

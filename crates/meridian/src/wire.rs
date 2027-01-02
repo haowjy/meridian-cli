@@ -386,6 +386,26 @@ pub enum ClientRequest {
     /// stands, as its handle could mean another one to this caller (`Daemon::resolve`).
     #[serde(rename = "thread.of_conversation")]
     ThreadsOf { native_id: String },
+    /// Which of these handles mean that exact thread to this caller (`Daemon::resolve`).
+    #[serde(rename = "thread.resolve")]
+    Resolve { handles: Vec<String> },
+    /// Every conversation of these threads that is on this machine, for a search: this project's without an option.
+    #[serde(rename = "thread.conversations")]
+    Conversations {
+        #[serde(default)]
+        project_root: Option<PathBuf>,
+        /// Those of the projects in its `[workspace]` too.
+        #[serde(default)]
+        workspace: bool,
+        #[serde(default)]
+        global: bool,
+        /// Only those of this work item, by the name of its directory.
+        #[serde(default)]
+        work: Option<String>,
+        /// [`ConversationList::next`] of the answer before.
+        #[serde(default)]
+        after: Option<String>,
+    },
     /// Answered once these assignments have their reports.
     #[serde(rename = "spawn.wait")]
     Wait {
@@ -1144,6 +1164,11 @@ pub enum ClientResponse {
     ThreadsOf {
         handles: Vec<String>,
     },
+    /// The subset of requested handles that resolve to themselves for this caller.
+    Resolved {
+        handles: Vec<String>,
+    },
+    Conversations(ConversationList),
     Work(WorkList),
     Standing(StandingOrders),
     ConfigReloaded(ConfigReloaded),

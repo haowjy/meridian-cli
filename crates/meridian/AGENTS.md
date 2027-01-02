@@ -19,6 +19,7 @@ module is said at its head: read both before you change it.
 |---|---|
 | Anything another build or Python Meridian reads or writes: a file in the home, a fact, a log event, a field, a value, a CLI | [formats.md](.context/formats.md) |
 | When and in which order something is journaled; a thread's Work, or the store of its conversation | [journal.md](.context/journal.md) |
+| `session search`, its index, or how a conversation is read: another text or number for an item makes the index old | [searching.md](.context/searching.md) |
 | What `import` writes, who may replace a journal, what an old ID means | [importing.md](.context/importing.md) |
 | Messages, reports, `spawn wait`, permission requests, who counts as cold | [delivery.md](.context/delivery.md) |
 | `--task-dir`, a project's root, or any code that takes a thread's directory | [places.md](.context/places.md) |
@@ -53,14 +54,14 @@ work. The compiler checks the dispatch arm and the test of `registry.rs` checks 
 command is in `ALL`, that its options take values or that `target_mut` names its thread.
 
 **A command that reads much reads it itself.** The daemon is one thread, so it only says where something is: `session log` asks it which
-CLI, store and ID a session has (`spawn.show`), finds and opens that in `transcripts.rs`, and makes its page in `session_log.rs`. All that touches the CLI's files is
-off the thread that the `meridian` tool's other calls share.
+CLI, store and ID a session has, finds and opens that in `transcripts.rs`, and makes its page in `session_log.rs`. `session search` asks which
+conversations there are (`thread.conversations`). All that touches the CLI's files is off the thread that the `meridian` tool's other calls share.
 
-**A CLI's own session ID means a thread only to what reads a conversation** (`thread.of_conversation`). `Daemon::resolve`, which every command goes by, doesn't know it:
-any program behind ACP chooses such IDs itself, so `spawn cancel p999` could reach another thread that has `p999` for one.
+**A CLI's own session ID means a thread only to what reads a conversation** (`thread.of_conversation`, which answers with the thread itself). `Daemon::resolve`, which
+every command goes by, doesn't know it: any program behind ACP chooses such IDs itself, so `spawn cancel p999` could reach another thread that has `p999` for one.
 
-**A command that asks no daemon and isn't for the agent's `meridian` tool stays out of `ALL` in `command.rs`**, as `mars_command.rs` does: whatever
-that parses, the tool runs too.
+**A command that isn't for the agent's `meridian` tool stays out of `ALL` in `command.rs`**, as `mars_command.rs` and `session index` do:
+whatever that parses, the tool runs too.
 
 **`daemon/requests.rs` only takes requests in and passes them on.** What they do is in the module of their subject:
 `chat_start.rs` and `spawn_start.rs` begin a chat and a spawn, `clearance.rs` lets a CLI start, `converse.rs` takes a message, `deliver.rs` gives a thread
