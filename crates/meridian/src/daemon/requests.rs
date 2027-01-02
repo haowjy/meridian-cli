@@ -537,8 +537,8 @@ impl Daemon {
                 work,
                 after,
             } => {
-                let scope = self.scope(asked, None, project_root, global)?;
-                let list = self.list_conversations(asked, scope, workspace, work, after)?;
+                let list =
+                    self.list_conversations(asked, project_root, workspace, global, work, after)?;
                 Ok(ClientResponse::Conversations(list))
             }
             ClientRequest::Answer {

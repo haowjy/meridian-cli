@@ -129,24 +129,29 @@ impl Daemon {
     pub fn list_conversations(
         &self,
         asked: &Asked,
-        scope: Scope,
+        project_root: Option<PathBuf>,
         workspace: bool,
+        global: bool,
         work: Option<String>,
         after: Option<String>,
     ) -> io::Result<ConversationList> {
         /// An answer of so many is half as long as one may be.
         const PAGE: usize = 15_000;
-        let own = match &asked.directory {
-            Some(directory) => self.project_for(asked, directory).ok(),
+        let directory = project_root.as_deref().or(asked.directory.as_deref());
+        let own = match directory {
+            Some(directory) => Some(self.project_for(asked, directory)?),
             None => self.base(asked)?.project,
         };
-        let mut projects: Vec<_> = scope.id.iter().cloned().collect();
-        if workspace && let Some(own) = &own {
-            // One that is gone has its threads in another project, which isn't known any more.
-            let folders = own.config.effective_config.workspace.values();
-            let folders = folders.filter_map(|it| it.path.as_deref());
-            for folder in folders.filter(|it| it.is_dir()) {
-                projects.push(self.project_at(folder)?.id);
+        let mut projects: Vec<String> = Vec::new();
+        if !global && let Some(own) = &own {
+            projects.push(own.id.clone());
+            if workspace {
+                // One that is gone has its threads in another project, which isn't known any more.
+                let folders = own.config.effective_config.workspace.values();
+                let folders = folders.filter_map(|it| it.path.as_deref());
+                for folder in folders.filter(|it| it.is_dir()) {
+                    projects.push(self.project_at(folder)?.id);
+                }
             }
         }
         let rows = self.index.list_conversations(
