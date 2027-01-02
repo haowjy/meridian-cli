@@ -9,7 +9,7 @@
 //! **A profile narrows what the caller gives**: `policy.rs` works out what of it holds, and says what doesn't.
 
 use super::briefing;
-use super::policy::Rules;
+use super::policy::{Rules, chosen};
 use super::requests::{Asked, invalid};
 use super::settings::{Project, cache_ttl_ms};
 use super::state::{CallerRecord, Recipe, State};
@@ -531,9 +531,7 @@ impl Daemon {
             (recipe, is_due)
         };
         let model = overrides.model.filter(|it| !is_model_of(&recipe, it));
-        let effort = overrides
-            .effort
-            .filter(|it| !is_effort_of(&recipe, Some(it)));
+        let effort = overrides.effort.filter(|it| !is_effort_of(&recipe, it));
         let has_one = recipe.agent.is_some() || !recipe.skills.is_empty();
         if !has_one || !(is_due || model.is_some() || effort.is_some()) {
             return Ok(None);
@@ -555,11 +553,13 @@ impl Daemon {
         );
         let profile = profile.await?;
         let routing = &profile.bundle.routing;
-        // Another name for the model and effort it has is no reason to give up its cache. Some models have the effort in the CLI's name for them.
+        let says = profile.bundle.execution_policy.effort.as_deref();
+        // Another name for the model and effort it has is no reason to give up its cache. Some models have the effort in the CLI's name for
+        // them. What nobody asked to change is no reason either: a chat's effort may be from settings that a spawn doesn't go by.
         let is_same = !is_due
             && is_model_of(&recipe, &routing.model)
             && recipe.harness_model.as_deref().unwrap_or_default() == routing.harness_model
-            && is_effort_of(&recipe, profile.bundle.execution_policy.effort.as_deref());
+            && (effort.is_none() || recipe.effort.as_deref() == says.and_then(chosen));
         Ok((!is_same).then_some(profile))
     }
 
@@ -615,11 +615,11 @@ fn is_model_of(recipe: &Recipe, model: &str) -> bool {
     own.any(|it| models_equivalent(it, model))
 }
 
-/// Whether going on with this effort changes nothing. No effort is the CLI's own.
-fn is_effort_of(recipe: &Recipe, effort: Option<&str>) -> bool {
-    let effort = effort.filter(|it| !matches!(*it, "auto" | "default"));
-    match (recipe.effort.as_deref(), effort) {
-        (Some(own), Some(effort)) => own.eq_ignore_ascii_case(effort),
-        (own, effort) => own == effort,
+/// Whether going on with this effort surely changes nothing. One that was asked for may be in the model's name, which only Mars can tell.
+fn is_effort_of(recipe: &Recipe, effort: &str) -> bool {
+    let asked = recipe.effort_override.as_deref().and_then(chosen);
+    match chosen(effort) {
+        Some(effort) => recipe.effort.as_deref() == Some(effort),
+        None => recipe.effort.is_none() && asked.is_none(),
     }
 }

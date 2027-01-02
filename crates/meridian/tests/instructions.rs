@@ -87,6 +87,37 @@ fn a_changed_claude_session_is_launched_so_for_good_and_another_as_ever() {
     }
 }
 
+/// To give it its instructions anew costs the whole prompt cache, and nobody would notice that it was for nothing.
+#[test]
+fn a_session_gets_its_profile_anew_only_for_another_effort() {
+    let claude = Claude::new();
+    let settings = claude.home.root.path().join("config.toml");
+    std::fs::write(settings, "[primary]\neffort = \"high\"\n").unwrap();
+    let effort = |given: &[String]| {
+        let at = given.iter().position(|it| it == "--effort");
+        at.map(|it| given[it + 1].clone())
+    };
+    claude.define("Say RUBY.");
+    let first = claude.begin();
+    assert_eq!(effort(&first).as_deref(), Some("high"), "{first:?}");
+
+    claude.define("Say COBALT.");
+    for same in [&[][..], &["--effort", "high"], &["--model", "claude/haiku"]] {
+        let given = claude.launch(&[&["--continue", "c1"], same].concat());
+        assert!(!is_renewed(&given), "{same:?}: {given:?}");
+        assert_eq!(effort(&given).as_deref(), Some("high"), "{given:?}");
+    }
+    let low = claude.launch(&["--continue", "c1", "--effort", "low"]);
+    assert!(is_renewed(&low), "{low:?}");
+    assert_eq!(effort(&low).as_deref(), Some("low"), "{low:?}");
+
+    // Mars names none where the model takes none.
+    let policy = claude.home.work.path().join("policy.json");
+    std::fs::write(policy, r#"{ "effort": null }"#).unwrap();
+    let none = claude.launch(&["--continue", "c1", "--effort", "max"]);
+    assert_eq!(effort(&none), None, "{none:?}");
+}
+
 /// Its session can't be found for a while, and what is started in its place never runs.
 #[test]
 fn a_claude_session_that_failed_to_begin_again_is_not_taken_for_a_new_one() {

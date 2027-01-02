@@ -11,6 +11,8 @@ and `chat_start.rs` do this.
   as Mars gave it to this conversation (`Recipe::policy_hash`), the settings, what was chosen by hand and the most that whoever starts it may give.
   It goes into `inputs/` as an engine's `Policy` (`Recipe::held_to_hash`), and shim, chat client and hook read it there. One that can't be read is
   no agent that is held to nothing: the start fails, and the hook refuses each call.
+- **With a profile the effort is what Mars says, also where it names none** (`policy::hold`): Mars was told of `--effort` and a chat's settings,
+  and moves it to a level that the model has. `agy` refuses one that isn't the one in the model's name.
 - **What a CLI can't be held to is said at a new start, a takeover and with a new profile** (`Cleared::policy_notes`), not with each message
   that wakes it.
 - **The hook `meridian hook <cli> pre-tool-use <file>` asks no daemon and answers only to refuse** (`hook::decide`). Every CLI lets a call run
