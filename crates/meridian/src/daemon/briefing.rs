@@ -14,6 +14,7 @@ use super::state::Recipe;
 use crate::limits::{Caller, PROJECT_VARIABLE};
 use crate::places::Places;
 use crate::platform;
+use crate::skills::SKILLS;
 use crate::transport::error;
 use meridian_engine::adapter::HarnessKind;
 use meridian_engine::{LaunchMode, plain_path};
@@ -54,16 +55,16 @@ pub fn instructions(recipe: &Recipe, project: &Project, profile: Option<&Profile
         };
         parts.push(format!("{WORKING_RULES}{on_codex}"));
     }
-    parts.push(about_meridian(profile));
+    parts.push(about_meridian(profile, recipe.limits.may_spawn));
     parts.push(where_it_works(recipe));
     parts.extend(folders(&project.contexts().0));
     if recipe.limits.may_spawn {
-        parts.push(spawns(profile));
+        parts.push(spawns(recipe.subagents.as_deref().unwrap_or_default()));
     }
     parts.join("\n\n")
 }
 
-fn about_meridian(profile: Option<&Profile>) -> String {
+fn about_meridian(profile: Option<&Profile>, is_lead: bool) -> String {
     let mut text = String::from(
         "# Meridian
 
@@ -77,7 +78,10 @@ With `$MERIDIAN_SPAWN_ID` set, you're a spawn: work until you're done or need an
          the goal and status of your work item.";
     }
     text += "
-- `meridian live` lists the other sessions in this project, and `meridian message <id> \"<text>\"` sends one a message.";
+- `meridian live` lists the other sessions in this project, and `meridian message <id> \"<text>\"` sends one a message.
+- Meridian has guides, which you read with `meridian skills <name>`:";
+    let guides = SKILLS.iter().filter(|it| is_lead || !it.for_leads);
+    text.extend(guides.map(|it| format!("\n  - `{}` {}", it.name, it.when)));
     let skills = profile.map(Profile::skill_directories).unwrap_or_default();
     if !skills.is_empty() {
         let skills = skills.iter();
@@ -144,12 +148,12 @@ fn folders(contexts: &[ContextFolder]) -> Option<String> {
     })
 }
 
-fn spawns(profile: Option<&Profile>) -> String {
-    let agents = profile.map(Profile::subagents).unwrap_or_default();
+fn spawns(agents: &[String]) -> String {
     let who = match agents {
-        [] => "`meridian mars agents list` shows the available agents.".to_owned(),
+        [] => "`meridian spawn subagents` lists the agents, what each is for, and its models."
+            .to_owned(),
         _ => format!(
-            "Your profile names: {}. `meridian mars agents show <agent>` says what one is for and which models it has.",
+            "Your profile names: {}. `meridian spawn subagents` says what each is for, and which model to pick when.",
             agents.join(", ")
         ),
     };

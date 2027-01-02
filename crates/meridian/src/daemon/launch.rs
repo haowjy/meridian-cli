@@ -122,11 +122,6 @@ impl Profile {
         self.says.has_standing_context
     }
 
-    /// Those that it may start, as far as somebody has named any.
-    pub fn subagents(&self) -> &[String] {
-        &self.bundle.subagents
-    }
-
     /// Where the directories of the skills are that are in its instructions.
     pub fn skill_directories(&self) -> Vec<&Path> {
         let loaded = self.bundle.skills.loaded.iter();
@@ -141,6 +136,7 @@ impl Profile {
     /// Into the recipe, and with it whether the agent may start spawns.
     fn apply(&self, recipe: &mut Recipe, texts: &mut Texts, project: &Project) -> io::Result<()> {
         recipe.limits.may_spawn = self.says.may_spawn;
+        recipe.subagents = Some(self.bundle.subagents.clone());
         let bundle = &self.bundle;
         let name = |text: &String| Some(text.clone()).filter(|it| !it.is_empty());
         let rules = serde_json::to_string(&self.rules()).expect("Mars wrote it as JSON");
@@ -217,7 +213,7 @@ pub fn check_description(text: &str) -> io::Result<()> {
 
 /// `spawn.deny_headless`: a harness that a person wants to be used in a terminal only.
 pub fn check_headless(config: &MeridianConfig, harness: HarnessKind) -> io::Result<()> {
-    match denies_headless(config, harness.name()) {
+    match config.spawn.denies_headless(harness.name()) {
         false => Ok(()),
         true => Err(refused(format!(
             "`spawn.deny_headless` rules out spawns with {}",
@@ -229,11 +225,6 @@ pub fn check_headless(config: &MeridianConfig, harness: HarnessKind) -> io::Resu
 /// Asked before anything is journaled: a message the CLI refuses fails the assignment it joins.
 pub fn must_be_takeable(harness: HarnessKind, message: &str) -> io::Result<()> {
     refuses_message(harness, message).map_or(Ok(()), |why| Err(invalid(why)))
-}
-
-fn denies_headless(config: &MeridianConfig, harness: &str) -> bool {
-    let mut denied = config.spawn.deny_headless.iter();
-    denied.any(|it| it.eq_ignore_ascii_case(harness))
 }
 
 /// Mars ends every agent's text with how to report, which is false in a chat. A spawn is told that in its first message.
@@ -447,7 +438,8 @@ impl Daemon {
         let mut named = named.chain(args.skills.iter().map(|it| ("a skill", it)));
         named.try_for_each(|(what, it)| check_name(what, it))?;
         let is_here = |name: &str| HarnessKind::named(name).is_some();
-        let is_denied = |name: &str| mode == LaunchMode::Contained && denies_headless(config, name);
+        let is_denied =
+            |name: &str| mode == LaunchMode::Contained && config.spawn.denies_headless(name);
         args.config_effort = (mode == LaunchMode::NativeTui)
             .then_some(&config.primary)
             .and_then(|it| it.effort)
