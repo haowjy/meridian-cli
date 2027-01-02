@@ -74,15 +74,12 @@ fn status(state: &ThreadState) -> String {
     lines.join("\n")
 }
 
-fn parse_report(mut args: Args, _: &mut Common) -> Result<Action, String> {
-    // Neither changes anything here: a look never takes a report, and a handle says by itself which project it is in.
-    args.flag("--no-observe");
-    args.value("--project")?;
+fn parse_report(args: Args, _: &mut Common) -> Result<Action, String> {
     let [handle] = args.positional("one handle")?;
     Ok(action(async move |client, json| {
         let state = client.show(&handle, None).await?;
         let text = match json {
-            true => json!({ "spawn_id": state.handle, "report": state.report }).to_string(),
+            true => json!(state).to_string(),
             false if state.report.is_empty() => {
                 let problem = format!("{} has no report", super::describe(&state));
                 return Err(io::Error::new(io::ErrorKind::NotFound, problem));

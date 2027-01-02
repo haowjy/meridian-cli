@@ -105,7 +105,7 @@ pub fn take_directory(args: &mut Vec<OsString>) -> Result<Option<OsString>, Stri
 
 pub fn asks_for_help(args: &[String]) -> bool {
     let mut args = Args::new(args.to_vec());
-    args.flag("--help") || args.has_short_help()
+    args.flag("--help") || args.flag("-h")
 }
 
 /// Looked for before anything else is, so that a mistake in the rest is told as JSON too.
@@ -157,10 +157,6 @@ impl Args {
         }
         let next = self.args.get_mut(at + 1);
         Some(next.and_then(|it| it.take_if(|it| takes(it))))
-    }
-
-    fn has_short_help(&self) -> bool {
-        self.args.iter().flatten().any(|it| it == "-h")
     }
 
     /// One with a value is left, as a mistake.

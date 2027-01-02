@@ -1,5 +1,5 @@
 //! `spawn subagents`. Mars knows the agents and what each would run on now. This asks it in the command's own process, and the daemon only
-//! which agent asks.
+//! which agent asks and which subagents its launch resolved.
 
 use super::args::Args;
 use super::{Action, Common, DONE, Entry, Reply, action, say_warnings};
@@ -9,9 +9,10 @@ use meridian::config::schema::ReadBy;
 use meridian::limits::{Audience, Claim, PROJECT_VARIABLE};
 use meridian::mars::{for_caller, harnesses_that, refusal};
 use meridian::transport::{Home, error};
+use meridian::wire::ThreadState;
 use meridian_engine::adapter::HarnessKind;
-use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde::Deserialize;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
@@ -33,55 +34,35 @@ usage:
     parse,
 }];
 
-/// A model as Mars picked it, or as it stands in an agent's list. Mars gives more, and the JSON here has what this names.
-#[derive(Debug, Deserialize, Serialize)]
+/// Fields read for text formatting; `--json` passes Mars's own JSON through.
+#[derive(Deserialize)]
 struct Model {
     model: Option<String>,
     model_id: Option<String>,
     harness: Option<String>,
-    effort: Option<String>,
     description: Option<String>,
     note: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     role: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     when: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     runs: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     reason: Option<Reason>,
-    /// Of the one that is picked: the file that says so.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    decided_by: Option<DecidedBy>,
-    /// The default that it stands in for.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     fell_back_from: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     fell_back_message: Option<String>,
-    /// Why nothing can run it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Deserialize)]
 struct Reason {
     code: String,
     message: String,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-struct DecidedBy {
-    layer: Option<String>,
-    path: Option<PathBuf>,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Deserialize)]
 struct Agent {
     name: String,
-    #[serde(default)]
     description: Option<String>,
     mode: String,
-    #[serde(rename(deserialize = "model-invocable"))]
+    #[serde(rename = "model-invocable")]
     model_invocable: bool,
     #[serde(default)]
     subagents: Vec<String>,
@@ -91,8 +72,8 @@ struct Agent {
 }
 
 #[derive(Deserialize)]
-struct Agents {
-    agents: Vec<Agent>,
+struct RawAgents {
+    agents: Vec<Value>,
     #[serde(default)]
     warnings: Vec<String>,
 }
@@ -105,11 +86,11 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
     let names = args.words()?;
     // With a name `--all` adds nothing, and some give both.
     Ok(action(async move |client, json| {
-        let own = match all || !names.is_empty() {
-            true => None,
-            false => asking(client).await?,
+        let own = match !all && names.is_empty() && matches!(client.origin.claim, Claim::Token(_)) {
+            true => Some(client.show("", None).await?),
+            false => None,
         };
-        if let Some(own) = own.as_ref().filter(|it| !it.may_spawn) {
+        if let Some(own) = own.as_ref().filter(|it| it.may_spawn == Some(false)) {
             let text = match json {
                 true => {
                     json!({ "agents": [], "agent": own.agent, "empty": "cannot_spawn" }).to_string()
@@ -121,23 +102,22 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
             };
             return Ok(Reply::new(text, json, DONE));
         }
-        let Agents {
-            mut agents,
-            warnings,
-        } = installed(client).await?;
-        agents.sort_by(|a, b| a.name.cmp(&b.name));
+        let (mut agents, warnings) = installed(client).await?;
+        agents.sort_by(|a, b| a.0.name.cmp(&b.0.name));
         let warnings = say_warnings(client, &warnings, json);
         let text = if names.is_empty() {
-            if !all {
-                offer(&mut agents, own.as_ref());
-            }
+            let any_installed = !agents.is_empty();
+            let restricted = !all && offer(&mut agents, own.as_ref());
             match json {
-                true => json!({ "agents": agents }).to_string(),
-                false => list(&agents),
+                true => {
+                    let raw: Vec<_> = agents.iter().map(|(_, raw)| raw).collect();
+                    json!({ "agents": raw }).to_string()
+                }
+                false => list(&agents, any_installed, restricted),
             }
         } else {
             let named = names.iter().map(|name| {
-                let found = agents.iter().find(|it| it.name == *name);
+                let found = agents.iter().find(|(it, _)| it.name == *name);
                 found.ok_or_else(|| {
                     let how = format!("`{} spawn subagents --all` lists them", program());
                     let problem = format!("no agent {name} is installed here. {how}");
@@ -146,15 +126,15 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
             });
             let named = named.collect::<io::Result<Vec<_>>>()?;
             match (json, &named[..]) {
-                (true, [one]) => one_json(one).to_string(),
+                (true, [(_, one)]) => one_json(one).to_string(),
                 (true, all) => all
                     .iter()
-                    .map(|it| one_json(it))
-                    .collect::<serde_json::Value>()
+                    .map(|(_, raw)| one_json(raw))
+                    .collect::<Value>()
                     .to_string(),
                 (false, all) => all
                     .iter()
-                    .map(|it| one_text(it))
+                    .map(|(it, _)| one_text(it))
                     .collect::<Vec<_>>()
                     .join("\n\n"),
             }
@@ -163,49 +143,30 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
     }))
 }
 
-struct Asking {
-    agent: Option<String>,
-    may_spawn: bool,
-    subagents: Option<Vec<String>>,
-}
-
-/// The session that asks, if one of Meridian's does. Only the daemon knows that: a CLI's tool server has the variables of the conversation
-/// that it was started in.
-async fn asking(client: &Client) -> io::Result<Option<Asking>> {
-    let Claim::Token(_) = client.origin.claim else {
-        return Ok(None);
-    };
-    let own = client.show("", None).await?;
-    Ok(Some(Asking {
-        may_spawn: own.may_spawn != Some(false),
-        agent: own.agent,
-        subagents: own.subagents,
-    }))
-}
-
-/// Those that the session may start, or all model-invocable ones where none were named.
-/// A session from before this build has nothing recorded, so take its profile's list.
-fn offer(agents: &mut Vec<Agent>, own: Option<&Asking>) {
+/// Keeps only those the session may start, or all model-invocable ones where none were named.
+/// Returns whether the caller's launch (or profile, for an older build) named specific agents.
+fn offer(agents: &mut Vec<(Agent, Value)>, own: Option<&ThreadState>) -> bool {
     let named = match own {
-        Some(Asking {
+        Some(ThreadState {
             subagents: Some(recorded),
             ..
         }) => recorded.clone(),
-        Some(Asking {
+        Some(ThreadState {
             agent,
             subagents: None,
             ..
         }) => agents
             .iter()
-            .find(|it| Some(&*it.name) == agent.as_deref())
-            .map_or(Vec::new(), |it| it.subagents.clone()),
+            .find(|(it, _)| Some(&*it.name) == agent.as_deref())
+            .map_or(Vec::new(), |(it, _)| it.subagents.clone()),
         None => Vec::new(),
     };
-    agents.retain(|it| it.model_invocable && (named.is_empty() || named.contains(&it.name)));
+    agents.retain(|(it, _)| it.model_invocable && (named.is_empty() || named.contains(&it.name)));
+    !named.is_empty()
 }
 
 /// Every agent, with what a spawn of it started now would run on.
-async fn installed(client: &Client) -> io::Result<Agents> {
+async fn installed(client: &Client) -> io::Result<(Vec<(Agent, Value)>, Vec<String>)> {
     let variable = |name: &str| std::env::var(name).ok();
     let here = std::env::current_dir()?;
     // What an agent starts belongs to the project of its session, wherever its shell is.
@@ -243,23 +204,23 @@ async fn installed(client: &Client) -> io::Result<Agents> {
             "mars can't list the agents: {why}"
         )));
     }
-    serde_json::from_str(&said).map_err(|why| {
+    let bad = |why: serde_json::Error| {
         let problem = format!("what mars says of the agents can't be read: {why}");
         error(io::ErrorKind::InvalidData, problem)
-    })
+    };
+    let raw: RawAgents = serde_json::from_str(&said).map_err(bad)?;
+    let agents = raw
+        .agents
+        .into_iter()
+        .map(|value| Ok((serde_json::from_value::<Agent>(value.clone())?, value)))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(bad)?;
+    Ok((agents, raw.warnings))
 }
 
 impl Model {
     fn name(&self) -> &str {
         self.model.as_deref().unwrap_or("(harness default)")
-    }
-
-    fn can_run(&self) -> bool {
-        self.runs == Some(true)
-    }
-
-    fn has_role(&self, role: &str) -> bool {
-        self.role.as_deref() == Some(role)
     }
 
     /// What it is like on any agent.
@@ -280,15 +241,15 @@ impl Agent {
         let running = self.running();
         let models = self.models.iter().filter(move |_| running.is_some());
         models.filter(move |it| {
-            it.has_role("backup")
-                && it.can_run()
+            it.role.as_deref() == Some("backup")
+                && it.runs == Some(true)
                 && it.model != running.and_then(|it| it.model.clone())
         })
     }
 
     /// Those that somebody wrote down when to pick.
     fn noted(&self) -> impl Iterator<Item = (&Model, &str)> {
-        let models = self.models.iter().filter(|it| it.can_run());
+        let models = self.models.iter().filter(|it| it.runs == Some(true));
         models.filter_map(|it| Some((it, it.when.as_deref()?)))
     }
 
@@ -325,17 +286,25 @@ impl Agent {
     }
 }
 
-fn list(agents: &[Agent]) -> String {
+fn list(agents: &[(Agent, Value)], any_installed: bool, restricted: bool) -> String {
     if agents.is_empty() {
         let program = program();
-        return format!("No agent is installed here. `{program} mars -h` has how to add some.");
+        return match (any_installed, restricted) {
+            (false, _) => format!("No agent is installed here. `{program} mars -h` has how to add some."),
+            (true, true) => format!(
+                "None of the named agents can be offered. `{program} spawn subagents --all` lists every installed agent."
+            ),
+            (true, false) => format!(
+                "None of the installed agents are offered by default. `{program} spawn subagents --all` lists them."
+            ),
+        };
     }
     let mut lines = Vec::new();
     let mut aliases = BTreeMap::new();
-    for agent in agents {
+    for (agent, _) in agents {
         lines.push(agent.line());
         for (model, when) in agent.noted() {
-            let mark = if model.has_role("on-request") {
+            let mark = if model.role.as_deref() == Some("on-request") {
                 " (on request)"
             } else {
                 ""
@@ -343,13 +312,12 @@ fn list(agents: &[Agent]) -> String {
             lines.push(format!("  {}{mark}: {when}", model.name()));
         }
         let running = agent.running();
-        let running = agent
-            .models
-            .iter()
-            .filter(|it| running.is_some_and(|own| own.model == it.model));
-        let noted = agent.noted().map(|it| it.0);
-        for model in running.take(1).chain(agent.backups()).chain(noted) {
-            aliases.insert(model.name(), model.about());
+        for model in &agent.models {
+            let is_running = running.is_some_and(|it| it.model == model.model);
+            let is_backup = running.is_some() && model.role.as_deref() == Some("backup");
+            if model.runs == Some(true) && (is_running || is_backup || model.when.is_some()) {
+                aliases.insert(model.name(), model.about());
+            }
         }
     }
     aliases.retain(|_, about| !about.is_empty());
@@ -361,7 +329,7 @@ fn list(agents: &[Agent]) -> String {
                 .map(|(name, about)| format!("  {name}: {about}")),
         );
     }
-    if agents.iter().any(|it| it.mode == "primary") {
+    if agents.iter().any(|(it, _)| it.mode == "primary") {
         lines.push("A primary leads work of its own in a chat with the user. Spawn one only when nobody will steer it.".to_owned());
     }
     lines.push(
@@ -376,12 +344,13 @@ fn list(agents: &[Agent]) -> String {
     lines.join("\n")
 }
 
-fn one_json(agent: &Agent) -> serde_json::Value {
-    let mut value = json!(agent);
+fn one_json(raw: &Value) -> Value {
+    let mut value = raw.clone();
     // As Mars and Python Meridian call it where one agent is shown.
-    value["selected"] = value["default"].take();
-    if let Some(fields) = value.as_object_mut() {
-        fields.remove("default");
+    if let Some(fields) = value.as_object_mut()
+        && let Some(default) = fields.remove("default")
+    {
+        fields.insert("selected".to_owned(), default);
     }
     value
 }
@@ -405,22 +374,18 @@ fn one_text(agent: &Agent) -> String {
         }
         (None, it) => {
             let why = it.as_ref().and_then(|it| it.error.as_deref());
-            format!(
-                "{name} can't run: {}",
-                why.unwrap_or("no harness can run it")
-            )
+            let why = why
+                .unwrap_or("no harness can run it")
+                .replace("(--exclude-harness)", "(by `spawn.deny_headless`)");
+            format!("{name} can't run: {why}")
         }
     });
-    if let Some(it) = &agent.default {
-        let by = it.decided_by.as_ref();
-        let by = by.and_then(|by| {
-            by.path
-                .as_ref()
-                .map(|it| it.display().to_string())
-                .or(by.layer.clone())
-        });
-        lines[0] += &by.map_or(String::new(), |it| format!("   [{it}]"));
-        lines.extend(it.fell_back_message.clone());
+    if let Some(message) = agent
+        .default
+        .as_ref()
+        .and_then(|it| it.fell_back_message.as_ref())
+    {
+        lines.push(message.clone());
     }
     if agent.mode == "primary" {
         let program = Audience::Person.program();
@@ -430,9 +395,13 @@ fn one_text(agent: &Agent) -> String {
     if !agent.models.is_empty() {
         lines.push("To change it for one spawn, --model with:".to_owned());
         let role = |it: &Model| it.role.as_deref().unwrap_or_default().replace('-', " ");
-        let widest = |of: &dyn Fn(&Model) -> usize| agent.models.iter().map(of).max().unwrap_or(0);
-        let names = widest(&|it| it.name().chars().count());
-        let roles = widest(&|it| role(it).len());
+        let names = agent
+            .models
+            .iter()
+            .map(|it| it.name().chars().count())
+            .max()
+            .unwrap_or(0);
+        let roles = agent.models.iter().map(|it| role(it).len()).max().unwrap_or(0);
         for it in &agent.models {
             let why = it.reason.as_ref().map(|why| match &*why.code {
                 // Mars blames an option that nobody gave.
@@ -440,7 +409,7 @@ fn one_text(agent: &Agent) -> String {
                 _ => &*why.message,
             });
             let about = match why {
-                Some(why) if it.can_run() => why.to_owned(),
+                Some(why) if it.runs == Some(true) => why.to_owned(),
                 Some(why) => format!("can't run: {why}"),
                 None => [it.when.clone().unwrap_or_default(), it.about()]
                     .join(" ")
