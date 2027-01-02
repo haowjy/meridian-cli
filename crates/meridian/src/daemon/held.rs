@@ -31,6 +31,9 @@ pub struct HeldMessage {
     /// It doesn't wait for a warm cache.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub at_once: bool,
+    /// Its person's own first prompt, by which the chat began. So it opens the conversation, as a prompt does that they type.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub first: bool,
     /// The one with the same text that this takes the place of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instead_of: Option<String>,
@@ -74,6 +77,7 @@ impl HeldMessage {
             text,
             goes_along,
             at_once: false,
+            first: false,
             instead_of: None,
             at_ms: 0,
             expires_ms: 0,
@@ -86,9 +90,19 @@ impl HeldMessage {
         Self::new(id, from, String::new(), text, true)
     }
 
+    /// The agent reads it as what its person typed.
+    pub fn first(id: String, from: String, text: String) -> Self {
+        Self {
+            first: true,
+            ..Self::new(id, from, String::new(), text, true)
+        }
+    }
+
     /// For the person whose prompt it goes along with.
     pub fn line(&self) -> String {
         match (self.introduction.as_str(), self.from.as_str()) {
+            // Codex puts this line in the model's context too.
+            _ if self.first => "Your first prompt.".to_owned(),
             ("", from) => format!("Where **{from}** stands, which this chat was started from."),
             (_, "owner") => "Your message.".to_owned(),
             (_, from) => format!("Message from **{from}**."),
@@ -240,6 +254,11 @@ impl HeldMessages {
     pub fn for_chat(&self) -> (Vec<String>, Vec<String>) {
         let texts = self.waiting().map(|it| (it.id.clone(), it.shown()));
         texts.filter(|(_, it)| it.len() <= MOST_IN_CHAT).unzip()
+    }
+
+    /// Whether its person's first prompt is among those that wait.
+    pub fn begins(&self) -> bool {
+        self.waiting().any(|it| it.first)
     }
 
     fn any_at_once(&self) -> bool {

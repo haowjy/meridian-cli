@@ -354,7 +354,21 @@ fn a_chat_is_told_with_its_persons_first_prompt() {
     assert!(shown.contains(hint), "{shown}");
 
     // What is named as it goes on is chosen too.
-    Chat::start(&home, &["--continue", "c1", "--model", "small"]).exit();
+    let mut chat = Chat::start(
+        &home,
+        &["--continue", "c1", "--model", "small", "-p", "new brief"],
+    );
+    home.kill_daemon();
+    assert_eq!(home.show("c1").held.len(), 1);
+    chat.turn_to(&session);
+    chat.follow(&session);
+    chat.say(json!({"say": "waits", "id": "w3", "native_id": session}));
+    let told = chat.told();
+    assert_eq!(told["answer"], "offer", "{told}");
+    assert_eq!(told.to_string().matches("new brief").count(), 1);
+    chat.say(json!({"say": "arrived", "offer": told["offer"]}));
+    assert_eq!(chat.told()["answer"], "settled");
+    chat.exit();
     assert_eq!(home.show("c1").model.as_deref(), Some("small"));
 
     // A chat has no report, and its directory may be gone.

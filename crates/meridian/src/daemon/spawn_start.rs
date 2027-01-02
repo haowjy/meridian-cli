@@ -63,7 +63,7 @@ impl Daemon {
         };
         match self.clear(asked, look).await? {
             Seen::Answer(answer) => Ok(answer),
-            Seen::Launch(cleared, ()) => self.begin(asked, &task, prepared, cleared, None),
+            Seen::Launch(cleared, ()) => self.begin_or_show(asked, &task, prepared, cleared).await,
         }
     }
 
@@ -195,6 +195,20 @@ impl Daemon {
             }
         };
         Launching::new((recipe, texts), before, project, env)
+    }
+
+    /// What was asked for of this machine: with `--dry-run` only what it comes to.
+    pub async fn begin_or_show(
+        self: &Rc<Self>,
+        asked: &Asked,
+        task: &Task,
+        prepared: Prepared,
+        cleared: Cleared,
+    ) -> io::Result<ClientResponse> {
+        match task.dry_run {
+            true => self.spawn_to_be(asked, task, prepared, cleared).await,
+            false => self.begin(asked, task, prepared, cleared, None),
+        }
     }
 
     /// Have the spawn on disk before anything of it runs. `report_to` when it is another machine's, which gets its report.

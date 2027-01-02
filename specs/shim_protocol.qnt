@@ -450,7 +450,7 @@ module shim_protocol {
     })
   def noHolds(i: int): bool = {
     val a = at(i)
-    (a.done or (not(a.view.background) and not(a.rearm))) and not(holds(i))
+    (a.done or not(a.view.background)) and not(a.rearm) and not(holds(i))
   }
   // What ends an assignment that still waits: an interrupt, a request that went wrong, or a CLI that refuses reports,
   // which would be given them again and again.
@@ -468,6 +468,7 @@ module shim_protocol {
     a.assignment == Open and fullyRead(a) and settled(a)
       and (noHolds(i) or endsEarly(a))
   }
+  // After `done` too: the latest counts. That its agent is asked again turns it off.
   action setRearm(i: int, on: bool): bool = all {
     grant(i), at(i).assignment == Open, at(i).rearm != on,
     s' = updateAttempt(i, { ...at(i), rearm: on })
@@ -479,7 +480,7 @@ module shim_protocol {
       s' = { ...s, covered: kids,
         // What it asks for from now on holds it again.
         debts: s.debts.change(s.debts.those(keepsOpen), d => { ...d, delivery: Waived }),
-        attempts: ids.mapBy(i => if (i == 1) { ...at(i), done: true }
+        attempts: ids.mapBy(i => if (i == 1) { ...at(i), done: true, rearm: false }
           else if (kids.contains(i)) cancel(at(i)) else at(i)) }
     }
   }

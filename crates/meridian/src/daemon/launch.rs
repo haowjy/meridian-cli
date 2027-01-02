@@ -19,7 +19,7 @@ use crate::config::load::place_in_project;
 use crate::config::schema::MeridianConfig;
 use crate::limits::{Claim, as_it_was, is_meridians, refused};
 use crate::mars::{
-    Inherited, LaunchBundle, LaunchBundleArgs, MarsError, gives_spawns, harnesses_that,
+    self, Inherited, LaunchBundle, LaunchBundleArgs, MarsError, gives_spawns, harnesses_that,
     models_equivalent, run_launch_bundle,
 };
 use crate::places::Places;
@@ -61,7 +61,7 @@ impl Texts {
     /// The rules of a profile by this name: of one that comes with this launch, or that was kept in `inputs`. **Without those that it
     /// is to be held to nothing starts.**
     pub fn rules(&self, name: &str, inputs: Option<&Path>) -> io::Result<Rules> {
-        let new = self.0.iter().find(|it| hash(it) == name).cloned();
+        let new = self.named(name).cloned();
         let kept = || {
             let inputs = inputs.ok_or(io::ErrorKind::NotFound)?;
             fs::read_to_string(inputs.join(name))
@@ -75,6 +75,11 @@ impl Texts {
             );
             error(io::ErrorKind::InvalidData, problem)
         })
+    }
+
+    /// Of one that isn't kept yet.
+    pub fn named(&self, name: &str) -> Option<&String> {
+        self.0.iter().find(|it| hash(it) == name)
     }
 
     pub fn keep(&self, thread: &Thread) -> io::Result<()> {
@@ -331,8 +336,9 @@ impl Daemon {
         env.push(("MERIDIAN_MANAGED".to_owned(), "1".to_owned()));
         let root = project.root.clone();
         let root = root.unwrap_or_else(|| mars_directory(directory));
+        let mars = mars::beside(&self.image.path);
         let ask = move || {
-            let bundle = run_launch_bundle(Path::new("mars"), &root, &args, &env)?;
+            let bundle = run_launch_bundle(&mars, &root, &args, &env)?;
             let may_spawn = gives_spawns(&bundle, mode);
             Ok((bundle, may_spawn))
         };

@@ -178,6 +178,11 @@ impl Cleared {
         &self.recipe
     }
 
+    /// For a start that is only shown.
+    pub fn into_unkept(self) -> (Texts, Parts) {
+        (self.texts, (self.recipe, self.env))
+    }
+
     /// Once its thread is known. What its recipe names is on disk from then on.
     pub fn into_parts(self, thread: &Thread) -> io::Result<Parts> {
         self.texts.keep(thread)?;

@@ -3,9 +3,10 @@
 use mars_schema::agent::EffortRequest;
 use meridian::wire::ThreadRef;
 use meridian_engine::adapter::{Approval, HarnessKind};
+use std::ffi::OsString;
 use std::path::PathBuf;
 
-/// The options that take what follows them, whatever that looks like. An option that is added has to be here too.
+/// The options that need a value. An option that is added has to be here too.
 const WITH_VALUE: &[&str] = &[
     "--agent",
     "--approval",
@@ -17,7 +18,9 @@ const WITH_VALUE: &[&str] = &[
     "--continue",
     "--data-dir",
     "--desc",
+    "--directory",
     "--effort",
+    "--env",
     "--expand",
     "--file",
     "--fingerprint",
@@ -32,6 +35,8 @@ const WITH_VALUE: &[&str] = &[
     "--program",
     "--prompt",
     "--prompt-file",
+    "--reason",
+    "--reason-file",
     "--retire-at",
     "--skills",
     "--status",
@@ -47,8 +52,109 @@ const WITH_VALUE: &[&str] = &[
     "--work",
 ];
 
+/// What else an option of ours may be called.
+const ALSO: &[(&str, &str)] = &[
+    ("-C", "--directory"),
+    ("-a", "--agent"),
+    ("-f", "--file"),
+    ("-m", "--model"),
+    ("-p", "--prompt"),
+    ("-s", "--skills"),
+    ("--background", "--bg"),
+    ("--description", "--desc"),
+    ("--no-background", "--no-bg"),
+];
+
+/// Those of Python Meridian that no command here has, with what to do instead. An agent that learned them there can't ask.
+const NOT_HERE: &[(&str, &str)] = &[
+    (
+        "--autocompact",
+        "the harness's own settings say when it makes a conversation shorter",
+    ),
+    (
+        "--autocompact-pct",
+        "the harness's own settings say when it makes a conversation shorter",
+    ),
+    (
+        "--config",
+        "give the setting as its variable, which `config show` names, or write it into meridian.local.toml",
+    ),
+    (
+        "--fork-fresh",
+        "--from starts a new agent that is told where the work stands",
+    ),
+    (
+        "--format",
+        "--json is for JSON, and without it you get text",
+    ),
+    (
+        "--goal",
+        "write into the prompt what has to be true at the end",
+    ),
+    ("--ignore-direnv", "no .envrc is read here"),
+    ("--metadata", "--desc says what a spawn is for"),
+    (
+        "--network",
+        "say what the agent may do with --approval, or in its profile",
+    ),
+    ("--project", "-C <a directory of the project> names it"),
+    (
+        "--prompt-var",
+        "write the prompt as the agent is to read it",
+    ),
+    ("--quiet", "--bg prints the handle alone"),
+    (
+        "--sandbox",
+        "say what the agent may do with --approval, or in its profile",
+    ),
+    ("--verbose", "`attach <handle>` shows what a spawn does"),
+];
+
 /// The same, unless another option follows. `--name=value` works for both.
 const MAY_HAVE_VALUE: &[&str] = &["--fork", "--from"];
+
+fn named(arg: String) -> String {
+    let ours = ALSO.iter().find(|it| it.0 == arg);
+    ours.map_or(arg, |it| it.1.to_owned())
+}
+
+// A missing value must not swallow the next option, in particular --dry-run.
+// --arg passes an option through to the CLI. Other literal options use --name=value.
+fn takes(name: &str, next: &str) -> bool {
+    name == "--arg" || !next.starts_with('-') || next == "-" || next.contains(char::is_whitespace)
+}
+
+/// Takes out `-C`, wherever it is: the program goes there before it does anything. What follows `mars` is Mars's.
+pub fn take_directory(args: &mut Vec<OsString>) -> Result<Option<OsString>, String> {
+    let mut directory = None;
+    let mut at = 0;
+    while let Some(arg) = args.get(at) {
+        let arg = named(arg.to_string_lossy().into_owned());
+        if arg == "--" || (at == 0 && arg == "mars") {
+            break;
+        }
+        if arg == "--directory" {
+            args.remove(at);
+            if !args
+                .get(at)
+                .is_some_and(|next| takes(&arg, &next.to_string_lossy()))
+            {
+                return Err("-C needs a directory".to_owned());
+            }
+            directory = Some(args.remove(at));
+        } else if let Some(given) = arg.strip_prefix("--directory=") {
+            directory = Some(given.into());
+            args.remove(at);
+        } else {
+            let value = WITH_VALUE.contains(&&*arg)
+                && args
+                    .get(at + 1)
+                    .is_some_and(|next| takes(&arg, &next.to_string_lossy()));
+            at += 1 + usize::from(value);
+        }
+    }
+    Ok(directory)
+}
 
 pub fn asks_for_help(args: &[String]) -> bool {
     let mut args = Args::new(args.to_vec());
@@ -80,11 +186,7 @@ impl Args {
             if arg == "--" {
                 break;
             }
-            let arg = if arg == "-s" {
-                "--skills".to_owned()
-            } else {
-                arg
-            };
+            let arg = named(arg);
             args.push(match arg.split_once('=') {
                 _ if !arg.starts_with("--") => Arg::Word(arg),
                 Some((name, value)) => Arg::Option {
@@ -93,7 +195,7 @@ impl Args {
                 },
                 None => Arg::Option {
                     value: match arg.as_str() {
-                        name if WITH_VALUE.contains(&name) => left.next(),
+                        name if WITH_VALUE.contains(&name) => left.next_if(|it| takes(name, it)),
                         name if MAY_HAVE_VALUE.contains(&name) => {
                             left.next_if(|it| !it.starts_with('-'))
                         }
@@ -133,7 +235,11 @@ impl Args {
     pub fn value(&mut self, name: &str) -> Result<Option<String>, String> {
         debug_assert!(WITH_VALUE.contains(&name), "{name}");
         let taken = self.take(name);
-        let value = taken.map(|value| value.ok_or_else(|| format!("{name} needs a value")));
+        let value = taken.map(|value| {
+            value.ok_or_else(|| {
+                format!("{name} needs a value; use {name}=<value> for a value starting with -")
+            })
+        });
         value.transpose()
     }
 
@@ -182,9 +288,19 @@ impl Args {
     pub fn words(self) -> Result<Vec<String>, String> {
         let words = self.args.into_iter().map(|arg| match arg {
             Arg::Word(word) => Ok(word),
-            Arg::Option { name, .. } => Err(format!("unknown option {name}")),
+            Arg::Option { name, .. } => Err(unknown(&name)),
         });
         words.chain(self.rest.into_iter().map(Ok)).collect()
+    }
+}
+
+fn unknown(name: &str) -> String {
+    if name == "--directory" {
+        return "-C works in a shell alone".to_owned();
+    }
+    match NOT_HERE.iter().find(|it| it.0 == name) {
+        Some((_, instead)) => format!("there is no {name} here: {instead}"),
+        None => format!("unknown option {name}"),
     }
 }
 
@@ -199,8 +315,15 @@ pub fn parse_harness(args: &mut Args) -> Result<Option<HarnessKind>, String> {
     harness.transpose()
 }
 
+/// `--yolo` is the short way to say that it may do everything.
 pub fn parse_approval(args: &mut Args) -> Result<Option<Approval>, String> {
-    let approval = args.value("--approval")?.map(|name| {
+    let is_open = args.flag("--yolo");
+    let named = args.value("--approval")?;
+    if is_open && named.is_some() {
+        return Err("give --yolo, which is --approval open, or --approval, not both".to_owned());
+    }
+    let named = named.or_else(|| is_open.then(|| Approval::Open.name().to_owned()));
+    let approval = named.map(|name| {
         let known = Approval::named(&name);
         known.ok_or_else(|| {
             let names = Approval::ALL.map(Approval::name).join(", ");

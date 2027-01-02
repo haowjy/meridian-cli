@@ -105,6 +105,11 @@ impl Tui for Agy {
         args.extend(ours.map(str::to_owned));
         args.extend(policy::args(request.policy));
         args.extend_from_slice(request.passed);
+        if request.has_prompt {
+            // agy has no conversation until somebody writes, so this line starts one and the prompt goes along.
+            const FIRST_LINE: &str = "[Meridian] Begin with the prompt that comes with this line.";
+            args.extend(["--prompt-interactive", FIRST_LINE].map(str::to_owned));
+        }
         Ok(args)
     }
 

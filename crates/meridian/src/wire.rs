@@ -436,6 +436,15 @@ pub enum ClientRequest {
     },
     #[serde(rename = "spawn.done")]
     Done { handle: String },
+    /// Keep its assignment open past the end of its turn.
+    #[serde(rename = "spawn.rearm")]
+    Rearm {
+        handle: String,
+        reason: String,
+        /// For as long as a spawn may have nothing to do (`timeouts.child_idle_seconds`), before its agent is asked again.
+        #[serde(default)]
+        long: bool,
+    },
     #[serde(rename = "daemon.stop")]
     DaemonStop,
     /// The spawns that aren't over and the chats that are open, here and on the trusted machines.
@@ -698,6 +707,7 @@ impl ClientRequest {
             | Self::Answer { handle, .. }
             | Self::Interrupt { handle }
             | Self::Cancel { handle, .. }
+            | Self::Rearm { handle, .. }
             | Self::Done { handle } => Some(handle),
             _ => None,
         }
@@ -721,6 +731,9 @@ pub struct Task {
     pub work: Option<String>,
     /// A continued spawn keeps its own.
     pub description: Option<String>,
+    /// Do all but start it, and answer with [`WouldStart`]. An older build refuses it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dry_run: bool,
 }
 
 /// What a spawn begins from. Each says only what it may choose.
@@ -797,6 +810,9 @@ pub enum ThreadRef {
     Thread(String),
 }
 
+/// What a chat is started with goes into one offer, with an account of each session that it starts `from`.
+pub const LONGEST_FIRST_PROMPT: usize = 48 << 10;
+
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ChatStartRequest {
@@ -830,6 +846,46 @@ pub struct ChatStartRequest {
     /// As in [`NewSpawn`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub from: Vec<ThreadRef>,
+    /// Of a new chat, as in [`Task`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<String>,
+    /// What its person says first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    /// As in [`Task`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dry_run: bool,
+}
+
+/// What a start comes to, of which nothing has started. **No secret is in it**: no variable's value, and nothing of what the person's
+/// own files have.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct WouldStart {
+    #[schemars(with = "String")]
+    pub harness: HarnessKind,
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    /// Where the CLI starts.
+    pub cwd: PathBuf,
+    /// Where the agent works.
+    pub task_dir: PathBuf,
+    pub project_root: Option<PathBuf>,
+    pub agent: Option<String>,
+    /// Absent where the harness chooses.
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    #[schemars(with = "String")]
+    pub approval: Approval,
+    pub may_spawn: bool,
+    pub work: Option<String>,
+    /// The session whose conversation it goes on with or begins as a copy of.
+    pub conversation_of: Option<String>,
+    /// What it is given first, with what Meridian says before it.
+    pub prompt: Option<String>,
+    /// How long its instructions are, which are in a file that `args` names or that Meridian hands over otherwise.
+    pub instructions_bytes: usize,
+    /// Also which rules of its profile the harness can't be held to.
+    pub warnings: Vec<String>,
 }
 
 /// Where a chat's CLI runs. Only lists show it, so of what isn't known here nothing is lost that a chat needs.
@@ -1009,6 +1065,7 @@ pub enum ClientResponse {
     Accepted(Accepted),
     Held(HeldBack),
     ChatLaunch(ChatLaunch),
+    WouldStart(Box<WouldStart>),
     ChatExited {
         /// The chat that was on the screen last.
         shown_handle: String,
@@ -1394,6 +1451,9 @@ pub struct ThreadState {
     pub refusals: Vec<RefusedTool>,
     /// Spawns whose reports the assignment waits for.
     pub waiting_for: Vec<String>,
+    /// Why its agent keeps the assignment open (`spawn rearm`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_open: Option<KeptOpen>,
     /// The latest that was taken for it, whether or not the CLI has it yet.
     pub last_message: Option<LastMessage>,
     /// Messages the CLI never got, or may not have. One whose text was held is among those instead.
@@ -1509,6 +1569,14 @@ pub struct Permission {
     pub tool: String,
     pub detail: Value,
     pub opened_ms: u64,
+}
+
+/// Why an agent keeps its spawn open, though its turn may have ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct KeptOpen {
+    pub reason: String,
+    /// Once it has had nothing to do for so long, it is asked whether it is done.
+    pub asked_after_seconds: u64,
 }
 
 /// Not its text. It lets a sender find out whether a message arrived whose answer was lost.

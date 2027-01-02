@@ -32,6 +32,9 @@ fn a_spawn_is_on_its_persons_screen_and_is_a_spawn_again_after() {
     home.start("one", &[]);
     let session = home.end("p1").native_id.unwrap();
     let before = record(&home);
+    // The window has no conversation to receive a first prompt of its own.
+    let refused = home.refusal(&["--continue", "p1", "-p", "two"]);
+    assert!(refused.contains("spawn --continue p1"), "{refused}");
     let mut chat = Chat::start(&home, &OPEN);
     assert_eq!(home.show("c1").moved_to.as_deref(), Some("p1"));
     // Whichever daemon looks.

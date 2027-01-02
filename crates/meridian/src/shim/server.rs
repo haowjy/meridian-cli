@@ -214,7 +214,7 @@ impl Server {
             token: token.1.clone(),
         };
         let secret_hash = hash(&secret);
-        let (policy, policy_hook) = policy(&self.launch)?;
+        let (policy, policy_hook) = policy(&self.launch, crate::files::read)?;
         let plan = plan_tui_server(&TuiServerRequest {
             kind: harness,
             secret_sha256: &secret_hash,

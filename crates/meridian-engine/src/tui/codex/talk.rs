@@ -75,6 +75,8 @@ pub struct Gift<'a> {
     pub text: &'a str,
     /// For the person, in Markdown.
     pub shown: Option<&'a str>,
+    /// The person's own first prompt is in it, so they are back with it.
+    pub begins: bool,
 }
 
 #[derive(Debug, Default)]
@@ -344,11 +346,13 @@ impl Talk {
     /// The request that starts a turn with this, or none if it can't be now. Then Codex was sent nothing.
     pub fn start(&mut self, given: Gift<'_>, now_iso: &str) -> Option<String> {
         let longest = self.longest_part(given.native_id)?;
-        let may_start =
-            self.is_shown(given.native_id) && !self.is_busy(given.native_id) && self.is_back;
+        let may_start = self.is_shown(given.native_id)
+            && !self.is_busy(given.native_id)
+            && (self.is_back || given.begins);
         if !may_start {
             return None;
         }
+        self.is_back = true;
         let mut entries = offer::entries(given.offer, given.text, longest);
         let shown = given.shown.unwrap_or("Something for this conversation.");
         entries.extend([offer::line_for_person(given.offer, shown, now_iso)]);

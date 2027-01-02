@@ -18,37 +18,48 @@ mod session_log;
 
 use client::{Client, Preferences, code_of, program, usage_here};
 use command::{
-    Args, Command, JSON_USAGE, absolute, asks_for_help, asks_for_json, environment, error_json,
-    parse_approval, parse_effort, parse_harness, parse_program,
+    Args, Command, How, JSON_USAGE, Reading, Start, absolute, asks_for_help, asks_for_json,
+    environment, error_json, take_directory,
 };
 use meridian::plain::{aside, plain};
 use meridian::transport::{FAILED, Home};
-use meridian::wire::ChatStartRequest;
+use meridian::wire::{BUILD, ChatStartRequest, LONGEST_FIRST_PROMPT};
 use meridian::{daemon, service, shim};
 use meridian_engine::adapter::HarnessKind;
 use serde_json::json;
+use std::ffi::OsString;
 use std::io::{self, Write};
+use std::path::Path;
 use std::process::ExitCode;
 
 const CHAT_USAGE: &str = "\
 usage:
   meridian-next [chat] [--harness <claude|codex|opencode|pi|agy|fake>] [options]
-      Chat with an agent in this terminal; by default with Claude.
-      --agent <name>               one of the project's agents, as Mars knows it
-      --skills <name>[,<name>...]  give it these skills of the project's too, with those that they bring along; repeatable,
-                                   also -s, and works without --agent: `meridian-next --skills testing`
-      --model <name>               which of the harness's models
+      Chat with an agent in this terminal; by default with Claude:
+      `meridian-next -a tech-lead --prompt-file brief.md --from c12`
+      -a, --agent <name>           one of the project's agents, as Mars knows it
+      -s, --skills <name>[,...]    give it these skills of the project's too, with those that they bring along; repeatable,
+                                   it works without --agent too: `meridian-next -s testing`
+      -p, --prompt <text>          what it is told first, without your typing it
+      --prompt-file <path>         the same from a file, or from stdin with -
+      -f, --file <path>            a file that goes with the prompt: a short text as it is, anything else by its name.
+                                   Repeatable. A relative path is from the directory you run this in, not --task-dir
+      -m, --model <name>           which of the harness's models
       --effort <level>             how hard it thinks: none, minimal, low, medium, high, xhigh or max, where supported.
                                    auto leaves it to the harness. By default the agent's own, else `primary.effort`
       --approval <mode>            what it does unasked: open (everything), auto (a model of the harness's own decides) or
                                    confirm (you do). By default the agent's own mode, else `primary.approval`, else open.
                                    An agent's spawns are never more open than it is
+      --yolo                       the same as --approval open
       --program <path>             run this instead of the harness's own program
       --arg <argument>             pass this to it; repeatable
       --task-dir <path>            the directory it works in; by default the one you are in. The CLI itself starts in
                                    the root of the project that you are in, for a linked worktree the main checkout,
                                    and its agent is told where to work
-      --continue <handle>          go on with an ended chat, in its directory
+      --work <name>                the work item it is part of; by default that of the first --from
+      --dry-run [--json]           start nothing, and print what would start: harness, model, effort, approval, directories and the
+                                   CLI's command, and which rules of the agent's profile that CLI can't be held to
+      --continue <handle>          go on with an ended chat, in its directory. With -p it goes on at once
       --from <handle>              start a new chat whose agent is told, with your first prompt, where the work of this
                                    session stands: a chat's or a spawn's, or several with more than one --from. What it
                                    is told is as of now, and expires if you don't write to it within 7 days. It gets
@@ -67,7 +78,8 @@ usage:
       what you type makes no report. Not for a spawn on another machine, or an ACP agent.
   meridian-next mars <argument>...
       Run `mars`, which manages the project's agents and skills, with these arguments, also -h and --json:
-      `meridian-next mars sync`. It has to be on the PATH. It acts on the project around the directory you are in. In a
+      `meridian-next mars sync`. It is the one that lies beside this program, else the one
+      on the PATH. It acts on the project around the directory you are in. In a
       session that is outside of any project it takes the session's, and says so; `mars --root <path>` names another.
   meridian-next daemon stop [--json]
       Stop the daemon. Running spawns and chats go on, and one of them soon starts it again, as the next command
@@ -79,6 +91,7 @@ usage:
 const END_OF_USAGE: &str = "
 A chat exits with its program's code, or with 128 and the number of the signal that ended it. `mars` exits with its own
 code, or with 127 if it isn't installed.
+-C <directory>, with any command, is as if you were there: `meridian-next -C ~/project spawn list`. --version prints the version.
 Exit codes: 0 done, 1 failed, cancelled or refused, 2 wrong usage, 3 not finished yet.
 State is kept in $MERIDIAN_NEXT_HOME, else in $MERIDIAN_HOME, which Python Meridian can share, and without
 either in ~/.meridian-next.";
@@ -98,15 +111,22 @@ fn hub_usage() -> String {
 }
 
 fn main() -> ExitCode {
-    let mut args = std::env::args_os().skip(1);
-    // Before anything here reads an argument: they are Mars's, whatever they look like.
-    if args.next().is_some_and(|it| it == "mars") {
-        return mars_command::run(args.collect());
+    let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    match take_directory(&mut args) {
+        Ok(None) => {}
+        Ok(Some(directory)) => {
+            if let Err(why) = std::env::set_current_dir(&directory) {
+                let directory = Path::new(&directory).display();
+                return misuse(&format!("-C {directory}: {why}"), false, "");
+            }
+        }
+        Err(problem) => return misuse(&problem, false, ""),
     }
-    let args: Result<Vec<String>, _> = std::env::args_os()
-        .skip(1)
-        .map(|arg| arg.into_string())
-        .collect();
+    // Before anything here reads an argument: they are Mars's, whatever they look like.
+    if args.first().is_some_and(|it| it == "mars") {
+        return mars_command::run(args.split_off(1));
+    }
+    let args: Result<Vec<String>, _> = args.into_iter().map(OsString::into_string).collect();
     let Ok(args) = args else {
         return misuse("an argument isn't UTF-8", false, "");
     };
@@ -119,6 +139,10 @@ fn main() -> ExitCode {
     }
     let mut json = asks_for_json(&args);
     let result = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["--version" | "-V" | "-v"] => {
+            println!("meridian-next {BUILD}");
+            return ExitCode::SUCCESS;
+        }
         ["shim"] => shim::run().map(|()| ExitCode::SUCCESS),
         ["daemon"] => Home::from_environment()
             .and_then(daemon::run)
@@ -181,7 +205,8 @@ fn in_runtime(command: impl Future<Output = io::Result<ExitCode>>) -> io::Result
 }
 
 enum Program {
-    Chat(Box<ChatStartRequest>),
+    /// And whether what it would start is to be told in JSON.
+    Chat(Box<ChatStartRequest>, bool),
     Attach {
         handle: String,
         machine: Option<String>,
@@ -195,22 +220,20 @@ enum Program {
 fn parse(mut args: Vec<String>, preferences: &Preferences) -> Result<Program, String> {
     let words: Vec<&str> = args.iter().map(String::as_str).take(2).collect();
     match words[..] {
-        [] => Ok(Program::Chat(parse_chat(Args::new(args))?)),
-        [option, ..] if option.starts_with("--") || option == "-s" => {
-            Ok(Program::Chat(parse_chat(Args::new(args))?))
-        }
-        ["chat", ..] => Ok(Program::Chat(parse_chat(Args::new(args.split_off(1)))?)),
+        [] => parse_chat(Args::new(args)),
+        [option, ..] if option.starts_with('-') => parse_chat(Args::new(args)),
+        ["chat", ..] => parse_chat(Args::new(args.split_off(1))),
         ["attach", ..] => {
             let mut args = Args::new(args.split_off(1));
             let machine = args.value("--machine")?;
             if args.flag("--tui") {
-                let mut request = chat_request(&mut args)?;
+                let mut request = chat_request(How::read(&mut args, false)?)?;
                 let [handle] = args.positional("one handle")?;
                 request.resume = Some(match machine {
                     Some(machine) => format!("{machine}/{handle}"),
                     None => handle,
                 });
-                return Ok(Program::Chat(request));
+                return Ok(Program::Chat(request, false));
             }
             let [handle] = args.positional("one handle")?;
             Ok(Program::Attach { handle, machine })
@@ -229,9 +252,9 @@ impl Program {
     async fn run(self) -> io::Result<ExitCode> {
         let mut client = Client::from_environment()?;
         match self {
-            Self::Chat(request) => {
-                client.asks_person = person::is_here();
-                chat::chat(&client, *request, environment()).await
+            Self::Chat(request, json) => {
+                client.asks_person = !json && person::is_here();
+                chat::chat(&client, *request, environment(), json).await
             }
             Self::Attach { handle, machine } => {
                 client.machine = machine;
@@ -254,49 +277,63 @@ impl Program {
     }
 }
 
-fn parse_chat(mut args: Args) -> Result<Box<ChatStartRequest>, String> {
+fn parse_chat(mut args: Args) -> Result<Program, String> {
     if args.value("--machine")?.is_some() {
         return Err(
             "a chat runs in this terminal; start it on the other machine itself".to_owned(),
         );
     }
-    let mut request = chat_request(&mut args)?;
-    let resume = args.value("--continue")?;
-    let from = args.sources();
-    if resume.is_some() && !from.is_empty() {
+    if args.any_of(&["--fork"]).is_some() {
         return Err(
-            "--from can't be combined with --continue, which has the whole conversation already"
+            "a chat can't begin as a copy. --from starts one that is told where the work stands, --continue goes on \
+             with an ended one, and `spawn --fork` copies one for a spawn"
                 .to_owned(),
         );
     }
-    let harness = parse_harness(&mut args)?;
-    let agent = args.value("--agent")?;
-    let skills = args.skills()?;
-    let task_dir = args.value("--task-dir")?;
-    let names_another = harness.is_some() || agent.is_some() || !skills.is_empty();
-    if resume.is_some() && (names_another || task_dir.is_some()) {
-        return Err("a continued chat keeps its agent, skills, harness and directory".to_owned());
+    if args.any_of(&["--env"]).is_some() {
+        return Err(
+            "a chat has the environment of this command: NAME=VALUE meridian-next ...".to_owned(),
+        );
     }
+    let start = Start::read(&mut args, "chat", false)?;
+    let json = args.flag("--json");
     let [] = args.positional("only options")?;
-    if harness == Some(HarnessKind::Fake) && request.program.is_none() {
+    if json && !start.dry_run {
+        return Err("a chat takes this terminal, so --json goes only with --dry-run".to_owned());
+    }
+    if start.harness == Some(HarnessKind::Fake) && start.how.program.is_none() {
         return Err("--harness fake needs a --program".to_owned());
     }
-    request.task_dir = task_dir.map(absolute).transpose()?;
-    (request.resume, request.agent, request.skills) = (resume, agent, skills);
-    (request.harness, request.from) = (harness, from);
-    Ok(request)
+    if start.resume.is_some() && start.work.is_some() {
+        return Err("a continued chat keeps its work item".to_owned());
+    }
+    let mut request = chat_request(start.how)?;
+    request.task_dir = start.task_dir.map(absolute).transpose()?;
+    if start.prompt.is_given() || start.prompt.has_files() {
+        let text = start.prompt.text(&Reading {
+            for_tool: false,
+            is_elsewhere: false,
+            most: LONGEST_FIRST_PROMPT,
+        });
+        let text = text.map_err(|why| why.to_string())?;
+        request.prompt = Some(text).filter(|it| !it.trim().is_empty());
+    }
+    (request.resume, request.agent, request.skills) = (start.resume, start.agent, start.skills);
+    (request.harness, request.from, request.work) = (start.harness, start.from, start.work);
+    request.dry_run = start.dry_run;
+    Ok(Program::Chat(request, json))
 }
 
 /// What a chat may be given anew each time that it is opened.
-fn chat_request(args: &mut Args) -> Result<Box<ChatStartRequest>, String> {
+fn chat_request(how: How) -> Result<Box<ChatStartRequest>, String> {
     Ok(Box::new(ChatStartRequest {
         resume: None,
         harness: None,
-        program: parse_program(args)?,
-        args: args.values("--arg")?,
-        model: args.value("--model")?,
-        effort: parse_effort(args)?,
-        approval: parse_approval(args)?,
+        program: how.program,
+        args: how.args,
+        model: how.model,
+        effort: how.effort,
+        approval: how.approval,
         caller_dir: Some(absolute(".")?),
         task_dir: None,
         terminal: chat::terminal(),
@@ -304,6 +341,9 @@ fn chat_request(args: &mut Args) -> Result<Box<ChatStartRequest>, String> {
         agent: None,
         skills: Vec::new(),
         from: Vec::new(),
+        work: None,
+        prompt: None,
+        dry_run: false,
     }))
 }
 

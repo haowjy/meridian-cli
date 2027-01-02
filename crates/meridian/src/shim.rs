@@ -16,7 +16,8 @@ mod server;
 pub use fork::fork_attempt;
 
 use crate::ShimLock;
-use crate::policy_file::{policy_hook, read_policy};
+use crate::files;
+use crate::policy_file::{policy_hook, policy_in};
 use crate::transport::{Home, START_LIMIT, random_id};
 use crate::wire::{
     BUILD, COMMANDS, CommandKind, DaemonHello, LogEvent, LogLine, LogNotice, Opening, ShimCommand,
@@ -35,7 +36,7 @@ use meridian_engine::{
 };
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc as blocking};
@@ -67,7 +68,7 @@ pub fn run() -> io::Result<()> {
     if launch.tui_server {
         return in_runtime(server::serve(launch, log));
     }
-    let (plan, engine) = match plan(&launch) {
+    let (plan, engine) = match plan(&launch, files::read) {
         Ok((request, plan)) => {
             let engine = Engine::new(&request, plan.cache_lifetime_secs);
             (plan, engine)
@@ -167,24 +168,30 @@ fn session_mode(launch: &ShimLaunch) -> SessionMode {
 }
 
 /// What the agent is held to, and the hook that decides by it.
-fn policy(launch: &ShimLaunch) -> io::Result<(Policy, Option<PolicyHook>)> {
+fn policy(
+    launch: &ShimLaunch,
+    read: impl Fn(&Path) -> io::Result<String>,
+) -> io::Result<(Policy, Option<PolicyHook>)> {
     let Some(file) = &launch.policy_file else {
         return Ok((Policy::default(), None));
     };
     let hook = policy_hook(&launch.daemon_image, file)?;
-    Ok((read_policy(file)?, Some(hook)))
+    Ok((policy_in(read(file), file)?, Some(hook)))
 }
 
-fn request(launch: &ShimLaunch) -> io::Result<LaunchRequest> {
+fn request(
+    launch: &ShimLaunch,
+    read: impl Fn(&Path) -> io::Result<String>,
+) -> io::Result<LaunchRequest> {
     let system_prompt = launch.system_prompt_file.as_ref();
     // Its record is `procs/<n>.pid` in there.
     let thread_directory = launch.record_path.ancestors().nth(2);
-    let (policy, policy_hook) = policy(launch)?;
+    let (policy, policy_hook) = policy(launch, &read)?;
     Ok(LaunchRequest {
         model: launch.model.clone(),
         policy,
         policy_hook,
-        system_prompt: system_prompt.map(fs::read_to_string).transpose()?,
+        system_prompt: system_prompt.map(|it| read(it)).transpose()?,
         system_prompt_file: launch.system_prompt_file.clone(),
         instructions_name: launch.instructions_name.clone(),
         instructions_changed: launch.instructions_changed,
@@ -195,9 +202,13 @@ fn request(launch: &ShimLaunch) -> io::Result<LaunchRequest> {
 }
 
 /// The one place where a shim plans a CLI's start. A fork that is made apart has two, and each is planned here. **What is read of
-/// the user's own setup holds their logins**, so it stays in this program.
-fn plan(launch: &ShimLaunch) -> io::Result<(LaunchRequest, LaunchPlan)> {
-    let mut request = request(launch)?;
+/// the user's own setup holds their logins**, so nothing of it leaves the program that plans, which is the shim, or the daemon for
+/// `--dry-run` ([`LaunchPlan::shown_args`]). `read` gives a text of the launch's own, which for the daemon isn't on disk.
+pub fn plan(
+    launch: &ShimLaunch,
+    read: impl Fn(&Path) -> io::Result<String>,
+) -> io::Result<(LaunchRequest, LaunchPlan)> {
+    let mut request = request(launch, read)?;
     let environment = environment(launch.env.clone(), |_| false);
     request.policy_settings = policy_settings(&request, &environment)?;
     let plan = plan_launch(&request).map_err(io::Error::other)?;
@@ -590,7 +601,8 @@ impl Shim {
         }
         let opened = forked.and_then(|native_id| {
             self.launch.resume = Some(native_id);
-            let (request, plan) = plan(&self.launch).map_err(|error| error.to_string())?;
+            let (request, plan) =
+                plan(&self.launch, files::read).map_err(|error| error.to_string())?;
             self.engine.go_on_with(&request, plan.cache_lifetime_secs);
             self.plan = plan;
             Ok(())

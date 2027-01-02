@@ -505,6 +505,12 @@ pub enum Fact {
     /// keep no later one open either.
     #[serde(rename = "assignment.waived")]
     AssignmentWaived { debts: Vec<Debt> },
+    /// `spawn rearm`, or, without one, that its time was up and the agent is asked again.
+    #[serde(rename = "assignment.kept_open")]
+    AssignmentKeptOpen {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rearm: Option<Rearm>,
+    },
     #[serde(rename = "assignment.ended")]
     AssignmentEnded {
         outcome: Outcome,
@@ -755,8 +761,8 @@ impl Message {
         }
     }
 
-    /// Reports that a thread is owed, put together in this text. It starts an execution of its own, so that nothing
-    /// is interrupted.
+    /// Of reports that a thread is owed, put together in this text, or of none when it is asked about its [`Rearm`]. It
+    /// starts an execution of its own, so that nothing is interrupted.
     pub fn of_reports(id: String, reports: Vec<Debt>, text: String) -> Self {
         let from = "meridian".to_owned();
         Self {
@@ -821,6 +827,14 @@ pub struct Answer {
     pub worked: bool,
 }
 
+/// Why an agent keeps its assignment open past the end of its turn. What it is sent meanwhile changes nothing about it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rearm {
+    pub reason: String,
+    /// Once it has had nothing to do for so long, and nothing else keeps the assignment open, it is asked again.
+    pub idle_seconds: u64,
+}
+
 #[derive(Debug)]
 pub struct Assignment {
     /// The message that opened it.
@@ -828,6 +842,7 @@ pub struct Assignment {
     pub messages: Vec<Message>,
     pub answers: Vec<Answer>,
     pub waived: bool,
+    pub rearm: Option<Rearm>,
     interrupted: bool,
     /// An execution failed that no message is known to be in: the CLI started it, or was cut off too early.
     failure: Option<String>,
@@ -1263,6 +1278,7 @@ impl State {
                         messages: vec![message],
                         answers: Vec::new(),
                         waived: false,
+                        rearm: None,
                         interrupted: false,
                         failure: None,
                         refusals: Vec::new(),
@@ -1317,7 +1333,13 @@ impl State {
             }
             Fact::AssignmentWaived { debts } => {
                 self.receipts.let_go(debts);
-                self.on_open_assignment(|assignment| assignment.waived = true);
+                self.on_open_assignment(|assignment| {
+                    assignment.waived = true;
+                    assignment.rearm = None;
+                });
+            }
+            Fact::AssignmentKeptOpen { rearm } => {
+                self.on_open_assignment(|assignment| assignment.rearm = rearm)
             }
             Fact::AssignmentEnded {
                 outcome,
@@ -1899,6 +1921,18 @@ impl State {
         process.rested_ms.filter(|_| is_idle)
     }
 
+    /// When its agent is asked again about what it keeps the open assignment open for, if nothing else does.
+    pub fn rearm_due(&self, holds: &[Debt]) -> Option<(u64, &Rearm)> {
+        let assignment = self.open_assignment()?;
+        let rearm = assignment.rearm.as_ref()?;
+        let is_alone = holds.is_empty() && (assignment.waived || !self.process.background);
+        let since = self.idle_since().filter(|_| is_alone)?;
+        Some((
+            since.saturating_add(rearm.idle_seconds.saturating_mul(1_000)),
+            rearm,
+        ))
+    }
+
     /// How the open assignment ends now, if it does. `holds` are the reports that it waits for.
     pub fn ending(&self, holds: &[Debt]) -> Option<(Outcome, Option<String>)> {
         let assignment = self.open_assignment()?;
@@ -1940,7 +1974,7 @@ impl State {
             }
         }
         let background = self.process.background && !assignment.waived;
-        let is_kept_open = background || !holds.is_empty();
+        let is_kept_open = background || !holds.is_empty() || assignment.rearm.is_some();
         if let Some(end) = &self.process.ended {
             if end.cancelled {
                 return Some((Outcome::Cancelled, Some("cancelled".to_owned())));
@@ -1950,6 +1984,7 @@ impl State {
                 if background {
                     waited.push("a command of its own".to_owned());
                 }
+                waited.extend(assignment.rearm.iter().map(|it| it.reason.clone()));
                 problems.push(format!("it was waiting for {}", waited.join(", ")));
             }
             if !problems.is_empty() {

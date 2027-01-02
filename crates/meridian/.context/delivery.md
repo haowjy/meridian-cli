@@ -20,6 +20,11 @@ Messages, reports, waits and permission requests, for a spawn and for a chat ali
 - **What runs below a thread, what it is owed, and what keeps its assignment open are three questions**
   (`running_below`, `all_owed_to`, `holds_of`). A report is owed from the message that asked for it, also when another
   thread has adopted the spawn since. So never cancel a spawn because a report of it is owed.
+- **`spawn rearm` is a third thing that keeps an assignment open** (`Assignment::rearm`), beside what it is owed and a background
+  command of its CLI's. Only the latest counts, `spawn done` takes it back, and a message that comes meanwhile changes nothing about it. Its time
+  runs from when the spawn has nothing to do and nothing else keeps it open (`State::rearm_due`). Then the agent is asked once, and the
+  entry in the journal that asks it ends the rearm too: so its answer ends the spawn, unless it gives another reason. The seconds are
+  in the journal, so that a changed setting moves no open one. An older build that takes the home over ends such an assignment.
 - **What became of a report is in the journal of the thread that is owed it** (`receipts.rs`), never in the spawn's. An
   intent names its reports before anything is sent. Its text is fixed then: don't rebuild it from how things stand
   later. A resend is a new intent.
@@ -30,7 +35,9 @@ Messages, reports, waits and permission requests, for a spawn and for a chat ali
   `daemon/chats.rs`): the proof may be about to come. Only an open `spawn wait` gets it then, as its agent asked for it.
 - **Whether a chat takes something now, and why not, is `Daemon::held_up`.** Everything that shows or refuses it asks that.
   A chat works, is free, or waits for its person, whose next prompt alone opens it (`ChatWord::Waits`): after an Esc, an
-  error or a "no", and before their first prompt since it was opened. So `--wake` can't promise a turn there.
+  error or a "no", and before their first prompt since it was opened. So `--wake` can't promise a turn there. Only that prompt
+  itself opens it, where the chat was started with it (`HeldMessage::first`, `Chats::opening`), and once for each client: a CLI that refuses it
+  would be asked every few seconds, and a prompt that the person types takes it along all the same.
 - **A chat has no assignment, and is given something only while its client says that it can be** (`chats.rs`: `Ready`, or
   the person's `Prompt`). Which conversation is meant follows from what the TUI last reported to show, never from the
   client's word. An offer is journaled before it is sent, and has to fit into `deliver::LONGEST` with its mark.

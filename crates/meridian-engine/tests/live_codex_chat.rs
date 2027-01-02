@@ -178,6 +178,7 @@ fn live_codex_takes_what_the_shim_gives() {
             native_id,
             text: &text,
             shown: Some("The report of **p1** is in."),
+            begins: false,
         };
         let request = server.talk.start(gift, "2026-12-29T00:00:00Z").unwrap();
         server.send(&request);
