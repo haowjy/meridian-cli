@@ -6,6 +6,7 @@ pub mod page;
 mod render;
 
 use crate::client::program;
+use crate::listing::count;
 use meridian::transcripts::Transcript;
 use meridian::transport::error;
 use meridian_engine::transcript::{Content, Role, Speaker, Step, ToolCall, preview};
@@ -526,7 +527,7 @@ impl Log<'_> {
         });
         let shown = &turns[paged.page.start..paged.page.end];
         let mut summary = vec![
-            render::count(self.turns.len(), "turn"),
+            count(self.turns.len(), "turn"),
             match shown.is_empty() {
                 true => "nothing to show".to_owned(),
                 false => format!("showing {}", paged.showing),
@@ -684,7 +685,7 @@ impl Log<'_> {
         };
         let mut summary = vec![
             format!("Turn {number} ({})", role_name(turn.role)),
-            render::count(last, "item"),
+            count(last, "item"),
             match shown.is_empty() {
                 true => "nothing to show".to_owned(),
                 false => format!("showing {showing}"),
