@@ -205,6 +205,9 @@ pub enum CommandKind {
         request_id: String,
         allow: bool,
         message: Option<String>,
+        /// Nobody was attached who could have decided.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unattended: bool,
     },
     Interrupt {
         /// Absent for an execution the CLI started by itself.
@@ -375,10 +378,10 @@ pub enum ClientRequest {
         assignment: Option<String>,
     },
     /// Which threads on this machine have this conversation, by the ID that its CLI gave it. **Only what reads a conversation asks for it.**
-    /// What does something to a thread is told that one's own ID: it could reach another one by this.
+    /// What changes a thread needs Meridian's own ID for it, as this one could mean another thread.
     #[serde(rename = "thread.of_conversation")]
     ThreadsOf { native_id: String },
-    /// Answered once these assignments have their reports, or, to a person, a permission request is open.
+    /// Answered once these assignments have their reports.
     #[serde(rename = "spawn.wait")]
     Wait {
         handle: String,
@@ -388,9 +391,6 @@ pub enum ClientRequest {
         also: Vec<Awaited>,
         /// The time that is left. A repeated request may have another.
         timeout_ms: Option<u64>,
-        /// Go on waiting while permission requests are open.
-        #[serde(default)]
-        through_permissions: bool,
         /// Those reports in the answer that the caller is owed don't come to it by themselves any more. Needs a key, and
         /// the caller says [`Printed`] on the same connection once the agent has them, or they do come.
         #[serde(default)]
@@ -405,6 +405,10 @@ pub enum ClientRequest {
         handle: String,
         /// The last line the caller has: the lines after it follow instead.
         after: Option<Cursor>,
+        /// A person sees what comes and can still type an answer. What the thread asks for waits only while there is one
+        /// whose `thread.answer` would be taken.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        can_answer: bool,
     },
     #[serde(rename = "thread.message")]
     Message {
@@ -1286,10 +1290,57 @@ pub struct Printed {}
 #[serde(rename_all = "snake_case")]
 pub enum WaitEnd {
     Finished,
-    Permission,
     Timeout,
     /// The machine that it runs on couldn't be reached for a while. It isn't over, and this is said once.
     Unreachable,
+}
+
+/// A tool that wasn't let run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RefusedTool {
+    pub tool: String,
+    pub by: RefusedBy,
+    /// What it was to do, in the CLI's own form. Long texts are cut.
+    pub detail: Value,
+    /// The person's or the CLI's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RefusedBy {
+    Person,
+    /// No person was attached to decide.
+    Nobody,
+    /// By its settings or its own judgment. It asked nobody.
+    Cli,
+}
+
+impl RefusedBy {
+    pub fn cause(self) -> &'static str {
+        match self {
+            Self::Person => "the person declined",
+            Self::Nobody => "no person was attached to decide",
+            Self::Cli => "its CLI refused by itself",
+        }
+    }
+}
+
+/// For a person.
+impl fmt::Display for RefusedTool {
+    fn fmt(&self, to: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (tool, detail, cause) = (&self.tool, &self.detail, self.by.cause());
+        write!(to, "Not allowed: {tool}")?;
+        if !detail.is_null() {
+            write!(to, " {detail}")?;
+        }
+        write!(to, " ({cause}")?;
+        if let Some(why) = &self.why {
+            write!(to, ": {why}")?;
+        }
+        write!(to, ")")
+    }
 }
 
 /// How a thread and one of its assignments stand. Texts too long for one line on the wire are cut, and end
@@ -1326,6 +1377,10 @@ pub struct ThreadState {
     pub exit_code: Option<i32>,
     pub exit_signal: Option<i32>,
     pub permissions: Vec<Permission>,
+    /// What it wasn't let do, with the arguments and the reasons. Only a person is told: the report has no more than the tools
+    /// and [`RefusedBy`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refusals: Vec<RefusedTool>,
     /// Spawns whose reports the assignment waits for.
     pub waiting_for: Vec<String>,
     /// The latest that was taken for it, whether or not the CLI has it yet.

@@ -442,13 +442,15 @@ impl World {
                 step.tools.push(call.clone());
                 let id = step.id.clone();
                 let content = self.row(&id)["content"].as_array_mut().unwrap();
-                let state = json!({ "status": "running" });
+                let input = json!({ "command": "probe" });
+                let state = json!({ "status": "running", "input": input });
                 content
                     .push(json!({ "type": "tool", "id": call, "name": "shell", "state": state }));
                 let at = self.execution.as_ref().unwrap().at;
                 self.ran[at].tools.insert(call.clone(), false);
                 let data = json!({ "id": call, "name": "shell" });
                 self.step_event("tool.input.started", data);
+                self.step_event("tool.called", json!({ "id": call, "input": input }));
             }
             Act::Ask => {
                 let tool = self.step().tools.last().unwrap().clone();

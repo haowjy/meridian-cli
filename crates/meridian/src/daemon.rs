@@ -103,6 +103,7 @@ struct Daemon {
     supervised: bool,
     /// Shims not yet given their launch, which only this daemon has.
     starting: Cell<usize>,
+    takes_clients_since: Cell<Instant>,
     index: Rc<Index>,
     config: RefCell<ConfigStore>,
     /// The open ones, and any other that someone is looking at.
@@ -230,6 +231,7 @@ fn hold(home: Home, _lock: ShimLock, supervised: bool) -> io::Result<Left> {
         image,
         supervised,
         starting: Cell::new(0),
+        takes_clients_since: Cell::new(Instant::now()),
         index: index.clone(),
         config: RefCell::new(config),
         threads: RefCell::default(),
@@ -268,6 +270,7 @@ impl Daemon {
         let mut hub_changes = self.subscribe_hub();
         self.follow_hub();
         let mut listener = Listener::bind(&self.home.root, &self.home.id)?;
+        self.takes_clients_since.set(Instant::now());
         let mut look = interval(LOOK_AGAIN);
         let left = loop {
             tokio::select! {

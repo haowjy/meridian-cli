@@ -24,8 +24,7 @@ use crate::platform::{ServerStream, ShimProcess, running_image};
 use crate::shim::fork_attempt;
 use crate::transport::{Connection, error};
 use crate::wire::{
-    BUILD, CommandKind, DaemonHello, LeftoverProcess, LogEvent, LogLine, LogNotice, ShimHello,
-    ShimLaunch, now_ms,
+    BUILD, DaemonHello, LeftoverProcess, LogEvent, LogLine, LogNotice, ShimHello, ShimLaunch,
 };
 use meridian_engine::adapter::cache_lifetime;
 use meridian_engine::events::HarnessEvent;
@@ -47,8 +46,6 @@ const CONNECT_LIMIT: Duration = Duration::from_secs(30);
 /// How long it has to take an interrupt or a close, and then to have closed.
 const TAKE_LIMIT: Duration = Duration::from_secs(10);
 const CLOSE_LIMIT: Duration = Duration::from_secs(30);
-/// A permission request nobody answers is declined while the conversation's cache is still warm.
-pub const ANSWER_LIMIT_MS: u64 = 4 * 60 * 1000;
 
 /// How long a client has to start its chat's CLI, and then to say how that exited. A killed one never
 /// does.
@@ -259,7 +256,7 @@ impl Daemon {
                 self.take_in(thread).await?;
                 more = thread.borrow().behind;
             }
-            let (next, unanswered) = {
+            let next = {
                 let thread = thread.borrow();
                 let state = &thread.state;
                 let process = state.running_process(proc_num);
@@ -269,9 +266,7 @@ impl Daemon {
                 };
                 let next = state.next_command(process, sent);
                 // The rest of the log may show the others as taken. A close waits for nothing.
-                let next = next.filter(|_| !more || state.is_closing(process));
-                let oldest = process.permissions.first();
-                (next, oldest.map(|it| it.opened_ms))
+                next.filter(|_| !more || state.is_closing(process))
             };
             if let Some(command) = next {
                 connection.send(&command).await?;
@@ -281,10 +276,6 @@ impl Daemon {
             if more {
                 continue;
             }
-            let expires = unanswered.map(|opened| {
-                let left = (opened + ANSWER_LIMIT_MS).saturating_sub(now_ms());
-                Instant::now() + Duration::from_millis(left)
-            });
             tokio::select! {
                 notice = connection.receive::<LogNotice>() => {
                     if notice?.is_none() {
@@ -293,7 +284,6 @@ impl Daemon {
                     more = true;
                 }
                 () = this.notified() => {}
-                () = until(expires) => decline_unanswered(thread)?,
             }
         }
     }
@@ -427,6 +417,18 @@ impl Daemon {
                 }
                 next = Some(now + pause);
                 pause = (pause * 2).min(Duration::from_secs(1));
+            }
+            // Here, and not where its commands are sent, so that a shim that is away gets it when it is back. The rest of
+            // the log may say that nothing is asked any more.
+            if taken_in.is_ok() && !thread.borrow().behind {
+                match self.decline_unattended(thread) {
+                    Ok(at) => next = [next, at].into_iter().flatten().min(),
+                    Err(error) => {
+                        let handle = &thread.borrow().handle;
+                        complaint.say(format!("can't decline what {handle} asks for: {error}"));
+                        next = Some(now + Duration::from_secs(1));
+                    }
+                }
             }
             {
                 let thread = thread.borrow();
@@ -699,19 +701,6 @@ async fn exited(record: AttemptRecord) -> io::Result<()> {
     let wait = move || sender.send(wait_for_exit(&record));
     std::thread::Builder::new().stack_size(STACK).spawn(wait)?;
     receiver.await.map_err(io::Error::other)?
-}
-
-fn decline_unanswered(thread: &Shared) -> io::Result<()> {
-    let mut thread = thread.borrow_mut();
-    let Some(oldest) = thread.state.process.permissions.first() else {
-        return Ok(());
-    };
-    let command = CommandKind::Answer {
-        request_id: oldest.harness_id.clone(),
-        allow: false,
-        message: Some("nobody answered in 4 minutes".to_owned()),
-    };
-    thread.record(vec![Fact::Command { command }])
 }
 
 /// End a shim that doesn't react, and the CLI with it, only after checking that the process is still

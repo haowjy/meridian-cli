@@ -665,7 +665,8 @@ sandbox blocks all shell network and `--mode auto` forces that sandbox on:
 | `approval: default` with `workspace-write`/`read-only` and no network | `--sandbox`, and `toolPermission: "proceed-in-sandbox"` in `--settings` | Commands run in the sandbox without prompts |
 | `approval: auto` otherwise | `--mode auto`, and `--sandbox` when the agent sets one | agy decides each action, sandbox on |
 
-`deny` rules hold in every row, and scoped `ask` rules become denies so the model can report the
+`deny` rules hold in every row, also when a hook of yours
+[rewrites commands](reference/agent-profile.md#denied-commands-and-your-own-hooks), and scoped `ask` rules become denies so the model can report the
 refusal. A `toolPermission` in a `--settings` you pass replaces Meridian's; one in your
 `settings.json` does not. `meridian spawn --dry-run` lists each part of the policy agy won't
 enforce as `unsupported`. If agy auto-denies an approval-required action and returns no response,

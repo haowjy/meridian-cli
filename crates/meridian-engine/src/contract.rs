@@ -643,6 +643,7 @@ pub(crate) fn withdrawn(id: &str) -> HarnessEvent {
     HarnessEvent::PermissionClosed {
         id: id.into(),
         decision: "withdrawn".into(),
+        tool_id: None,
     }
 }
 

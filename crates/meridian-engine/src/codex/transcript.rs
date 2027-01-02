@@ -3,7 +3,7 @@
 use crate::transcript::lines::{Fields, each_object};
 use crate::transcript::text::{input_of, some, text_of, tool};
 use crate::transcript::{
-    Builder, Conversations, Kept, Message, Speaker, entries_of, is_uuid, stem_of, strip,
+    Builder, Conversations, Kept, Message, Speaker, entries_of, is_uuid, stem_of,
 };
 use serde_json::Value;
 use std::fs::File;
@@ -17,14 +17,6 @@ pub static CONVERSATIONS: Conversations = Conversations {
         begins_with: |line| {
             let kind = line.get("type").and_then(Value::as_str);
             matches!(kind, Some("session_meta" | "event_msg" | "response_item"))
-        },
-        // The other lines have the IDs of what is in them.
-        id_in: |line| {
-            let is_header = line.get("type")? == "session_meta";
-            line.get("payload")?
-                .get("id")?
-                .as_str()
-                .filter(|_| is_header)
         },
         read,
     },
@@ -54,25 +46,34 @@ fn read(file: File, builder: &mut Builder) -> io::Result<()> {
         "type" => true,
         "payload" => {
             let kind = line.get("type").and_then(Value::as_str);
-            kind.is_none_or(|it| matches!(it, "response_item" | "compacted"))
+            kind.is_none_or(|it| matches!(it, "session_meta" | "response_item" | "compacted"))
         }
         _ => false,
     };
-    each_object(&file, wants, |line| {
+    let incomplete = each_object(&file, wants, |line| {
         let payload = line.get("payload").unwrap_or(&Value::Null);
         match line.get("type").and_then(Value::as_str) {
+            Some("session_meta") => {
+                if let Some(id) = payload["id"].as_str() {
+                    builder.set_id(id);
+                }
+            }
             Some("response_item") => messages(payload).into_iter().for_each(|it| builder.say(it)),
             // Without a message, the summary is there only encrypted.
             Some("compacted") => builder.compact(some(text_of(&payload["message"]))),
             _ => {}
         }
-    })
+    })?;
+    if incomplete {
+        builder.mark_incomplete();
+    }
+    Ok(())
 }
 
 fn messages(item: &Value) -> Vec<Message> {
     let id = || {
         let ids = ["call_id", "id"].iter();
-        let mut ids = ids.filter_map(|it| some(strip(item[it].as_str()?).to_owned()));
+        let mut ids = ids.filter_map(|it| some(item[it].as_str()?.trim().to_owned()));
         ids.next()
     };
     let message = match item["type"].as_str().unwrap_or_default() {
@@ -82,11 +83,12 @@ fn messages(item: &Value) -> Vec<Message> {
             let body = text_of(arguments.unwrap_or(&Value::Null));
             let name = item["name"].as_str().unwrap_or_default();
             let tool = tool(name, &body, input_of(arguments));
-            Message::call(id(), name, &body, tool)
+            Message::Call { id: id(), tool }
         }
         "function_call_output" | "custom_tool_call_output" => Message::Result {
             id: id(),
             text: text_of(&item["output"]),
+            failed: false,
         },
         _ => return Vec::new(),
     };
@@ -98,11 +100,6 @@ fn said(item: &Value) -> Vec<Message> {
     let texts = match &item["content"] {
         Value::Array(blocks) => blocks.iter().map(text_of).filter_map(some).collect(),
         content => Vec::from_iter(some(text_of(content))),
-    };
-    // Where older versions had it.
-    let texts = match texts.is_empty() {
-        true => Vec::from_iter(some(text_of(&item["text"]))),
-        false => texts,
     };
     // Codex gives its own context in the user's place.
     let is_context = |text: &str| {

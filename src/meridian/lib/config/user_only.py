@@ -13,7 +13,8 @@ from typing import Final
 
 from meridian.lib.state.user_paths import get_user_home
 
-USER_ONLY_SECTIONS: Final = frozenset({"message", "inbox", "statusline"})
+# `hub` is read by `meridian-next`, which can share this home.
+USER_ONLY_SECTIONS: Final = frozenset({"message", "inbox", "statusline", "hub"})
 
 
 def user_config_path(*, user_home: Path | None = None) -> Path:

@@ -8,6 +8,7 @@ use super::from::Chosen;
 use super::held::{HeldMessage, HeldMessages};
 use super::import::{Gone, Imported};
 use super::offers::{ChatOffer, Offers};
+use super::permissions::shortened;
 use super::receipts::Receipts;
 use crate::hub::keys::Kind;
 use crate::limits::{Audience, Limits, Who, is_handle};
@@ -15,8 +16,8 @@ use crate::places::Places;
 use crate::transport::error;
 use crate::wire::Fate;
 use crate::wire::{
-    Awaited, CommandKind, LeftoverProcess, Permission, RemoteStart, ShimCommand, Status,
-    TerminalInfo, Undelivered,
+    Awaited, CommandKind, LeftoverProcess, Permission, RefusedBy, RefusedTool, RemoteStart,
+    ShimCommand, Status, TerminalInfo, Undelivered,
 };
 use meridian_engine::LaunchMode;
 use meridian_engine::adapter::{ChatClient, HarnessKind, LaunchRequest, SessionMode, capabilities};
@@ -820,8 +821,7 @@ pub struct Assignment {
     interrupted: bool,
     /// An execution failed that no message is known to be in: the CLI started it, or was cut off too early.
     failure: Option<String>,
-    /// Permission requests that were declined.
-    pub declined: Vec<String>,
+    pub refusals: Vec<RefusedTool>,
     pub outcome: Option<(Outcome, Option<String>)>,
     /// When it ended, and so since when its report is ready.
     pub ended_ms: Option<u64>,
@@ -1254,7 +1254,7 @@ impl State {
                         waived: false,
                         interrupted: false,
                         failure: None,
-                        declined: Vec::new(),
+                        refusals: Vec::new(),
                         outcome: None,
                         ended_ms: None,
                         running: Vec::new(),
@@ -1282,7 +1282,14 @@ impl State {
                         request_id,
                         allow,
                         message,
-                    } => self.answer_permission(request_id, *allow, message.as_deref()),
+                        unattended,
+                    } => {
+                        let (by, why) = match unattended {
+                            true => (RefusedBy::Nobody, None),
+                            false => (RefusedBy::Person, message.clone()),
+                        };
+                        self.answer_permission(request_id, *allow, by, why);
+                    }
                     _ => {}
                 }
                 self.process.commands.insert(self.process.last_seq, command);
@@ -1538,6 +1545,19 @@ impl State {
 
     /// Take in an event of the log: when it was taken in, and when it happened, which may be long before.
     pub fn see(&mut self, event: HarnessEvent, ts_ms: u64, at_ms: u64) {
+        // Child tools belong to the feed, not to the parent's execution.
+        if matches!(
+            event,
+            HarnessEvent::ToolStart {
+                subagent: Some(_),
+                ..
+            } | HarnessEvent::ToolEnd {
+                subagent: Some(_),
+                ..
+            }
+        ) {
+            return;
+        }
         if let Some(execution) = &mut self.process.execution {
             execution.said.take_in(&event);
             execution.is_answered |= matches!(
@@ -1615,6 +1635,11 @@ impl State {
             }
             HarnessEvent::PermissionClosed { id, .. } => {
                 self.process.permissions.retain(|it| it.harness_id != id)
+            }
+            HarnessEvent::PermissionRefused {
+                tool, detail, why, ..
+            } => {
+                self.refused(tool, detail, RefusedBy::Cli, Some(why));
             }
             HarnessEvent::ExecutionCompleted { .. } => {
                 self.end_execution(&MessageState::Answered);
@@ -1720,7 +1745,7 @@ impl State {
         });
     }
 
-    fn answer_permission(&mut self, id: &str, allow: bool, message: Option<&str>) {
+    fn answer_permission(&mut self, id: &str, allow: bool, by: RefusedBy, why: Option<String>) {
         let Some(at) = self
             .process
             .permissions
@@ -1731,10 +1756,19 @@ impl State {
         };
         let permission = self.process.permissions.remove(at);
         if !allow {
-            let why = message.map_or(String::new(), |message| format!(" ({message})"));
-            let declined = format!("{}{why}", permission.tool);
-            self.on_open_assignment(|assignment| assignment.declined.push(declined));
+            self.refused(permission.tool, permission.detail, by, why);
         }
+    }
+
+    fn refused(&mut self, tool: String, detail: Value, by: RefusedBy, why: Option<String>) {
+        let detail = shortened(detail);
+        let refusal = RefusedTool {
+            tool,
+            by,
+            detail,
+            why,
+        };
+        self.on_open_assignment(|assignment| assignment.refusals.push(refusal));
     }
 
     pub fn open_assignment(&self) -> Option<&Assignment> {

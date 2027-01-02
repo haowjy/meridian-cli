@@ -116,9 +116,25 @@ fn agy_answers_with_a_tool_and_takes_the_next_message_after() {
     let start = Event::ToolStart {
         id: id.clone(),
         name: name.clone(),
+        subagent: None,
+        input: Some(json!({"CommandLine": "echo hi-from-tool"})),
     };
     let is_error = false;
-    assert_eq!(tools, [start, Event::ToolEnd { id, name, is_error }]);
+    assert_eq!(
+        tools,
+        [
+            start,
+            Event::ToolEnd {
+                id,
+                name,
+                is_error,
+                subagent: None,
+                result: Some(json!(
+                    "Command exited with code 0.\n\nCommand output:\nhi-from-tool\r\n"
+                )),
+            }
+        ]
+    );
     run.expect(&[
         "bound",
         "sending a",
@@ -306,10 +322,20 @@ fn agy_denies_and_repeats_it_in_every_later_result() {
     }
     let endings: Vec<_> = briefs(&run.events)
         .into_iter()
-        .filter(|event| event.starts_with("completed") || event.starts_with("error"))
+        .filter(|event| {
+            ["completed", "error", "refuses"]
+                .iter()
+                .any(|it| event.starts_with(it))
+        })
         .collect();
-    let denied = "error permission_denied";
-    let expected = [denied, "completed one.\n", denied, "completed two.\n"];
+    let denied = ["refuses run_command", "error permission_denied"];
+    let expected = [
+        &denied[..],
+        &["completed one.\n"],
+        &denied,
+        &["completed two.\n"],
+    ]
+    .concat();
     assert_eq!(endings, expected);
 }
 

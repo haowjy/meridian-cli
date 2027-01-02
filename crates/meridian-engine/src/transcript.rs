@@ -15,7 +15,7 @@ use serde_json::{Map, Value};
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
-pub use text::{is_space, preview, squeezed, strip};
+pub use text::{preview, squeezed};
 
 /// How one CLI keeps its conversations.
 pub struct Conversations {
@@ -36,8 +36,6 @@ pub enum Kept {
         id_of: fn(&Path) -> Option<String>,
         /// Whether one of its files can have this line at its beginning, and no other CLI's.
         begins_with: fn(&Map<String, Value>) -> bool,
-        /// The conversation's ID as that line has it, where it has it.
-        id_in: fn(&Map<String, Value>) -> Option<&str>,
         read: fn(File, &mut Builder) -> io::Result<()>,
     },
     /// All in one database, which is the store itself.
@@ -61,21 +59,13 @@ impl Conversations {
     }
 }
 
-/// What a reader of a conversation wasn't told. **The two aren't the same**: with gaps, an index has less than the conversation and has to
-/// try it again when its file has changed. What isn't shown is a kind of entry that Meridian has no words for.
+/// What a single-pass read learned about the conversation itself.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub struct Missing {
-    /// The file itself lacks something or contradicts itself: each kind once, by a word for programs.
-    pub gaps: Vec<&'static str>,
-    pub not_shown: Option<String>,
-}
-
-impl Missing {
-    /// For whoever reads it.
-    pub fn hints(&self) -> Vec<String> {
-        let gaps = self.gaps.iter().map(|it| format!("partial: {it}"));
-        self.not_shown.iter().cloned().chain(gaps).collect()
-    }
+pub struct Summary {
+    /// The conversation's own ID, as the file's identifying record states it.
+    pub id: Option<String>,
+    /// Whether any part of the conversation couldn't be read (corrupt JSON, unusable entry, missing parent).
+    pub incomplete: bool,
 }
 
 /// A CLI's SQLite database, which the host opens: this crate stays without SQLite. It has to be read-only and in one transaction, since the
@@ -119,29 +109,17 @@ pub enum Message {
     },
     Call {
         id: Option<String>,
-        /// `[tool: Bash ls]`, with the CLI's own name for the tool.
-        marker: String,
         tool: ToolCall,
     },
     Result {
         /// Of the call. Without one it is of the oldest that waits.
         id: Option<String>,
         text: String,
+        /// Whether the CLI itself marked this call as failed.
+        failed: bool,
     },
     /// Neither side said it: something that happened to the conversation.
     Note(String),
-}
-
-impl Message {
-    pub(crate) fn call(id: Option<String>, name: &str, about: &str, tool: ToolCall) -> Self {
-        let name = Some(strip(name)).filter(|it| !it.is_empty());
-        let name = name.unwrap_or("tool");
-        let marker = match about.is_empty() {
-            true => format!("[tool: {name}]"),
-            false => format!("[tool: {name} {}]", preview(about, 120)),
-        };
-        Self::Call { id, marker, tool }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,16 +139,13 @@ pub enum Content {
         by: Speaker,
         text: String,
     },
-    Call {
-        marker: String,
-        tool: ToolCall,
-    },
+    Call(ToolCall),
     /// The result of a call that isn't in this turn.
     Output,
     Note(String),
 }
 
-/// Turns count from 0 through the whole conversation, their items from 1. `message` counts the messages of the segment, from 1.
+/// Turns count from 0 through the whole conversation, their items from 1.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
     /// `number` is one more than that of the turn before.
@@ -184,15 +159,14 @@ pub enum Step {
     Item {
         turn: usize,
         item: usize,
-        message: usize,
         content: Content,
     },
     /// Of an item that was told before.
     Result {
         turn: usize,
         item: usize,
-        message: usize,
         text: String,
+        failed: bool,
     },
 }
 
@@ -208,15 +182,14 @@ pub struct Builder<'a> {
     tell: &'a mut dyn FnMut(Step),
     turns: usize,
     segment: usize,
-    messages: usize,
     setup_turn: usize,
     setup: Option<String>,
     /// What belongs to the setup turn beside its text, as nobody had said anything yet.
-    before_the_first: Vec<(usize, Content)>,
+    before_the_first: Vec<Content>,
     turn: Option<Turn>,
     /// The last that was said is the assistant's text, so it may have been done.
     has_replied: bool,
-    missing: Missing,
+    summary: Summary,
 }
 
 impl<'a> Builder<'a> {
@@ -225,29 +198,27 @@ impl<'a> Builder<'a> {
             tell,
             turns: 0,
             segment: 0,
-            messages: 0,
             setup_turn: 0,
             setup: None,
             before_the_first: Vec::new(),
             turn: None,
             has_replied: false,
-            missing: Missing::default(),
+            summary: Summary::default(),
         };
         new.setup_turn = new.begin(Role::Setup);
         new
     }
 
     /// Everything was read.
-    pub fn finish(mut self) -> Missing {
+    pub fn finish(mut self) -> Summary {
         self.settle();
-        self.missing
+        self.summary
     }
 
     /// A compaction: what follows is a new segment, and this is its summary, if it is known already.
     pub(crate) fn compact(&mut self, summary: Option<String>) {
         self.settle();
         self.segment += 1;
-        self.messages = 0;
         self.turn = None;
         self.has_replied = false;
         self.setup = summary;
@@ -264,22 +235,19 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Something of it isn't shown, and why. The last one counts.
-    pub(crate) fn leave_out(&mut self, why: &str) {
-        if self.missing.not_shown.as_deref() != Some(why) {
-            self.missing.not_shown = Some(why.to_owned());
+    /// The ID that the conversation itself states, recorded once from its identifying record.
+    pub(crate) fn set_id(&mut self, id: &str) {
+        if self.summary.id.is_none() && !id.is_empty() {
+            self.summary.id = Some(id.to_owned());
         }
     }
 
-    /// The file itself has a gap, by a word for programs.
-    pub(crate) fn miss(&mut self, what: &'static str) {
-        if !self.missing.gaps.contains(&what) {
-            self.missing.gaps.push(what);
-        }
+    /// A part of the conversation couldn't be read.
+    pub(crate) fn mark_incomplete(&mut self) {
+        self.summary.incomplete = true;
     }
 
     pub(crate) fn say(&mut self, message: Message) {
-        self.messages += 1;
         let message = match message {
             Message::Said {
                 by: Speaker::User,
@@ -300,7 +268,7 @@ impl<'a> Builder<'a> {
             Message::Note(text) => {
                 let note = Content::Note(text.clone());
                 return match is_first {
-                    true => self.before_the_first.push((self.messages, note)),
+                    true => self.before_the_first.push(note),
                     false => drop(self.add(note)),
                 };
             }
@@ -310,7 +278,7 @@ impl<'a> Builder<'a> {
             } if is_first => {
                 let (by, text) = (*by, text.clone());
                 let said = Content::Said { by, text };
-                return self.before_the_first.push((self.messages, said));
+                return self.before_the_first.push(said);
             }
             Message::Said {
                 by: Speaker::User, ..
@@ -345,13 +313,13 @@ impl<'a> Builder<'a> {
             Message::Said { by, text } => {
                 self.add(Content::Said { by, text });
             }
-            Message::Call { id, marker, tool } => {
-                let item = self.add(Content::Call { marker, tool });
+            Message::Call { id, tool } => {
+                let item = self.add(Content::Call(tool));
                 if let Some(turn) = &mut self.turn {
                     turn.waiting.push((id, item));
                 }
             }
-            Message::Result { id, text } => self.answer(id.as_deref(), text),
+            Message::Result { id, text, failed } => self.answer(id.as_deref(), text, failed),
             Message::Note(_) => unreachable!("it opens no turn"),
         }
     }
@@ -374,14 +342,13 @@ impl<'a> Builder<'a> {
         (self.tell)(Step::Item {
             turn,
             item,
-            message: self.messages,
             content,
         });
         item
     }
 
     /// One with an ID that no call has stays by itself: under another call it would be a wrong answer.
-    fn answer(&mut self, id: Option<&str>, text: String) {
+    fn answer(&mut self, id: Option<&str>, text: String, failed: bool) {
         let turn = self.turn.as_mut().expect("a turn is open");
         let number = turn.number;
         let mut waiting = turn.waiting.iter();
@@ -393,23 +360,22 @@ impl<'a> Builder<'a> {
         (self.tell)(Step::Result {
             turn: number,
             item,
-            message: self.messages,
             text,
+            failed,
         });
     }
 
     /// The segment is over, so what its setup says is known for good.
     fn settle(&mut self) {
         let setup = self.setup.take();
-        let setup = setup.map(|it| strip(&it).to_owned());
+        let setup = setup.map(|it| it.trim().to_owned());
         let setup = setup.filter(|it| !it.is_empty());
-        let setup = setup.map(|it| (0, Content::Setup(it)));
+        let setup = setup.map(Content::Setup);
         let items = setup.into_iter().chain(self.before_the_first.drain(..));
-        for (at, (message, content)) in items.enumerate() {
+        for (at, content) in items.enumerate() {
             (self.tell)(Step::Item {
                 turn: self.setup_turn,
                 item: at + 1,
-                message,
                 content,
             });
         }

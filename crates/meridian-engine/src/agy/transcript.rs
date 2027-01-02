@@ -2,9 +2,9 @@
 //! `agy` 1.5.13 to 1.6.5 wrote. `transcript.jsonl` beside it has the same with its long texts cut.
 
 use crate::transcript::lines::{Fields, each_object};
-use crate::transcript::text::{first_text, input_of, json, some, tool};
+use crate::transcript::text::{first_text, input_of, some, tool};
 use crate::transcript::{
-    Builder, Conversations, Kept, Message, Speaker, ToolCall, entries_of, is_uuid, strip,
+    Builder, Conversations, Kept, Message, Speaker, ToolCall, entries_of, is_uuid,
 };
 use serde_json::Value;
 use std::fs::File;
@@ -19,7 +19,6 @@ pub static CONVERSATIONS: Conversations = Conversations {
             line.get("step_index").is_some_and(Value::is_i64)
                 && line.get("type").is_some_and(Value::is_string)
         },
-        id_in: |_| None,
         read,
     },
     gives: is_uuid,
@@ -46,11 +45,14 @@ fn id_of(path: &Path) -> Option<String> {
 
 fn read(file: File, builder: &mut Builder) -> io::Result<()> {
     let wants = |name: &str, _: &Fields| {
-        matches!(name, "type" | "source" | "content" | "error" | "tool_calls")
+        matches!(
+            name,
+            "type" | "source" | "content" | "error" | "tool_calls" | "status" | "exit_code"
+        )
     };
     let mut is_first = true;
-    each_object(&file, wants, |step| {
-        let text = |name: &str| step.get(name).and_then(Value::as_str).map_or("", strip);
+    let incomplete = each_object(&file, wants, |step| {
+        let text = |name: &str| step.get(name).and_then(Value::as_str).map_or("", str::trim);
         let content = text("content");
         let mut say = |by, text: &str| {
             if !text.is_empty() {
@@ -81,10 +83,19 @@ fn read(file: File, builder: &mut Builder) -> io::Result<()> {
                 let calls = calls.into_iter().flatten().filter_map(call);
                 calls.for_each(|it| builder.say(it));
             }
-            "GENERIC" => builder.say(Message::Result {
-                id: None,
-                text: strip(without_times(content)).to_owned(),
-            }),
+            "GENERIC" => {
+                let failed = text("status") == "ERROR"
+                    || step
+                        .get("exit_code")
+                        .and_then(Value::as_i64)
+                        .is_some_and(|code| code != 0)
+                    || !text("error").is_empty();
+                builder.say(Message::Result {
+                    id: None,
+                    text: without_times(content).trim().to_owned(),
+                    failed,
+                });
+            }
             "CHECKPOINT" => builder.compact(some(content.to_owned())),
             "ERROR_MESSAGE" => {
                 let said = [content, text("error")];
@@ -92,10 +103,13 @@ fn read(file: File, builder: &mut Builder) -> io::Result<()> {
                     builder.say(Message::Note(said.to_owned()));
                 }
             }
-            _ => builder
-                .leave_out("Unrecognised Antigravity transcript entry; rendering is incomplete."),
+            _ => {}
         }
-    })
+    })?;
+    if incomplete {
+        builder.mark_incomplete();
+    }
+    Ok(())
 }
 
 /// What is between a tag's two lines. The instructions of `agy` speak of these tags in the middle of a line.
@@ -107,7 +121,7 @@ fn inside<'a>(text: &'a str, tag: &str) -> &'a str {
     let start = opens.find(|at| begins_line(*at)).map(|it| it + open.len());
     let end = closes.find(|at| begins_line(*at));
     let inside = start.zip(end).and_then(|(start, end)| text.get(start..end));
-    strip(inside.unwrap_or(text))
+    inside.unwrap_or(text).trim()
 }
 
 /// Each result begins with when it was made.
@@ -134,11 +148,11 @@ fn instructions(text: &str) -> Option<(&str, &str)> {
         let end = text.find(OLDER_END)? + OLDER_END.len();
         Some(text.split_at(end))
     })?;
-    Some((strip(told), strip(task)))
+    Some((told.trim(), task.trim()))
 }
 
 fn call(call: &Value) -> Option<Message> {
-    let name = strip(call["name"].as_str()?);
+    let name = call["name"].as_str()?.trim();
     if name.is_empty() {
         return None;
     }
@@ -170,12 +184,11 @@ fn call(call: &Value) -> Option<Message> {
         "write_file" => named("write", body.to_owned()),
         "edit_file" => named("edit", body.to_owned()),
         "call_mcp_tool" => {
-            let given = json(&call["args"]["Arguments"]);
+            let given = serde_json::to_string(&call["args"]["Arguments"]).unwrap_or_default();
             let what = format!("{}.{} {given}", text("ServerName"), text("ToolName"));
             named("mcp", what)
         }
         _ => tool(name, body, input),
     };
-    let about = tool.body.clone();
-    Some(Message::call(None, name, &about, tool))
+    Some(Message::Call { id: None, tool })
 }

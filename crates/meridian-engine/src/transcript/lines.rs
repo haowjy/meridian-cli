@@ -31,33 +31,44 @@ pub(crate) fn each_line(
 }
 
 /// Of every whole line that is a JSON object, the fields that are wanted. `wants` is also given those that were read before, as most CLIs
-/// write first what kind of line it is: what isn't needed is passed over without a copy.
+/// write first what kind of line it is: what isn't needed is passed over without a copy. Returns whether any complete non-blank line
+/// couldn't be read as a JSON object.
 pub(crate) fn each_object(
     file: &File,
     wants: impl Fn(&str, &Fields) -> bool,
     mut take: impl FnMut(Fields),
-) -> io::Result<()> {
+) -> io::Result<bool> {
+    let mut incomplete = false;
     each_line(file, |_, line| {
-        if line.ends_with(b"\n")
-            && let Some(fields) = object(line, &wants)
-        {
-            take(fields);
+        if line.iter().all(u8::is_ascii_whitespace) {
+            return Ok(());
+        }
+        if !line.ends_with(b"\n") {
+            return Ok(());
+        }
+        match object(line, &wants) {
+            Some(fields) => take(fields),
+            None => incomplete = true,
         }
         Ok(())
-    })
+    })?;
+    Ok(incomplete)
 }
 
-/// The first lines of a file, for telling whose it is. It is read from its beginning again afterwards.
+/// The first non-blank JSON objects of a file, for telling which CLI wrote it (`--file`). It is read from its beginning again afterwards.
 pub fn head(mut file: &File) -> io::Result<Vec<Fields>> {
     const LONGEST: u64 = 1 << 20;
-    const LINES: usize = 20;
+    const OBJECTS: usize = 20;
     let mut lines = BufReader::new(file).take(LONGEST);
     let mut found = Vec::new();
     let mut line = Vec::new();
-    for _ in 0..LINES {
+    while found.len() < OBJECTS {
         line.clear();
         if lines.read_until(b'\n', &mut line)? == 0 {
             break;
+        }
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
         }
         found.extend(object(&line, &|_, _| true));
     }

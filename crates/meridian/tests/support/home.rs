@@ -16,7 +16,7 @@ use std::ffi::OsStr;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 /// Only what hangs takes so long. On a loaded machine every process that writes a file can stand still for many seconds.
@@ -326,6 +326,84 @@ impl Home {
             std::thread::sleep(Duration::from_millis(5));
         }
     }
+}
+
+/// A person who watches a thread in a terminal and could answer it, across daemons, until this is dropped.
+pub struct Attending {
+    leave: Option<tokio::sync::oneshot::Sender<()>>,
+    watches: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Attending {
+    fn drop(&mut self) {
+        drop(self.leave.take());
+        let _ = self.watches.take().unwrap().join();
+    }
+}
+
+#[allow(dead_code, reason = "not every test needs one")]
+impl Home {
+    /// Returns once the daemon counts them. A `fake_agent --permission` of this home asks only from then on.
+    #[track_caller]
+    pub fn attend(&self, handle: &str) -> Attending {
+        self.attend_on(handle, self)
+    }
+
+    /// To a spawn that the other machine runs.
+    #[track_caller]
+    pub fn attend_on(&self, handle: &str, other: &Self) -> Attending {
+        let (root, handle) = (self.root.path().to_owned(), handle.to_owned());
+        let (leave, mut left) = tokio::sync::oneshot::channel();
+        let (say, counted) = channel();
+        let watches = std::thread::spawn(move || {
+            in_runtime(async {
+                loop {
+                    tokio::select! {
+                        _ = &mut left => return,
+                        _ = watch(&root, &handle, &say) => {}
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            });
+        });
+        let attending = Attending {
+            leave: Some(leave),
+            watches: Some(watches),
+        };
+        counted.recv_timeout(LIMIT).expect("the thread is there");
+        std::fs::write(other.root.path().join("attended"), "").unwrap();
+        attending
+    }
+}
+
+/// Until the daemon breaks off.
+async fn watch(root: &Path, handle: &str, counted: &Sender<()>) -> io::Result<()> {
+    let mut daemon = transport::Home::open(root)?.connect().await?;
+    let hello = ClientHello {
+        build: "test".to_owned(),
+        machine: None,
+        origin: Origin {
+            claim: Claim::Owner,
+            conversations: Vec::new(),
+            tool_use_id: None,
+            from_mcp: false,
+        },
+        key: None,
+        asks_person: false,
+        directory: None,
+        request: ClientRequest::Attach {
+            handle: handle.to_owned(),
+            after: None,
+            can_answer: true,
+        },
+    };
+    daemon.send(&Opening::Client(Box::new(hello))).await?;
+    while let Some(answer) = daemon.receive::<ClientResponse>().await? {
+        if matches!(answer, ClientResponse::Thread(_)) {
+            let _ = counted.send(());
+        }
+    }
+    Ok(())
 }
 
 impl Drop for Home {

@@ -36,7 +36,6 @@ pub const COMMANDS: Commands = Commands {
                                    With --tools these also take an item (25.2), and with --expand an item of the turn.
       --limit <n>                  at most so many turns or items; alone, the newest
       --no-truncate                as much as was asked for, however long
-      --raw                        with --expand: the text as the CLI keeps it, and what tools gave back
       --file <path>                read this file, which one of these CLIs wrote (not OpenCode, which has a database)
 ",
     parse: &[("session log", parse)],
@@ -56,7 +55,12 @@ fn place(text: &str) -> Option<(usize, Option<usize>)> {
 }
 
 fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
-    let is_raw = args.flag("--raw");
+    if args.flag("--raw") {
+        return Err(
+            "--raw was removed; use --json to see messages, tool inputs and results unchanged."
+                .to_owned(),
+        );
+    }
     let (is_users, is_tools) = (args.flag("--user"), args.flag("--tools"));
     let expand = args.value("--expand")?.map(|it| {
         let problem = "--expand takes a turn number (N) or an item (N.K).";
@@ -75,10 +79,6 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
         (None, _, true) => View::Tools,
         (None, ..) => View::Turns,
     };
-    let is_expanded = matches!(view, View::Turn(_) | View::Item(..));
-    if is_raw && !is_expanded {
-        return Err("--raw only works with --expand N or --expand N.K.".to_owned());
-    }
     let window = parse_window(&mut args, view)?;
     let is_whole = args.flag("--no-truncate");
     let file = args.value("--file")?;
@@ -101,7 +101,6 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
         is_file,
         view,
         window,
-        is_raw,
         is_whole,
     };
     Ok(action(async move |client, json| {
