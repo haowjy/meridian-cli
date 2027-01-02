@@ -161,28 +161,22 @@ pub fn leaves_open(kind: HarnessKind, policy: &Policy) -> Vec<String> {
     kind.harness().leaves_open(policy)
 }
 
-/// What the program of the hook answers, by the policy's file and what the CLI told it. None lets the call run. Whatever can't be read
+/// What the program of the hook answers, by the policy and what the CLI told it. None lets the call run. Whatever can't be read
 /// refuses it.
 pub fn decide(
     kind: HarnessKind,
-    policy: Result<String, String>,
-    payload: &str,
+    policy: &Policy,
+    payload: &serde_json::Value,
 ) -> Option<HookRefusal> {
     let harness = kind.harness();
-    let read = || -> Result<_, String> {
-        let policy: Policy = serde_json::from_str(&policy?).map_err(|it| it.to_string())?;
-        let payload = serde_json::from_str(payload).map_err(|it| it.to_string())?;
-        let call = harness.asked_hook(&payload);
-        let call = call.ok_or_else(|| {
-            format!(
-                "this Meridian can't read what {} says of it",
-                harness.name()
-            )
-        })?;
-        Ok(policy.refuses(&call))
+    let Some(call) = harness.asked_hook(payload) else {
+        let why = format!(
+            "this Meridian can't read what {} says of it",
+            harness.name()
+        );
+        return Some(cannot_decide(kind, &why));
     };
-    let why = read().unwrap_or_else(|why| Some(undecided(&why)))?;
-    Some(harness.hook_refusal(why))
+    policy.refuses(&call).map(|why| harness.hook_refusal(why))
 }
 
 /// What it answers where it can't decide.
