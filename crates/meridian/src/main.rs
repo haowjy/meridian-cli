@@ -122,7 +122,7 @@ fn help_for(args: &[String]) -> String {
 fn command_of(args: &[String]) -> String {
     let name = match args.first().map(String::as_str) {
         Some(name @ ("attach" | "daemon" | "hub")) => Some(name),
-        _ => command::named(args).map(|it| it.name),
+        _ => command::name_of(args),
     };
     name.map_or(String::new(), |it| format!("{it} "))
 }
@@ -294,6 +294,7 @@ impl Program {
                     writeln!(out, "{}", reply.text)?;
                     out.flush()?;
                 }
+                reply.note.iter().for_each(|it| aside(it));
                 reply.confirm().await;
                 Ok(code.into())
             }

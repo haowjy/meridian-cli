@@ -41,8 +41,10 @@ that asks a question and says the answer is its arguments and `question!` (`comm
 2. `ALSO` in `command/args.rs` for a short form or another name of an option. Whether an option takes a value is said only where the command reads it
    (`Args::value`, `optional_value` or `flag`). An option that both a chat and a spawn take is read in `command/start.rs`. One of Python Meridian's that isn't
    built is in `NOT_HERE`, with what to use instead: an agent that learned it there can't ask.
-3. `listing.rs`, for what a new kind of answer looks like to a person.
-4. `daemon/briefing.rs`, if agents should know of it without looking: that text is all that they are told of Meridian's commands.
+3. `OLD` in `command.rs`, where Python Meridian called it something else that agents use (`command/old.rs`). An old name has a parser of its own, so that it can
+   print what they take out of it, and goes one release later.
+4. `listing.rs`, for what a new kind of answer looks like to a person.
+5. `daemon/briefing.rs`, if agents should know of it without looking: that text is all that they are told of Meridian's commands.
 
 **An operation of the daemon**, if none does what the command needs, is a variant of `ClientRequest` with its name (`wire.rs`; `target_mut` too if it is about a
 thread), its row and its sample in `registry.rs`, and an arm in `Daemon::perform` (`daemon/requests.rs`) that calls the module whose subject it is. A new kind of
