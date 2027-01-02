@@ -110,14 +110,22 @@ pub fn open_for_check(path: &Path) -> io::Result<File> {
 
 /// Locks one byte far past any content, because Windows keeps others from reading a locked range.
 pub fn try_lock(file: &File) -> io::Result<bool> {
-    const OFFSET: u64 = u64::MAX - 2;
+    try_lock_at(file, u64::MAX - 2)
+}
+
+/// Locks byte 0, matching Python Meridian's lock on shared lock files.
+pub fn try_lock_first(file: &File) -> io::Result<bool> {
+    try_lock_at(file, 0)
+}
+
+fn try_lock_at(file: &File, offset: u64) -> io::Result<bool> {
     let mut overlapped = OVERLAPPED {
         Internal: 0,
         InternalHigh: 0,
         Anonymous: OVERLAPPED_0 {
             Anonymous: OVERLAPPED_0_0 {
-                Offset: OFFSET as u32,
-                OffsetHigh: (OFFSET >> 32) as u32,
+                Offset: offset as u32,
+                OffsetHigh: (offset >> 32) as u32,
             },
         },
         hEvent: null_mut(),
@@ -226,6 +234,11 @@ fn is_held(error: &io::Error) -> bool {
     let held = [ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION];
     held.iter()
         .any(|code| error.raw_os_error() == Some(*code as i32))
+}
+
+/// Where this user's throwaway files go. The system has one place for each user.
+pub fn temporary_directory() -> std::path::PathBuf {
+    std::env::temp_dir().join("meridian")
 }
 
 /// Create the directory if needed, open to nobody but this user, and refuse one that another account owns or may use.

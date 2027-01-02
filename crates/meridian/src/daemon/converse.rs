@@ -657,18 +657,23 @@ impl Daemon {
         let caller = &asked.caller;
         let handle = &thread.borrow().handle.clone();
         let mut facts = Vec::new();
+        let mut made = None;
         let mut work = thread.borrow().state.work_dir_name.clone();
         let mut changed = false;
         if let Some(takeover) = takeover {
             let parent = caller.parent_name();
             changed = parent != thread.borrow().state.parent;
             facts.push(Fact::ThreadAdopted { parent });
-            if let Some(named) = &takeover.work {
-                work = Some(named.clone());
-                changed = true;
-                facts.push(Fact::WorkChanged {
-                    work_dir_name: work.clone(),
-                });
+            if let Some(word) = &takeover.work {
+                let (folder, note) = self.work_called(asked, &ready.project, word, false)?;
+                made = note;
+                if let Some(folder) = folder {
+                    work = Some(folder);
+                    changed = true;
+                    facts.push(Fact::WorkChanged {
+                        work_dir_name: work.clone(),
+                    });
+                }
             }
         }
         let mut warnings = ready
@@ -676,6 +681,7 @@ impl Daemon {
             .as_ref()
             .map(Profile::warnings)
             .unwrap_or_default();
+        warnings.extend(made);
         warnings.extend(price(
             &thread.borrow().state,
             cleared.recipe(),
@@ -694,10 +700,11 @@ impl Daemon {
             work.as_deref(),
             recipe,
         )?;
+        warnings.extend(given.warning.clone());
         let mut notice = thread.borrow().notice(&ready.leftovers)?;
         if changed {
             let mut opening = briefing::opening(handle, caller, &given, &recipe.places);
-            if let Some(work) = &work {
+            if let Some(work) = work.as_deref().map(|it| ready.project.name_of_work(it)) {
                 opening += &format!("\n- Your work item is now {work}.");
             }
             if let Some(other) = notice {

@@ -36,6 +36,8 @@ pub struct Project {
     pub shared: bool,
     /// Absent outside of any project.
     pub root: Option<PathBuf>,
+    /// Folder for `origin.json` when `root` is absent (an ad-hoc directory outside any project).
+    pub(super) origin: Option<PathBuf>,
     pub config: Arc<CompiledConfig>,
     /// Meridian's.
     pub home: PathBuf,
@@ -105,15 +107,19 @@ fn notice(warning: &ConfigWarning, caller: &Caller) -> ConfigNotice {
 }
 
 /// Why the project's own variables and folders don't count, where they don't.
-fn env_notice(root: Option<&Path>, config: &CompiledConfig) -> Option<ConfigNotice> {
-    let sets_some = !config.project_env.is_empty() || !config.project_folders.is_empty();
+fn env_notice(
+    root: Option<&Path>,
+    config: &CompiledConfig,
+    folders: &std::collections::BTreeMap<String, String>,
+) -> Option<ConfigNotice> {
+    let sets_some = !config.project_env.is_empty() || !folders.is_empty();
     let (code, message) = match sets_some && config.project_agreed == Some(false) {
         true => (
             "declined_env",
             "none of the project's own variables and folders counts, as the user has said. `meridian-next config confirm` asks again"
                 .to_owned(),
         ),
-        false => ("unconfirmed_env", unconfirmed(root, config)?),
+        false => ("unconfirmed_env", unconfirmed(root, config, folders)?),
     };
     Some(ConfigNotice {
         code: code.to_owned(),
@@ -149,8 +155,15 @@ impl Daemon {
 
     /// The project that a caller is in, who names a directory.
     pub fn project_for(&self, asked: &Asked, directory: &Path) -> io::Result<Project> {
-        let own = self.base(asked)?.project;
-        own.map_or_else(|| self.project_at(directory), Ok)
+        match self.base(asked)?.project {
+            Some(mut project) => {
+                if project.root.is_none() && project.origin.is_none() {
+                    project.origin = Some(directory.to_owned());
+                }
+                Ok(project)
+            }
+            None => self.project_at(directory),
+        }
     }
 
     /// The project of a directory, with its configuration as the files have it now. For whoever asks, that is
@@ -166,6 +179,7 @@ impl Daemon {
         Ok(Project {
             id: identity.id,
             shared: identity.shared,
+            origin: root.is_none().then(|| directory.to_owned()),
             root,
             config,
             home: self.home.root.clone(),
@@ -177,11 +191,26 @@ impl Daemon {
     pub fn project_of(&self, thread: &Shared) -> io::Result<Project> {
         let thread = thread.borrow();
         let state = &thread.state;
+        let root = state.project_root.clone();
+        let mut project = self.project_known(state.project.clone(), state.project_shared, root)?;
+        if project.root.is_none() {
+            project.origin = state.process.recipe().map(|it| it.places.cwd.clone());
+        }
+        Ok(project)
+    }
+
+    pub fn project_known(
+        &self,
+        id: String,
+        shared: bool,
+        root: Option<PathBuf>,
+    ) -> io::Result<Project> {
         Ok(Project {
-            id: state.project.clone(),
-            shared: state.project_shared,
-            root: state.project_root.clone(),
-            config: self.configuration(state.project_root.as_deref())?,
+            id,
+            shared,
+            config: self.configuration(root.as_deref())?,
+            origin: None,
+            root,
             home: self.home.root.clone(),
             contexts: OnceLock::new(),
         })
@@ -361,7 +390,12 @@ impl Daemon {
             .last_reload_error(root.as_deref())
             .map(ToString::to_string);
         let notices = config.warnings.iter().map(|it| notice(it, caller));
-        let about_env = env_notice(root.as_deref(), &config);
+        let folders = root
+            .as_deref()
+            .and_then(|it| self.project_at(it).ok())
+            .map(|it| it.folders_to_confirm())
+            .unwrap_or_else(|| config.project_folders.clone());
+        let about_env = env_notice(root.as_deref(), &config, &folders);
         let mut above = root.iter().flat_map(|it| it.ancestors());
         Ok(ConfigShown {
             generation: config.generation,

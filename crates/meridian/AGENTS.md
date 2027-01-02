@@ -34,9 +34,9 @@ module is said at its head: read both before you change it.
 ## Where a change goes
 
 **A command is a module in `command/`** that has its words, its part of the usage, how its arguments are read and what it does. One
-that asks a question and says the answer is its arguments and `question!` (`command/work.rs` is the shortest). It touches:
+that asks a question and says the answer is its arguments and `question!` (`command/lists.rs` is the shortest). It touches:
 
-1. `command/<name>.rs`, and for a new file its `mod` and its line in `ALL`, both in `command.rs`. For a new `work` or `config` command,
+1. `command/<name>.rs`, and for a new file its `mod` and its line in `ALL`, both in `command.rs`. For a new `config` command,
    update the hint for an unknown subcommand in `Command::parse` too.
 2. `ALSO` in `command/args.rs` for a short form or another name of an option. Whether an option takes a value is said only where the command reads it
    (`Args::value`, `optional_value` or `flag`). An option that both a chat and a spawn take is read in `command/start.rs`. One of Python Meridian's that isn't
@@ -56,6 +56,9 @@ answer is a variant of `ClientResponse`.
 So a new command with an operation of its own touches its module and `command.rs`, `wire.rs`, `registry.rs` and `daemon/requests.rs`, beside the code that does the
 work. The compiler checks the dispatch arm and the test of `registry.rs` checks the rows and samples. Clippy says of a
 command that isn't in `ALL` that its `COMMANDS` is never used. Nothing checks that `target_mut` names its thread.
+
+**A work item is its files, so the commands read and change those themselves** (`works.rs`). They ask the daemon only who the caller is and
+where its contexts are (`context`), and tell it only what a session itself goes by (`thread.place`).
 
 **A command that reads much reads it itself.** The daemon is one thread, so it only says where something is: `session log` asks it which
 CLI, store and ID a session has (`spawn.show`), finds and opens that in `transcripts.rs`, and makes its page in `session_log.rs`. All that touches the CLI's files is

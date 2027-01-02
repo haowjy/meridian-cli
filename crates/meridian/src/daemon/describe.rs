@@ -26,12 +26,17 @@ impl Daemon {
         assignment: Option<&str>,
         reader: Reader,
     ) -> io::Result<Box<ThreadState>> {
+        let project = self.project_of(thread).ok();
         let thread = thread.borrow();
         let rest = match reader {
             Reader::Caller(caller) => Rest::of(caller),
             Reader::Asker | Reader::Successor => Rest::Nowhere,
         };
         let mut state = self.stands(&thread, assignment, rest)?;
+        state.work = state.work.map(|folder| match &project {
+            Some(project) => project.name_of_work(&folder),
+            None => folder,
+        });
         self.withhold(&thread, &mut state, reader)?;
         if let Reader::Caller(caller) = reader {
             let debt = Debt {

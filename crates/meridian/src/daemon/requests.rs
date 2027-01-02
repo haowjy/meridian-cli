@@ -107,6 +107,7 @@ fn input_hash(request: &ClientRequest, runs_on: Option<&str>) -> io::Result<Stri
         fields.remove("env");
         fields.remove("timeout_ms");
     }
+    request.sort_all_objects();
     Ok(hash(format!("{}{request}", runs_on.unwrap_or_default())))
 }
 
@@ -458,9 +459,6 @@ impl Daemon {
                 options,
                 env,
             }) => {
-                if let Some(work) = &task.work {
-                    super::launch::check_work(work)?;
-                }
                 let env = Environment::of(&asked.caller, env);
                 match (from, &asked.runs_on) {
                     (
@@ -634,6 +632,7 @@ impl Daemon {
                 global,
                 work,
                 status,
+                chats,
             } => {
                 let scope = self.scope(asked, project, project_root, global)?;
                 let listing = Listing {
@@ -642,18 +641,19 @@ impl Daemon {
                     global,
                     work,
                     status,
+                    chats,
                 };
                 let mut threads = self.list_spawns(scope, listing)?;
                 self.mark_unsure(asked, &mut threads);
                 Ok(ClientResponse::Threads(threads))
             }
-            ClientRequest::WorkList { project_root, done } => {
-                let list = self.list_work(asked, project_root, done).await?;
-                Ok(ClientResponse::Work(list))
+            ClientRequest::Context { project_root } => {
+                let context = self.context(asked, project_root)?;
+                Ok(ClientResponse::Context(context))
             }
-            ClientRequest::Standing { project_root, work } => {
-                let orders = self.standing(asked, project_root, work).await?;
-                Ok(ClientResponse::Standing(orders))
+            ClientRequest::ThreadPlace { change } => {
+                self.change_place(asked, change)?;
+                Ok(ClientResponse::Done)
             }
             ClientRequest::ConfigReload {
                 project_root,

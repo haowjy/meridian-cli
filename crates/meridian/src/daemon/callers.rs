@@ -35,6 +35,8 @@ use std::path::PathBuf;
 pub struct Base {
     pub project: Option<Project>,
     pub place: Option<Place>,
+    /// A Python session's own word for it, which goes before that.
+    pub declared: Option<PathBuf>,
 }
 
 /// What this thread's conversation goes by in a TUI with the recipe `own`. **Only a start that is made for it changes that**: the TUI's, where
@@ -284,6 +286,7 @@ impl Daemon {
                 Base {
                     project: Some(self.project_of(&teller)?),
                     place: Some(Place::Saved(recipe.places.works_in().to_owned())),
+                    declared: None,
                 }
             }
             None => {
@@ -299,30 +302,23 @@ impl Daemon {
                 Base {
                     project: declared.map(|it| self.project_at(&it)).transpose()?,
                     place: None,
+                    declared: None,
                 }
             }
         };
-        let own = session.and_then(|it| it.task_dir.clone());
-        base.place = own.map(Place::Named).or(base.place);
+        base.declared = session.and_then(|it| it.task_dir.clone());
         Ok(base)
     }
 
-    /// The project that a new thread is to begin in, and where it is to work. **The project never follows from `--task-dir`**,
-    /// which may name another repository.
-    pub fn placed(
-        &self,
-        asked: &Asked,
-        caller_dir: Option<PathBuf>,
-        named: Option<PathBuf>,
-    ) -> io::Result<(Project, Place)> {
-        let nowhere = || invalid("no directory says where it is to work");
-        let stands_in = caller_dir.or_else(|| named.clone()).ok_or_else(nowhere)?;
-        let base = self.base(asked)?;
-        let project = base
-            .project
-            .map_or_else(|| self.project_at(&stands_in), Ok)?;
-        let place = named.map(Place::Named).or(base.place);
-        Ok((project, place.unwrap_or(Place::Named(stands_in))))
+    /// The thread whose process this caller runs in. Its conversation may be another's.
+    pub fn process_of(&self, asked: &Asked) -> io::Result<Option<String>> {
+        let token = match &asked.origin.claim {
+            Claim::Token(token) | Claim::PythonWithin { token, .. } => token,
+            _ => return Ok(None),
+        };
+        let (thread, _) = self.token_process(token)?;
+        let handle = thread.borrow().handle.clone();
+        Ok(Some(handle))
     }
 
     /// A call may be here before what its process's log says of its conversation, which is on disk by then.
@@ -557,9 +553,9 @@ impl Daemon {
                 }
             }
             None => match teller {
-                None => self.conversation(thread, native_id, recipe, moved_from)?,
+                None => self.conversation(thread, thread, native_id, recipe, moved_from)?,
                 Some(teller) => {
-                    self.conversation(&teller.borrow(), native_id, recipe, moved_from)?
+                    self.conversation(thread, &teller.borrow(), native_id, recipe, moved_from)?
                 }
             },
         };
@@ -593,9 +589,11 @@ impl Daemon {
     }
 
     /// The thread of a conversation: a new one with this recipe, unless it has one. The new one is in the project of the
-    /// thread that it begins beside, where the recipe's files are.
+    /// thread that it begins beside, where the recipe's files are. `told_of` is the thread whose log tells of it, which the caller has
+    /// borrowed for itself alone.
     fn conversation(
         &self,
+        told_of: &Thread,
         beside: &Thread,
         native_id: String,
         mut recipe: Recipe,
@@ -611,6 +609,18 @@ impl Daemon {
             return Ok(Conversation { thread, native_id });
         }
         let beside = &beside.state;
+        // It goes on with what its person had on the screen.
+        let places = |it: &Thread| {
+            (
+                it.state.work_dir_name.clone(),
+                it.state.task_dir_named.clone(),
+            )
+        };
+        let (work_dir_name, task_dir_named) = match &moved_from {
+            Some(before) if *before == told_of.handle => places(told_of),
+            Some(before) => places(&self.thread(before)?.borrow()),
+            None => (None, None),
+        };
         let mut thread = self.next_thread(&beside.project, 'c')?;
         let handle = thread.handle.clone();
         recipe.resume = Some(native_id.clone());
@@ -621,6 +631,8 @@ impl Daemon {
             project_shared: beside.project_shared,
             project_root: beside.project_root.clone(),
             asked_by: beside.asked_by.clone(),
+            work_dir_name,
+            task_dir_named,
             ..created
         }));
         let event = HarnessEvent::NativeBound {

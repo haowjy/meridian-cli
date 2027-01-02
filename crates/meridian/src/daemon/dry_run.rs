@@ -31,7 +31,9 @@ impl Daemon {
         }: Prepared,
         mut cleared: Cleared,
     ) -> io::Result<ClientResponse> {
-        let work_dir_name = self.work_for(asked, task, copied.as_deref(), &handoff)?;
+        let (work_dir_name, note) =
+            self.work_for(asked, &project, task, copied.as_deref(), &handoff)?;
+        warnings.extend(note);
         warnings.append(&mut cleared.warnings);
         warnings.append(&mut cleared.policy_notes);
         let thread = self.dry_thread(&project.id);
@@ -43,12 +45,14 @@ impl Daemon {
             work_dir_name.as_deref(),
             recipe,
         )?;
+        warnings.extend(given.warning.clone());
         let opening = opening(&thread.handle, &asked.caller, &given, &recipe.places);
         let introduction = introduction(&thread.handle, opening, copied.as_deref(), &handoff);
         let prompt = format!("{introduction}\n\n{}", task.prompt);
+        let work = work_dir_name.map(|it| project.name_of_work(&it));
         let shown = self.would_start(&thread, cleared, given, project.root)?;
         Ok(ClientResponse::WouldStart(Box::new(WouldStart {
-            work: work_dir_name,
+            work,
             conversation_of: copied.map(|it| it.parent),
             prompt: Some(prompt),
             warnings,

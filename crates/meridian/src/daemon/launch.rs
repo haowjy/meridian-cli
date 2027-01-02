@@ -199,10 +199,6 @@ fn check_name(what: &str, name: &str) -> io::Result<()> {
     Ok(())
 }
 
-pub fn check_work(name: &str) -> io::Result<()> {
-    check_name("a work item", name)
-}
-
 pub fn check_description(text: &str) -> io::Result<()> {
     if text.chars().count() > LONGEST_NAME || text.chars().any(char::is_control) {
         let problem = format!("a description is one line of {LONGEST_NAME} characters at most");
@@ -657,15 +653,6 @@ impl Daemon {
                 program: asked.caller.parent_name(),
             },
         }
-    }
-
-    /// The directory's name of a new thread's Work: that of the one asked for, else of its caller's. A Work is asked for by it too, so far.
-    pub fn work_of(&self, asked: &Asked, wanted: Option<String>) -> io::Result<Option<String>> {
-        if wanted.is_some() {
-            return Ok(wanted);
-        }
-        let caller = self.calling_thread(asked)?;
-        Ok(caller.and_then(|it| it.borrow().state.work_dir_name.clone()))
     }
 }
 

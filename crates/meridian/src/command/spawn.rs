@@ -53,10 +53,11 @@ usage:
   --yolo                       same as --approval open
   --program <path>             override the harness binary
   --arg <argument>             extra CLI argument (repeatable)
-  --task-dir <path>            directory to work in (default: yours if you are an agent, else cwd). The agent is told
-                               it; the CLI itself starts in the project root (main checkout for a linked worktree)
+  --task-dir <path>            directory to work in (default: your task-dir if set, else your work item's, else your
+                               directory or cwd). The agent is told it; the CLI itself starts in the project root
+                               (main checkout for a linked worktree)
   --env <name>=<value>         extra env var (repeatable; not kept when the spawn is started again; not with --machine)
-  --work <name>                work item (default: caller's, or parent's on --fork)
+  --work <name>                work item; made if missing (default: caller's, or parent's on --fork)
   --desc <text>                one-line description for lists
   --dry-run                    print what would start, and which rules of the profile the CLI can't be held to, without
                                starting it (--json includes the full first prompt). Not with --machine

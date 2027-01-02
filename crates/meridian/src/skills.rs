@@ -56,4 +56,10 @@ pub const SKILLS: &[Skill] = &[
         for_leads: false,
         files: files!("sessions__meridian": "SKILL.md"),
     },
+    Skill {
+        name: "work__meridian",
+        when: "when an effort needs a shared work item or owned lifecycle across sessions",
+        for_leads: true,
+        files: files!("work__meridian": "SKILL.md"),
+    },
 ];

@@ -15,6 +15,7 @@ const ALSO: &[(&str, &str)] = &[
     ("-a", "--agent"),
     ("-f", "--file"),
     ("-m", "--model"),
+    ("-n", "--limit"),
     ("-p", "--prompt"),
     ("-s", "--skills"),
     ("--background", "--bg"),
@@ -39,10 +40,6 @@ const NOT_HERE: &[(&str, &str)] = &[
     (
         "--fork-fresh",
         "--from starts a new agent that is told where the work stands",
-    ),
-    (
-        "--format",
-        "--json is for JSON, and without it you get text",
     ),
     (
         "--goal",
@@ -103,6 +100,27 @@ pub fn take_directory(args: &mut Vec<OsString>) -> Result<Option<OsString>, Stri
     Ok(directory)
 }
 
+/// `--json work show x` means `work show x --json`, as it does for Python Meridian. Without a command these are a chat's.
+pub fn command_first(mut args: Vec<String>) -> Vec<String> {
+    let mut lead = 0;
+    while let Some(arg) = args.get(lead) {
+        lead += match arg.as_str() {
+            "--json" => 1,
+            "--format" | "--machine" => 2,
+            it if it.starts_with("--format=") || it.starts_with("--machine=") => 1,
+            _ => break,
+        };
+    }
+    if args.get(lead).is_none_or(|it| it.starts_with('-')) {
+        return args;
+    }
+    let mut command = args.split_off(lead);
+    let words = command.iter().position(|it| it.starts_with('-'));
+    let words = words.unwrap_or(command.len());
+    command.splice(words..words, args);
+    command
+}
+
 pub fn asks_for_help(args: &[String]) -> bool {
     let mut args = Args::new(args.to_vec());
     args.flag("--help") || args.flag("-h")
@@ -110,7 +128,7 @@ pub fn asks_for_help(args: &[String]) -> bool {
 
 /// Looked for before anything else is, so that a mistake in the rest is told as JSON too.
 pub fn asks_for_json(args: &[String]) -> bool {
-    Args::new(args.to_vec()).flag("--json")
+    Args::new(args.to_vec()).json() == Ok(true)
 }
 
 /// Arguments, from which options are taken out one by one. What is left at the end is a mistake. **Nothing here knows which options take a
@@ -157,6 +175,19 @@ impl Args {
         }
         let next = self.args.get_mut(at + 1);
         Some(next.and_then(|it| it.take_if(|it| takes(it))))
+    }
+
+    /// Whether the answer is to be JSON, by `--json` or Python Meridian's `--format json`.
+    pub fn json(&mut self) -> Result<bool, String> {
+        let is_asked = self.flag("--json");
+        match self.value("--format")?.as_deref() {
+            None => Ok(is_asked),
+            Some("json") => Ok(true),
+            Some("text") if !is_asked => Ok(false),
+            Some(_) => {
+                Err("--format is json or text, and --json is the short way to say json".to_owned())
+            }
+        }
     }
 
     /// One with a value is left, as a mistake.
@@ -216,6 +247,12 @@ impl Args {
             args.any(|it| name_of(it) == **wanted)
         };
         names.iter().find(is_there).copied()
+    }
+
+    /// Those that are no options, whatever else is there.
+    pub fn words_alone(&self) -> Vec<String> {
+        let words = self.args.iter().flatten().filter(|it| !it.starts_with('-'));
+        words.chain(&self.rest).cloned().collect()
     }
 
     /// Of one that may be there more than once.

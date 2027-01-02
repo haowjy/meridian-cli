@@ -46,7 +46,7 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 rustls-native-certs = "0.8"
 schemars = "1.2"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.11"
 # For what the system buffers of the connection to the hub, which `tokio` can't set later. It uses this too.
 socket2 = { version = "0.6", features = ["all"] }

@@ -159,12 +159,13 @@ fn policy_hook(policy: &Policy, hook: Option<&PolicyHook>) -> Option<(Value, Str
     let mut handler = json!({ "type": "command", "command": command, "timeout": HOOK_LIMIT_SECS });
     let definition = json!([{ "matcher": matcher, "hooks": [handler] }]);
     handler["async"] = json!(false);
-    // As Codex writes it down for itself: by the order of the names, which is that of `serde_json`, without a space.
-    let identity = json!({
+    // As Codex writes it down for itself: compact JSON with keys sorted, even when `serde_json/preserve_order` is on.
+    let mut identity = json!({
         "event_name": "pre_tool_use",
         "hooks": [handler],
         "matcher": matcher,
     });
+    identity.sort_all_objects();
     let digest = Sha256::digest(identity.to_string());
     let digest: String = digest.iter().map(|it| format!("{it:02x}")).collect();
     Some((definition, format!("sha256:{digest}")))

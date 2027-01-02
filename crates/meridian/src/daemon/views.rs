@@ -8,6 +8,7 @@ use super::state::Debt;
 use crate::config::load::CompiledConfig;
 use crate::machine;
 use crate::wire::{IdleSummary, SpawnView, Status, ThreadList, ThreadSummary, now_ms, utc};
+use crate::works::{Item, Works};
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
 use std::io;
@@ -20,6 +21,8 @@ pub struct Scope {
     /// It is the same on every machine.
     pub shared: bool,
     name: Option<String>,
+    /// Its work items, where it is here.
+    works: Option<Works>,
 }
 
 /// What `spawn list` asks for.
@@ -29,6 +32,7 @@ pub struct Listing {
     pub global: bool,
     pub work: Option<String>,
     pub status: Option<String>,
+    pub chats: bool,
 }
 
 fn name_of(root: &Path) -> Option<String> {
@@ -48,6 +52,7 @@ impl Daemon {
             id: None,
             shared: false,
             name: None,
+            works: None,
         };
         if global {
             return Ok(all);
@@ -59,11 +64,13 @@ impl Daemon {
             return Ok(all);
         };
         let project = self.project_for(asked, &directory)?;
+        let works = project.works().ok();
         Ok(match project.root {
             Some(root) => Scope {
                 id: Some(project.id),
                 shared: project.shared,
                 name: name_of(&root),
+                works,
             },
             None => all,
         })
@@ -87,6 +94,7 @@ impl Daemon {
             global,
             work,
             status,
+            chats,
         } = listing;
         if global && view == Some(SpawnView::Recent) {
             return Err(invalid(
@@ -112,12 +120,22 @@ impl Daemon {
             true => SpawnView::Active,
             false => SpawnView::Recent,
         });
+        let item = match (&work, &scope.works) {
+            (Some(word), Some(works)) => works.find(word)?,
+            _ => None,
+        };
+        let work = match &item {
+            Some(item) => Some(json!(item.names().collect::<Vec<_>>())),
+            None => work.map(|it| json!([it])),
+        };
+        let work = work.map(|it| it.to_string());
         let (rows, count) = self.index.list_spawns(SpawnListFilter {
             project: scope.id.as_deref(),
             view,
             status: status.as_deref(),
-            work_dir_name: work.as_deref(),
+            work_dir_names: work.as_deref(),
             limit,
+            chats,
         })?;
         Ok(self.thread_list(&scope, rows, Some(count)))
     }
@@ -136,8 +154,49 @@ impl Daemon {
         thread.said.as_ref().map(|it| it.at.elapsed().as_secs())
     }
 
+    /// What the work item of each is called now. Of each item one small file is read, however many threads it has;
+    /// if a folder is gone or renamed, all items of that project are scanned at most once.
+    pub fn names_of_works<'a>(
+        &self,
+        rows: impl IntoIterator<Item = &'a ThreadRow>,
+    ) -> HashMap<WorkOf, String> {
+        let mut works: HashMap<_, (Option<Works>, Option<Vec<Item>>)> = HashMap::new();
+        let mut names = HashMap::new();
+        for row in rows {
+            let of = work_of(row);
+            let (project, root, Some(folder)) = &of else {
+                continue;
+            };
+            if names.contains_key(&of) {
+                continue;
+            }
+            let of_project = (project.clone(), root.clone());
+            let (store, all) = works.entry(of_project).or_insert_with(|| {
+                let root = root.as_ref().map(PathBuf::from);
+                let project = self.project_known(project.clone(), false, root).ok();
+                (project.and_then(|it| it.works().ok()), None)
+            });
+            let name = match store {
+                Some(store) => match store.at_folder(folder).ok().flatten() {
+                    Some(item) => item.name().to_owned(),
+                    None => {
+                        let items = all.get_or_insert_with(|| store.all().0);
+                        items
+                            .iter()
+                            .find(|it| it.names().any(|n| n == folder))
+                            .map_or_else(|| folder.clone(), |it| it.name().to_owned())
+                    }
+                },
+                None => folder.clone(),
+            };
+            names.insert(of, name);
+        }
+        names
+    }
+
     fn thread_list(&self, scope: &Scope, rows: Vec<ThreadRow>, count: Option<usize>) -> ThreadList {
         let now = now_ms();
+        let works = self.names_of_works(&rows);
         let configs = self.config.borrow();
         let mut known: HashMap<Option<String>, Option<&Arc<CompiledConfig>>> = HashMap::new();
         let count = count.unwrap_or(rows.len());
@@ -155,7 +214,11 @@ impl Daemon {
             });
             let config = config.map(|it| &it.effective_config);
             let ttl_ms = cache_ttl_ms(config, row.harness.as_deref().unwrap_or_default());
-            summarize(row, ttl_ms, now)
+            let work = works.get(&work_of(&row)).cloned();
+            ThreadSummary {
+                work_id: work.or_else(|| row.work_dir_name.clone()),
+                ..summarize(row, ttl_ms, now)
+            }
         });
         let mut threads: Vec<_> = threads.collect();
         let mut names = HashMap::new();
@@ -194,6 +257,17 @@ impl Daemon {
     }
 }
 
+/// Its project, that one's root, and the folder of its work item there.
+pub type WorkOf = (String, Option<String>, Option<String>);
+
+pub fn work_of(row: &ThreadRow) -> WorkOf {
+    (
+        row.project.clone(),
+        row.project_root.clone(),
+        row.work_dir_name.clone(),
+    )
+}
+
 fn summarize(row: ThreadRow, ttl_ms: u64, now: u64) -> ThreadSummary {
     let seconds = |ms: u64| ms as f64 / 1000.0;
     let is_chat = row.kind == "chat";
@@ -227,7 +301,7 @@ fn summarize(row: ThreadRow, ttl_ms: u64, now: u64) -> ThreadSummary {
         harness: row.harness,
         agent: row.agent,
         model: row.model,
-        work_id: row.work_dir_name,
+        work_id: None,
         desc: row.description,
         parent: row.parent,
         forked_from: row.forked_from,

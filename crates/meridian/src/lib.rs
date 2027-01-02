@@ -1,6 +1,7 @@
 //! Meridian's daemon, its shims, and what they need from the system: a lock that says a shim lives,
 //! and a daemon that outlives whoever starts it. Starting a coding CLI is `meridian-engine`'s.
 
+pub mod clones;
 pub mod config;
 pub mod daemon;
 pub mod files;
@@ -23,6 +24,7 @@ pub mod stores;
 pub mod transcripts;
 pub mod transport;
 pub mod wire;
+pub mod works;
 
 #[cfg_attr(unix, path = "platform/unix.rs")]
 #[cfg_attr(windows, path = "platform/windows.rs")]
@@ -49,6 +51,12 @@ impl ShimLock {
     pub fn try_acquire(path: &Path) -> io::Result<Option<Self>> {
         let file = platform::open_shared(path, true)?;
         Ok(platform::try_lock(&file)?.then_some(Self { file }))
+    }
+
+    /// Like [`try_acquire`](Self::try_acquire), locking byte 0 on Windows so Python Meridian sees it too.
+    pub fn try_acquire_first_byte(path: &Path) -> io::Result<Option<Self>> {
+        let file = platform::open_shared(path, true)?;
+        Ok(platform::try_lock_first(&file)?.then_some(Self { file }))
     }
 
     /// Create the file, which must not exist yet, and lock it.

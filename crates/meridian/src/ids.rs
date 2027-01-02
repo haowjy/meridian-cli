@@ -163,24 +163,26 @@ impl Ids {
     }
 
     /// Where to begin while none of this kind has a claim: where Python Meridian would, or at 1 in a home that it hasn't
-    /// used. It never begins below [`ROOM`], so with a claim there for the other kind the home was new when this program
-    /// began.
+    /// used. That is one without an ID of either kind: a project's directory alone may be there for its work items. It never
+    /// begins below [`ROOM`], so with a claim there for the other kind the home was new when this program began.
     fn first(&self, kind: char) -> io::Result<u64> {
         let other = if kind == 'p' { "c" } else { "p" };
         let was_new = self.claims.join(other).join("0").is_dir();
         let names = names_in(&self.projects)?;
         let projects = names.iter().map(|it| self.projects.join(it));
         let projects: Vec<_> = projects.filter(|it| it.is_dir()).collect();
-        if was_new || projects.is_empty() {
+        let highest = |kind: char| {
+            let threads = if kind == 'p' { "spawns" } else { "sessions" };
+            projects.iter().try_fold(0, |used: u64, project| {
+                let named = numbers(&project.join(threads), kind)?.max();
+                let named = named.unwrap_or_default();
+                io::Result::Ok(used.max(named).max(self.counted(project, kind)))
+            })
+        };
+        if was_new || highest('p')?.max(highest('c')?) == 0 {
             return Ok(1);
         }
-        let mut used = 0;
-        for project in projects {
-            let threads = project.join(if kind == 'p' { "spawns" } else { "sessions" });
-            let named = numbers(&threads, kind)?.max().unwrap_or_default();
-            used = used.max(named).max(self.counted(&project, kind));
-        }
-        Ok(used.next_multiple_of(ROOM) + ROOM)
+        Ok(highest(kind)?.next_multiple_of(ROOM) + ROOM)
     }
 
     /// How far a project's own counter is, which older builds of Python Meridian go by.

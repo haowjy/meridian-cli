@@ -1,5 +1,5 @@
 //! What the owner has said of what a project gives to every agent in it: the variables in `[env]` of its `meridian.toml`, the folders
-//! in `[workspace]`, and those contexts that are in a clone.
+//! in `[workspace]`, and those contexts that are in a clone or lead out of the project.
 //!
 //! **A clone can bring them, and a variable can have any program run any code**, so the owner is asked once for each project, and that
 //! covers what changes in them later too. They count only after a yes, which [`Daemon::configuration`] sees to for all that reads them.
@@ -58,7 +58,11 @@ fn listed<'a>(names: impl ExactSizeIterator<Item = &'a str>) -> String {
 }
 
 /// What this project sets and waits for its owner to look at it, by name, and how they do that. For everyone, so without the values.
-pub fn unconfirmed(root: Option<&Path>, config: &CompiledConfig) -> Option<String> {
+pub fn unconfirmed(
+    root: Option<&Path>,
+    config: &CompiledConfig,
+    folders: &BTreeMap<String, String>,
+) -> Option<String> {
     let root = plain_path(root?);
     if config.project_agreed.is_some() {
         return None;
@@ -68,8 +72,8 @@ pub fn unconfirmed(root: Option<&Path>, config: &CompiledConfig) -> Option<Strin
         let names = listed(config.project_env.keys().map(String::as_str));
         open.push(format!("`[env]`: {names}"));
     }
-    if !config.project_folders.is_empty() {
-        let names = config.project_folders.keys();
+    if !folders.is_empty() {
+        let names = folders.keys();
         let names: Vec<_> = names.map(|it| format!("`[{it}]`")).collect();
         open.push(listed(names.iter().map(String::as_str)));
     }
@@ -82,10 +86,6 @@ pub fn unconfirmed(root: Option<&Path>, config: &CompiledConfig) -> Option<Strin
             root.display()
         )
     })
-}
-
-fn has_none(config: &CompiledConfig) -> bool {
-    config.project_env.is_empty() && config.project_folders.is_empty()
 }
 
 impl Daemon {
@@ -104,15 +104,16 @@ impl Daemon {
     /// Of the project at this root, with its file as it was last taken in. `None` where it sets none of it. For its owner alone, or
     /// its names for anyone.
     pub fn review(&self, root: &Path) -> io::Result<Option<EnvReview>> {
-        let config = self.configuration(Some(root))?;
-        if has_none(&config) {
+        let project = self.project_at(root)?;
+        let folders = project.folders_to_confirm();
+        if project.config.project_env.is_empty() && folders.is_empty() {
             return Ok(None);
         }
         Ok(Some(EnvReview {
             place: root.to_owned(),
-            answer: config.project_agreed,
-            variables: config.project_env.clone(),
-            folders: config.project_folders.clone(),
+            answer: project.config.project_agreed,
+            variables: project.config.project_env.clone(),
+            folders,
         }))
     }
 
@@ -143,7 +144,7 @@ impl Daemon {
         root: Option<&Path>,
         config: Arc<CompiledConfig>,
     ) -> io::Result<Arc<CompiledConfig>> {
-        let Some(root) = root.filter(|_| !has_none(&config)) else {
+        let Some(root) = root else {
             return Ok(config);
         };
         let Some(answer) = self.confirmed()?.env.remove(root) else {

@@ -11,6 +11,7 @@
 //! that began here from there ([`Daemon::add_successors`]).
 
 use super::thread::Thread;
+use super::views::work_of;
 use super::{Daemon, Shared, daemon_log};
 use crate::limits::Caller;
 use crate::wire::{
@@ -181,6 +182,7 @@ impl Daemon {
         let Some(row) = self.index.listed(handle)? else {
             return Ok(None);
         };
+        let work = self.names_of_works([&row]).remove(&work_of(&row));
         let mut it = Successor {
             handle: handle.to_owned(),
             kind: match row.kind.as_str() {
@@ -199,7 +201,7 @@ impl Daemon {
             },
             idle: None,
             agent: row.agent,
-            work: row.work_dir_name,
+            work,
             active_at: utc(row.ended_at.unwrap_or(row.updated_at)),
         };
         let shown_in = self.shown_in(handle);

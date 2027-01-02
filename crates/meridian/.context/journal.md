@@ -7,7 +7,7 @@ What a thread is on disk, and in which order that is written. `state.rs` says wh
 - **A thread is marked open in the index before its journal is written**, since a start reads only those.
   `Thread::append` is the one place that adds to a journal, and does both. Only an import replaces one ([importing.md](importing.md)).
 - **A thread records its Work's directory, not its name** (`State::work_dir_name`): the directory's own name never changes, and a Work may be
-  renamed. Today both are the same word, so nothing fails where you take one for the other. Compare and store the directory; show the name.
+  renamed, here or by Python Meridian. Compare and store the directory; show the name (`Project::name_of_work`), and take any name from a person (`Daemon::folder_called`).
 - **A CLI's session ID names a conversation only together with the CLI and the store that it is in** (`stores.rs`): a person may have a CLI's
   directory twice, for two accounts. `State::native_store` is set at each launch, from the environment that the CLI is given: always, as a
   whole path without links. It is absent only where nothing tells. Whether two are the same is asked of `stores::is_same` and never of the strings, since

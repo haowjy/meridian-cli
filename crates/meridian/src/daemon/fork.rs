@@ -19,12 +19,14 @@ use crate::places::Place;
 use crate::wire::{ClientResponse, LaunchOptions, Task, ThreadRef};
 use meridian_engine::LaunchMode;
 use std::io;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 /// What is taken over from the parent, as it stands when the fork begins.
 pub struct Copied {
     pub parent: String,
     pub work: Option<String>,
+    pub task_dir_named: Option<PathBuf>,
     pub recipe: Recipe,
     pub before: Before,
     calling: Calling,
@@ -118,6 +120,7 @@ impl Daemon {
             project: project.with_variables(&asked.caller, &env)?,
             warnings: profile.iter().flat_map(Profile::warnings).collect(),
             place,
+            is_named: options.task_dir.is_some(),
             options,
             profile: profile.map(Box::new),
             copied: Some(Box::new(copied)),
@@ -208,6 +211,7 @@ impl Daemon {
         Ok(Copied {
             parent: handle.clone(),
             work: state.work_dir_name.clone(),
+            task_dir_named: state.task_dir_named.clone(),
             recipe,
             before: Before::of(&parent),
             calling,

@@ -20,7 +20,8 @@ use crate::limits::Audience;
 use crate::mars::{Inherited, LaunchBundleArgs};
 use crate::places::Place;
 use crate::transport::error;
-use crate::wire::{ClientRequest, ClientResponse, ThreadRef, ThreadState, WorkItem};
+use crate::wire::{ClientRequest, ClientResponse, ThreadRef, ThreadState};
+use crate::works::Item;
 use meridian_engine::adapter::HarnessKind;
 use meridian_engine::{LaunchMode, plain_path};
 use serde_json::json;
@@ -66,8 +67,8 @@ impl State {
 /// Where a source's work item is, for whoever reads of it.
 enum Work {
     /// In the new session's project.
-    Here(WorkItem),
-    Elsewhere(WorkItem),
+    Here(Item),
+    Elsewhere(Item),
     Unknown(String),
 }
 
@@ -232,7 +233,7 @@ impl Handoff {
     /// The directory's name of the first Work that is one of the new session's project.
     pub fn work(&self) -> Option<String> {
         self.sources.iter().find_map(|it| match &it.work {
-            Some(Work::Here(work)) => work.dir_name(),
+            Some(Work::Here(work)) => Some(work.folder.clone()),
             _ => None,
         })
     }
@@ -338,16 +339,16 @@ impl Source {
         let mut more = Vec::new();
         if let Some(work) = &self.work {
             let (name, item, place) = match work {
-                Work::Here(it) => (&it.name, Some(it), ""),
-                Work::Elsewhere(it) => (&it.name, Some(it), ", in another project"),
-                Work::Unknown(name) if machine.is_some() => (name, None, ", an item there"),
-                Work::Unknown(name) => (name, None, ", which can't be found here"),
+                Work::Here(it) => (it.name(), Some(it), ""),
+                Work::Elsewhere(it) => (it.name(), Some(it), ", in another project"),
+                Work::Unknown(name) if machine.is_some() => (&**name, None, ", an item there"),
+                Work::Unknown(name) => (&**name, None, ", which can't be found here"),
             };
             lines.push(format!("**Work item:** {}{place}", one_line(name)));
-            let goal = item.and_then(|it| it.goal.as_ref());
+            let goal = item.and_then(Item::goal);
             lines.extend(goal.map(|it| format!("**Work goal:** {}", one_line(it))));
             more.extend(item.map(|it| {
-                let place = path(&it.work_dir);
+                let place = path(&it.path);
                 format!(
                     "- What is recorded of the work: read {place} (`AGENTS.md`, plan and status)"
                 )
@@ -506,8 +507,7 @@ impl Daemon {
             Some(name) if !is_same && asked.caller.is_held() => Some(Work::Unknown(name)),
             Some(name) => {
                 let of = self.project_of(&thread)?;
-                let found = self.work_item(asked, of, &name).await?;
-                self.identify_again(asked)?;
+                let found = self.work_item(asked, &of, &name);
                 Some(match found {
                     Some(it) if is_same => Work::Here(it),
                     Some(it) => Work::Elsewhere(it),

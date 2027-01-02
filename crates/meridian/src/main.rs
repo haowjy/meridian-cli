@@ -153,6 +153,7 @@ fn main() -> ExitCode {
     let Ok(args) = args else {
         return misuse("an argument isn't UTF-8", false, "");
     };
+    let args = command::command_first(args);
     if asks_for_help(&args) {
         println!("{}", help_for(&args));
         return ExitCode::SUCCESS;

@@ -381,7 +381,7 @@ fn a_file_that_is_swapped_is_never_read_unchecked() {
     });
 }
 
-/// It writes in its work directory and in its project, and the daemon reads there.
+/// It writes in its work directory and in its project. The daemon reads there too, where it starts something for an item.
 #[cfg(unix)]
 #[test]
 fn the_daemon_reads_no_file_that_leads_out() {

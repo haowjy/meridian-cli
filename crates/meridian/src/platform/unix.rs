@@ -55,6 +55,10 @@ pub fn try_lock(file: &File) -> io::Result<bool> {
     }
 }
 
+pub fn try_lock_first(file: &File) -> io::Result<bool> {
+    try_lock(file)
+}
+
 pub fn detach(
     image: &Path,
     args: &[OsString],
@@ -413,6 +417,29 @@ pub fn boot_id() -> Option<String> {
     check(unsafe { libc::sysctlbyname(name, value, &mut length, none, 0) }).ok()?;
     let text = std::ffi::CStr::from_bytes_until_nul(&id).ok()?;
     Some(text.to_str().ok()?.to_owned())
+}
+
+/// Where this user's throwaway files go, for good: `TMPDIR` is another directory in some sandboxes, and one that they don't share.
+pub fn temporary_directory() -> PathBuf {
+    // SAFETY: it only reads this process's user.
+    system_temporary().join(format!("meridian-{}", unsafe { libc::geteuid() }))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn system_temporary() -> PathBuf {
+    "/tmp".into()
+}
+
+#[cfg(target_os = "macos")]
+fn system_temporary() -> PathBuf {
+    let mut path = [0_u8; libc::PATH_MAX as usize];
+    let name = libc::_CS_DARWIN_USER_TEMP_DIR;
+    // SAFETY: it writes at most that many bytes to `path`, and a closing NUL.
+    let length = unsafe { libc::confstr(name, path.as_mut_ptr().cast(), path.len()) };
+    let found = std::ffi::CStr::from_bytes_until_nul(&path).ok();
+    let found = found.and_then(|it| it.to_str().ok());
+    let found = found.filter(|it| length > 0 && !it.is_empty());
+    found.unwrap_or("/tmp").into()
 }
 
 pub type ServerStream = UnixStream;

@@ -377,9 +377,10 @@ fn a_project_cannot_give_a_spawn_a_clone_before_its_owner_agrees() {
         .join("projects")
         .join(project.id)
         .join("sessions");
-    let before = home.output(&start);
-    assert!(before.status.success());
-    assert!(text(&before.stderr).contains(HOW));
+    let before = home.command(&start).output().unwrap();
+    assert!(before.status.success(), "{before:?}");
+    let stderr = String::from_utf8_lossy(&before.stderr);
+    assert!(stderr.contains(HOW), "{stderr}");
     assert!(!links.join("p1/work").exists());
     home.confirm(home.work.path(), true);
     home.run(&start);

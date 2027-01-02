@@ -11,6 +11,7 @@ use super::from::{Chosen, Handoff, NOTHING_TO_RUN};
 use super::launch::{
     Profile, Texts, apply, check_description, check_headless, must_be_takeable, price,
 };
+use super::placed::Placed;
 use super::process::Start;
 use super::requests::{Asked, invalid};
 use super::settings::Project;
@@ -29,6 +30,8 @@ use std::rc::Rc;
 pub struct Prepared {
     pub project: Project,
     pub place: Place,
+    /// Whoever asked named it.
+    pub is_named: bool,
     pub options: LaunchOptions,
     pub profile: Option<Box<Profile>>,
     pub copied: Option<Box<Copied>>,
@@ -47,7 +50,17 @@ impl Daemon {
         mut options: LaunchOptions,
         env: Environment,
     ) -> io::Result<ClientResponse> {
-        let (project, place) = self.placed(asked, caller_dir, options.task_dir.take())?;
+        let Placed {
+            project,
+            place,
+            is_named,
+            warning,
+        } = self.placed(
+            asked,
+            caller_dir,
+            options.task_dir.take(),
+            task.work.as_deref(),
+        )?;
         let handoff = self.handoff(asked, &from, &project).await?;
         let prepared = self.prepare(
             &asked.caller,
@@ -57,7 +70,9 @@ impl Daemon {
             handoff,
             env,
         );
-        let prepared = prepared.await?;
+        let mut prepared = prepared.await?;
+        prepared.is_named = is_named;
+        prepared.warnings.extend(warning);
         self.identify_again(asked)?;
         if let Some(answer) = self.repeated(asked)? {
             return Ok(answer);
@@ -107,6 +122,7 @@ impl Daemon {
             warnings,
             project,
             place,
+            is_named: false,
             options,
             profile: profile.map(Box::new),
             copied: None,
@@ -205,16 +221,24 @@ impl Daemon {
         }
     }
 
-    /// The work item of a spawn to be: as asked, else that of what it copies, of the caller, or of what it goes on from.
+    /// The folder of the work item of a spawn to be: as asked, else that of what it copies, of the caller, or of what it goes on from.
+    /// And what to say of it.
     pub fn work_for(
         &self,
         asked: &Asked,
+        project: &Project,
         task: &Task,
         copied: Option<&Copied>,
         handoff: &Handoff,
-    ) -> io::Result<Option<String>> {
-        let wanted = task.work.clone().or_else(|| copied?.work.clone());
-        Ok(self.work_of(asked, wanted)?.or_else(|| handoff.work()))
+    ) -> io::Result<(Option<String>, Option<String>)> {
+        if let Some(word) = &task.work {
+            return self.work_called(asked, project, word, task.dry_run);
+        }
+        let folder = match copied.and_then(|it| it.work.clone()) {
+            Some(folder) => Some(folder),
+            None => self.work_of(asked)?.or_else(|| handoff.work()),
+        };
+        Ok((folder, None))
     }
 
     /// Have the spawn on disk before anything of it runs. `report_to` when it is another machine's, which gets its report.
@@ -224,6 +248,7 @@ impl Daemon {
         task: &Task,
         Prepared {
             project,
+            is_named,
             copied,
             mut warnings,
             handoff,
@@ -232,13 +257,19 @@ impl Daemon {
         mut cleared: Cleared,
         report_to: Option<ReportTo>,
     ) -> io::Result<ClientResponse> {
-        let work_dir_name = self.work_for(asked, task, copied.as_deref(), &handoff)?;
+        let (work_dir_name, made) =
+            self.work_for(asked, &project, task, copied.as_deref(), &handoff)?;
+        project.make_folders()?;
+        warnings.extend(made);
         warnings.append(&mut cleared.warnings);
         warnings.append(&mut cleared.policy_notes);
         let thread = self.next_thread(&project.id, 'p')?;
         let handle = thread.handle.clone();
         let thread = Rc::new(RefCell::new(thread));
         let attempt = self.next_attempt(&thread);
+        let recipe = cleared.recipe();
+        let given = briefing::give(&project, &handle, None, work_dir_name.as_deref(), recipe)?;
+        warnings.extend(given.warning.clone());
         let accepted = Accepted {
             successors: Vec::new(),
             handle: handle.clone(),
@@ -249,10 +280,14 @@ impl Daemon {
             warnings,
         };
         let response = ClientResponse::Accepted(accepted);
-        let created_work = work_dir_name.clone();
         let created = Created {
             parent: asked.caller.parent_name(),
             work_dir_name,
+            task_dir_named: match (is_named, &copied) {
+                (true, _) => Some(cleared.recipe().places.works_in().to_owned()),
+                (false, Some(copied)) => copied.task_dir_named.clone(),
+                (false, None) => None,
+            },
             description: task.description.clone().filter(|it| !it.is_empty()),
             forked_from: copied.as_ref().map(|it| it.parent.clone()),
             from_threads: handoff.ids(),
@@ -265,8 +300,6 @@ impl Daemon {
             .as_ref()
             .and_then(|it| it.before.instructions_held.clone());
         facts.extend(held.map(|name| Fact::InstructionsHeld { name }));
-        let recipe = cleared.recipe();
-        let given = briefing::give(&project, &handle, None, created_work.as_deref(), recipe)?;
         let opening = briefing::opening(&handle, &asked.caller, &given, &recipe.places);
         let introduction = introduction(&handle, opening, copied.as_deref(), &handoff);
         let mut message = first_message(

@@ -96,6 +96,20 @@ pub async fn blocking<T: Send + 'static>(
     tokio::task::spawn_blocking(what).await?
 }
 
+/// A folder for throwaway files below the user's own one of the system's, which nobody else can read. It is made, and something can be
+/// written in it.
+pub fn temporary_directory(parts: &[&str]) -> io::Result<PathBuf> {
+    let own = platform::temporary_directory();
+    platform::private_directory(&own, &own)?;
+    let path = parts.iter().fold(own, |path, part| path.join(part));
+    fs::create_dir_all(&path)?;
+    // A sandbox can refuse writes in a directory that is this user's.
+    let probe = path.join(format!(".{}.tmp", random_id()?));
+    fs::write(&probe, "")?;
+    fs::remove_file(&probe)?;
+    Ok(path)
+}
+
 /// For a request key: never the same twice.
 pub fn random_id() -> io::Result<String> {
     let mut id = [0; 16];
@@ -457,14 +471,17 @@ pub fn usual_home() -> Option<PathBuf> {
 }
 
 /// The real path of a directory that may not exist yet, without creating it.
-fn resolved(path: &Path) -> io::Result<PathBuf> {
+pub fn resolved(path: &Path) -> io::Result<PathBuf> {
     let path = std::path::absolute(path)?;
     let mut existing = path.ancestors();
     let (parent, real) = existing
         .find_map(|parent| Some((parent, fs::canonicalize(parent).ok()?)))
         .ok_or_else(|| error(io::ErrorKind::NotFound, path.display().to_string()))?;
     let rest = path.strip_prefix(parent).expect("it is an ancestor");
-    Ok(real.join(rest))
+    Ok(match rest.as_os_str().is_empty() {
+        true => real,
+        false => real.join(rest),
+    })
 }
 
 /// None where there is no such directory. A name that isn't Unicode is left out, as Meridian makes none.

@@ -16,9 +16,9 @@ use crate::places::Places;
 use crate::platform;
 use crate::skills::SKILLS;
 use crate::transport::error;
+use crate::works::{Item, Works, remove, set_link};
 use meridian_engine::adapter::HarnessKind;
 use meridian_engine::{LaunchMode, plain_path};
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -243,42 +243,89 @@ pub struct Given {
     pub links: Links,
     /// For its environment. **No other variable of Meridian's tells an agent something**, and none of these is a secret.
     pub variables: Vec<(String, String)>,
+    /// Why an inherited work item has no directory.
+    pub warning: Option<String>,
 }
 
-/// A spawn can change work items. Never leave the old link pointing at another item after the journal
+/// A session can change work items. Never leave the old link pointing at another item after the journal
 /// changes, or publish the new one before it does. A kill between the two leaves no link until the next start.
 pub struct Links {
-    work: Link,
-    /// Those that the transcript of a session of Python Meridian's names.
-    old: Vec<Link>,
-}
-
-struct Link {
-    at: PathBuf,
-    target: Option<PathBuf>,
+    link: PathBuf,
+    /// What the work link(s) are to lead to.
+    item: Option<(Works, Item)>,
+    /// Links that the transcript of an imported Python session names: `(work, (task, task_dir))`.
+    old: Option<(PathBuf, (PathBuf, PathBuf))>,
+    warning: Option<String>,
 }
 
 impl Links {
+    /// `folder` is the item's. Nothing is on disk before [`publish`](Self::publish).
+    pub fn new(
+        project: &Project,
+        handle: &str,
+        old_chat: Option<&str>,
+        task_dir: Option<PathBuf>,
+        folder: Option<&str>,
+    ) -> Self {
+        let (item, warning) = match folder {
+            None => (None, None),
+            Some(folder) => match project.works() {
+                Err(why) => (None, Some(format!("no work directory for {folder}: {why}"))),
+                Ok(works) => match works.in_folder(folder) {
+                    Ok(Some(item)) => (Some((works, item)), None),
+                    Ok(None) => (None, None),
+                    Err(problem) => (
+                        None,
+                        Some(format!("no work directory for {folder}: {problem}")),
+                    ),
+                },
+            },
+        };
+        let old = old_chat.zip(task_dir).map(|(chat, task_dir)| {
+            let work = work_link(project, chat);
+            let task = work.with_file_name("task");
+            (work, (task, task_dir))
+        });
+        Self {
+            link: work_link(project, handle),
+            item,
+            old,
+            warning,
+        }
+    }
+
     pub fn work(&self) -> Option<&Path> {
-        self.work.target.as_ref().map(|_| self.work.at.as_path())
+        self.item.as_ref().map(|_| self.link.as_path())
     }
 
     pub fn publish(&self) -> io::Result<()> {
-        let mut all = self.all();
-        all.try_for_each(|it| set_link(&it.at, it.target.as_deref()))
+        let target = self
+            .item
+            .as_ref()
+            .map(|(works, it)| works.link(it))
+            .transpose()?;
+        set_link(&self.link, target.as_deref())?;
+        if let Some((old_work, (old_task, task_dir))) = &self.old {
+            set_link(old_work, target.as_deref())?;
+            set_link(old_task, Some(task_dir.as_path()))?;
+        }
+        Ok(())
     }
 
     pub fn retire_if_changed(&self) -> io::Result<()> {
-        let is_right = |it: &&Link| {
-            let target = it.target.as_ref();
-            target.is_some_and(|target| platform::is_link(target, &it.at))
+        let target = self.item.as_ref().map(|(works, it)| works.link_path(it));
+        let retire = |at: &Path, wanted: Option<&Path>| {
+            if wanted.is_some_and(|it| platform::is_link(it, at)) {
+                return Ok(());
+            }
+            remove(at)
         };
-        let mut wrong = self.all().filter(|it| !is_right(it));
-        wrong.try_for_each(|it| remove(&it.at))
-    }
-
-    fn all(&self) -> impl Iterator<Item = &Link> {
-        std::iter::once(&self.work).chain(&self.old)
+        retire(&self.link, target.as_deref())?;
+        if let Some((old_work, (old_task, task_dir))) = &self.old {
+            retire(old_work, target.as_deref())?;
+            retire(old_task, Some(task_dir.as_path()))?;
+        }
+        Ok(())
     }
 }
 
@@ -305,20 +352,13 @@ pub fn give(
     recipe: &Recipe,
 ) -> io::Result<Given> {
     let task_dir = plain_path(recipe.places.works_in());
-    let target = work_dir_name.and_then(|it| project.work_dir(it));
-    let link = |at, target| Link { at, target };
-    let old = old_chat.into_iter().flat_map(|chat| {
-        let work = work_link(project, chat);
-        let task = work.with_file_name("task");
-        [
-            link(work, target.clone()),
-            link(task, Some(task_dir.clone())),
-        ]
-    });
-    let links = Links {
-        old: old.collect(),
-        work: link(work_link(project, handle), target.clone()),
-    };
+    let links = Links::new(
+        project,
+        handle,
+        old_chat,
+        Some(task_dir.clone()),
+        work_dir_name,
+    );
     let root = project.root.as_deref().map(plain_path);
     let is_spawn = recipe.mode != LaunchMode::NativeTui;
     let mut variables = vec![("MERIDIAN_CHAT_ID".to_owned(), handle.to_owned())];
@@ -343,38 +383,10 @@ pub fn give(
         let path = path.map_err(|_| error(io::ErrorKind::InvalidData, "a path isn't UTF-8"))?;
         variables.push((name, path));
     }
-    Ok(Given { links, variables })
-}
-
-/// Have the link lead there from now on, or be gone.
-pub fn set_link(link: &Path, target: Option<&Path>) -> io::Result<()> {
-    if target.is_some_and(|it| platform::is_link(it, link)) {
-        return Ok(());
-    }
-    let Some(target) = target else {
-        return remove(link);
-    };
-    if let Some(directory) = link.parent() {
-        fs::create_dir_all(directory)?;
-    }
-    let temporary = link.with_extension("tmp");
-    remove(&temporary)?;
-    platform::link(target, &temporary)?;
-    // Windows puts no directory in the place of another.
-    if cfg!(windows) {
-        remove(link)?;
-    }
-    platform::rename(&temporary, link)
-}
-
-/// The link alone. It is a directory on Windows.
-fn remove(link: &Path) -> io::Result<()> {
-    let removed = match cfg!(windows) {
-        true => fs::remove_dir(link),
-        false => fs::remove_file(link),
-    };
-    match removed {
-        Err(problem) if problem.kind() != io::ErrorKind::NotFound => Err(problem),
-        _ => Ok(()),
-    }
+    let warning = links.warning.clone();
+    Ok(Given {
+        links,
+        variables,
+        warning,
+    })
 }
