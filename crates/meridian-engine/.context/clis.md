@@ -337,7 +337,8 @@ is gone or crashes. A hook that takes too long is worse: each CLI then lets the 
   - The hook sees no tool that runs at the provider, and not `update_plan`. A setting takes those away (`SWITCHES`).
   - An agent that asks has a permission profile and not `workspace-write`, in which no agent can commit in a main checkout: Codex closes each
     `.git`. With a rule for the repository it can. Its hooks and `config` stay closed, since they name programs that git runs outside of
-    the sandbox later.
+    the sandbox later. In `auto`, Codex's reviewer can still approve writes outside the configured folders when the prompt asks for them:
+    the folders save a question and are no fence in any of the three CLIs.
   - **A conversation that is resumed or copied keeps the permissions it was saved with**, whatever the server's arguments say. So each request that
     opens one names ours (`add_to`), also those of a chat's TUI, which names none itself.
 - **`agy --mode auto` works headless.** It runs a command in its sandbox, and a model decides on one that is to leave that. A refusal ends the
@@ -360,9 +361,9 @@ worktree of it (Claude 2.1.358, Codex 0.180.0, `agy` 1.6.5, OpenCode 2.6.7, Pi 1
 - **A relative path means the start directory**, in a command and in a file tool, with every CLI. Only `agy`'s file tool
   refuses one. Each command begins there again, whatever the one before did with `cd`. With `cd <worktree> && …` and full
   paths, files and commits land in the worktree, also after a resume and in a fork.
-- **`Policy::folders` carries the worktree (and confirmed `[workspace]` folders) in every approval mode**, for both spawns and chats.
+- **`Policy::folders` carries the worktree (and confirmed `[workspace]` folders) in every approval mode**, for both spawns and chats. In `auto` and `confirm`, the folders save a question and are no fence in any of the three CLIs (a reviewer or person can still approve writes outside them).
   - **Claude** gets `Policy::folders` in `permissions.additionalDirectories` in every mode (`claude/policy.rs`). In `auto` and `confirm`, Claude otherwise asks before each edit outside its start directory; in `open` (`--dangerously-skip-permissions`), Claude's own `sandbox.enabled` still mounts directories outside the start directory read-only for shell commands unless they are in `additionalDirectories`. The setting loads nothing of the worktree's: no `CLAUDE.md`, rules, skills, agents, hooks or servers. Never use `--add-dir` for this: it brings in the rules, hooks and skills of that directory.
-  - **Codex** gets `Policy::folders` in its sandbox filesystem rules in `auto` and `confirm`; in `open`, `sandbox_mode="danger-full-access"` already lets it work anywhere.
+  - **Codex** gets `Policy::folders` in its sandbox filesystem rules in `auto` and `confirm` (where `auto_review` can still approve writes outside them); in `open`, `sandbox_mode="danger-full-access"` already lets it work anywhere.
   - **`agy`** gets `read_file`/`write_file` allow rules for `Policy::folders` in `auto` and `confirm` (`agy/policy.rs`). In `open`, `--dangerously-skip-permissions` already lets `agy` read, edit and run commands in a linked worktree even when the person's settings have `toolPermission: proceed-in-sandbox` or `enableTerminalSandbox: true`.
 - **Accepted limit: a relative `deny` rule in a repository's settings is not repeated for a linked worktree.** Claude and `agy` resolve relative rules (such as `Read(/.env)` or `denyRead: ["./.env"]` in `.claude/settings.json`) against the start directory (the main checkout) only. Meridian does not parse or rewrite repository settings for a linked worktree, so a relative `deny` rule that closes a file in the main checkout does not close the matching file in a linked worktree.
 - **An allow list in `--settings` takes the place of the person's** in `agy`, so theirs is in it (`agy::policy_settings`); their `deny` stays.

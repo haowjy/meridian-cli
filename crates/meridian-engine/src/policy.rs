@@ -77,7 +77,8 @@ pub struct Policy {
     /// Patterns of shell commands: `git stash *`, which is also `git stash` alone.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub denied_commands: Vec<String>,
-    /// Where the agent works beside the directory that the CLI starts in. They matter only where it asks.
+    /// Where the agent works beside the directory that the CLI starts in. In `auto` and `confirm` they save a question and are no
+    /// fence; in Claude they also open a worktree for its own sandbox.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<PathBuf>,
     /// The repositories of all those directories: each one's `.git`, and for a linked worktree what it shares and its own part of that. To
@@ -186,13 +187,10 @@ impl Policy {
         }
         let command = call.command.as_deref()?;
         let segments: Vec<_> = segments(command);
-        let denied = self.denied_commands.iter().find(|pattern| {
-            let is_it = |segment: &String| {
-                matches(pattern, segment)
-                    || without_git_options(segment).is_some_and(|it| matches(pattern, &it))
-            };
-            segments.iter().any(is_it)
-        })?;
+        let denied = self
+            .denied_commands
+            .iter()
+            .find(|pattern| segments.iter().any(|segment| matches(pattern, segment)))?;
         Some(format!(
             "{BLOCKED}this agent may not run `{denied}`. Attempted: {command}"
         ))
@@ -200,7 +198,8 @@ impl Policy {
 }
 
 /// The commands of a line, which `;`, `&`, `|` and line ends divide outside of quotes. As Python Meridian does it
-/// (`tool_policy_runtime/evaluate.py`), and both decide alike on `tests/fixtures/tool_policy_cases.json`.
+/// (`tool_policy_runtime/evaluate.py`), and both decide alike on `tests/fixtures/tool_policy_cases.json`. Each segment is
+/// matched as written, so options between a program and its subcommand (such as `git -C <dir> stash`) get past by design.
 fn segments(command: &str) -> Vec<String> {
     // These have quoting of their own, which isn't followed. An escaped quote ends the string there, as an escape read wrongly could hide
     // what comes after it.
@@ -241,52 +240,6 @@ fn token_len(text: &str, first: char, escapes: bool) -> usize {
         }
     }
     single
-}
-
-/// `git -C <dir> stash` as `git stash`: agents write that by themselves. None where there is nothing to leave out.
-fn without_git_options(segment: &str) -> Option<String> {
-    const WITH_VALUE: [&str; 6] = [
-        "-C",
-        "-c",
-        "--git-dir",
-        "--work-tree",
-        "--namespace",
-        "--config-env",
-    ];
-    let mut rest = segment.strip_prefix("git")?;
-    let mut has_any = false;
-    loop {
-        let next = rest.trim_start();
-        if next.len() == rest.len() || !next.starts_with('-') {
-            break;
-        }
-        has_any = true;
-        let (option, after) = word(next);
-        rest = after;
-        if WITH_VALUE.contains(&option) {
-            rest = word(rest.trim_start()).1;
-        }
-    }
-    has_any.then(|| format!("git {}", rest.trim_start()))
-}
-
-/// The first word, up to a space outside of quotes, and what comes after it.
-fn word(text: &str) -> (&str, &str) {
-    let mut quote = None;
-    let end = text.find(|it: char| match quote {
-        Some(open) => {
-            if it == open {
-                quote = None;
-            }
-            false
-        }
-        None if matches!(it, '\'' | '"') => {
-            quote = Some(it);
-            false
-        }
-        None => it.is_whitespace(),
-    });
-    text.split_at(end.unwrap_or(text.len()))
 }
 
 /// `*` stands for anything, and ` *` at the end for nothing too.
