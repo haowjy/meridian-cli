@@ -76,21 +76,27 @@ protocol marker and commit only at their accepted-running boundary.
 
 ### Work Item Directory Moves
 
-The location is the state. `work done` moves `<work root>/<slug>` to
+The location is the state for Python writes: `work done` moves `<work root>/<slug>` to
 `<archive>/<slug>` and `work reopen` moves it back, each in one step; there is no
 "done but not yet moved" status and no sweep to finish one. A directory in the archive
 is done by location, whatever its `__status.json` still says, so a crash between the
 rename and the metadata write reads correctly and `meridian doctor` normalizes the
 file. Reopen writes the reopened status before its move, so an interrupted reopen
-leaves the item archived and running the command again repairs it. The one state the
-location cannot explain — an active directory whose status says `done` — is repaired
-in place by `work reopen` (and so by `work switch`), instead of refusing as already
-active forever.
+leaves the item archived and running the command again repairs it. An active directory
+whose status says `done` (as Rust writes when finishing an item in place) is listed
+under `work list --done` instead of `work list`, and is repaired in place by
+`work reopen` (and so by `work switch`), instead of refusing as already active forever.
 
-Per-chat work links follow moves, so running spawns need no deferral. A rename
-forwards the old link to the new item, allowing a retry to finish after the move.
-A crash between the move and forwarding leaves no evidence for that retry: rerun
-from the new name. A done item keeps its checkout for agents still using it.
+The Rust build also writes `names` (every name an item has had, the current one first) and
+`parent` (another item's folder name). They are carried like unknown fields, without the
+warning. Only `work rename` changes `names`; nothing here shows either.
+
+Per-chat work links follow moves, so running spawns need no deferral. A rename moves
+the folder, writes `names` with the new name first (behind it what was there, or else
+the old folder name), and then forwards the old link to the new item, allowing a retry
+after forwarding to finish repointing sessions. A crash between the move and forwarding
+leaves no evidence for that retry: rerun from the new name. A done item keeps its
+checkout for agents still using it.
 
 ## Reference details
 

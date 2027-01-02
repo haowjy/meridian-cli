@@ -268,17 +268,13 @@ fn readable(asked: Value) -> io::Result<ClientHello> {
 #[cfg(test)]
 mod tests {
     use super::Policy;
-    use crate::config::schema::{HubConfig, HubKind, RemoteAccess};
+    use crate::config::schema::{HubConfig, RemoteAccess};
     use crate::hub::keys::Kind;
     use crate::limits::{Authority, Who};
     use crate::registry::lookup;
 
     fn policy(access: RemoteAccess, sandbox_may_spawn: bool) -> Policy {
         Policy::new(&HubConfig {
-            url: None,
-            hub_id: None,
-            ca_cert: None,
-            kind: HubKind::Machine,
             tags: Vec::new(),
             remote_access: access,
             sandbox_may_spawn,

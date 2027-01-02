@@ -131,7 +131,7 @@ impl Ids {
         let found = match fs::read_to_string(&path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 fs::create_dir_all(&self.claims)?;
-                return replace(&path, format!("{FORMAT}\n").as_bytes(), None);
+                return replace(&path, format!("{FORMAT}\n").as_bytes());
             }
             found => found?,
         };

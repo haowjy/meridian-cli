@@ -1,30 +1,17 @@
 //! What the owner asks of this machine's place at a hub: joining and leaving, whom it trusts, and whether it takes
 //! new work. Each step is on disk before the next, in an order that lets the same request finish it.
 //!
-//! **`join` greets the hub, then writes the device key, then enrolls, then installs the service, then writes `[hub]`.
-//! `leave` tells the hub, then clears `[hub]`, then removes the service.** Run again, either goes on from wherever it was
-//! killed. In another order the hub could know a key that nobody has. `[hub]` alone says whether the machine is in one.
-//!
-//! **A machine keeps its key for good, also when it leaves**, and is the same one at every hub that it joins. It gets a
-//! new one only where the old one is lost or was made for another ID or kind, or where the hub's owner revoked it: a hub
-//! gives a known ID another key only then. A new key gives way to the one before at once when the hub's own answer is
-//! no, never after an answer that can't be read.
-//!
-//! **Joining is two requests, `Enroll` and `Join`, with the service between them**, so that only the daemon that
-//! stays dials. From `Enroll` on, neither the service nor a slow hub makes the command fail: the answer says what is
-//! missing.
-//!
-//! **Leaving a hub keeps the trusted peers.** Trust is in a machine's key, and a hub can't use it.
+//! **`join` greets the hub, then writes a new key if it needs one, then enrolls, then writes that this machine is in the
+//! hub. `leave` tells the hub, then writes that it is in none.** Run again, either goes on from wherever it was killed. In
+//! another order the hub could know a key that nobody has. A new key is given up at once when the hub's first answer to it
+//! is no, never after an answer that can't be read.
 
 use super::Daemon;
-use super::hub_files::Drain;
+use super::hub_files::{Drain, JoinedHub, Membership};
 use super::hub_problems::{explain, failed, invalid, key_unreadable, not_joined, problem, told};
 use super::hub_trust::problem_of;
 use super::link::Phase;
 use super::peers::judge;
-use crate::config::edit::{edit_section, user_file};
-use crate::config::schema::HubConfig;
-use crate::hub::dial;
 use crate::hub::frame::{Names, Refusal};
 use crate::hub::keys::{Device, Kind, SigningKey, Token};
 use crate::hub::socket::{Address, Ended};
@@ -32,7 +19,7 @@ use crate::limits::Caller;
 use crate::machine::Machine;
 use crate::platform;
 use crate::transport::{blocking, error};
-use crate::wire::{ClientResponse, HubEnrolled, HubLeft, HubStatus, refused_as, unix};
+use crate::wire::{ClientResponse, HubJoined, HubLeft, HubStatus, refused_as, unix};
 use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -44,10 +31,6 @@ use tokio::time::timeout;
 const DIAL_LIMIT: Duration = Duration::from_secs(45);
 /// Leaving works without the hub, so it isn't waited for as long.
 const TELL_LIMIT: Duration = Duration::from_secs(8);
-
-fn is_configured(config: &HubConfig) -> bool {
-    config.url.is_some() || config.hub_id.is_some()
-}
 
 impl Daemon {
     /// For whatever would start a CLI. What runs already goes on.
@@ -62,41 +45,44 @@ impl Daemon {
         }
     }
 
-    /// As the configuration has it now. A mistake in that is in the answer. The hub's address can hold a password, so
+    /// As the files have it now. A mistake in them is in the answer. The hub's address can hold a password, so
     /// only the owner sees it, as with `config show`.
-    pub fn show_status(self: &Rc<Self>, caller: &Caller) -> io::Result<ClientResponse> {
-        let _ = self.reread_user_configuration();
-        self.follow_hub();
-        let mut answer = self.status()?;
+    pub async fn show_status(
+        self: &Rc<Self>,
+        caller: &Caller,
+        settled: bool,
+    ) -> io::Result<ClientResponse> {
+        if settled {
+            self.link.settled(DIAL_LIMIT, || true).await;
+        }
+        let _ = self.reread(None);
+        let own_file = self.follow_hub();
+        let mut answer = self.status(own_file)?;
         if let ClientResponse::HubStatus { status, .. } = &mut answer
             && !caller.is_owner()
-            && let Some(url) = status.url.take()
         {
-            for problem in &mut status.problems {
-                problem.message = problem.message.replace(&url, "the hub's address");
-            }
+            status.url = None;
         }
         Ok(answer)
     }
 
     pub async fn reconnect(self: &Rc<Self>) -> io::Result<ClientResponse> {
-        let turn = self.change_hub().await;
-        self.reread_user_configuration()?;
-        drop(turn);
-        match self.hub_address() {
-            None => return Err(not_joined()),
-            Some(Err(_)) => {}
-            Some(Ok(_)) => {
-                if !self.link.dial_now(DIAL_LIMIT).await {
-                    return Err(error(
-                        io::ErrorKind::TimedOut,
-                        "the hub hasn't let this machine in yet, or hasn't named all the others. It goes on by itself, and \
-                         `meridian-next hub status` says how it stands",
-                    ));
-                }
-            }
+        // Whoever joins or leaves is done first.
+        let own = match self.change_hub().await.finish() {
+            Some(read) => read?,
+            None => self.hub_files().membership()?,
+        };
+        if own.as_ref().is_none_or(|it| it.hub.is_none()) {
+            return Err(not_joined());
         }
-        self.status()
+        if !self.link.dial_now(DIAL_LIMIT).await {
+            return Err(error(
+                io::ErrorKind::TimedOut,
+                "the hub hasn't let this machine in yet, or hasn't named all the others. It goes on by itself, and \
+                 `meridian-next hub status` says how it stands",
+            ));
+        }
+        self.status(Some(Ok(own)))
     }
 
     pub fn drain(&self, retire_at: Option<u64>) -> io::Result<ClientResponse> {
@@ -107,56 +93,46 @@ impl Daemon {
         let since = before.map_or_else(unix, |it| it.since);
         self.hub_files().save_drain(&Drain { since, retire_at })?;
         self.link.look();
-        self.status()
+        self.status(None)
     }
 
     pub fn cancel_drain(&self) -> io::Result<ClientResponse> {
         self.hub_files().cancel_drain()?;
         self.link.look();
-        self.status()
+        self.status(None)
     }
 
-    /// The key is on disk before the hub hears of it. The configuration names the hub only afterwards, in
-    /// [`join`](Self::join). Cut off anywhere, the same two requests go on from there.
-    pub async fn enroll(
+    /// The key is on disk before the hub hears of it, and the hub is only once it has taken the key. Cut off anywhere,
+    /// the same request goes on from there.
+    pub async fn join(
         self: &Rc<Self>,
         url: &str,
         token: &str,
         ca_cert: Option<PathBuf>,
+        kind: Option<Kind>,
     ) -> io::Result<ClientResponse> {
         let _turn = self.change_hub().await;
-        let address = Address::parse(url).map_err(invalid)?;
+        Address::parse(url).map_err(|why| invalid(format!("this is no hub's address: {why}")))?;
         let token = Token::parse(token).ok_or_else(|| {
             invalid(
                 "this is no enrollment token, which begins with mhub_. `meridian-next hub token create` on the hub's \
                  machine prints one",
             )
         })?;
-        // It is written at the end, which a mistake in it would prevent.
-        let config = &self.reread_user_configuration()?.user_config.hub;
-        user_file(&self.home.root)?;
-        let hub_id = token.hub_id;
-        if let (Some(url), Some(joined)) = (&config.url, &config.hub_id)
-            && *joined != hub_id.to_string()
-        {
-            return Err(invalid(format!(
-                "this machine is in another hub, {url}, and can be in only one. Leave that first with \
-                 `meridian-next hub leave`. The machines it trusts stay trusted"
-            )));
-        }
-        if ca_cert.as_ref().is_some_and(|it| it.to_str().is_none()) {
-            return Err(invalid("the path of --ca-cert isn't UTF-8"));
-        }
-        let ca_cert = ca_cert.or_else(|| config.ca_cert.clone());
-        let machine = Machine::read_or_create(&self.home)?;
-        let kind = config.kind;
         let files = self.hub_files();
-        let before = files.device()?;
-        let is_ours =
-            |it: &Device| it.identity.machine_id == machine.id && it.identity.kind == kind;
-        let mut device = before.clone().filter(is_ours);
+        let before = files.membership()?;
+        let joined = before.as_ref().and_then(|it| it.hub.as_ref());
+        if let Some(JoinedHub { hub_id, .. }) = joined
+            && *hub_id != token.hub_id
+        {
+            return Err(invalid(
+                "this machine is in another hub, and can be in only one. Leave that first with \
+                 `meridian-next hub leave`. The machines it trusts stay trusted",
+            ));
+        }
+        let machine = Machine::read_or_create(&self.home)?;
         let failed = |ended: Ended| {
-            let mut problem = explain(url, &machine.id, &ended);
+            let mut problem = explain(&machine.id, &ended);
             // Here nothing tries again by itself.
             if ["unreachable", "closed", "too_slow", "busy"].contains(&&*problem.code) {
                 problem.next_step = "Look whether the address is right and the hub runs, then run the same command again."
@@ -164,125 +140,124 @@ impl Daemon {
             }
             failed(&problem)
         };
-        let is_new = loop {
-            let greeted = dial::greet(&address, ca_cert.as_deref(), hub_id).await;
-            let greeted = greeted.map_err(failed)?;
-            let is_new = device.is_none();
+        let ca_cert = match ca_cert {
+            None => joined.and_then(|it| it.ca_cert.clone()),
+            Some(path) => {
+                let shown = path.display().to_string();
+                let pem = blocking(move || std::fs::read(path)).await;
+                let pem =
+                    pem.map_err(|error| failed(Ended::WrongCaCert(format!("{shown}: {error}"))))?;
+                Some(String::from_utf8_lossy(&pem).into_owned())
+            }
+        };
+        let hub = JoinedHub {
+            url: url.to_owned(),
+            hub_id: token.hub_id,
+            ca_cert,
+        };
+        let kind = kind.or(before.as_ref().map(|it| it.device.identity.kind));
+        let kind = kind.unwrap_or(Kind::Machine);
+        // The hub may have taken in the one that was to come next.
+        let keys = before
+            .iter()
+            .flat_map(|it| it.next.iter().chain([&it.device]));
+        let is_ours =
+            |it: &&Device| it.identity.machine_id == machine.id && it.identity.kind == kind;
+        let mut known = keys.into_iter().find(is_ours).cloned();
+        let device = loop {
+            let greeted = hub.greet().await.map_err(failed)?;
+            let is_new = known.is_none();
             // Only now, so that a hub that was never reached leaves no new key behind.
-            let Device { key, identity } = match device.take() {
+            let device = match known.take() {
                 Some(device) => device,
-                None => self.new_device(&machine.id, kind).await?,
+                None => {
+                    let id = machine.id.clone();
+                    let make = move || Device::new(SigningKey::generate(), &id, kind);
+                    let device = spawn_blocking(make).await?;
+                    files.save_membership(Some(&match before.clone() {
+                        Some(before) => Membership {
+                            next: Some(device.clone()),
+                            ..before
+                        },
+                        None => Membership {
+                            device: device.clone(),
+                            hub: None,
+                            next: None,
+                        },
+                    }))?;
+                    device
+                }
             };
+            let (key, identity) = (device.key.clone(), device.identity.clone());
             let names = Names::new(machine.name.clone(), machine.was.clone());
             match greeted.enroll(key, token.clone(), identity, names).await {
-                Ok(_) => break is_new,
+                Ok(_) => break device,
                 Err(Ended::Closed(it)) if !is_new && it.is(Refusal::IdentityRevoked) => {}
                 Err(ended) => {
                     // After anything else than the hub's own no it may have taken it in, and the next try needs the same key.
                     if is_new && matches!(&ended, Ended::Closed(it) if it.is_lasting()) {
-                        match &before {
-                            Some(before) => files.save_device(before)?,
-                            None => files.delete_device()?,
-                        }
+                        files.save_membership(before.as_ref())?;
                     }
                     return Err(failed(ended));
                 }
             }
         };
-        let was_known = before.is_some_and(|it| it.identity.machine_id == machine.id);
-        Ok(ClientResponse::HubEnrolled(HubEnrolled {
-            hub_id: hub_id.to_string(),
+        let key_replaced = before.is_some_and(|Membership { device: old, .. }| {
+            old.identity.machine_id == machine.id && !old.identity.is_same(&device.identity)
+        });
+        files.save_membership(Some(&Membership {
+            device,
+            hub: Some(hub),
+            next: None,
+        }))?;
+        // One that is there is as good as a new one. Else it is dialed at once.
+        if !self.link.is_connected() {
+            self.link.stop();
+        }
+        Ok(ClientResponse::HubJoined(HubJoined {
             kind,
             supervised: self.supervised,
-            key_replaced: is_new && was_known,
+            key_replaced,
         }))
     }
 
-    /// Be in the hub from now on. A connection that is there or on its way is as good as a new one.
-    pub async fn join(
-        self: &Rc<Self>,
-        url: &str,
-        hub_id: &str,
-        ca_cert: Option<PathBuf>,
-    ) -> io::Result<ClientResponse> {
-        {
-            let _turn = self.change_hub().await;
-            let mut changes = vec![
-                ("url", Some(url.to_owned())),
-                ("hub_id", Some(hub_id.to_owned())),
-            ];
-            let ca_cert = ca_cert.and_then(|it| it.into_os_string().into_string().ok());
-            changes.extend(ca_cert.map(|it| ("ca_cert", Some(it))));
-            self.edit_hub(changes).await?;
-        }
-        self.link.connect(DIAL_LIMIT).await;
-        self.status()
-    }
-
-    async fn edit_hub(&self, changes: Vec<(&'static str, Option<String>)>) -> io::Result<()> {
-        let home = self.home.root.clone();
-        let edit = move || {
-            let changes: Vec<_> = changes
-                .iter()
-                .map(|(key, it)| (*key, it.as_deref()))
-                .collect();
-            edit_section(&home, "hub", &changes)
-        };
-        blocking(edit).await?;
-        self.reread_user_configuration().map(drop)
-    }
-
-    /// The link stops, as it may still be there with the key before. It begins again as whoever joins is done.
-    async fn new_device(&self, machine_id: &str, kind: Kind) -> io::Result<Device> {
-        let machine_id = machine_id.to_owned();
-        let make = move || Device::new(SigningKey::generate(), &machine_id, kind);
-        let device = spawn_blocking(make).await?;
-        self.link.stop();
-        self.hub_files().save_device(&device)?;
-        Ok(device)
-    }
-
-    /// The hub is told first, while the configuration still names it.
+    /// The hub is told first, while this machine still knows which it is.
     pub async fn leave(self: &Rc<Self>) -> io::Result<ClientResponse> {
         let _turn = self.change_hub().await;
-        let config = &self.reread_user_configuration()?.user_config.hub;
         let files = self.hub_files();
-        let was_joined = is_configured(config);
-        let device = files.device().ok().flatten();
+        let before = files.membership()?;
+        let id = before.as_ref().map(|it| &it.device.identity.machine_id);
         let mut left = HubLeft {
-            was_joined,
-            machine_id: device.map_or_else(|| self.own_id(), |it| it.identity.machine_id),
+            was_joined: false,
+            machine_id: id.map_or_else(|| self.own_id(), String::clone),
             hub_not_told: None,
-            // Trust is in a machine's key and not in the hub. Whoever joins again, there or elsewhere, needn't
-            // compare fingerprints anew, and no hub can use it: it hasn't the keys.
             trusted: files.trusted().ok().map(|it| it.len()),
         };
         self.link.stop();
-        if was_joined {
-            left.hub_not_told = match self.hub_address() {
-                Some(Ok(hub)) => match timeout(TELL_LIMIT, self.tell_leaving(&hub)).await {
+        if let Some(mut own) = before
+            && let Some(hub) = own.hub.take()
+        {
+            left.was_joined = true;
+            left.hub_not_told =
+                match timeout(TELL_LIMIT, self.tell_leaving(&hub, &own.device)).await {
                     Ok(Ok(())) => None,
                     // It has forgotten this key already.
                     Ok(Err(it)) if ["revoked", "unknown_machine"].contains(&&*it.code) => None,
                     Ok(Err(it)) => Some(it.message),
-                    Err(_) => Some(format!("{} doesn't answer", hub.url)),
-                },
-                Some(Err(why)) => Some(why),
-                None => Some("the configuration names none".to_owned()),
-            };
-        }
-        if was_joined {
-            let changes = ["url", "hub_id", "ca_cert"].map(|it| (it, None));
-            self.edit_hub(changes.into()).await?;
+                    Err(_) => Some("the hub doesn't answer".to_owned()),
+                };
+            files.save_membership(Some(&own))?;
             self.forget_heard(None);
         }
         Ok(ClientResponse::HubLeft(left))
     }
 
-    fn status(&self) -> io::Result<ClientResponse> {
+    fn status(
+        &self,
+        own_file: Option<io::Result<Option<Membership>>>,
+    ) -> io::Result<ClientResponse> {
         let files = self.hub_files();
         let own = self.own_at_hub()?;
-        let config = self.hub_config();
         let mut problems = Vec::new();
         let view = self.link.view();
         problems.extend(view.problem.clone());
@@ -290,9 +265,9 @@ impl Daemon {
             problems.push(problem(
                 "config_invalid",
                 format!("the configuration has a mistake: {why}"),
-                match config {
+                match self.hub_config() {
                     Some(_) => "Correct it. Until then what it said before is used.",
-                    None => "Correct it. Until then this machine connects to no hub.",
+                    None => "Correct it. Until then no other machine may do anything here.",
                 },
             ));
         }
@@ -310,34 +285,21 @@ impl Daemon {
         }
         let drain = files.drain().err();
         problems.extend(drain.map(|it| told("drain_unreadable", &it)));
-        let device = files.device();
-        let unreadable = device.as_ref().err().map(key_unreadable);
+        let own_file = own_file.unwrap_or_else(|| files.membership());
+        let unreadable = own_file.as_ref().err().map(key_unreadable);
         // It may be why there is no connection, and that was said above.
         problems.extend(
             unreadable.filter(|it| view.problem.as_ref().is_none_or(|why| why.code != it.code)),
         );
-        let is_joined = config.as_ref().is_some_and(is_configured);
-        let identity = device.ok().flatten().map(|it| it.identity);
-        let identity = identity.filter(|_| is_joined);
-        if is_joined && let Some((ends, prevent)) = platform::ends_at_logout(self.supervised) {
+        let place = self.link.place();
+        if place.is_some()
+            && let Some((ends, prevent)) = platform::ends_at_logout(self.supervised)
+        {
             problems.push(problem("ends_at_logout", ends.to_owned(), prevent));
         }
-        let configured = config.as_ref().map_or(Kind::Machine, |it| it.kind);
-        let kind = identity.as_ref().map_or(configured, |it| it.kind);
-        if kind != configured {
-            let (is, wants) = (kind.name(), configured.name());
-            problems.push(problem(
-                "kind_differs",
-                format!(
-                    "hub.kind is {wants}, but this machine joined as a {is}, which its key says for good"
-                ),
-                format!(
-                    "To stay a {is}, set hub.kind to {is} in config.toml. To become a {wants}, run `meridian-next hub \
-                     leave` here and `meridian-next hub revoke {}` on the hub's computer, and join again.",
-                    own.machine_id
-                ),
-            ));
-        }
+        let (hub, identity) = place.map(|it| (it.hub, it.device.identity.clone())).unzip();
+        let in_file = own_file.ok().flatten().map(|it| it.device.identity);
+        let kind = identity.as_ref().or(in_file.as_ref()).map(|it| it.kind);
         let trusted = files.trusted();
         match &trusted {
             Err(error) => problems.push(told("trusted_peers_unreadable", error)),
@@ -349,18 +311,18 @@ impl Daemon {
         let (connected_since, next_try) = match view.phase {
             Phase::Connected { since } => (Some(since), None),
             Phase::Waiting { next_try } => (None, Some(next_try)),
-            Phase::Off | Phase::Unusable | Phase::Dialing => (None, None),
+            Phase::Off | Phase::Dialing => (None, None),
         };
         let (admission, retire_at) = self.admission();
         let status = HubStatus {
             connection: view.phase.connection(),
-            url: config.as_ref().and_then(|it| it.url.clone()),
-            hub_id: config.as_ref().and_then(|it| it.hub_id.clone()),
+            hub_id: hub.as_ref().map(|it| it.hub_id.to_string()),
+            url: hub.map(|it| it.url),
             connected_since,
             next_try,
             name: own.name,
             machine_id: own.machine_id,
-            kind,
+            kind: kind.unwrap_or(Kind::Machine),
             fingerprint: identity.map(|it| it.fingerprint().to_string()),
             admission,
             retire_at,

@@ -486,9 +486,16 @@ fn what_others_may_do_is_as_the_owner_has_it_now() {
 fn whoever_asks_from_a_sandbox_counts_as_an_agent() {
     let hub = Hub::start();
     let [sandbox, desk] = ["box", "desk"].map(machine);
-    std::fs::write(sandbox.file("config.toml"), "[hub]\nkind = \"sandbox\"\n").unwrap();
-    let token = hub.token(&["--kind", "sandbox"]);
-    sandbox.join_with(&hub.url(), &token);
+    let token = hub.token(&["--kind", "sandbox"]).text();
+    let (url, kind) = (hub.url(), ["--kind", "sandbox"]);
+    let joined = sandbox.hub(
+        &[
+            &["join", &url, "--token", &token, "--no-service"],
+            &kind[..],
+        ]
+        .concat(),
+    );
+    assert_eq!(joined["kind"], "sandbox", "{joined}");
     desk.join(&hub);
     sandbox.trust(&desk);
     desk.trust(&sandbox);
