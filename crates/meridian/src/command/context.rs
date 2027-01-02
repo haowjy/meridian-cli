@@ -78,7 +78,7 @@ impl Here {
             project_root: directory,
         };
         let context = match client.ask(request).await? {
-            ClientResponse::Context(context) => *context,
+            ClientResponse::Context(context) => context,
             other => return Err(unexpected(&other)),
         };
         let home = Home::from_environment()?.root;

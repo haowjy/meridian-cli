@@ -1119,7 +1119,8 @@ fn an_agents_own_spawns_stay_within_its_limits() {
         false => "",
     };
     let names = format!(
-        "MERIDIAN_ATTEMPT_ID MERIDIAN_CHAT_ID MERIDIAN_NEXT_HOME {namespace}MERIDIAN_NEXT_TOKEN \
+        "MERIDIAN_ATTEMPT_ID MERIDIAN_CHAT_ID MERIDIAN_CONTEXT_KB_DIR MERIDIAN_CONTEXT_WORK_ARCHIVE_DIR \
+         MERIDIAN_CONTEXT_WORK_DIR MERIDIAN_NEXT_HOME {namespace}MERIDIAN_NEXT_TOKEN \
          MERIDIAN_PROJECT_DIR MERIDIAN_SPAWN_ID MERIDIAN_TASK_DIR"
     );
     assert_eq!(env, format!("echo: one\n{names}"));
@@ -1690,13 +1691,13 @@ fn a_projects_context_reaches_no_other_clone() {
     write(&clones.join("me-private/work/secret/__status.json"), "{}");
     write(&clones.join("me-private/project.md"), "secret orders");
     write(&home.work.path().join("notes/own/__status.json"), "{}");
-    let look = |text: &str| {
+    let look = |config: &str| {
         // Each of another size, as a file is read again only once it is another.
-        write(&home.work.path().join("meridian.toml"), text);
+        write(&home.work.path().join("meridian.toml"), config);
         std::fs::write(home.root.path().join("config.toml"), "").unwrap();
         home.output(&["config", "reload"]);
-        let work = home.run(&["work", "list", "--json"]);
-        work + &home.run(&["standing", "--json"])
+        let work = home.output(&["work", "list", "--json"]);
+        text(&work.stdout) + &home.run(&["standing", "--json"])
     };
     for remote in [".", "...", "./", "..git"] {
         for source in ["source = 'git'\n", ""] {

@@ -1155,7 +1155,7 @@ pub enum ClientResponse {
     ThreadsOf {
         handles: Vec<String>,
     },
-    Context(Box<CallerContext>),
+    Context(CallerContext),
     ConfigReloaded(ConfigReloaded),
     ConfigReview(Option<EnvReview>),
     /// Nothing was started: whoever asked has a person to ask first ([`ClientHello::asks_person`]). Then it asks for the same again.

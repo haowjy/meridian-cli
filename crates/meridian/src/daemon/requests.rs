@@ -618,7 +618,7 @@ impl Daemon {
             }
             ClientRequest::Context { project_root } => {
                 let context = self.context(asked, project_root)?;
-                Ok(ClientResponse::Context(Box::new(context)))
+                Ok(ClientResponse::Context(context))
             }
             ClientRequest::ThreadPlace { change } => {
                 self.change_place(asked, change)?;

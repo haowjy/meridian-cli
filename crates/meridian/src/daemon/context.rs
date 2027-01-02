@@ -33,6 +33,9 @@ struct Contexts {
     project_id: String,
 }
 
+/// The setting that says so, and where it leads or why nowhere.
+type Field = (&'static str, Result<PathBuf, String>);
+
 /// A directory that a context leads to.
 #[derive(Clone)]
 pub struct ContextFolder {
@@ -147,9 +150,9 @@ impl Contexts {
         }
     }
 
-    /// The directories of a context, each with the field that it is from and whether it is there by default. `Err` where the
+    /// The directories of a context, set or by default. `Err` where the
     /// context can't be used.
-    fn folders(&self, name: &str) -> Result<Vec<(&'static str, Result<PathBuf, String>)>, String> {
+    fn folders(&self, name: &str) -> Result<Vec<Field>, String> {
         let context = match self.get(name) {
             Ok(context) => Some(context),
             Err(None) => None,

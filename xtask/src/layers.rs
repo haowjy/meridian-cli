@@ -160,6 +160,7 @@ pub const RULES: Rules = Rules {
                 ("asking a person", &["person", "review"]),
                 ("long-lived programs", &["daemon", "shim"]),
                 ("the hub and the service", &["hub", "service"]),
+                ("work items", &["works"]),
                 ("operation registry", &["registry"]),
                 ("what is said", &["wire"]),
                 ("config and mars", &["config", "mars"]),
@@ -167,6 +168,7 @@ pub const RULES: Rules = Rules {
                     "callers, IDs, this machine and the running file",
                     &["ids", "image", "limits", "machine"],
                 ),
+                ("the clones that Meridian keeps", &["clones"]),
                 ("git's files", &["git"]),
                 ("reading what others keep", &["python", "transcripts"]),
                 (
