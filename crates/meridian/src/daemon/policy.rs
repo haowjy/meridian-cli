@@ -13,7 +13,7 @@ use crate::git::repository_of;
 use mars_schema::launch_bundle::{ExecutionPolicy, NativeStatus, ToolRuleSpec, ToolsSpec};
 use mars_schema::tool_policy::ToolAction;
 use meridian_engine::LaunchMode;
-use meridian_engine::adapter::{Approval, HarnessKind, Policy, holds, leaves_open};
+use meridian_engine::adapter::{Approval, HarnessKind, Policy, asks, holds, leaves_open};
 use meridian_engine::plain_path;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -55,8 +55,8 @@ impl Rules {
     }
 
     /// Into the policy, what of the tools the CLI can be told, and what it can't.
-    fn deny(&self, policy: &mut Policy, harness: HarnessKind) -> Vec<String> {
-        let mut asks = Vec::new();
+    fn restrict(&self, policy: &mut Policy, harness: HarnessKind) -> Vec<String> {
+        let mut denied_instead = Vec::new();
         let mut open: BTreeMap<&str, Vec<String>> = BTreeMap::new();
         let mut only_some = false;
         for rule in &self.tools.rules {
@@ -72,17 +72,22 @@ impl Rules {
                 Some(pattern) => format!("{capability}({pattern})"),
                 None => capability.to_owned(),
             };
-            if rule.rule.action == ToolAction::Ask {
-                asks.push(written.clone());
+            let is_question = rule.rule.action == ToolAction::Ask;
+            if is_question && !asks(harness) {
+                denied_instead.push(written.clone());
             }
+            let (tools, commands) = match is_question && asks(harness) {
+                true => (&mut policy.asked_tools, &mut policy.asked_commands),
+                false => (&mut policy.denied_tools, &mut policy.denied_commands),
+            };
             match (capability, pattern) {
-                ("bash", Some(pattern)) => policy.denied_commands.push(pattern.clone()),
+                ("bash", Some(pattern)) => commands.push(pattern.clone()),
                 ("bash", None) => {
-                    policy.denied_commands.push("*".to_owned());
-                    policy.denied_tools.extend(rule.native.iter().cloned());
+                    commands.push("*".to_owned());
+                    tools.extend(rule.native.iter().cloned());
                 }
                 _ => match tools_of(rule, harness) {
-                    Some(tools) => policy.denied_tools.extend(tools.iter().cloned()),
+                    Some(names) => tools.extend(names.iter().cloned()),
                     None => {
                         let why = rule
                             .note
@@ -93,15 +98,21 @@ impl Rules {
                 },
             }
         }
-        for list in [&mut policy.denied_tools, &mut policy.denied_commands] {
+        for list in [
+            &mut policy.denied_tools,
+            &mut policy.denied_commands,
+            &mut policy.asked_tools,
+            &mut policy.asked_commands,
+        ] {
             let mut seen = std::collections::BTreeSet::new();
             list.retain(|it| seen.insert(it.clone()));
         }
+        let name = harness.name();
         let mut notes = Vec::new();
-        if !asks.is_empty() {
+        if !denied_instead.is_empty() {
             notes.push(format!(
-                "the profile has it ask before {}. This build denies that instead",
-                asks.join(", ")
+                "the profile has it ask before {}. {name} can't be held to that, so it is denied instead",
+                denied_instead.join(", ")
             ));
         }
         if only_some {
@@ -109,10 +120,9 @@ impl Rules {
                 "the profile allows only some tools, and this build doesn't apply that: it may use the others too".to_owned(),
             );
         }
-        let name = harness.name();
         let open = open.into_iter().map(|(why, rules)| {
             format!(
-                "{name} can't be kept from {}, which the profile denies: {why}",
+                "{name} can't be held to what the profile says of {}: {why}",
                 rules.join(", ")
             )
         });
@@ -208,7 +218,7 @@ pub fn hold(
     (policy.compact_tokens, policy.compact_percent) = compacts.unwrap_or_default();
 
     if let Some(rules) = rules {
-        notes.extend(rules.deny(&mut policy, cli));
+        notes.extend(rules.restrict(&mut policy, cli));
         notes.extend(rules.ignored());
     }
     add_folders(&mut policy, recipe, project, &mut notes);

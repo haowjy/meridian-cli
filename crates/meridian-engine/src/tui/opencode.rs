@@ -10,7 +10,7 @@ use super::{
 };
 use crate::contract::{Harness, HttpRequest, text};
 use crate::opencode::{
-    NESTED, OpenCode, PASSWORD_VARIABLE, encoded, instructions, provider_and_model,
+    NESTED, OpenCode, PASSWORD_VARIABLE, encoded, instructions, provider_and_model, rules,
 };
 use serde_json::{Value, json};
 
@@ -83,7 +83,7 @@ pub(super) fn server_plan(request: &TuiServerRequest) -> Result<TuiServerPlan, &
     let mut variables = request.env.iter();
     let theirs = variables.find(|(name, value)| name == CONFIG_VARIABLE && !value.is_empty());
     let theirs = theirs.map(|(_, value)| value.as_str());
-    let config = tool::with_tool(theirs, request.model, request.meridian).map_err(|_| {
+    let config = tool::configured(theirs, request.model, request.meridian, &rules(request.policy)).map_err(|_| {
         "OPENCODE_CONFIG_CONTENT can't be read as JSON, and Meridian has to add its tool to what is in it. Take the \
          comments out, or keep it in a file and set OPENCODE_CONFIG to that"
     })?;

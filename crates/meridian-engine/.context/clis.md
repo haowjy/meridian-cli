@@ -367,7 +367,22 @@ is gone or crashes. A hook that takes too long is worse: each CLI then lets the 
   - Our hook is in the directory with its instructions, which counts as a workspace: its sandbox would let the agent change the hook. A deny rule
     for `write_file(<directory>)` closes it, for the shell too. `agy` runs it beside the person's hooks, and only it can refuse
     `run_workflow` and `invoke_subagent`: `permissions.deny` doesn't know them.
-- **OpenCode**: deny rules in `OPENCODE_CONFIG_CONTENT` didn't stop `git stash list`. So none is given, and `leaves_open` says it.
+- **OpenCode** has ordered rules (`permissions`, each with an action, a resource and an effect), and the last that matches counts (`opencode::rules`). A
+  spawn has them in its session, where they come after all others and hold for its subagents too. The session keeps them and a fork takes them along, so each opening
+  compares them and puts ours there. A chat has them in `OPENCODE_CONFIG_CONTENT`, for all that its server holds and for as long as it runs.
+  - Its rules see a command only after the person's plugins: `git stash *` didn't match once their plugin had made it `rtk git stash list`. `leaves_open` says it.
+  - Ours come after the person's own, so what they deny and a profile has it ask before is asked. Nothing of ours allows anything.
+
+**A profile's `ask` stays a question where the CLI can be held to it in an open agent** (`Harness::asks`), and is a denial anywhere else, which the start says.
+
+- **Claude**: `permissions.ask` holds with `--dangerously-skip-permissions`, and so does a hook that answers `ask`. The hook decides on commands, as only
+  it sees them before a hook of the person's has changed them (`rtk git stash list` ran unasked with the rule alone). The rules are for tools, and for commands as above.
+- **OpenCode**: `ask` holds too, with nothing else closed.
+- **Codex**: not for one launch. A `prompt` rule is read only from files in `~/.codex/rules`, a project's or the system's, and is refused where the
+  approval policy is `never`; a hook can't answer `ask`. This is from its source, 0.180.0.
+- **`agy`**: `permissions.ask` counts for nothing with `--dangerously-skip-permissions`, and neither does a hook's `ask` or `force_ask`. In `auto` a rule asks, but it only knows
+  how a line begins: `date && touch x` ran unasked past `command(touch)`. Headless, nobody can be asked. Our hook denies all of these.
+- **Pi** has no rules.
 
 ## An agent that works elsewhere than its CLI starts
 

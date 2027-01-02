@@ -6,7 +6,7 @@ pub use crate::contract::{
 };
 pub use crate::fake::FakeLine;
 pub use crate::own_files::OwnFiles;
-pub use crate::policy::{Approval, HookRefusal, Policy, PolicyHook};
+pub use crate::policy::{Approval, HookAnswer, Policy, PolicyHook};
 /// What stands in for a person's `~/.gemini` while `agy` runs in a chat.
 pub use crate::tui::agy as agy_tui;
 /// What goes between Codex's TUI and its server.
@@ -23,7 +23,7 @@ pub use crate::tui::{
 
 use crate::LaunchMode;
 use crate::contract::{CliAdapter, Harness};
-use crate::policy::undecided;
+use crate::policy::{Objection, undecided};
 use crate::resolve::plain_path;
 use crate::transcript::Conversations;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -158,6 +158,11 @@ pub fn holds(kind: HarnessKind, approval: Approval) -> bool {
     kind.harness().holds(approval)
 }
 
+/// Whether this CLI's agent can be held to asking before some tools and commands, whatever else it may do unasked.
+pub fn asks(kind: HarnessKind) -> bool {
+    kind.harness().asks()
+}
+
 /// What of a policy an agent isn't held to in this CLI, to be said at its start.
 pub fn leaves_open(kind: HarnessKind, policy: &Policy, mode: LaunchMode) -> Vec<String> {
     kind.harness().leaves_open(policy, mode)
@@ -169,7 +174,7 @@ pub fn decide(
     kind: HarnessKind,
     policy: &Policy,
     payload: &serde_json::Value,
-) -> Option<HookRefusal> {
+) -> Option<HookAnswer> {
     let harness = kind.harness();
     let Some(call) = harness.asked_hook(payload) else {
         let why = format!(
@@ -178,11 +183,14 @@ pub fn decide(
         );
         return Some(cannot_decide(kind, &why));
     };
-    policy.refuses(&call).map(|why| harness.hook_refusal(why))
+    Some(match policy.objects(&call)? {
+        Objection::Denies(why) => harness.hook_refusal(why),
+        Objection::Asks(why) => harness.hook_question(why),
+    })
 }
 
 /// What it answers where it can't decide.
-pub fn cannot_decide(kind: HarnessKind, why: &str) -> HookRefusal {
+pub fn cannot_decide(kind: HarnessKind, why: &str) -> HookAnswer {
     kind.harness().hook_refusal(undecided(why))
 }
 

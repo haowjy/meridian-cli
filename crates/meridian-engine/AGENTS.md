@@ -33,7 +33,7 @@ ended by itself the host says `Input::Ended`** before it ends what is left, or t
 each CLI, `<cli>/policy.rs`, turns it into arguments and settings for both: put nothing of it anywhere else. Beside it the user's own settings
 stay in force, and only narrow it. What a CLI can't be held to it says in `leaves_open`: a rule that is neither applied nor said there is a bug.
 Give a launch the `policy_hook`, and last what `setup::policy_settings` finds; **an error there is a reason to stop**.
-[How each CLI is held](.context/clis.md#what-holds-an-agent-to-its-policy) says why no CLI's own rules for commands are used, and
+[How each CLI is held](.context/clis.md#what-holds-an-agent-to-its-policy) says why a CLI's own rules for commands aren't enough, and
 [what each does in another directory](.context/clis.md#an-agent-that-works-elsewhere-than-its-cli-starts) says how `Policy::folders` opens a linked worktree.
 
 **Before you change a CLI's module, read its section in [.context/clis.md](.context/clis.md).** What was found of a CLI
