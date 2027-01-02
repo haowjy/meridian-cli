@@ -597,14 +597,17 @@ impl Daemon {
         };
         let handle = &thread.borrow().handle.clone();
         let mut facts = Vec::new();
-        let mut new_work = None;
+        let mut work = thread.borrow().state.work_dir_name.clone();
+        let mut changed = false;
         if let Some(changes) = takeover {
             let parent = caller.parent_name();
+            changed = parent != thread.borrow().state.parent;
             facts.push(Fact::ThreadAdopted { parent });
             if changes.work.is_some() {
-                new_work = self.work_of(asked, changes.work)?;
+                work = self.work_of(asked, changes.work)?;
+                changed = true;
                 facts.push(Fact::WorkChanged {
-                    work_dir_name: new_work.clone(),
+                    work_dir_name: work.clone(),
                 });
             }
         }
@@ -634,25 +637,18 @@ impl Daemon {
             warnings,
             successors,
         });
-        let given = {
-            let thread = thread.borrow();
-            let work = new_work.as_ref().or(thread.state.work_dir_name.as_ref());
-            self.give(
-                &ready.project,
-                handle,
-                work.map(String::as_str),
-                cleared.recipe(),
-            )?
-        };
+        let recipe = cleared.recipe();
+        let given = self.give(&ready.project, handle, work.as_deref(), recipe)?;
         let mut notice = thread.borrow().notice(&ready.leftovers)?;
-        if let Some(work) = new_work {
-            let directory = given
-                .work
-                .path()
-                .map(briefing::work_directory)
-                .unwrap_or_else(|| "No work directory is available".to_owned());
-            let changed = format!("[Meridian] Your work item is now {work}. {directory}.");
-            notice = Some(notice.map_or(changed.clone(), |it| format!("{changed}\n\n{it}")));
+        if changed {
+            let mut opening = briefing::opening(handle, caller, &given, &recipe.places);
+            if let Some(work) = work {
+                opening += &format!("\n- Your work item is now {work}.");
+            }
+            if let Some(other) = notice {
+                opening += &format!("\n\n{other}");
+            }
+            notice = Some(opening);
         }
         let start = Start {
             facts,

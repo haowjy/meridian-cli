@@ -180,14 +180,14 @@ To wait for anything else, run it in the background with a `timeout` that covers
     text
 }
 
-/// What a spawn is told ahead of its task, and nobody else is. For a fork it replaces what its parent was told.
+/// What a spawn is told ahead of its task. A fork or a takeover replaces what the previous assignment said.
 pub fn opening(handle: &str, caller: &Caller, given: &Given, places: &Places) -> String {
     let (who, whose) = match caller.parent_name() {
         None => ("Your user".to_owned(), "your user"),
         Some(_) => (format!("{}, another agent,", caller.name()), "it"),
     };
     let mut text = format!(
-        "[Meridian] You are {handle}, a spawn. {who} started you and gets your last message as your report. \
+        "[Meridian] You are {handle}, a spawn. {who} started you on this task and gets your last message as your report. \
          Say in it what you did and decided, which files changed, what you checked and what came out, and what is left open."
     );
     if let Some(reply) = caller.reply() {
@@ -200,12 +200,14 @@ pub fn opening(handle: &str, caller: &Caller, given: &Given, places: &Places) ->
     }
     if let Some(work) = given.work.path() {
         text += &format!("\n- {}", work_directory(work));
+    } else {
+        text += "\n- No work directory is available for this task.";
     }
     text
 }
 
 /// It is named by the link, which goes on to mean the right one.
-pub fn work_directory(link: &Path) -> String {
+fn work_directory(link: &Path) -> String {
     format!(
         "Your work directory: {} (`${WORK_DIR_VARIABLE}`). Keep the notes of this work there, and name files in it by this path",
         shown(link)
