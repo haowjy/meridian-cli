@@ -1,4 +1,4 @@
-use super::{KILL_WAIT, Launched, Seat, at, poll, publish};
+use super::{KILL_WAIT, Launched, at, poll, publish};
 use crate::record::AttemptRecord;
 use crate::windows_process::{Creation, check, null_stream, own};
 use crate::{
@@ -10,9 +10,7 @@ use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::time::Duration;
-use windows_sys::Wdk::System::Threading::{
-    NtQueryInformationProcess, PROCESSINFOCLASS, ProcessBasicInformation,
-};
+use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, INVALID_HANDLE_VALUE,
     RtlNtStatusToDosError, WAIT_FAILED, WAIT_OBJECT_0,
@@ -31,9 +29,6 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, ResumeThread, TerminateProcess,
     WaitForSingleObject,
 };
-
-/// `ProcessConsoleHostProcess`, which windows-sys doesn't have.
-const PROCESS_CONSOLE_HOST_PROCESS: PROCESSINFOCLASS = 49;
 
 // --- Starting a CLI ---
 
@@ -299,21 +294,20 @@ fn open(pid: u32, access: PROCESS_ACCESS_RIGHTS) -> io::Result<Option<OwnedHandl
     }
 }
 
-/// # Safety
-/// `T` is plain data, and what the system gives for this class.
-unsafe fn query<T>(process: &OwnedHandle, class: PROCESSINFOCLASS) -> io::Result<T> {
-    // SAFETY: as this function's; the system writes no more than the size it is given.
+/// The number of the process that made it. Windows goes on naming that when it has ended.
+fn parent_of(child: &OwnedHandle) -> io::Result<u32> {
+    // SAFETY: `about` is plain data of the type and size this class fills in.
     unsafe {
-        let mut answer: T = std::mem::zeroed();
+        let mut about: PROCESS_BASIC_INFORMATION = std::mem::zeroed();
         let status = NtQueryInformationProcess(
-            process.as_raw_handle(),
-            class,
-            (&raw mut answer).cast(),
-            size_of::<T>() as u32,
+            child.as_raw_handle(),
+            ProcessBasicInformation,
+            (&raw mut about).cast(),
+            size_of_val(&about) as u32,
             null_mut(),
         );
         match status {
-            0.. => Ok(answer),
+            0.. => Ok(about.InheritedFromUniqueProcessId as u32),
             _ => Err(io::Error::from_raw_os_error(
                 RtlNtStatusToDosError(status) as i32
             )),
@@ -321,82 +315,21 @@ unsafe fn query<T>(process: &OwnedHandle, class: PROCESSINFOCLASS) -> io::Result
     }
 }
 
-/// While it is held here, its number is no other process's.
-pub struct Known {
-    pid: u32,
-    process: OwnedHandle,
-}
-
-/// One that has ended is found too, as long as somebody holds on to it.
-fn known(pid: u32) -> io::Result<Option<Known>> {
-    let process = open(pid, PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE)?;
-    Ok(process.map(|process| Known { pid, process }))
-}
-
-/// The one that made it. Windows goes on naming that when it has ended. Git Bash runs a program in the place of
-/// another by ending that one, as in `env -i`, but holds on to it, so what is above is still found.
-fn parent_of(child: &Known) -> io::Result<Option<Known>> {
-    // SAFETY: it is what this class gives.
-    let about: PROCESS_BASIC_INFORMATION =
-        unsafe { query(&child.process, ProcessBasicInformation)? };
-    let Some(parent) = known(about.InheritedFromUniqueProcessId as u32)? else {
-        return Ok(None);
-    };
-    // Else a later process was given the number.
-    let is_it = born(&parent.process)? <= born(&child.process)?;
-    Ok(is_it.then_some(parent))
-}
-
-/// The process and those above it, nearest first, up to one that is gone or another user's. An error of the kind
-/// `NotFound` when it has ended.
-pub fn lineage(pid: u32) -> io::Result<Vec<Known>> {
-    let mut lineage = Vec::from_iter(known(pid)?);
-    if lineage.is_empty() || has_exited(&lineage[0].process)? {
+/// An error of the kind `NotFound` when it has ended.
+pub fn is_child_of(pid: u32, record: &AttemptRecord) -> io::Result<bool> {
+    let child = open(pid, PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE)?;
+    let child = child.ok_or(io::ErrorKind::NotFound)?;
+    if has_exited(&child)? {
         return Err(io::ErrorKind::NotFound.into());
     }
-    while let Some(parent) = parent_of(&lineage[lineage.len() - 1])? {
-        lineage.push(parent);
+    if parent_of(&child)? != record.pid {
+        return Ok(false);
     }
-    Ok(lineage)
-}
-
-pub fn is_recorded(it: &Known, record: &AttemptRecord) -> io::Result<bool> {
-    Ok(it.pid == record.pid && birth(&it.process)? == record.birth)
-}
-
-/// The process that serves its console.
-fn console(of: &Known) -> io::Result<Option<u32>> {
-    // SAFETY: a number is what this class gives.
-    let host: usize = unsafe { query(&of.process, PROCESS_CONSOLE_HOST_PROCESS)? };
-    // The lowest two bits say something else.
-    let pid = host as u32 & !3;
-    Ok((pid != 0).then_some(pid))
-}
-
-/// Of the first of these, seen from the CLI, which is the last.
-pub fn seat(lineage: &[Known]) -> io::Result<Seat> {
-    let (caller, cli) = (&lineage[0], &lineage[lineage.len() - 1]);
-    let Some(own) = console(caller)? else {
-        return Ok(Seat::Nowhere);
+    let Some(parent) = open_recorded(record)? else {
+        return Ok(false);
     };
-    let clis = console(cli)?;
-    if clis == Some(own) {
-        return Ok(Seat::AtTheCli);
-    }
-    // The host of an ordinary console, such as the hidden one that a tool gets, is a child of the first program
-    // in it. That of a terminal program is a child of the terminal program, which is in another one or in none.
-    let host = known(own)?;
-    let Some(opener) = host.map(|it| parent_of(&it)).transpose()?.flatten() else {
-        return Ok(Seat::Nowhere);
-    };
-    let its = console(&opener)?;
-    Ok(match its == Some(own) {
-        true => Seat::Nowhere,
-        // A CLI can be several programs, as npm's Codex is.
-        false => Seat::Own {
-            opened_by_cli: opener.pid == cli.pid || its.is_some() && its == clis,
-        },
-    })
+    // Else the number was an earlier process's when that made the child.
+    Ok(born(&parent)? <= born(&child)?)
 }
 
 pub fn wait_for_exit(record: &AttemptRecord) -> io::Result<()> {

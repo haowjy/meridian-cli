@@ -8,30 +8,24 @@
 //! **A Python session inside one of our processes calls as that process's own thread**, since the conversations its
 //! harness names are its own and not ours.
 //!
-//! **Who shows no token is the person, unless the system shows that an agent of ours runs it**
-//! (`Daemon::must_show_token`): `env -i` in an agent's shell makes nobody the owner. Where a person works at a terminal
-//! below one of our CLIs, and what has detached itself, passes: `meridian_engine::agent_behind` says how that is told.
+//! **Who shows no token is the person.** An agent that sheds its token is taken for them, as its CLI gives it all that they can do anyway.
 
 use super::deliver::Owed;
 use super::index::ToolCall;
-use super::process::tui_attempt;
 use super::remote::Via;
 use super::requests::{Asked, invalid};
 use super::settings::Project;
 use super::state::{Conversation, Created, Debt, Fact, ProcessEnd, ProcessState, Recipe};
 use super::thread::{GoesBy, Thread, Visit, Visited};
 use super::{Daemon, Shared};
-use crate::limits::{Caller, Claim, Limits, Origin, TOKEN_VARIABLE, refused};
+use crate::limits::{Caller, Claim, Origin, refused};
 use crate::places::{Place, look_at};
-use crate::platform::{ServerStream, client_pid};
 use crate::registry::OperationSpec;
 use crate::transport::error;
-use crate::wire::{ClientHello, ClientResponse, LeftBehind, now_ms, refused_as};
+use crate::wire::{ClientResponse, LeftBehind, now_ms, refused_as};
 use meridian_engine::adapter::{ChatClient, NewInstructions, capabilities};
 use meridian_engine::events::HarnessEvent;
-use meridian_engine::{
-    AttemptFile, AttemptRecord, LaunchMode, agent_behind, is_child_of, read_attempt,
-};
+use meridian_engine::{AttemptFile, LaunchMode, is_child_of, read_attempt};
 use std::io;
 use std::path::PathBuf;
 
@@ -114,67 +108,6 @@ impl Daemon {
             // What names a conversation there names the Python session's own.
             Claim::PythonWithin { token, session } => Ok(self.holder(token, None)?.within(session)),
         }
-    }
-
-    /// Refuse a local caller that shows no token though an agent runs it. Its connection asks once, before anything
-    /// else: what the system shows of a process can't make it an agent's later.
-    pub fn must_show_token(
-        &self,
-        hello: &mut ClientHello,
-        client: &ServerStream,
-    ) -> io::Result<()> {
-        if !matches!(hello.origin.claim, Claim::Owner | Claim::Python(_)) {
-            return Ok(());
-        }
-        let (threads, clis): (Vec<_>, Vec<_>) = self.running_clis().into_iter().unzip();
-        let behind =
-            agent_behind(client_pid(client)?, &clis).map_err(|problem| match problem.kind() {
-                io::ErrorKind::NotFound => {
-                    refused_as("caller_ended", "whoever asked this has ended meanwhile")
-                }
-                _ => problem,
-            })?;
-        let Some(place) = behind else {
-            return Ok(());
-        };
-        let mut thread = threads[place].borrow_mut();
-        let handle = thread.handle.clone();
-        let why = refused_as(
-            "token_missing",
-            format!(
-                "this command runs inside {handle}, a session that Meridian started, but without that session's token, \
-                 so nothing was done: something removed {TOKEN_VARIABLE} from its environment, as `env -i` and `sudo` \
-                 do. Run it again with the session's own environment, or with the `meridian` tool. If you are a \
-                 person, run it in a terminal outside of that session"
-            ),
-        );
-        let operation = hello.request.operation();
-        let target = hello.request.target_mut().map(|it| it.as_str());
-        if let Err(error) = thread.refuse(operation.name, target, &why.to_string()) {
-            super::daemon_log!("can't write {handle}'s journal: {error}");
-        }
-        Err(why)
-    }
-
-    /// Every CLI that may run, a chat's server too, and the thread that it was started for.
-    fn running_clis(&self) -> Vec<(Shared, AttemptRecord)> {
-        let mut clis = Vec::new();
-        for shared in self.in_memory() {
-            let thread = shared.borrow();
-            for process in thread.state.running() {
-                let mut files = vec![thread.process_file(process.proc_num, "pid")];
-                if process.has_server() {
-                    files.push(tui_attempt(&thread, process).1);
-                }
-                // One without a record hasn't run anything yet.
-                let started = files.iter().filter_map(|file| match read_attempt(file) {
-                    Ok(AttemptFile::Started(record)) => Some((shared.clone(), record)),
-                    _ => None,
-                });
-                clis.extend(started);
-            }
-        }
-        clis
     }
 
     /// The thread and the number of the running process that a token was given to.
@@ -663,11 +596,7 @@ impl Daemon {
         let handle = thread.handle.clone();
         recipe.resume = Some(native_id.clone());
         let project = beside.project.clone();
-        let at_birth = Limits {
-            approval: beside.at_birth().approval,
-            ..recipe.limits
-        };
-        let created = Created::new(handle.clone(), project, at_birth);
+        let created = Created::new(handle.clone(), project, recipe.limits);
         let created = Fact::ThreadCreated(Box::new(Created {
             recipe: Some(recipe),
             project_shared: beside.project_shared,

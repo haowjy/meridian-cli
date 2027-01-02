@@ -2,13 +2,8 @@
 
 Who asks is settled in `callers.rs`. This is what they may do then, and what an agent may never decide for itself.
 
-- **No token means the person only where the system doesn't show an agent behind the caller**
-  (`Daemon::must_show_token`, once for each connection, before anything else). A caller below one of our CLIs is refused
-  with the code `token_missing`, and so is a Python session there that shows only its own identity. Who works at a
-  terminal there is a person and passes, and so does what has detached itself, such as a tmux server that an agent
-  started. Look at a new CLI's tools for this: if it opens their terminals through a helper process with a session of
-  its own, what runs there passes for a person. Commands that ask no daemon, `hub serve`'s own among them, see only the
-  environment.
+- **No token means the person.** An agent that removes its own (`env -i`, `sudo`) is taken for them: it runs with their rights anyway. A token that
+  isn't ours, or whose process has ended, is refused and never taken for the owner.
 - **A message from an agent is marked with its sender** (`Caller::introduction`). Nothing else tells an agent that it
   isn't its user speaking.
 - **An agent runs with all that its user can do, less what its profile denies.** What it may do unasked is its CLI's to hold it to

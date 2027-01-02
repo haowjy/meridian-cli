@@ -1244,22 +1244,6 @@ fn a_cli_starts_in_the_project_wherever_its_agent_works() {
     }
 }
 
-/// By its parents alone the daemon knows it for an agent's, and would otherwise take it for the person.
-#[test]
-fn an_agents_command_without_its_token_is_refused() {
-    let home = Home::new();
-    let unset = match cfg!(windows) {
-        true => "set MERIDIAN_NEXT_TOKEN=&",
-        false => "unset MERIDIAN_NEXT_TOKEN;",
-    };
-    let start = format!("{unset} meridian spawn --bg --harness fake --prompt two --json");
-    let refused = home.report("one", &["--run-shell", &start]);
-    assert!(refused.contains("\"code\":\"token_missing\""), "{refused}");
-    assert!(!home.journal("p2").exists());
-    let journal = std::fs::read_to_string(home.journal("p1")).unwrap();
-    assert!(journal.contains("runs inside p1"), "{journal}");
-}
-
 /// What Python Meridian says of a session that may do everything.
 fn python_boundary() -> serde_json::Value {
     let namespace = std::fs::read_link("/proc/self/ns/pid").ok();

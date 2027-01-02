@@ -1,9 +1,8 @@
 //! Who is asking, and what they may do. A caller is known by the token of the process it runs in, by
-//! the limits Python Meridian gave its session, or by presenting neither: then it is the owner, unless the
-//! daemon sees that an agent runs it (`Daemon::must_show_token`).
+//! the limits Python Meridian gave its session, or by presenting neither: then it is the owner.
 //!
 //! This keeps agents inside what they were given. It is no defence against a program that means to get out:
-//! one that sheds its environment and detaches itself is taken for the owner.
+//! one that sheds its environment is taken for the owner.
 
 use crate::places::{Place, Places};
 use crate::platform;
