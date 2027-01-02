@@ -1,9 +1,5 @@
-//! What an agent is held to, worked out here alone and at each start of its CLI: by its profile, the settings, what was chosen by
-//! hand, and how much whoever starts it may do itself. The engine turns that into each CLI's own arguments.
-//!
-//! **An agent never starts one that is more open than itself.** [`Limits::approval`](crate::limits::Limits) comes here as the most that
-//! the agent may do unasked, and goes on as what it does. So it goes wherever the depth of spawns goes, and only the person's own
-//! `--approval` lifts it.
+//! What an agent is held to, worked out here alone and at each start of its CLI: by what was chosen by hand, its profile and the settings.
+//! The engine turns that into each CLI's own arguments. What whoever starts it is held to doesn't matter.
 //!
 //! **What a CLI can't be held to is said**, as is what of a profile isn't applied: nothing that it denies is open without a word.
 
@@ -14,12 +10,11 @@ use super::settings::Project;
 use super::state::Recipe;
 use crate::config::schema::Access;
 use crate::git::repository_of;
-use crate::limits::refused;
 use mars_schema::launch_bundle::{ExecutionPolicy, NativeStatus, ToolRuleSpec, ToolsSpec};
 use mars_schema::tool_policy::ToolAction;
 use meridian_engine::LaunchMode;
 use meridian_engine::adapter::{
-    Approval, HarnessKind, Policy, holds, leaves_open, own_permissions,
+    Approval, HarnessKind, OpenCodeRule, Policy, asks, holds, leaves_open, own_permissions,
 };
 use meridian_engine::plain_path;
 use serde::{Deserialize, Serialize};
@@ -47,7 +42,7 @@ pub fn chosen(name: &str) -> Option<&str> {
 }
 
 impl Rules {
-    pub fn approval(&self) -> io::Result<Option<Approval>> {
+    fn approval(&self) -> io::Result<Option<Approval>> {
         let name = self.execution.approval.as_deref();
         let name = name.filter(|it| *it != "default");
         name.map(|it| {
@@ -62,8 +57,11 @@ impl Rules {
     }
 
     /// Into the policy, what of the tools the CLI can be told, and what it can't.
-    fn deny(&self, policy: &mut Policy, harness: HarnessKind) -> Vec<String> {
-        let mut asks = Vec::new();
+    fn restrict(&self, policy: &mut Policy, harness: HarnessKind) -> Vec<String> {
+        if harness == HarnessKind::OpenCode {
+            return self.restrict_opencode(policy);
+        }
+        let mut denied_instead = Vec::new();
         let mut open: BTreeMap<&str, Vec<String>> = BTreeMap::new();
         let mut only_some = false;
         for rule in &self.tools.rules {
@@ -79,17 +77,22 @@ impl Rules {
                 Some(pattern) => format!("{capability}({pattern})"),
                 None => capability.to_owned(),
             };
-            if rule.rule.action == ToolAction::Ask {
-                asks.push(written.clone());
+            let is_question = rule.rule.action == ToolAction::Ask;
+            if is_question && !asks(harness) {
+                denied_instead.push(written.clone());
             }
+            let (tools, commands) = match is_question && asks(harness) {
+                true => (&mut policy.asked_tools, &mut policy.asked_commands),
+                false => (&mut policy.denied_tools, &mut policy.denied_commands),
+            };
             match (capability, pattern) {
-                ("bash", Some(pattern)) => policy.denied_commands.push(pattern.clone()),
+                ("bash", Some(pattern)) => commands.push(pattern.clone()),
                 ("bash", None) => {
-                    policy.denied_commands.push("*".to_owned());
-                    policy.denied_tools.extend(rule.native.iter().cloned());
+                    commands.push("*".to_owned());
+                    tools.extend(rule.native.iter().cloned());
                 }
                 _ => match tools_of(rule, harness) {
-                    Some(tools) => policy.denied_tools.extend(tools.iter().cloned()),
+                    Some(names) => tools.extend(names.iter().cloned()),
                     None => {
                         let why = rule
                             .note
@@ -100,15 +103,21 @@ impl Rules {
                 },
             }
         }
-        for list in [&mut policy.denied_tools, &mut policy.denied_commands] {
+        for list in [
+            &mut policy.denied_tools,
+            &mut policy.denied_commands,
+            &mut policy.asked_tools,
+            &mut policy.asked_commands,
+        ] {
             let mut seen = std::collections::BTreeSet::new();
             list.retain(|it| seen.insert(it.clone()));
         }
+        let name = harness.name();
         let mut notes = Vec::new();
-        if !asks.is_empty() {
+        if !denied_instead.is_empty() {
             notes.push(format!(
-                "the profile has it ask before {}. This build denies that instead",
-                asks.join(", ")
+                "the profile has it ask before {}. {name} can't be held to that, so it is denied instead",
+                denied_instead.join(", ")
             ));
         }
         if only_some {
@@ -116,15 +125,64 @@ impl Rules {
                 "the profile allows only some tools, and this build doesn't apply that: it may use the others too".to_owned(),
             );
         }
-        let name = harness.name();
         let open = open.into_iter().map(|(why, rules)| {
             format!(
-                "{name} can't be kept from {}, which the profile denies: {why}",
+                "{name} can't be held to what the profile says of {}: {why}",
                 rules.join(", ")
             )
         });
         notes.extend(open);
         notes
+    }
+
+    /// OpenCode takes Mars's finished rule list, which includes any author overrides.
+    fn restrict_opencode(&self, policy: &mut Policy) -> Vec<String> {
+        let Some(rules) = &self.tools.opencode_permission else {
+            return vec![
+                "Mars didn't send OpenCode's permission rules, so the agent isn't held to the profile's tool rules"
+                    .to_owned(),
+            ];
+        };
+        policy.opencode_rules = rules
+            .iter()
+            .map(|rule| OpenCodeRule {
+                permission: rule.permission.clone(),
+                pattern: rule.pattern.clone(),
+                action: match rule.action {
+                    ToolAction::Allow => "allow",
+                    ToolAction::Ask => "ask",
+                    ToolAction::Deny => "deny",
+                }
+                .to_owned(),
+            })
+            .collect();
+        let mut open: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        for rule in &self.tools.rules {
+            if rule.rule.action == ToolAction::Allow
+                || rule.covered_by.is_some()
+                || rule.native_status != Some(NativeStatus::Unknown)
+            {
+                continue;
+            }
+            let (capability, pattern) = (rule.rule.capability.name(), &rule.rule.pattern);
+            let written = match pattern {
+                Some(pattern) => format!("{capability}({pattern})"),
+                None => capability.to_owned(),
+            };
+            let why = rule
+                .note
+                .as_deref()
+                .unwrap_or("nobody knows its name there");
+            open.entry(why).or_default().push(written);
+        }
+        open.into_iter()
+            .map(|(why, rules)| {
+                format!(
+                    "opencode can't be held to what the profile says of {}: {why}",
+                    rules.join(", ")
+                )
+            })
+            .collect()
     }
 
     /// Named rather than applied.
@@ -159,16 +217,7 @@ fn tools_of(rule: &ToolRuleSpec, harness: HarnessKind) -> Option<&[String]> {
     }
 }
 
-/// What approval mode a start gets from what was chosen or its profile (`named`), else a chat's settings, else open.
-pub fn default_approval(named: Option<Approval>, mode: LaunchMode, project: &Project) -> Approval {
-    let settings = (mode == LaunchMode::NativeTui)
-        .then_some(project.config.effective_config.primary.approval)
-        .flatten();
-    named.or(settings).unwrap_or_default()
-}
-
-/// Into the recipe goes what it comes to: its limits, for all that it starts, and the policy, whose text goes with the others. `rules`
-/// are those of its profile.
+/// What it comes to goes into the recipe and into the texts. `rules` are those of its profile.
 pub fn hold(
     recipe: &mut Recipe,
     texts: &mut Texts,
@@ -182,26 +231,12 @@ pub fn hold(
     let primary = is_chat.then_some(&config.primary);
     let mut notes = Vec::new();
 
-    let most = recipe.limits.approval;
-    if !holds(cli, most) {
-        return Err(refused(format!(
-            "{name} can't be held to `{most}`, and this may not be more open than that, as whoever started it isn't. Choose claude, \
-             codex or agy, or have a person start it with --approval open"
-        )));
-    }
     let named = match (recipe.approval_override, rules) {
         (None, Some(rules)) => rules.approval()?,
         (named, _) => named,
     };
-    let wanted = default_approval(named, recipe.mode, project);
-    let approval = wanted.min(most);
-    if approval < wanted && named.is_some() {
-        notes.push(format!(
-            "it runs in `{approval}` and not `{wanted}`: nothing gets more open than what started it. A person goes past that with \
-             --approval"
-        ));
-    }
-    recipe.limits.approval = approval;
+    let approval = named.or(primary.and_then(|it| it.approval));
+    let approval = approval.unwrap_or_default();
     let by_arguments = own_permissions(cli, &recipe.args);
     let mut policy = Policy {
         approval: by_arguments.is_none().then_some(approval),
@@ -220,7 +255,7 @@ pub fn hold(
     } else if !holds(cli, approval) {
         policy.approval = Some(Approval::Open);
         notes.push(format!(
-            "{name} can't be held to `{approval}`, so it runs open. What it starts is held to that"
+            "{name} can't be held to `{approval}`, so it runs open"
         ));
     }
 
@@ -245,7 +280,7 @@ pub fn hold(
     (policy.compact_tokens, policy.compact_percent) = compacts.unwrap_or_default();
 
     if let Some(rules) = rules {
-        notes.extend(rules.deny(&mut policy, cli));
+        notes.extend(rules.restrict(&mut policy, cli));
         notes.extend(rules.ignored());
     }
     add_folders(&mut policy, recipe, project, &mut notes);

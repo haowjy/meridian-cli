@@ -188,7 +188,7 @@ impl Daemon {
             spawn: new,
             project: project_id,
             remaining_depth: (!is_owner).then_some(limits.remaining_depth),
-            approval: limits.approval,
+            approval: Default::default(),
             asked_in,
         };
         if serde_json::to_vec(&start)?.len() > LONGEST_START {
@@ -202,7 +202,7 @@ impl Daemon {
             work_dir_name: start.task.work.clone(),
             description: start.task.description.clone().filter(|it| !it.is_empty()),
             asked_by: Some(self.caller_record(asked)),
-            ..project.created(handle.clone(), limits)
+            ..project.created(handle.clone(), limits.remaining_depth)
         };
         let thread = Rc::new(RefCell::new(thread));
         let (proc_num, attempt_id, message_id) = self.next_attempt(&thread);

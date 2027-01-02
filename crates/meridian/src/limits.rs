@@ -1,14 +1,13 @@
 //! Who is asking, and what they may do. A caller is known by the token of the process it runs in, by
-//! the limits Python Meridian gave its session, or by presenting neither: then it is the owner, unless the
-//! daemon sees that an agent runs it (`Daemon::must_show_token`).
+//! the limits Python Meridian gave its session, or by presenting neither: then it is the owner.
 //!
 //! This keeps agents inside what they were given. It is no defence against a program that means to get out:
-//! one that sheds its environment and detaches itself is taken for the owner.
+//! one that sheds its environment is taken for the owner.
 
 use crate::places::{Place, Places};
 use crate::platform;
 use crate::transport::{HOME_VARIABLE, error, hash};
-use meridian_engine::adapter::{Approval, HarnessKind, ToolCaller};
+use meridian_engine::adapter::{HarnessKind, ToolCaller};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -33,16 +32,13 @@ pub fn refused(message: impl Into<String>) -> io::Error {
     error(io::ErrorKind::PermissionDenied, message)
 }
 
-/// What one process may start. Its profile says whether it may start spawns, and whoever started it how deep they go and what they
-/// may do unasked. Of a thread at its birth: the most that any process of it gets, until the person says otherwise.
+/// What one process may start. Its profile says whether it may start spawns, and whoever started it how deep they go. Of a thread at its
+/// birth: the most that any process of it gets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limits {
     pub may_spawn: bool,
     /// How many more levels of spawns fit below it.
     pub remaining_depth: u32,
-    /// Its own, and nothing below it is more open. A CLI that can't be held to it runs open, and then only what is below it is held.
-    #[serde(default, skip_serializing_if = "Approval::is_open")]
-    pub approval: Approval,
 }
 
 impl Limits {
@@ -64,7 +60,6 @@ impl Limits {
         Self {
             may_spawn: self.may_spawn && other.may_spawn,
             remaining_depth: self.remaining_depth.min(other.remaining_depth),
-            approval: self.approval.min(other.approval),
         }
     }
 }
@@ -271,8 +266,6 @@ impl PythonCaller {
             limits: Limits {
                 may_spawn: !refuses,
                 remaining_depth: deepest.min(PYTHON_MAX_DEPTH).saturating_sub(depth),
-                // It says nothing of that.
-                approval: Approval::Open,
             },
             is_sandboxed,
             project_dir: given(PROJECT_VARIABLE),
@@ -519,7 +512,6 @@ impl Caller {
         let own = self.limits()?.unwrap_or(Limits {
             may_spawn: true,
             remaining_depth: max_depth,
-            approval: Approval::Open,
         });
         let levels = own.remaining_depth.min(max_depth);
         let none = || refused("`spawn.max_depth` is 0 here, so there are no spawns");
@@ -530,33 +522,21 @@ impl Caller {
     }
 
     /// The most that a dormant thread gets when the caller wakes it: never more than at its birth, nor, when the caller asks for work,
-    /// more than a new spawn of the caller's. A note asks for none, and still has an agent work that may be more open than the caller.
-    /// Only the person's own `--approval` (`approval_chosen`) lifts the approval limit for this one start.
+    /// more than a new spawn of the caller's. A note asks for none.
     pub fn waking(
         &self,
         at_birth: Limits,
         places: &Places,
         note: bool,
-        approval_chosen: bool,
         max_depth: u32,
     ) -> io::Result<Limits> {
         places.must_be_there()?;
-        let Some(own) = self.limits()? else {
-            let approval = match approval_chosen {
-                true => Approval::Open,
-                false => at_birth.approval,
-            };
-            return Ok(Limits {
-                approval,
-                ..at_birth
-            });
-        };
+        if self.limits()?.is_none() {
+            return Ok(at_birth);
+        }
         self.may_start()?;
         match note {
-            true => Ok(Limits {
-                approval: at_birth.approval.min(own.approval),
-                ..at_birth
-            }),
+            true => Ok(at_birth),
             false => Ok(at_birth.and(self.below(max_depth)?)),
         }
     }

@@ -2,10 +2,13 @@
 
 use super::args::{Args, absolute, here};
 use super::{Action, Common, DONE, Entry, Reply, action, question};
-use crate::confirm::confirm;
+use crate::client::{Client, unexpected};
 use crate::listing;
-use meridian::wire::ClientRequest;
+use crate::review;
+use meridian::wire::{ClientRequest, ClientResponse};
 use serde_json::json;
+use std::io;
+use std::path::PathBuf;
 
 pub const COMMANDS: &[Entry] = &[
     Entry {
@@ -36,8 +39,8 @@ usage:
 usage:
   meridian-next config confirm
 
-  Review and confirm `[env]`, `[workspace]` and `[context]` entries from this project's meridian.toml, which count only
-  once its user has agreed. Interactive (requires a terminal; person only).",
+  Say whether `[env]`, `[workspace]` and `[context]` entries of this project's meridian.toml count, those added later too.
+  Interactive (requires a terminal; person only).",
         parse: parse_confirm,
     },
     Entry {
@@ -88,6 +91,28 @@ fn parse_confirm(args: Args, common: &mut Common) -> Result<Action, String> {
         };
         Ok(Reply::new(text, json, DONE))
     }))
+}
+
+async fn confirm(client: &Client, directory: PathBuf) -> io::Result<String> {
+    let here = review::shown(&directory);
+    let request = ClientRequest::ConfigReview {
+        project_root: Some(directory),
+    };
+    let found = match client.ask(request).await? {
+        ClientResponse::ConfigReview(review) => review,
+        other => return Err(unexpected(&other)),
+    };
+    if !client.asks_person {
+        return review::without_a_person(found, &here);
+    }
+    let Some(env) = found else {
+        return Ok(format!("There is nothing to confirm in {here}."));
+    };
+    Ok(match client.settle(&env).await? {
+        true => "They count for every agent that starts in this project.",
+        false => "Agents start without them.",
+    }
+    .to_owned())
 }
 
 fn parse_reload(mut args: Args, _: &mut Common) -> Result<Action, String> {

@@ -16,6 +16,7 @@ use crate::machine::Kind;
 use meridian_engine::adapter::{Approval, HarnessKind, HookedInstructions, OwnInFork};
 use meridian_engine::events::HarnessEvent;
 use schemars::JsonSchema;
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
@@ -535,13 +536,12 @@ pub enum ClientRequest {
         #[serde(default)]
         project_root: Option<PathBuf>,
     },
-    /// The owner's answer to what they were shown. Refused when the files say something else by now.
+    /// The owner's answer for this project, also for what it sets later.
     #[serde(rename = "config.confirm")]
     ConfigConfirm {
         /// See [`EnvReview`].
         place: PathBuf,
-        seen: String,
-        /// The variables are to count.
+        /// Its variables and folders are to count.
         counts: bool,
     },
     #[serde(rename = "config.show")]
@@ -670,10 +670,10 @@ pub struct RemoteStart {
     /// How many more levels of spawns fit below it, if an agent asks. For a person this machine decides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remaining_depth: Option<u32>,
-    /// How much it may do unasked, at the most, as whoever asks does.
-    #[schemars(with = "Option<String>")]
-    #[serde(default, skip_serializing_if = "Approval::is_open")]
-    pub approval: Approval,
+    /// What an older build held it to. It counts no more, and a start that has it is still one that can be read.
+    #[schemars(skip)]
+    #[serde(default, skip_serializing)]
+    pub approval: IgnoredAny,
     /// The ID of the project that it was asked for in, when its directory was named instead of that. Only to say so if
     /// that directory is in another.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1449,7 +1449,7 @@ pub enum RefusedBy {
 }
 
 impl RefusedBy {
-    pub fn cause(self) -> &'static str {
+    fn cause(self) -> &'static str {
         match self {
             Self::Person => "the person declined",
             Self::Nobody => "no person was attached to decide",
@@ -1472,7 +1472,6 @@ pub fn shown_detail(summary: Option<&str>, detail: &Value) -> Option<String> {
     }
 }
 
-/// For a person.
 impl fmt::Display for RefusedTool {
     fn fmt(&self, to: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (tool, cause) = (&self.tool, self.by.cause());
@@ -1522,8 +1521,7 @@ pub struct ThreadState {
     pub exit_code: Option<i32>,
     pub exit_signal: Option<i32>,
     pub permissions: Vec<Permission>,
-    /// What it wasn't let do, with the arguments and the reasons. Only a person is told: the report has no more than the tools
-    /// and [`RefusedBy`].
+    /// What it wasn't let do, with the arguments and the reasons. The report says it too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refusals: Vec<RefusedTool>,
     /// Spawns whose reports the assignment waits for.

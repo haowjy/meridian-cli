@@ -17,8 +17,8 @@ use crate::LaunchMode;
 use crate::contract::{
     AdapterStep, ChatClient, CliAdapter, Connection, Harness, HarnessCapabilities, HttpFailure,
     HttpLine, HttpRequest, HttpServer, LaunchError, LaunchPlan, LaunchRequest, NewInstructions,
-    Owed, Phase, Readiness, SessionMode, StreamState, Surroundings, Usage, all_of, cancelled,
-    failed, text, withdrawn,
+    Owed, Phase, Readiness, SessionMode, StreamState, Surroundings, Usage, cancelled,
+    compaction_limit, failed, text, withdrawn,
 };
 use crate::events::{HarnessEvent, recorded_payload};
 use crate::policy::Policy;
@@ -35,6 +35,7 @@ const INTERRUPT_LIMIT_MS: u64 = 30_000;
 
 /// Our own requests' IDs. Those about a message end in its ID, and an answer's in the request's.
 const OPEN: &str = "open";
+const RULES: &str = "open:rules";
 const INSTRUCTIONS: &str = "open:instructions";
 const LEFTOVERS: &str = "open:leftovers";
 const LEFTOVERS_AGAIN: &str = "open:leftovers-again";
@@ -166,12 +167,35 @@ impl Harness for OpenCode {
         Ok(plan)
     }
 
+    fn asks(&self) -> bool {
+        true
+    }
+
     /// The TUI has no option for an effort.
     fn leaves_open(&self, policy: &Policy, mode: LaunchMode) -> Vec<String> {
         let effort = (mode == LaunchMode::NativeTui)
             .then(|| policy.effort.as_ref().map(|it| format!("the effort {it}")))
             .flatten();
-        effort.into_iter().chain(all_of(policy)).collect()
+        let has_ask = policy.opencode_rules.iter().any(|it| it.action == "ask");
+        let saved = has_ask.then(|| {
+            "ask rules for anything already saved as Always allow in this project".to_owned()
+        });
+        let has_command_rule = policy.opencode_rules.iter().any(|it| {
+            matches!(it.permission.as_str(), "bash" | "shell")
+                && it.pattern != "*"
+                && it.action != "allow"
+        });
+        let changed = has_command_rule.then(|| {
+            "the command rules: a plugin of yours can change a command before OpenCode checks it, and then these rules may not match"
+                .to_owned()
+        });
+        let limit = compaction_limit(policy);
+        effort
+            .into_iter()
+            .chain(limit)
+            .chain(saved)
+            .chain(changed)
+            .collect()
     }
 
     fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter> {
@@ -687,6 +711,16 @@ impl OpenCodeAdapter {
         if id == OPEN {
             return self.on_session(reply, out);
         }
+        if id == RULES {
+            if let Reply::Status(204, _) = reply {
+                return self.go_on(out);
+            }
+            let why = format!(
+                "the rules for its tools weren't taken: {}",
+                reply.describe()
+            );
+            return self.give_up("handshake_failed", &why, out);
+        }
         if id == INSTRUCTIONS {
             return match reply {
                 Reply::Status(204, _) => {
@@ -765,6 +799,16 @@ impl OpenCodeAdapter {
             let shown = json!({ "session": self.directory, "asked": asked });
             out.report("session in another directory", &shown);
         }
+        // A session keeps its rules, and a fork has its parent's.
+        let held = reply.data().map(|data| &data["permissions"]);
+        let ours = rules(&self.request.policy);
+        let Some(ask) = set_rules(&self.session_id, held, &ours, RULES.into()) else {
+            return self.go_on(out);
+        };
+        self.send(vec![ask], out);
+    }
+
+    fn go_on(&mut self, out: &mut AdapterStep) {
         match &self.request.mode {
             SessionMode::Fresh => self.instruct(out),
             _ => self.call(LEFTOVERS, "GET", self.path("/inbox"), None, out),
@@ -1326,7 +1370,7 @@ impl OpenCodeAdapter {
             id: id.into(),
             tool: tool.into(),
             detail: asked.clone(),
-            summary: None,
+            summary: asked_about(asked),
         });
         let fields = asked["fields"].as_array().cloned().unwrap_or_default();
         let ask = Ask {
@@ -1979,6 +2023,55 @@ fn event_id(event: &Value) -> Option<&str> {
 
 fn native_message(id: &str) -> String {
     format!("{MESSAGE_PREFIX}{id}")
+}
+
+/// The commands, files or addresses that a permission is asked for. A form has none.
+fn asked_about(asked: &Value) -> Option<String> {
+    let resources = asked["resources"].as_array()?.iter();
+    let resources: Vec<_> = resources.filter_map(Value::as_str).collect();
+    Some(resources.join(", ")).filter(|it| !it.is_empty())
+}
+
+/// The policy as rules of OpenCode's, of which the last that matches counts.
+pub(crate) fn rules(policy: &Policy) -> Vec<Value> {
+    policy
+        .opencode_rules
+        .iter()
+        .map(|rule| {
+            // Mars 0.57 still names them as OpenCode 1 did, and OpenCode 2's session API doesn't alias them.
+            let action = match rule.permission.as_str() {
+                "bash" => "shell",
+                "write" | "patch" => "edit",
+                "task" => "subagent",
+                other => other,
+            };
+            json!({
+                "action": action,
+                "resource": rule.pattern,
+                "effect": rule.action,
+            })
+        })
+        .collect()
+}
+
+/// Put our rules into the session, unless it already has them. OpenCode answers 204.
+pub(crate) fn set_rules(
+    session_id: &str,
+    held: Option<&Value>,
+    ours: &[Value],
+    id: String,
+) -> Option<HttpRequest> {
+    let held = held.filter(|it| !it.is_null());
+    let ours = json!(ours);
+    if held.is_some_and(|it| *it == ours) || (held.is_none() && ours == json!([])) {
+        return None;
+    }
+    Some(HttpRequest {
+        id,
+        method: "PATCH".into(),
+        path: format!("/api/session/{}", encoded(session_id)),
+        body: Some(json!({ "permissions": ours })),
+    })
 }
 
 /// Put ours into the session, or take away what an earlier process put there. OpenCode answers 204, also where there is none.

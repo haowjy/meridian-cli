@@ -1,5 +1,6 @@
 //! A [`Policy`] as Antigravity's own arguments, settings and hook, headless and in a TUI.
 
+use crate::contract::compaction_limit;
 use crate::policy::{Approval, HOOK_LIMIT_SECS, Policy, PolicyHook, undecided};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
@@ -143,8 +144,6 @@ pub(crate) fn leaves_open(policy: &Policy) -> Vec<String> {
     if policy.approval == Some(Approval::Confirm) {
         open.push("a question before each edit, as it asks only about commands".to_owned());
     }
-    if policy.compact_tokens.is_some() || policy.compact_percent.is_some() {
-        open.push("the compaction limit".to_owned());
-    }
+    open.extend(compaction_limit(policy));
     open
 }

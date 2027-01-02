@@ -7,12 +7,12 @@ use super::requests::{Asked, invalid};
 use super::state::{Created, Fact};
 use super::{Daemon, Shared};
 use crate::config::load::{
-    CompiledConfig, EnvStanding, ReloadError, load, resolve_project_identity, resolve_project_root,
+    CompiledConfig, ReloadError, load, resolve_project_identity, resolve_project_root,
 };
 use crate::config::schema::{ConfigWarning, MeridianConfig, ReadBy, Secrecy, key_meta};
 use crate::config::snapshot::{ConfigRow, config_row, config_rows};
 use crate::git::PROJECT_FILE;
-use crate::limits::{Caller, Limits, is_variable};
+use crate::limits::{Caller, is_variable};
 use crate::transport::error;
 use crate::wire::{
     ClientResponse, ConfigNotice, ConfigReloaded, ConfigSetting, ConfigShown, EnvReview,
@@ -60,12 +60,12 @@ impl Project {
         })
     }
 
-    /// A thread that begins in it, none of whose processes gets more than this.
-    pub fn created(&self, handle: String, at_birth: Limits) -> Created {
+    /// A thread that begins in it, none of whose processes gets more than this depth.
+    pub fn created(&self, handle: String, remaining_depth: u32) -> Created {
         Created {
             project_shared: self.shared,
             project_root: self.root.clone(),
-            ..Created::new(handle, self.id.clone(), at_birth)
+            ..Created::new(handle, self.id.clone(), remaining_depth)
         }
     }
 }
@@ -106,14 +106,13 @@ fn notice(warning: &ConfigWarning, caller: &Caller) -> ConfigNotice {
 
 /// Why the project's own variables and folders don't count, where they don't.
 fn env_notice(root: Option<&Path>, config: &CompiledConfig) -> Option<ConfigNotice> {
-    let is_declined = [&config.project_env, &config.project_folders]
-        .iter()
-        .any(|it| !it.values.is_empty() && it.standing == EnvStanding::Declined);
-    let declined = || {
-        "none of the project's own variables and folders counts, as the user has said. `meridian-next config confirm` asks again".to_owned()
-    };
-    let (code, message) = match is_declined {
-        true => ("declined_env", declined()),
+    let sets_some = !config.project_env.is_empty() || !config.project_folders.is_empty();
+    let (code, message) = match sets_some && config.project_agreed == Some(false) {
+        true => (
+            "declined_env",
+            "none of the project's own variables and folders counts, as the user has said. `meridian-next config confirm` asks again"
+                .to_owned(),
+        ),
         false => ("unconfirmed_env", unconfirmed(root, config)?),
     };
     Some(ConfigNotice {
@@ -190,13 +189,9 @@ impl Daemon {
 
     /// The configuration for one of a project's roots, or for outside of any.
     pub fn configuration(&self, root: Option<&Path>) -> io::Result<Arc<CompiledConfig>> {
-        self.with_project_env(root, self.unanswered_configuration(root)?)
-    }
-
-    /// The same, but whatever its owner has said of the project's own variables, none of them counts. **Nothing starts by this one.**
-    pub fn unanswered_configuration(&self, root: Option<&Path>) -> io::Result<Arc<CompiledConfig>> {
         let config = self.config.borrow_mut().fresh(root);
-        config.map_err(|problem| unusable(&problem))
+        let config = config.map_err(|problem| unusable(&problem))?;
+        self.with_project_env(root, config)
     }
 
     /// Take in what was changed meanwhile, so that what applies at once does so even when nobody asks.

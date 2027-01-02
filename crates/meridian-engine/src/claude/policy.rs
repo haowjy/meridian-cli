@@ -41,20 +41,38 @@ pub(crate) fn args(policy: &Policy) -> Vec<String> {
     args
 }
 
+pub(crate) fn needs_hook(policy: &Policy) -> bool {
+    !(policy.denied_commands.is_empty() && policy.asked_commands.is_empty())
+}
+
+/// What the hook prints to have the person asked, or Meridian for them. It holds with `--dangerously-skip-permissions` too.
+pub(crate) fn question(why: &str) -> Value {
+    json!({ "hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "ask",
+        "permissionDecisionReason": why,
+    } })
+}
+
 /// Null where there is nothing. Claude counts only the last `--settings`, so this goes into whatever else is given ([`merge`]).
 pub(crate) fn settings(policy: &Policy, hook: Option<&PolicyHook>) -> Value {
     let mut settings = Value::Null;
-    if !policy.denied_commands.is_empty()
-        && let Some(hook) = hook
-    {
+    if let Some(hook) = hook.filter(|_| needs_hook(policy)) {
         let command = hook.refusing_command("claude");
         let hook = json!([{ "type": "command", "command": command, "timeout": HOOK_LIMIT_SECS }]);
         let hooks = json!({ "PreToolUse": [{ "matcher": SHELLS, "hooks": hook }] });
         merge(&mut settings, json!({ "hooks": hooks }));
-        // For what another hook makes of a command, and where hooks are turned off.
-        let denied = policy.denied_commands.iter();
-        let denied: Vec<_> = denied.map(|it| format!("Bash({it})")).collect();
-        merge(&mut settings, json!({ "permissions": { "deny": denied } }));
+    }
+    // Those for commands are for what another hook makes of one, and where hooks are turned off.
+    let commands = |patterns: &[String]| -> Vec<_> {
+        let rules = patterns.iter().map(|it| format!("Bash({it})"));
+        rules.collect()
+    };
+    let asked = [&policy.asked_tools[..], &commands(&policy.asked_commands)].concat();
+    for (list, rules) in [("deny", commands(&policy.denied_commands)), ("ask", asked)] {
+        if !rules.is_empty() {
+            merge(&mut settings, json!({ "permissions": { list: rules } }));
+        }
     }
     if !policy.folders.is_empty() {
         let folders = json!({ "additionalDirectories": policy.folders });

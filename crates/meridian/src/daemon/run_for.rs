@@ -269,7 +269,6 @@ impl Daemon {
                     may_spawn: true,
                     // That is what fits below the spawn, and a caller has one level more.
                     remaining_depth: depth.map_or(u32::MAX, |it| it.saturating_add(1)),
-                    approval: start.approval,
                 })
             }
             _ => {

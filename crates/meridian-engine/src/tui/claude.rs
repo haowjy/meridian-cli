@@ -88,7 +88,7 @@ fn args(request: &TuiRequest) -> Result<Vec<String>, &'static str> {
         ..
     } = *request;
     let native_id = native_id.ok_or("Claude needs an ID for its session")?;
-    if !policy.denied_commands.is_empty() && policy_hook.is_none() {
+    if claude_policy::needs_hook(policy) && policy_hook.is_none() {
         return Err("nothing would hold this Claude to what its agent may do");
     }
     let is_settings = |arg: &String| arg == "--settings" || arg.starts_with("--settings=");

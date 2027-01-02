@@ -4,7 +4,7 @@
 use crate::LaunchMode;
 use crate::events::HarnessEvent;
 use crate::own_files::OwnFiles;
-use crate::policy::{Approval, Call, HookRefusal, Policy, PolicyHook};
+use crate::policy::{Approval, Call, HookAnswer, Policy, PolicyHook};
 pub use crate::surroundings::Surroundings;
 use crate::transcript::Conversations;
 use serde::{Deserialize, Serialize};
@@ -74,6 +74,10 @@ pub trait Harness: Sync {
     fn holds(&self, approval: Approval) -> bool {
         approval.is_open()
     }
+    /// Whether it takes a rule to ask before a tool or a command that holds in an open agent too, and for which a spawn asks Meridian.
+    fn asks(&self) -> bool {
+        false
+    }
     /// What of a policy its agent isn't held to, beside an approval that it can't hold: each as the end of a sentence about the CLI.
     /// It is said at the start.
     fn leaves_open(&self, policy: &Policy, _: LaunchMode) -> Vec<String> {
@@ -92,8 +96,12 @@ pub trait Harness: Sync {
         })
     }
     /// How the hook has a call refused.
-    fn hook_refusal(&self, why: String) -> HookRefusal {
-        HookRefusal::Fail(why)
+    fn hook_refusal(&self, why: String) -> HookAnswer {
+        HookAnswer::Fail(why)
+    }
+    /// How the hook has the person asked about one. Without a way to ask, nothing runs.
+    fn hook_question(&self, why: String) -> HookAnswer {
+        self.hook_refusal(why)
     }
     /// The part of its settings that holds its agent to the policy, where that takes a place of the person's own settings: a CLI
     /// may count only one of two lists. An error where theirs can't be read, as theirs would then be lost.
@@ -456,14 +464,19 @@ impl LaunchPlan {
     }
 }
 
+/// For a CLI that takes none.
+pub(crate) fn compaction_limit(policy: &Policy) -> Option<String> {
+    let has_limit = policy.compact_tokens.is_some() || policy.compact_percent.is_some();
+    has_limit.then(|| "the compaction limit".to_owned())
+}
+
 /// For a CLI that takes nothing of a policy but the effort.
 pub(crate) fn all_of(policy: &Policy) -> Vec<String> {
     let named =
         |what: &str, it: &[String]| (!it.is_empty()).then(|| format!("{what} {}", it.join(", ")));
-    let has_limit = policy.compact_tokens.is_some() || policy.compact_percent.is_some();
-    let limit = has_limit.then(|| "the compaction limit".to_owned());
     let tools = named("the denied tools", &policy.denied_tools);
     let commands = named("the denied commands", &policy.denied_commands);
+    let limit = compaction_limit(policy);
     tools.into_iter().chain(commands).chain(limit).collect()
 }
 

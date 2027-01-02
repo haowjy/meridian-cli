@@ -301,7 +301,6 @@ impl Home {
         };
         let confirm = ClientRequest::ConfigConfirm {
             place: it.place,
-            seen: it.seen,
             counts,
         };
         let answer = self.ask(Claim::Owner, None, confirm);

@@ -10,7 +10,7 @@ use crate::contract::{
     Usage, cancelled, failed, text, text_if_any,
 };
 use crate::events::{HarnessEvent, shown_command};
-use crate::policy::{Approval, Policy};
+use crate::policy::{Approval, HookAnswer, Policy};
 use crate::transcript::Conversations;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -107,7 +107,7 @@ impl Harness for Claude {
 
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
         let mut args = args(request);
-        if !request.policy.denied_commands.is_empty() && request.policy_hook.is_none() {
+        if policy::needs_hook(&request.policy) && request.policy_hook.is_none() {
             let cli = self.name();
             return Err(LaunchError::PolicyNotHeld { cli });
         }
@@ -132,6 +132,14 @@ impl Harness for Claude {
 
     fn holds(&self, _: Approval) -> bool {
         true
+    }
+
+    fn asks(&self) -> bool {
+        true
+    }
+
+    fn hook_question(&self, why: String) -> HookAnswer {
+        HookAnswer::Print(policy::question(&why).to_string())
     }
 
     fn leaves_open(&self, policy: &Policy, _: LaunchMode) -> Vec<String> {

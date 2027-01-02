@@ -12,7 +12,7 @@ use crate::contract::{
 };
 use crate::events::HarnessEvent;
 use crate::own_files::OwnFiles;
-use crate::policy::{Approval, Call, HookRefusal, Policy};
+use crate::policy::{Approval, Call, HookAnswer, Policy};
 use crate::transcript::Conversations;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -166,8 +166,8 @@ impl Harness for Agy {
         })
     }
 
-    fn hook_refusal(&self, why: String) -> HookRefusal {
-        HookRefusal::Print(policy::refusal(&why).to_string())
+    fn hook_refusal(&self, why: String) -> HookAnswer {
+        HookAnswer::Print(policy::refusal(&why).to_string())
     }
 
     fn policy_settings(

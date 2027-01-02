@@ -290,7 +290,6 @@ impl There {
             harness: HarnessKind::deserialize(&spawn["harness"]).ok(),
             model: text("model"),
             effort: text("effort"),
-            approval: Approval::deserialize(&spawn["approval"]).ok(),
         }
     }
 }
@@ -305,9 +304,6 @@ pub struct Created {
     pub parent: Option<String>,
     /// How many more levels of spawns fit below it, at the most and for good.
     pub remaining_depth: u32,
-    /// And how much its agent may do unasked, at the most, until the person says otherwise.
-    #[serde(default, skip_serializing_if = "Approval::is_open")]
-    pub approval: Approval,
     /// Of one that was over when it got here: how to continue it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipe: Option<Recipe>,
@@ -351,13 +347,12 @@ pub struct Created {
 }
 
 impl Created {
-    pub fn new(handle: String, project: String, at_birth: Limits) -> Self {
+    pub fn new(handle: String, project: String, remaining_depth: u32) -> Self {
         Self {
             handle,
             project,
             parent: None,
-            remaining_depth: at_birth.remaining_depth,
-            approval: at_birth.approval,
+            remaining_depth,
             recipe: None,
             forked_from: None,
             from_threads: Vec::new(),
@@ -892,7 +887,6 @@ pub struct State {
     pub project: String,
     pub parent: Option<String>,
     depth_at_birth: u32,
-    approval_at_birth: Approval,
     pub created_ms: u64,
     pub updated_ms: u64,
     /// With `harness` and `native_store` it names the conversation for good.
@@ -1098,7 +1092,6 @@ impl State {
         Limits {
             may_spawn: true,
             remaining_depth: self.depth_at_birth,
-            approval: self.approval_at_birth,
         }
     }
 
@@ -1196,7 +1189,6 @@ impl State {
                 self.project = created.project;
                 self.parent = created.parent;
                 self.depth_at_birth = created.remaining_depth;
-                self.approval_at_birth = created.approval;
                 self.created_ms = ts_ms;
                 self.forked_from = created.forked_from;
                 self.from_threads = created.from_threads;

@@ -19,7 +19,7 @@ use crate::limits::{Caller, Limits};
 use crate::places::{Place, Places};
 use crate::wire::{Accepted, ClientResponse, Forked, NewSpawn, Task};
 use meridian_engine::LaunchMode;
-use meridian_engine::adapter::{Approval, HarnessKind};
+use meridian_engine::adapter::HarnessKind;
 use std::cell::RefCell;
 use std::io;
 use std::path::PathBuf;
@@ -77,7 +77,6 @@ impl Daemon {
             harness: new.harness,
             model: new.model.take(),
             effort: new.effort.take(),
-            approval: new.approval,
         };
         let choice = handoff.choose(asked, std::mem::take(&mut new.skills), None);
         if !choice.asks_mars() && choice.chosen.harness.is_none() {
@@ -98,7 +97,7 @@ impl Daemon {
             )
             .await?;
         new.model = chosen.model;
-        (new.effort, new.approval) = (chosen.effort, chosen.approval);
+        new.effort = chosen.effort;
         Ok(Prepared {
             env,
             warnings,
@@ -161,10 +160,6 @@ impl Daemon {
                 let mut recipe = copied.recipe_within(limits);
                 let overrides = Overrides::from(&**forked);
                 recipe.own_in_fork = overrides.own_in_copy(&recipe);
-                if forked.approval.is_some() {
-                    // As it is asked for, whatever its parent's was.
-                    recipe.limits.approval = Approval::Open;
-                }
                 overrides.apply(&mut recipe, profile.as_deref(), &mut texts, project)?;
                 (recipe, texts, Some(&copied.before))
             }
@@ -257,7 +252,7 @@ impl Daemon {
             forked_from: copied.as_ref().map(|it| it.parent.clone()),
             from_threads: handoff.ids(),
             asked_by: Some(self.caller_record(asked)),
-            ..project.created(handle.clone(), cleared.at_birth)
+            ..project.created(handle.clone(), cleared.recipe().limits.remaining_depth)
         };
         let mut facts = vec![Fact::ThreadCreated(Box::new(created))];
         // Those that its parent's conversation went by.

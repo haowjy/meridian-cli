@@ -33,7 +33,7 @@ ended by itself the host says `Input::Ended`** before it ends what is left, or t
 each CLI, `<cli>/policy.rs`, turns it into arguments and settings for both: put nothing of it anywhere else. Beside it the user's own settings
 stay in force, and only narrow it. What a CLI can't be held to it says in `leaves_open`: a rule that is neither applied nor said there is a bug.
 Give a launch the `policy_hook`, and last what `setup::policy_settings` finds; **an error there is a reason to stop**.
-[How each CLI is held](.context/clis.md#what-holds-an-agent-to-its-policy) says why no CLI's own rules for commands are used, and
+[How each CLI is held](.context/clis.md#what-holds-an-agent-to-its-policy) says why a CLI's own rules for commands aren't enough, and
 [what each does in another directory](.context/clis.md#an-agent-that-works-elsewhere-than-its-cli-starts) says how `Policy::folders` opens a linked worktree.
 
 **Before you change a CLI's module, read its section in [.context/clis.md](.context/clis.md).** What was found of a CLI
@@ -204,18 +204,3 @@ it after each update of `agy`.
 `tests/gate.rs` is the gate, run on all three systems by `rust.yml`. Its processes are
 modes of `tests/support/fake_cli.rs`, and each ends by itself within 30 seconds. The
 `MERIDIAN_ENGINE_PAUSE_*` variables, which hold a launch still, work in debug builds only.
-
-## Whose tool a process is
-
-`agent_behind` says which CLI's agent runs a process, and `platform::is_persons` whether a person does.
-
-- **Parents tell** (`platform::lineage`), and what isn't found that way has detached itself. A CLI's job on Windows
-  doesn't tell: Git Bash takes its programs out of a job that lets them go, as a TUI's does.
-- **On Unix a parent's number is believed only when the child still names it after the parent was read.** Start times
-  can't stand in for that: macOS takes them from a clock that people set. Windows names a dead parent for ever, so there
-  the start times have to do.
-- **On Windows a parent that has ended still counts while it can be opened.** `env -i` in Git Bash always leaves one in
-  between, and Git Bash holds on to it.
-- **A terminal alone doesn't show a person**: Codex and `agy` open one for each of their tools. What counts is who opened
-  it, the CLI or a terminal program. On Windows that is the parent of the console's host, and an ordinary console, such as
-  the hidden one a tool gets, is nobody's terminal.
