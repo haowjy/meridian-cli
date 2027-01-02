@@ -346,7 +346,7 @@ pub fn why_unknown(connection: HubConnection) -> Option<String> {
         HubConnection::Connecting => {
             "The connection to the hub is only being made, so nobody can say yet who is there. Ask again in a moment."
         }
-        HubConnection::Waiting | HubConnection::Unusable => {
+        HubConnection::Waiting => {
             return Some(format!(
                 "There is no connection to the hub, so nobody can say who is there. `{} hub status` says why.",
                 program()

@@ -6,7 +6,7 @@
 //!
 //! **Only a record with the trusted fingerprint says a trusted machine's kind** (`Judged::record`). Don't store the
 //! kind: a fingerprint can be replaced without the hub, and then nobody here knows it. This machine's own kind is
-//! that of its identity, whatever `hub.kind` says by now.
+//! that of its identity.
 //!
 //! **`check` is the one rule for what may be trusted together**, used before writing and after reading. A second rule
 //! beside it could write a file that is refused from then on.

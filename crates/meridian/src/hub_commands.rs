@@ -20,29 +20,23 @@ use std::process::ExitCode;
 
 const SERVER_USAGE: &str = "\
 \x20 meridian-next hub serve [options]
-      Run a hub, where your machines find each other. It runs here until it is ended, and can be started
-      again at any time. It prints its address and ID.
-      --listen <address>:<port>    by default 127.0.0.1:7447, for a proxy with TLS on this machine, such as
-                                   `tailscale serve` or Caddy. Any other address needs the next two
-      --tls-cert <path>            its certificate and those above it, in PEM. Read again when renewed
-      --tls-key <path>             the certificate's key, in PEM
+      Run a hub, where your machines find each other. Prints its address and ID.
+      --listen <address>:<port>    default 127.0.0.1:7447 (for a TLS proxy); any other address needs TLS
+      --tls-cert <path>            certificate chain in PEM (re-read when renewed)
+      --tls-key <path>             certificate key in PEM
   meridian-next hub token create [--kind <machine|sandbox>] [--ttl <time>] [--uses <number>]
-      Print a token that lets a machine join. By default for one machine, within 15m. Whoever has it can
-      join in its place. So paste it where `hub join` asks for it, or send it there without showing it:
+      Print an enrollment token (default: 1 use, 15m). Pipe directly to avoid showing it:
       meridian-next hub token create | ssh <machine> meridian-next hub join <address>
       --ttl <time>                 a number and s, m, h or d
       --uses <number>              how many machines it lets in
   meridian-next hub revoke <machine>
-      Never connect this machine again, given by its name or ID. A name that more than one machine has, or
-      had before it left or was revoked, does nothing but list them: then give the ID. Use it for a machine that was stolen, and
-      for a home you gave away or can't reach: only this ends its key. `hub leave` doesn't, as the machine
-      needs it to join again. When a revoked one joins again, with a new token, it gets a new key. The machines
-      that trust the old one still have to remove it themselves.
+      Never connect this machine again (by name or ID; if a name matches several, lists them). Ends its key;
+      rejoining gets a new one. Machines that trust the old key still remove it themselves.
   meridian-next hub unquarantine <machine>
-      Let a machine, named as for `revoke`, connect again that was shut out because two copies of it ran. Run `hub leave` on the
-      copy first. The other comes back by itself.
-  These four take --data-dir <path>, where the hub keeps its key, machines and tokens: by default
-  hub-server in Meridian's home. Only your own user may have access to it. An agent can't use the last three.
+      Let a machine connect again after two copies ran (named as for `revoke`). Run `hub leave` on the copy
+      first; the other reconnects by itself.
+  These four take --data-dir <path> (default: hub-server in Meridian's home, owner-only). An agent can't use
+  the last three.
 ";
 
 pub use own::{AGENT_USAGE, Command as OwnCommand};
@@ -75,11 +69,11 @@ pub enum Action {
     Ask(AdminRequest),
 }
 
-fn parse_kind(name: Option<String>) -> Result<Kind, String> {
-    match name.as_deref() {
-        None | Some("machine") => Ok(Kind::Machine),
-        Some("sandbox") => Ok(Kind::Sandbox),
-        Some(other) => Err(format!("--kind is machine or sandbox, not {other}")),
+fn parse_kind(name: &str) -> Result<Kind, String> {
+    match name {
+        "machine" => Ok(Kind::Machine),
+        "sandbox" => Ok(Kind::Sandbox),
+        other => Err(format!("--kind is machine or sandbox, not {other}")),
     }
 }
 
@@ -136,7 +130,8 @@ impl Command {
                 Action::Serve { listen, tls }
             }
             "token create" => {
-                let kind = parse_kind(args.value("--kind")?)?;
+                let kind = args.value("--kind")?;
+                let kind = kind.map_or(Ok(Kind::Machine), |it| parse_kind(&it))?;
                 let ttl = args.value("--ttl")?;
                 let ttl = parse_ttl(ttl.as_deref().unwrap_or(DEFAULT_TTL));
                 let ttl_seconds = ttl.ok_or("--ttl needs a time such as 15m or 2h")?;
