@@ -1,15 +1,16 @@
 //! Claude Code, as `claude -p` with stream-json both ways.
 
-mod task_dir;
+pub(crate) mod policy;
 mod transcript;
 
-use crate::checkouts::UserFiles;
+use crate::LaunchMode;
 use crate::contract::{
     AdapterStep, ChatClient, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan,
     LaunchRequest, NewInstructions, Owed, Phase, Readiness, SessionMode, Surroundings, Timer,
     Usage, cancelled, failed, text, text_if_any,
 };
 use crate::events::HarnessEvent;
+use crate::policy::{Approval, Policy};
 use crate::transcript::Conversations;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -106,7 +107,12 @@ impl Harness for Claude {
 
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
         let mut args = args(request);
-        if let Some(settings) = &request.task_dir_settings {
+        if !request.policy.denied_commands.is_empty() && request.policy_hook.is_none() {
+            let cli = self.name();
+            return Err(LaunchError::PolicyNotHeld { cli });
+        }
+        let settings = policy::settings(&request.policy, request.policy_hook.as_ref());
+        if !settings.is_null() {
             args.extend(["--settings".into(), settings.to_string().into()]);
         }
         let mut plan = LaunchPlan::new(self, request, "claude", args, Some(CONFIG_VARIABLE))?;
@@ -124,15 +130,12 @@ impl Harness for Claude {
         Box::new(ClaudeAdapter::new(request))
     }
 
-    fn task_dir_settings(
-        &self,
-        request: &LaunchRequest,
-        files: &UserFiles,
-    ) -> Result<Option<Value>, String> {
-        let Some(task_dir) = &request.task_dir else {
-            return Ok(None);
-        };
-        task_dir::settings(request, files, task_dir).map(Some)
+    fn holds(&self, _: Approval) -> bool {
+        true
+    }
+
+    fn leaves_open(&self, policy: &Policy, _: LaunchMode) -> Vec<String> {
+        policy::leaves_open(policy)
     }
 
     fn refuses_message(&self, text: &str) -> Option<&'static str> {
@@ -159,9 +162,6 @@ fn args(request: &LaunchRequest) -> Vec<OsString> {
     if let Some(model) = &request.model {
         flag("--model", model.into());
     }
-    if let Some(effort) = &request.effort {
-        flag("--effort", effort.into());
-    }
     match (&request.system_prompt_file, &request.system_prompt) {
         (Some(file), _) => flag("--append-system-prompt-file", file.into()),
         (None, Some(prompt)) => flag("--append-system-prompt", prompt.into()),
@@ -170,6 +170,11 @@ fn args(request: &LaunchRequest) -> Vec<OsString> {
     if request.instructions_changed {
         args.extend(NOT_THE_FIRST.map(OsString::from));
     }
+    args.extend(
+        policy::args(&request.policy)
+            .into_iter()
+            .map(OsString::from),
+    );
     args
 }
 

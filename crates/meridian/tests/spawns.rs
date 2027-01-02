@@ -483,7 +483,8 @@ fn a_repeated_request_does_nothing_more() {
     assert!(matches!(other, ClientResponse::Error { .. }), "{other:?}");
     let inputs = home.project().join("inputs");
     let inputs: Vec<_> = std::fs::read_dir(inputs).unwrap().collect();
-    assert_eq!(inputs.len(), 1);
+    // The instructions, and what the agent is held to.
+    assert_eq!(inputs.len(), 2);
 }
 
 #[test]

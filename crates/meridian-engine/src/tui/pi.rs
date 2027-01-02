@@ -1,7 +1,7 @@
 //! Pi's TUI. Meridian's extension tells which conversation is on its screen, by the same hook as Claude's.
 
 use super::{CHAT, Instructions, Plugin, Tui, TuiRequest, utf8};
-use crate::pi::Pi;
+use crate::pi::{Pi, policy_args};
 
 /// Pi shows this name at each start.
 const EXTENSION: &str = "meridian-next.ts";
@@ -26,6 +26,7 @@ impl Tui for Pi {
         let model = request.model.map(|model| ["--model", model]);
         let ours = [extension.map(|it| ["--extension", it]), session, model];
         let args = ours.into_iter().flatten().flatten().map(str::to_owned);
+        let args = args.chain(policy_args(request.policy));
         Ok(args.chain(request.passed.iter().cloned()).collect())
     }
 

@@ -20,7 +20,7 @@ use crate::mars::Inherited;
 use crate::places::Place;
 use crate::transport::error;
 use crate::wire::{ClientRequest, ClientResponse, ThreadRef, ThreadState, WorkItem};
-use meridian_engine::adapter::HarnessKind;
+use meridian_engine::adapter::{Approval, HarnessKind};
 use meridian_engine::{LaunchMode, plain_path};
 use serde_json::json;
 use std::cell::Cell;
@@ -44,6 +44,8 @@ pub struct Chosen {
     pub agent: Option<String>,
     pub harness: Option<HarnessKind>,
     pub model: Option<String>,
+    pub effort: Option<String>,
+    pub approval: Option<Approval>,
 }
 
 impl State {
@@ -53,6 +55,8 @@ impl State {
                 agent: recipe.agent.clone(),
                 harness: recipe.harness_chosen.then_some(recipe.harness),
                 model: recipe.model_override.clone(),
+                effort: recipe.effort_override.clone(),
+                approval: recipe.approval_override,
             },
             Some(Runs::There(remote)) => remote.asked.chosen(),
             None => Chosen::default(),
@@ -82,6 +86,8 @@ pub struct Settled {
     pub harness: Option<HarnessKind>,
     /// Absent beside a profile, which has it.
     pub model: Option<String>,
+    pub effort: Option<String>,
+    pub approval: Option<Approval>,
     pub profile: Option<Profile>,
     pub warnings: Vec<String>,
 }
@@ -161,6 +167,7 @@ impl Handoff {
         asked.agent = agent.filter(is_named);
         let harness = chosen.harness.filter(|_| asked.harness.is_none());
         let model = chosen.model.clone().filter(|_| asked.model.is_none());
+        let effort = chosen.effort.clone().filter(|_| asked.effort.is_none());
         if asked.agent.is_some() || !skills.is_empty() {
             return Choice {
                 chosen: asked,
@@ -169,6 +176,7 @@ impl Handoff {
                 inherited: Inherited {
                     harness: harness.map(|it| it.name().to_owned()),
                     model,
+                    effort,
                     outranks_profile: !is_switched,
                 },
                 taken,
@@ -184,6 +192,7 @@ impl Handoff {
         };
         taken.extend(harness.map(|it| format!("harness {}", it.name())));
         taken.extend(model.iter().map(|it| format!("model {it}")));
+        taken.extend(effort.iter().map(|it| format!("effort {it}")));
         let left_out = left_out.map(|it| {
             let name = &source.state.handle;
             let harness = source.state.harness.map_or("its harness", HarnessKind::name);
@@ -194,6 +203,8 @@ impl Handoff {
                 agent: None,
                 harness: goes_to,
                 model: asked.model.or(model),
+                effort: asked.effort.or(effort),
+                approval: asked.approval,
             },
             taken,
             warnings: left_out.into_iter().collect(),
@@ -450,12 +461,33 @@ impl Daemon {
             }
             false => None,
         };
-        let Chosen { harness, model, .. } = choice.chosen.clone();
+        let Chosen {
+            harness,
+            model,
+            effort,
+            mut approval,
+            ..
+        } = choice.chosen.clone();
+        let mut choice = choice;
+        // It may only narrow what the new one would get, which its own agent or the settings say.
+        if approval.is_none()
+            && let Some(inherited) = handoff.first().and_then(|(_, it)| it.approval)
+        {
+            let own = profile.as_ref().map(Profile::approval).transpose()?;
+            let primary = &project.config.effective_config.primary;
+            let primary = primary.approval.filter(|_| mode == LaunchMode::NativeTui);
+            if inherited < own.flatten().or(primary).unwrap_or_default() {
+                choice.taken.push(format!("approval {inherited}"));
+                approval = Some(inherited);
+            }
+        }
         let mut warnings = handoff.notes(choice, profile.as_ref());
         warnings.extend(profile.iter().flat_map(Profile::warnings));
         Ok(Settled {
             harness,
             model: model.filter(|_| profile.is_none()),
+            effort,
+            approval,
             profile,
             warnings,
         })

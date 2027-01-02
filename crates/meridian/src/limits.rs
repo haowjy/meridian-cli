@@ -8,7 +8,7 @@
 use crate::places::{Place, Places};
 use crate::platform;
 use crate::transport::{HOME_VARIABLE, error, hash};
-use meridian_engine::adapter::{HarnessKind, ToolCaller};
+use meridian_engine::adapter::{Approval, HarnessKind, ToolCaller};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -33,12 +33,16 @@ pub fn refused(message: impl Into<String>) -> io::Error {
     error(io::ErrorKind::PermissionDenied, message)
 }
 
-/// What one process may start. Its profile says whether it may start spawns, and whoever started it how deep they go.
+/// What one process may start. Its profile says whether it may start spawns, and whoever started it how deep they go and what they
+/// may do unasked. Of a thread at its birth: the most that any process of it gets, until the person says otherwise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limits {
     pub may_spawn: bool,
     /// How many more levels of spawns fit below it.
     pub remaining_depth: u32,
+    /// Its own, and nothing below it is more open. A CLI that can't be held to it runs open, and then only what is below it is held.
+    #[serde(default, skip_serializing_if = "Approval::is_open")]
+    pub approval: Approval,
 }
 
 impl Limits {
@@ -60,6 +64,7 @@ impl Limits {
         Self {
             may_spawn: self.may_spawn && other.may_spawn,
             remaining_depth: self.remaining_depth.min(other.remaining_depth),
+            approval: self.approval.min(other.approval),
         }
     }
 }
@@ -266,6 +271,8 @@ impl PythonCaller {
             limits: Limits {
                 may_spawn: !refuses,
                 remaining_depth: deepest.min(PYTHON_MAX_DEPTH).saturating_sub(depth),
+                // It says nothing of that.
+                approval: Approval::Open,
             },
             is_sandboxed,
             project_dir: given(PROJECT_VARIABLE),
@@ -485,45 +492,53 @@ impl Caller {
         (!self.is_owner()).then(|| self.key())
     }
 
-    /// Where a spawn of the caller's works, and how many more levels of spawns fit below it. `max_depth` is how many spawns deep a
-    /// person's own can go.
-    pub fn child(&self, place: &Place, max_depth: u32) -> io::Result<(PathBuf, u32)> {
+    /// Where a spawn of the caller's works, and the most that it gets. `max_depth` is how many spawns deep a person's own can go.
+    pub fn child(&self, place: &Place, max_depth: u32) -> io::Result<(PathBuf, Limits)> {
         let task_dir = place.look()?;
-        let depth = self.depth_below(max_depth)?;
-        Ok((task_dir, depth))
+        let limits = self.below(max_depth)?;
+        Ok((task_dir, limits))
     }
 
     /// The same for a person's chat. Every level of spawns fits below it.
-    pub fn chat(&self, place: &Place, max_depth: u32) -> io::Result<(PathBuf, u32)> {
+    pub fn chat(&self, place: &Place, max_depth: u32) -> io::Result<(PathBuf, Limits)> {
         self.child(place, max_depth.saturating_add(1))
     }
 
-    fn depth_below(&self, max_depth: u32) -> io::Result<u32> {
+    fn below(&self, max_depth: u32) -> io::Result<Limits> {
         self.may_start()?;
-        let levels = self
-            .limits()?
-            .map_or(max_depth, |it| it.remaining_depth.min(max_depth));
+        let own = self.limits()?.unwrap_or(Limits {
+            may_spawn: true,
+            remaining_depth: max_depth,
+            approval: Approval::Open,
+        });
+        let levels = own.remaining_depth.min(max_depth);
         let none = || refused("`spawn.max_depth` is 0 here, so there are no spawns");
-        levels.checked_sub(1).ok_or_else(none)
+        Ok(Limits {
+            remaining_depth: levels.checked_sub(1).ok_or_else(none)?,
+            ..own
+        })
     }
 
-    /// How many levels of spawns fit below a dormant thread when the caller wakes it: never more than at its birth, nor, when the
-    /// caller asks for work, more than fit below a new spawn of the caller's.
-    pub fn waking_depth(
+    /// The most that a dormant thread gets when the caller wakes it: never more than at its birth, nor, when the caller asks for work,
+    /// more than a new spawn of the caller's. A note asks for none, and still has an agent work that may be more open than the caller.
+    pub fn waking(
         &self,
-        at_birth: u32,
+        at_birth: Limits,
         places: &Places,
         note: bool,
         max_depth: u32,
-    ) -> io::Result<u32> {
+    ) -> io::Result<Limits> {
         places.must_be_there()?;
-        if self.is_owner() {
+        let Some(own) = self.limits()? else {
             return Ok(at_birth);
-        }
+        };
         self.may_start()?;
         match note {
-            true => Ok(at_birth),
-            false => Ok(at_birth.min(self.depth_below(max_depth)?)),
+            true => Ok(Limits {
+                approval: at_birth.approval.min(own.approval),
+                ..at_birth
+            }),
+            false => Ok(at_birth.and(self.below(max_depth)?)),
         }
     }
 

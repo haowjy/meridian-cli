@@ -154,6 +154,7 @@ impl Daemon {
         let token = self.key.token(&thread.handle, proc_num);
         let tui_server = recipe.mode == LaunchMode::NativeTui;
         let prompt = recipe.system_prompt_hash.as_ref();
+        let policy = recipe.held_to_hash.as_ref();
         let launch = ShimLaunch {
             attempt_id: attempt_id.to_owned(),
             thread_handle: thread.handle.clone(),
@@ -169,12 +170,10 @@ impl Daemon {
             },
             model: recipe.model_there().map(str::to_owned),
             cwd: recipe.places.cwd.clone(),
-            task_dir: Some(&recipe.places.task_dir)
-                .filter(|it| **it != recipe.places.cwd)
-                .cloned(),
             resume: recipe.resume.clone(),
             fork: recipe.fork.clone(),
             system_prompt_file: prompt.map(|hash| thread.input_path(hash)),
+            policy_file: policy.map(|hash| thread.input_path(hash)),
             instructions_name: recipe.instructions().to_owned(),
             instructions_changed: false,
             env: child_environment(

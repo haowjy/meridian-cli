@@ -1,7 +1,7 @@
 //! The configuration as the daemon uses it: which project a directory is in, what `config` says, and
 //! starting warm threads by a new one.
 
-use super::confirmed::open_env;
+use super::confirmed::unconfirmed;
 use super::requests::{Asked, invalid};
 use super::state::{Created, Fact};
 use super::{Daemon, Shared};
@@ -11,7 +11,7 @@ use crate::config::load::{
 use crate::config::schema::{ConfigWarning, MeridianConfig, ReadBy, Secrecy, key_meta};
 use crate::config::snapshot::{ConfigRow, config_row, config_rows};
 use crate::git::PROJECT_FILE;
-use crate::limits::{Caller, is_variable};
+use crate::limits::{Caller, Limits, is_variable};
 use crate::transport::error;
 use crate::wire::{
     ClientResponse, ConfigNotice, ConfigReloaded, ConfigSetting, ConfigShown, EnvReview,
@@ -51,12 +51,12 @@ impl Project {
         Ok(Self { config, ..self })
     }
 
-    /// A thread that begins in it, with so many levels of spawns below it.
-    pub fn created(&self, handle: String, depth: u32) -> Created {
+    /// A thread that begins in it, none of whose processes gets more than this.
+    pub fn created(&self, handle: String, at_birth: Limits) -> Created {
         Created {
             project_shared: self.shared,
             project_root: self.root.clone(),
-            ..Created::new(handle, self.id.clone(), depth)
+            ..Created::new(handle, self.id.clone(), at_birth)
         }
     }
 }
@@ -95,15 +95,17 @@ fn notice(warning: &ConfigWarning, caller: &Caller) -> ConfigNotice {
     }
 }
 
-/// Why the project's own variables don't count, where they don't.
+/// Why the project's own variables and folders don't count, where they don't.
 fn env_notice(root: Option<&Path>, config: &CompiledConfig) -> Option<ConfigNotice> {
-    let is_declined = config.project_env.standing == EnvStanding::Declined;
+    let is_declined = [&config.project_env, &config.project_folders]
+        .iter()
+        .any(|it| !it.values.is_empty() && it.standing == EnvStanding::Declined);
     let declined = || {
-        "none of the project's own variables counts, as the user has said. `meridian-next config confirm` asks again".to_owned()
+        "none of the project's own variables and folders counts, as the user has said. `meridian-next config confirm` asks again".to_owned()
     };
     let (code, message) = match is_declined {
         true => ("declined_env", declined()),
-        false => ("unconfirmed_env", open_env(root, config)?),
+        false => ("unconfirmed_env", unconfirmed(root, config, true)?),
     };
     Some(ConfigNotice {
         code: code.to_owned(),

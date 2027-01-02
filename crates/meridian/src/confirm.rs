@@ -1,4 +1,4 @@
-//! `meridian-next config confirm`: whoever is at the terminal looks at the variables that their project sets, also at those they answered for
+//! `meridian-next config confirm`: whoever is at the terminal looks at what their project sets for every agent, also at what they answered for
 //! before.
 
 use crate::client::{Client, unexpected};
@@ -16,10 +16,13 @@ pub async fn confirm(client: &Client, directory: PathBuf) -> io::Result<String> 
     while let Some(env) = review {
         match client.settle(&env).await? {
             Some(true) => {
-                return Ok("The variables count for every agent that starts in this project, until one of them changes.".to_owned());
+                return Ok("They count for every agent that starts in this project, until one of them changes.".to_owned());
             }
             Some(false) => {
-                return Ok("Agents start without the variables. You are asked again when one of them changes.".to_owned());
+                return Ok(
+                    "Agents start without them. You are asked again when one of them changes."
+                        .to_owned(),
+                );
             }
             None => review = look(client, &directory).await?,
         }

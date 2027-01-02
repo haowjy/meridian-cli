@@ -771,6 +771,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "tungstenite",
  "windows-sys 0.59.0",

@@ -12,9 +12,10 @@ use meridian::config::load::{
 #[cfg(unix)]
 use meridian::config::schema::RemoteAccess;
 use meridian::config::schema::{
-    Access, ApplyTier, Approval, ConfigScope, HookAction, KEY_CATALOG, MergeOp, Sandbox, ValueKind,
+    Access, ApplyTier, ConfigScope, HookAction, KEY_CATALOG, MergeOp, Sandbox, ValueKind,
 };
 use meridian::config::snapshot::{ConfigStore, config_row, config_rows};
+use meridian_engine::adapter::Approval;
 
 struct Files {
     _directory: tempfile::TempDir,
@@ -205,11 +206,11 @@ fn a_file_that_is_being_replaced_never_counts_as_missing() {
 }
 
 /// Each key that `meridian.toml` may set, by what an agent that writes it there can change of what starts later. **A new one belongs in
-/// one of these, or it is the user's alone** (`UserOnly`, `UserAndLocal`).
+/// one of these, or it is the user's alone** (`UserOnly`).
 const JUDGED: [(&str, &[&str]); 6] = [
     (
         "the owner confirms each change (`daemon/confirmed.rs`)",
-        &["env.<name>"],
+        &["env.<name>", "workspace.<name>.path"],
     ),
     (
         "it can only make narrower what the user has set: `Min`, `Union` or `Strictest`",
@@ -219,6 +220,7 @@ const JUDGED: [(&str, &[&str]); 6] = [
             "primary.sandbox",
             "primary.approval",
             "context.<name>.access",
+            "workspace.<name>.access",
         ],
     ),
     (
@@ -331,17 +333,26 @@ fn a_project_cannot_set_what_is_the_users() {
 }
 
 #[test]
-fn workspace_comes_from_the_user_and_the_local_file_only() {
+fn a_projects_folders_are_set_aside_until_they_count() {
     let files = Files::new();
     files
-        .project("[workspace.a]\npath = '..'")
+        .user("[workspace.a]\npath = '/mine'\naccess = 'ro'")
+        .project("[workspace.a]\npath = '..'\naccess = 'rw'\n[workspace.b]\npath = '../its'")
         .local("[workspace.b]\npath = '../b'");
-    let config = files.valid();
-    let code = ("ignored_workspace_in_project", "workspace.a.path");
-    assert_eq!(codes(&config), [code]);
-    let workspace = &config.effective_config.workspace;
-    assert_eq!(workspace.len(), 1);
-    assert_eq!(workspace["b"].path, files.project.join("../b"));
+    let mut config = files.valid();
+    assert_eq!(codes(&config), []);
+    let folder = |config: &CompiledConfig, name: &str| {
+        let folder = &config.effective_config.workspace[name];
+        (folder.path.clone().unwrap(), folder.access)
+    };
+    let b = (files.project.join("../b"), Access::Rw);
+    let (path, access) = folder(&config, "a");
+    // On Windows it gets a drive.
+    assert!(path.ends_with("mine") && access == Access::Ro, "{path:?}");
+    assert_eq!(folder(&config, "b"), b);
+    config.count_project_folders();
+    assert_eq!(folder(&config, "a"), (files.project.join(".."), Access::Ro));
+    assert_eq!(folder(&config, "b"), b);
 }
 
 /// Run by the next one, with a `PATH` that has no git.
@@ -442,7 +453,7 @@ fn a_projects_variables_are_set_aside_and_nobody_sets_one_of_meridians() {
     );
     assert_eq!(config.warnings.len(), 4);
     assert!(config.warnings.iter().all(|w| w.code == "ignored_env"));
-    let aside = config.project_env.variables.keys();
+    let aside = config.project_env.values.keys();
     assert!(aside.eq(["HARMLESS", "NODE_OPTIONS"]));
 }
 

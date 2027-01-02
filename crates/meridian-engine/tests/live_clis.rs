@@ -604,7 +604,7 @@ fn live_claude_fork() {
     let live = LiveCli::new("claude");
     let mut request = live.request(HarnessKind::Claude, SessionMode::Fresh);
     request.model = Some("haiku".into());
-    request.effort = Some("low".into());
+    request.policy.effort = Some("low".into());
     let bare = [
         "-p",
         "--model",
@@ -626,7 +626,7 @@ fn live_codex_fork() {
         std::env::var("MERIDIAN_LIVE_CODEX_MODEL").unwrap_or_else(|_| "gpt-5.6-luna".to_owned());
     let mut request = live.request(HarnessKind::Codex, SessionMode::Fresh);
     request.model = Some(model.clone());
-    request.effort = Some("low".into());
+    request.policy.effort = Some("low".into());
     let sessions = request.account_dir.clone().unwrap().join("sessions");
     let effort = "model_reasoning_effort=\"low\"";
     let bare = [

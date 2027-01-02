@@ -1,12 +1,14 @@
 //! Reading the words of a command. An option is taken out by whoever knows it, and what is left is a mistake.
 
+use mars_schema::agent::EffortRequest;
 use meridian::wire::ThreadRef;
-use meridian_engine::adapter::HarnessKind;
+use meridian_engine::adapter::{Approval, HarnessKind};
 use std::path::PathBuf;
 
 /// The options that take what follows them, whatever that looks like. An option that is added has to be here too.
 const WITH_VALUE: &[&str] = &[
     "--agent",
+    "--approval",
     "--arg",
     "--around",
     "--assignment",
@@ -15,6 +17,7 @@ const WITH_VALUE: &[&str] = &[
     "--continue",
     "--data-dir",
     "--desc",
+    "--effort",
     "--expand",
     "--file",
     "--fingerprint",
@@ -194,6 +197,28 @@ pub fn parse_harness(args: &mut Args) -> Result<Option<HarnessKind>, String> {
         })
     });
     harness.transpose()
+}
+
+pub fn parse_approval(args: &mut Args) -> Result<Option<Approval>, String> {
+    let approval = args.value("--approval")?.map(|name| {
+        let known = Approval::named(&name);
+        known.ok_or_else(|| {
+            let names = Approval::ALL.map(Approval::name).join(", ");
+            format!("--approval is one of {names}, not {name}")
+        })
+    });
+    approval.transpose()
+}
+
+pub fn parse_effort(args: &mut Args) -> Result<Option<String>, String> {
+    let effort = args.value("--effort")?.map(|name| {
+        let known = EffortRequest::parse(&name).map(|it| it.as_str().to_owned());
+        known.ok_or_else(|| {
+            let names = EffortRequest::VALUES.join(", ");
+            format!("--effort is one of {names}, not {name}")
+        })
+    });
+    effort.transpose()
 }
 
 /// The daemon has another working directory.

@@ -19,7 +19,7 @@ mod session_log;
 use client::{Client, Preferences, code_of, program, usage_here};
 use command::{
     Args, Command, JSON_USAGE, absolute, asks_for_help, asks_for_json, environment, error_json,
-    parse_harness, parse_program,
+    parse_approval, parse_effort, parse_harness, parse_program,
 };
 use meridian::plain::{aside, plain};
 use meridian::transport::{FAILED, Home};
@@ -38,6 +38,11 @@ usage:
       --skills <name>[,<name>...]  give it these skills of the project's too, with those that they bring along; repeatable,
                                    also -s, and works without --agent: `meridian-next --skills testing`
       --model <name>               which of the harness's models
+      --effort <level>             how hard it thinks: none, minimal, low, medium, high, xhigh or max, where supported.
+                                   auto leaves it to the harness. By default the agent's own, else `primary.effort`
+      --approval <mode>            what it does unasked: open (everything), auto (a model of the harness's own decides) or
+                                   confirm (you do). By default the agent's own mode, else `primary.approval`, else open.
+                                   An agent's spawns are never more open than it is
       --program <path>             run this instead of the harness's own program
       --arg <argument>             pass this to it; repeatable
       --task-dir <path>            the directory it works in; by default the one you are in. The CLI itself starts in
@@ -47,14 +52,16 @@ usage:
       --from <handle>              start a new chat whose agent is told, with your first prompt, where the work of this
                                    session stands: a chat's or a spawn's, or several with more than one --from. What it
                                    is told is as of now, and expires if you don't write to it within 7 days. It gets
-                                   nothing of the conversation. In the same project the agent, harness and model that
-                                   were asked for by name for the first one count here too, unless you name others, and it
-                                   works in the same directory: `meridian-next --from c12`
+                                   nothing of the conversation. In the same project on this machine, the first session's
+                                   directory and explicit choices of agent, harness, model and effort count here too,
+                                   unless you name others. Its --approval carries over only if stricter and you haven't
+                                   set one here: `meridian-next --from c12`
   meridian-next attach <handle>
       Watch a spawn. Each line typed is a message; /interrupt ends its reply. What it asks permission for waits while you
       are attached: /allow <id> [<answer>], also with your answer to a question of its, or /deny <id> [<why>]. Once nobody
       has been for 5 seconds, it is declined. One on another machine is <machine>/<handle>.
-  meridian-next attach --tui <handle> [--model <name>] [--program <path>] [--arg <argument>]
+  meridian-next attach --tui <handle> [--model <name>] [--effort <level>] [--approval <mode>] [--program <path>]
+                      [--arg <argument>]
       Go on with a spawn's conversation yourself, in the harness's own screen, which this terminal then shows. Only
       while the spawn doesn't work: it never interrupts one. Messages for the spawn come there until you leave it, and
       what you type makes no report. Not for a spawn on another machine, or an ACP agent.
@@ -118,6 +125,7 @@ fn main() -> ExitCode {
             .map(|()| ExitCode::SUCCESS),
         ["daemon", "--service"] => daemon::run_as_service(),
         ["service", home] => service::run(home.as_ref()).map(|()| ExitCode::SUCCESS),
+        ["hook", cli, "pre-tool-use", policy] => return hook::decide(cli, policy),
         ["hook", "agy", chat] => in_runtime(hook::ask_chat(chat)),
         ["hook", cli, event] => in_runtime(hook::run(cli, event)),
         ["mcp"] => in_runtime(mcp::serve()),
@@ -287,6 +295,8 @@ fn chat_request(args: &mut Args) -> Result<Box<ChatStartRequest>, String> {
         program: parse_program(args)?,
         args: args.values("--arg")?,
         model: args.value("--model")?,
+        effort: parse_effort(args)?,
+        approval: parse_approval(args)?,
         caller_dir: Some(absolute(".")?),
         task_dir: None,
         terminal: chat::terminal(),

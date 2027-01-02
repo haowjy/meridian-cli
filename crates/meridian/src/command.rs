@@ -15,7 +15,10 @@ mod wait;
 mod work;
 
 use crate::client::{Client, Preferences, program, unexpected};
-pub use args::{Args, absolute, asks_for_help, asks_for_json, parse_harness, parse_program};
+pub use args::{
+    Args, absolute, asks_for_help, asks_for_json, parse_approval, parse_effort, parse_harness,
+    parse_program,
+};
 use meridian::plain::{aside, plain};
 use meridian::transport::{ClientStream, Connection};
 use meridian::wire::{ClientRequest, ClientResponse, Printed};
