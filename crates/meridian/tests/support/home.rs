@@ -323,11 +323,7 @@ impl Home {
     pub fn kill_daemon_with(&self, shims: &[u32]) {
         let daemon = self.daemon();
         kill_all(&[&[daemon], shims].concat());
-        let start = Instant::now();
-        while process::alive(daemon) {
-            assert!(start.elapsed() < LIMIT, "the daemon {daemon} won't end");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        wait_until_dead(daemon).unwrap();
     }
 
     fn cleanup_command(&self, args: &[&str]) -> io::Result<Vec<u8>> {
@@ -375,26 +371,51 @@ impl Home {
         Ok(())
     }
 
+    fn running_daemon(&self) -> Option<u32> {
+        let root = self.root.path();
+        let ask = || {
+            in_runtime(async {
+                let home = transport::Home::find(root).ok()?;
+                let mut daemon = home.connect().await.ok()?;
+                let ping = Opening::client(Origin::owner(), None, ClientRequest::Ping);
+                daemon.send(&ping).await.ok()?;
+                match tokio::time::timeout(LIMIT, daemon.receive())
+                    .await
+                    .ok()?
+                    .ok()??
+                {
+                    ClientResponse::Pong { pid, .. } => Some(pid),
+                    _ => None,
+                }
+            })
+        };
+        // Some tests drop Home inside a Tokio runtime of their own.
+        if tokio::runtime::Handle::try_current().is_ok() {
+            std::thread::scope(|scope| scope.spawn(ask).join().ok().flatten())
+        } else {
+            ask()
+        }
+    }
+
     fn stop_daemon(&self) -> io::Result<()> {
-        #[cfg(windows)]
-        let daemon = std::thread::scope(|scope| {
-            // Some tests drop Home inside a Tokio runtime of their own.
-            let watch = std::thread::Builder::new().spawn_scoped(scope, || {
-                in_runtime(async {
-                    tokio::time::timeout(LIMIT, process::watch_daemon(self.root.path())).await?
-                })
-            })?;
-            watch
-                .join()
-                .map_err(|_| io::Error::other("watching the daemon panicked"))?
-        });
+        let daemon = self.running_daemon();
         self.cleanup_command(&["daemon", "stop"])?;
-        #[cfg(windows)]
-        if let Some(daemon) = daemon? {
-            process::wait_for_daemon(daemon, LIMIT)?;
+        if let Some(pid) = daemon {
+            wait_until_dead(pid)?;
         }
         Ok(())
     }
+}
+
+fn wait_until_dead(pid: u32) -> io::Result<()> {
+    let start = Instant::now();
+    while process::alive(pid) {
+        if start.elapsed() >= LIMIT {
+            return Err(io::Error::other(format!("the daemon {pid} won't end")));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Ok(())
 }
 
 /// A person who watches a thread in a terminal and could answer it, across daemons, until this is dropped.
