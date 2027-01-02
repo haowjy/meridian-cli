@@ -80,28 +80,18 @@ pub fn update(home: &Path, found: Vec<LeftBehind>, threads: &[Known]) -> io::Res
     for entry in found {
         entries.insert((entry.project.clone(), entry.chat.clone()), entry);
     }
-    let mut here: HashSet<(&str, &str)> = HashSet::new();
-    for thread in threads {
-        here.insert((&thread.project, &thread.handle));
-        if let Some(imported) = &thread.imported {
-            if let Some(chat) = imported.chat.as_deref() {
-                here.insert((&thread.project, chat));
-            }
-            if let Some(spawn) = imported.spawn.as_deref() {
-                here.insert((&thread.project, spawn));
-            }
-        }
-    }
+    let here: HashSet<(&str, &str)> = threads
+        .iter()
+        .filter_map(|thread| {
+            let chat = thread.imported.as_ref()?.chat.as_deref()?;
+            Some((thread.project.as_str(), chat))
+        })
+        .collect();
     entries.retain(|_, entry| {
-        let has_chat = entry
+        entry
             .chat
             .as_deref()
-            .is_some_and(|id| here.contains(&(entry.project.as_str(), id)));
-        let has_spawn = entry
-            .spawns
-            .iter()
-            .any(|id| here.contains(&(entry.project.as_str(), id.as_str())));
-        !has_chat && !has_spawn
+            .is_none_or(|id| !here.contains(&(entry.project.as_str(), id)))
     });
     let mut text = Vec::new();
     for entry in entries.values() {

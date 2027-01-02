@@ -289,21 +289,29 @@ fn update(chat: &mut Chat, row: Row) {
 }
 
 fn relocate(chat: &mut Chat, row: Row) {
-    let Some(moved) = row.paths else {
-        return;
-    };
-    let old = moved.old.trim_end_matches('/');
-    let new = moved.new.trim_end_matches('/');
-    let paths = [
-        &mut chat.control_root,
-        &mut chat.task_cwd,
-        &mut chat.execution_cwd,
-    ];
-    for path in paths.into_iter().flatten() {
-        if let Some(rest) = path.strip_prefix(old)
-            && (rest.is_empty() || rest.starts_with('/'))
-        {
-            *path = format!("{new}{rest}");
+    if let Some(moved) = row.paths {
+        let old = moved.old.trim_end_matches('/');
+        let new = moved.new.trim_end_matches('/');
+        let paths = [
+            &mut chat.control_root,
+            &mut chat.task_cwd,
+            &mut chat.execution_cwd,
+        ];
+        for path in paths.into_iter().flatten() {
+            if let Some(rest) = path.strip_prefix(old)
+                && (rest.is_empty() || rest.starts_with('/'))
+            {
+                *path = format!("{new}{rest}");
+            }
         }
+    }
+    if let Some(store) = row.native_store
+        && let (Some(old), Some(new)) = (
+            store.get("old").and_then(|it| it.as_str()),
+            store.get("new").and_then(|it| it.as_str()),
+        )
+        && chat.native_store.as_deref() == Some(old)
+    {
+        chat.native_store = Some(new.to_owned());
     }
 }

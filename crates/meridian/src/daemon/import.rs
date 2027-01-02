@@ -147,8 +147,9 @@ impl Daemon {
                     .to_owned(),
             });
         }
-        report.left_behind =
-            left_behind::update(&self.home.root, left, &self.index.every_thread()?)?;
+        let threads = self.index.every_thread()?;
+        let root = self.home.root.clone();
+        report.left_behind = blocking(move || left_behind::update(&root, left, &threads)).await?;
         self.identify_again(asked)?;
         Ok(ClientResponse::Imported(report))
     }
