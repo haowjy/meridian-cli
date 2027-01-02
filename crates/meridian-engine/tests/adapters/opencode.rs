@@ -1068,14 +1068,10 @@ fn opencode_never_waits_for_good() {
 #[test]
 fn opencode_launch_is_a_server_of_its_own() {
     let mut asked = request(SessionMode::Fresh);
-    asked.cli_version = Some("opencode v2.6.7".into());
     let plan = plan_launch(&asked).unwrap();
     assert_eq!(plan.args, ["serve", "--stdio", "--port", "0"]);
     assert!(matches!(plan.connection, Connection::Http(_)));
     let refusal = |request: &LaunchRequest| plan_launch(request).unwrap_err().to_string();
-    asked.cli_version = Some("opencode v2.6.6".into());
-    assert!(refusal(&asked).contains("too old"));
-    asked.cli_version = None;
     asked.model = Some("flash".into());
     assert!(refusal(&asked).contains("provider/model"));
     asked.model = None;

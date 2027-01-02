@@ -9,25 +9,27 @@
 //! **A profile narrows what the caller gives**: `policy.rs` works out what of it holds, and says what doesn't.
 
 use super::briefing;
-use super::from::Chosen;
 use super::policy::Rules;
 use super::requests::{Asked, invalid};
-use super::settings::Project;
-use super::state::{CallerRecord, Recipe};
+use super::settings::{Project, cache_ttl_ms};
+use super::state::{CallerRecord, Recipe, State};
 use super::thread::Thread;
 use super::{Daemon, Shared};
 use crate::config::load::place_in_project;
 use crate::config::schema::MeridianConfig;
 use crate::limits::{Caller, Claim, Limits, as_it_was, is_meridians, refused};
 use crate::mars::{
-    self, ForMeridian, Inherited, LaunchBundle, LaunchBundleArgs, MarsError, for_meridian,
-    harnesses_that, models_equivalent, run_launch_bundle,
+    self, ForMeridian, LaunchBundle, LaunchBundleArgs, MarsError, for_meridian, harnesses_that,
+    models_equivalent, run_launch_bundle,
 };
 use crate::places::Places;
 use crate::transport::{error, hash};
-use crate::wire::{ChatStartRequest, Continued};
-use meridian_engine::adapter::{Approval, HarnessKind, refuses_message, tui_takes_instructions};
+use crate::wire::{ChatStartRequest, Continued, NewSpawn, now_ms};
+use meridian_engine::adapter::{
+    Approval, HarnessKind, NewInstructions, capabilities, refuses_message, tui_takes_instructions,
+};
 use meridian_engine::{LaunchMode, plain_path};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -51,12 +53,12 @@ pub struct Profile {
 
 /// The large texts that a recipe names by their hash. They go to `inputs/` once a launch by it is let through.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Texts(Vec<String>);
+pub struct Texts(BTreeMap<String, String>);
 
 impl Texts {
     pub fn add(&mut self, text: String) -> String {
         let name = hash(&text);
-        self.0.push(text);
+        self.0.entry(name.clone()).or_insert(text);
         name
     }
 
@@ -81,22 +83,14 @@ impl Texts {
 
     /// Of one that isn't kept yet.
     pub fn named(&self, name: &str) -> Option<&String> {
-        self.0.iter().find(|it| hash(it) == name)
+        self.0.get(name)
     }
 
     pub fn keep(&self, thread: &Thread) -> io::Result<()> {
-        self.0.iter().try_for_each(|it| thread.keep_input(it))
+        self.0
+            .iter()
+            .try_for_each(|(name, text)| thread.keep_input(name, text))
     }
-}
-
-/// What to ask Mars for.
-pub struct Wanted {
-    pub chosen: Chosen,
-    pub skills: Vec<String>,
-    /// And not only what it has already, or starts in by default.
-    pub harness_chosen: bool,
-    pub mode: LaunchMode,
-    pub inherited: Inherited,
 }
 
 /// What a text calls it.
@@ -294,6 +288,18 @@ impl<'a> From<&'a Continued> for Overrides<'a> {
     }
 }
 
+impl<'a> From<&'a NewSpawn> for Overrides<'a> {
+    fn from(new: &'a NewSpawn) -> Self {
+        Self {
+            program: new.program.as_deref(),
+            args: &new.args,
+            model: new.model.as_deref(),
+            effort: new.effort.as_deref(),
+            approval: new.approval,
+        }
+    }
+}
+
 impl Overrides<'_> {
     /// Put these overrides, and any resolved profile, over a recipe. A model by another of its names changes nothing.
     pub fn apply(
@@ -379,44 +385,23 @@ impl Daemon {
         &self,
         project: &Project,
         directory: &Path,
-        wanted: Wanted,
+        mut args: LaunchBundleArgs,
+        (mode, harness_chosen): (LaunchMode, bool),
         env: &[(String, String)],
     ) -> io::Result<Profile> {
         // For nothing else is Mars asked, and it takes too long for an answer that is known already.
         self.takes_new_work()?;
         let config = &project.config.effective_config;
-        let Wanted {
-            chosen:
-                Chosen {
-                    agent,
-                    harness,
-                    model,
-                    effort,
-                    approval: _,
-                },
-            skills,
-            harness_chosen,
-            mode,
-            inherited,
-        } = wanted;
-        let named = agent.iter().map(|it| ("an agent", it));
-        let mut named = named.chain(skills.iter().map(|it| ("a skill", it)));
+        let named = args.agent.iter().map(|it| ("an agent", it));
+        let mut named = named.chain(args.skills.iter().map(|it| ("a skill", it)));
         named.try_for_each(|(what, it)| check_name(what, it))?;
         let is_here = |name: &str| HarnessKind::named(name).is_some();
         let is_denied = |name: &str| mode == LaunchMode::Contained && denies_headless(config, name);
-        let args = LaunchBundleArgs {
-            agent: agent.clone(),
-            skills: skills.clone(),
-            model: model.clone(),
-            effort: effort.clone(),
-            config_effort: (mode == LaunchMode::NativeTui)
-                .then_some(&config.primary)
-                .and_then(|it| it.effort)
-                .map(|it| it.as_str().to_owned()),
-            harness: harness.map(|it| it.name().to_owned()),
-            excluded_harnesses: harnesses_that(|name| !is_here(name) || is_denied(name)),
-            inherited: inherited.clone(),
-        };
+        args.config_effort = (mode == LaunchMode::NativeTui)
+            .then_some(&config.primary)
+            .and_then(|it| it.effort)
+            .map(|it| it.as_str().to_owned());
+        args.excluded_harnesses = harnesses_that(|name| !is_here(name) || is_denied(name));
         // Mars too belongs to the caller, and must not take this for a session of Python Meridian's.
         let mut env = as_it_was(env.to_vec());
         env.retain(|(name, _)| !is_meridians(name));
@@ -427,10 +412,10 @@ impl Daemon {
         let ask = move || {
             let bundle = run_launch_bundle(&mars, &root, &args, &env)?;
             let says = for_meridian(&bundle, mode);
-            Ok((bundle, says))
+            Ok((bundle, says, args))
         };
-        let (bundle, says) = spawn_blocking(ask).await?.map_err(mars_failed)?;
-        let name = name_of(agent.as_ref());
+        let (bundle, says, args) = spawn_blocking(ask).await?.map_err(mars_failed)?;
+        let name = name_of(args.agent.as_ref());
         let routed = HarnessKind::named(&bundle.routing.harness);
         let routed = routed.ok_or_else(|| {
             let names = harnesses_that(is_here).join(", ");
@@ -439,7 +424,12 @@ impl Daemon {
                 "the harness of {name} is one of {names}, not {wrong}"
             ))
         })?;
-        if let Some(wanted) = harness.filter(|it| *it != routed) {
+        if let Some(wanted) = args
+            .harness
+            .as_deref()
+            .and_then(HarnessKind::named)
+            .filter(|it| *it != routed)
+        {
             return Err(invalid(format!(
                 "Mars picked {} for {name}, not {}",
                 routed.name(),
@@ -450,23 +440,32 @@ impl Daemon {
             let source = bundle.provenance.get(what);
             source.is_some_and(|it| it == "inherited")
         };
-        let from_harness = inherited.harness.filter(|_| is_inherited("harness_source"));
-        let from_model = inherited.model.filter(|_| is_inherited("model_source"));
+        let from_harness = args
+            .inherited
+            .harness
+            .filter(|_| is_inherited("harness_source"));
+        let from_model = args
+            .inherited
+            .model
+            .filter(|_| is_inherited("model_source"));
         let named = |what: &str, it: &Option<String>| it.as_ref().map(|it| format!("{what} {it}"));
-        let from_effort = inherited.effort.filter(|_| is_inherited("effort_source"));
+        let from_effort = args
+            .inherited
+            .effort
+            .filter(|_| is_inherited("effort_source"));
         let used = [
             named("harness", &from_harness),
             named("model", &from_model),
             named("effort", &from_effort),
         ];
         Ok(Profile {
-            agent,
-            skills,
+            agent: args.agent,
+            skills: args.skills,
             harness: routed,
             harness_chosen: harness_chosen || from_harness.is_some(),
             inherited: used.into_iter().flatten().collect(),
-            model_override: model.or(from_model),
-            effort_override: effort.or(from_effort),
+            model_override: args.model.or(from_model),
+            effort_override: args.effort.or(from_effort),
             says,
             bundle,
         })
@@ -525,35 +524,42 @@ impl Daemon {
         let (recipe, is_due) = {
             let thread = thread.borrow();
             let state = &thread.state;
-            let Ok(recipe) = state.recipe_to_go_on().cloned() else {
+            let Some(recipe) = state.process.recipe().cloned() else {
                 return Ok(None);
             };
             let is_due = state.rebuild_recipe_on_next_start;
             (recipe, is_due)
         };
         let model = overrides.model.filter(|it| !is_model_of(&recipe, it));
-        let effort = overrides.effort.filter(|it| !is_effort_of(&recipe, it));
+        let effort = overrides
+            .effort
+            .filter(|it| !is_effort_of(&recipe, Some(it)));
         let has_one = recipe.agent.is_some() || !recipe.skills.is_empty();
         if !has_one || !(is_due || model.is_some() || effort.is_some()) {
             return Ok(None);
         }
-        let wanted = Wanted {
-            chosen: Chosen {
-                agent: recipe.agent.clone(),
-                harness: Some(recipe.harness),
-                model: model.map(str::to_owned).or(recipe.model_override.clone()),
-                effort: effort.map(str::to_owned).or(recipe.effort_override.clone()),
-                approval: None,
-            },
+        let args = LaunchBundleArgs {
+            agent: recipe.agent.clone(),
             skills: recipe.skills.clone(),
-            harness_chosen: recipe.harness_chosen,
-            mode,
-            inherited: Inherited::default(),
+            harness: Some(recipe.harness.name().to_owned()),
+            model: model.map(str::to_owned).or(recipe.model_override.clone()),
+            effort: effort.map(str::to_owned).or(recipe.effort_override.clone()),
+            ..LaunchBundleArgs::default()
         };
-        let profile = self.profile(project, &recipe.places.cwd, wanted, env);
+        let profile = self.profile(
+            project,
+            &recipe.places.cwd,
+            args,
+            (mode, recipe.harness_chosen),
+            env,
+        );
         let profile = profile.await?;
-        // Another name for the model and effort it already has is no reason to give up its cache.
-        let is_same = !is_due && is_same_routing(&recipe, &profile);
+        let routing = &profile.bundle.routing;
+        // Another name for the model and effort it has is no reason to give up its cache. Some models have the effort in the CLI's name for them.
+        let is_same = !is_due
+            && is_model_of(&recipe, &routing.model)
+            && recipe.harness_model.as_deref().unwrap_or_default() == routing.harness_model
+            && is_effort_of(&recipe, profile.bundle.execution_policy.effort.as_deref());
         Ok((!is_same).then_some(profile))
     }
 
@@ -588,6 +594,20 @@ impl Daemon {
     }
 }
 
+/// What a thread's next process costs whoever starts it by this recipe, where that has other instructions.
+pub fn price(state: &State, recipe: &Recipe, project: &Project) -> Option<String> {
+    let last = state.process.recipe()?;
+    let harness = recipe.harness;
+    let ttl_ms = cache_ttl_ms(Some(&project.config.effective_config), harness.name());
+    let reads_again = last.system_prompt_hash != recipe.system_prompt_hash
+        && capabilities(harness).new_instructions != NewInstructions::Added
+        && recipe.resume.is_some()
+        && state.cold_at(ttl_ms) > now_ms();
+    reads_again.then(|| {
+        "this session's instructions have changed, so its first turn reads the whole conversation again at full price".to_owned()
+    })
+}
+
 /// Whether going on with this model changes nothing, by any of the names that the thread's own has.
 fn is_model_of(recipe: &Recipe, model: &str) -> bool {
     let own = [&recipe.model, &recipe.harness_model, &recipe.model_override];
@@ -595,31 +615,11 @@ fn is_model_of(recipe: &Recipe, model: &str) -> bool {
     own.any(|it| models_equivalent(it, model))
 }
 
-/// Whether going on with this effort changes nothing.
-fn is_effort_of(recipe: &Recipe, effort: &str) -> bool {
-    let wanted = Some(effort).filter(|it| !matches!(*it, "auto" | "default"));
-    match (recipe.effort.as_deref(), wanted) {
-        (Some(own), Some(wanted)) => own.eq_ignore_ascii_case(wanted),
-        (None, None) => true,
-        _ => false,
+/// Whether going on with this effort changes nothing. No effort is the CLI's own.
+fn is_effort_of(recipe: &Recipe, effort: Option<&str>) -> bool {
+    let effort = effort.filter(|it| !matches!(*it, "auto" | "default"));
+    match (recipe.effort.as_deref(), effort) {
+        (Some(own), Some(effort)) => own.eq_ignore_ascii_case(effort),
+        (own, effort) => own == effort,
     }
-}
-
-/// Whether Mars settled on the same model, harness model and effort that the recipe already has.
-fn is_same_routing(recipe: &Recipe, profile: &Profile) -> bool {
-    let routing = &profile.bundle.routing;
-    let same_harness_model = routing.harness_model.is_empty()
-        || recipe.harness_model.as_deref() == Some(routing.harness_model.as_str());
-    let resolved_effort = profile
-        .bundle
-        .execution_policy
-        .effort
-        .as_deref()
-        .filter(|it| !matches!(*it, "auto" | "default"));
-    let same_effort = match (recipe.effort.as_deref(), resolved_effort) {
-        (Some(own), Some(new)) => own.eq_ignore_ascii_case(new),
-        (None, None) => true,
-        _ => false,
-    };
-    is_model_of(recipe, &routing.model) && same_harness_model && same_effort
 }

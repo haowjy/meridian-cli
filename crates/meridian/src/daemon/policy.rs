@@ -271,9 +271,9 @@ fn add_folders(policy: &mut Policy, recipe: &Recipe, project: &Project, notes: &
     // A session names files in its work item's directory by a link in the first, and the directory is in one of the others.
     policy.folders.push(plain_path(&links_of(project)));
     let (contexts, missing) = project.contexts();
-    let open = contexts.into_iter().filter(|it| it.is_open);
-    policy.folders.extend(open.map(|it| it.path));
-    notes.extend(missing);
+    let open = contexts.iter().filter(|it| it.is_open);
+    policy.folders.extend(open.map(|it| it.path.clone()));
+    notes.extend(missing.iter().cloned());
     if !policy.approval.is_open() {
         let all = [&places.cwd].into_iter().chain(&policy.folders);
         let mut repositories: Vec<_> = all

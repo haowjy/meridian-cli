@@ -5,7 +5,7 @@
 //! the provider's cache is hit only while that stays the same. What is the fork's own goes into its first message.
 
 use super::Daemon;
-use super::clearance::{Before, Seen};
+use super::clearance::Before;
 use super::environment::Environment;
 use super::from::Handoff;
 use super::requests::{Asked, invalid};
@@ -101,31 +101,21 @@ impl Daemon {
         let harness = Some(copied.recipe.harness);
         self.may_begin(&asked.caller, &project, &place, &task, harness)?;
         let env = env.read().await?;
-        let task = &task;
-        let look = async |asked: &mut Asked| {
-            if let Some(answer) = self.repeated(asked)? {
-                return Ok(Seen::Answer(answer));
-            }
-            let (copied, project, place) = self.to_copy(asked, parent)?;
-            let prepared = Prepared {
-                project: project.with_variables(&asked.caller, &env)?,
-                warnings: copied.warning().into_iter().collect(),
-                place,
-                source: Source::Copy(Box::new(copied)),
-                env: env.clone(),
-                handoff: Handoff::default(),
-            };
-            Ok(Seen::Launch(
-                self.launching(&asked.caller, &prepared, task)?,
-                prepared,
-            ))
-        };
-        match self.clear(asked, look).await? {
-            Seen::Answer(answer) => Ok(answer),
-            Seen::Launch(cleared, prepared) => {
-                self.begin_or_show(asked, task, prepared, cleared).await
-            }
+        self.identify_again(asked)?;
+        if let Some(answer) = self.repeated(asked)? {
+            return Ok(answer);
         }
+        let (copied, project, place) = self.to_copy(asked, parent)?;
+        let prepared = Prepared {
+            project: project.with_variables(&asked.caller, &env)?,
+            warnings: copied.warning().into_iter().collect(),
+            place,
+            source: Source::Copy(Box::new(copied)),
+            env,
+            handoff: Handoff::default(),
+        };
+        let cleared = self.clear_spawn(asked, &prepared, &task)?;
+        self.begin_or_show(asked, &task, prepared, cleared).await
     }
 
     fn to_copy(&self, asked: &Asked, parent: &str) -> io::Result<(Copied, Project, Place)> {

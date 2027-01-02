@@ -10,7 +10,7 @@ use super::spawn_start::{Prepared, Source, introduction};
 use super::state::Recipe;
 use crate::files;
 use crate::shim;
-use crate::wire::{ClientResponse, ShimLaunch, Task, WouldStart};
+use crate::wire::{ClientResponse, Task, WouldStart};
 use std::io;
 use std::path::{Path, PathBuf};
 use tokio::task::spawn_blocking;
@@ -49,11 +49,15 @@ impl Daemon {
         let prompt = format!("{introduction}\n\n{}", task.prompt);
         let (policy, changed) = (cleared.policy.clone(), cleared.instructions_changed);
         let (texts, (recipe, env)) = cleared.into_unkept();
-        let launch = self.launch_by(&thread, 1, &thread.handle, &recipe, env, given.variables)?;
-        let launch = ShimLaunch {
-            instructions_changed: changed,
-            ..launch
-        };
+        let launch = self.launch_by(
+            &thread,
+            1,
+            &thread.handle,
+            &recipe,
+            changed,
+            env,
+            given.variables,
+        )?;
         let length = length_of_instructions(&recipe, &texts, thread.inputs())?;
         // It reads the person's own files.
         let plan = spawn_blocking(move || {

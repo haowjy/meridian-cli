@@ -109,7 +109,6 @@ impl Harness for Pi {
             chat_client: ChatClient::InTheTui,
             closing_check: false,
             default_cache_lifetime_secs: None,
-            min_version: "1.11.0",
             new_instructions: NewInstructions::Taken,
         }
     }

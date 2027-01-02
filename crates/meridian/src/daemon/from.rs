@@ -12,13 +12,13 @@ use super::converse::only_showed;
 use super::deliver::MOST_IN_CHAT;
 use super::describe::Reader;
 use super::held::HeldMessage;
-use super::launch::{Profile, Wanted};
+use super::launch::Profile;
 use super::policy::default_approval;
 use super::requests::{Asked, invalid, own_handle};
 use super::settings::Project;
 use super::state::{Runs, State};
 use crate::limits::Audience;
-use crate::mars::Inherited;
+use crate::mars::{Inherited, LaunchBundleArgs};
 use crate::places::Place;
 use crate::transport::error;
 use crate::wire::{ClientRequest, ClientResponse, ThreadRef, ThreadState, WorkItem};
@@ -83,17 +83,6 @@ struct Source {
     work: Option<Work>,
 }
 
-/// What a new thread starts with, of all that was said.
-pub struct Settled {
-    pub harness: Option<HarnessKind>,
-    /// Absent beside a profile, which has it.
-    pub model: Option<String>,
-    pub effort: Option<String>,
-    pub approval: Option<Approval>,
-    pub profile: Option<Profile>,
-    pub warnings: Vec<String>,
-}
-
 /// All that a new session has from its sources. Empty for one that has none.
 #[derive(Default)]
 pub struct Handoff {
@@ -119,20 +108,22 @@ impl Choice {
         self.chosen.agent.is_some() || !self.skills.is_empty()
     }
 
-    fn wanted(&self, mode: LaunchMode) -> Wanted {
-        let mut chosen = self.chosen.clone();
+    fn bundle_args(&self) -> LaunchBundleArgs {
         let Inherited { harness, model, .. } = &self.inherited;
         // An agent has a harness and a model of its own, and each model runs somewhere.
-        let decides = [&chosen.agent, &chosen.model, harness, model];
-        if decides.iter().all(|it| it.is_none()) {
-            chosen.harness = chosen.harness.or(self.default);
-        }
-        Wanted {
-            chosen,
+        let decides = [&self.chosen.agent, &self.chosen.model, harness, model];
+        let harness = match decides.iter().all(|it| it.is_none()) {
+            true => self.chosen.harness.or(self.default),
+            false => self.chosen.harness,
+        };
+        LaunchBundleArgs {
+            agent: self.chosen.agent.clone(),
             skills: self.skills.clone(),
-            harness_chosen: self.chosen.harness.is_some(),
-            mode,
+            model: self.chosen.model.clone(),
+            effort: self.chosen.effort.clone(),
+            harness: harness.map(|it| it.name().to_owned()),
             inherited: self.inherited.clone(),
+            ..LaunchBundleArgs::default()
         }
     }
 }
@@ -451,46 +442,40 @@ impl Daemon {
     pub async fn settle(
         &self,
         handoff: &Handoff,
-        choice: Choice,
+        mut choice: Choice,
         (project, directory): (&Project, &Path),
         mode: LaunchMode,
         env: &[(String, String)],
-    ) -> io::Result<Settled> {
+    ) -> io::Result<(Chosen, Option<Profile>, Vec<String>)> {
         let profile = match choice.asks_mars() {
             true => {
-                let profile = self.profile(project, directory, choice.wanted(mode), env);
+                let harness_chosen = choice.chosen.harness.is_some();
+                let profile = self.profile(
+                    project,
+                    directory,
+                    choice.bundle_args(),
+                    (mode, harness_chosen),
+                    env,
+                );
                 Some(profile.await?)
             }
             false => None,
         };
-        let Chosen {
-            harness,
-            model,
-            effort,
-            mut approval,
-            ..
-        } = choice.chosen.clone();
-        let mut choice = choice;
+        let mut chosen = choice.chosen.clone();
         // It may only narrow what the new one would get, which its own agent or the settings say.
-        if approval.is_none()
+        if chosen.approval.is_none()
             && let Some(inherited) = handoff.first().and_then(|(_, it)| it.approval)
         {
             let own = profile.as_ref().map(Profile::approval).transpose()?;
             if inherited < default_approval(own.flatten(), mode, project) {
                 choice.taken.push(format!("approval {inherited}"));
-                approval = Some(inherited);
+                chosen.approval = Some(inherited);
             }
         }
+        chosen.model = chosen.model.filter(|_| profile.is_none());
         let mut warnings = handoff.notes(choice, profile.as_ref());
         warnings.extend(profile.iter().flat_map(Profile::warnings));
-        Ok(Settled {
-            harness,
-            model: model.filter(|_| profile.is_none()),
-            effort,
-            approval,
-            profile,
-            warnings,
-        })
+        Ok((chosen, profile, warnings))
     }
 
     async fn source(&self, asked: &mut Asked, name: &str, project: &Project) -> io::Result<Source> {
@@ -588,7 +573,6 @@ impl Daemon {
 #[cfg(test)]
 mod tests {
     use super::{Chosen, Handoff, Source, harmless, one_line};
-    use meridian_engine::LaunchMode;
     use meridian_engine::adapter::HarnessKind;
     use serde_json::json;
 
@@ -613,9 +597,9 @@ mod tests {
             };
             let skills = vec!["testing".to_owned()];
             let choice = handoff.choose(Chosen::default(), skills, Some(HarnessKind::Claude));
-            choice.wanted(LaunchMode::NativeTui).chosen.harness
+            choice.bundle_args().harness
         };
-        assert_eq!(harness(None), Some(HarnessKind::Claude));
+        assert_eq!(harness(None), Some("claude".to_owned()));
         assert_eq!(harness(Some("big")), None);
     }
 

@@ -66,8 +66,6 @@ impl Harness for Acp {
             chat_client: ChatClient::InTheTui,
             closing_check: false,
             default_cache_lifetime_secs: None,
-            // Of no one program. The protocol's version is checked in the handshake.
-            min_version: "0",
             new_instructions: NewInstructions::Taken,
         }
     }
@@ -217,7 +215,7 @@ impl AcpAdapter {
             return self.give_up("handshake_failed", &detail, out);
         }
         let name = text(result, "/agentInfo/name").unwrap_or(&self.agent);
-        let version = text(result, "/agentInfo/version").or(self.request.cli_version.as_deref());
+        let version = text(result, "/agentInfo/version");
         self.agent = match version {
             Some(version) => format!("{name} {version}"),
             None => name.into(),

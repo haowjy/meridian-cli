@@ -137,8 +137,6 @@ pub struct HarnessCapabilities {
     pub closing_check: bool,
     /// An estimate, for when the launch says nothing. Absent where there is none for the CLI.
     pub default_cache_lifetime_secs: Option<u64>,
-    /// The oldest version it was recorded with.
-    pub min_version: &'static str,
     pub new_instructions: NewInstructions,
 }
 
@@ -246,8 +244,6 @@ pub struct LaunchRequest {
     pub cli_path: Option<PathBuf>,
     /// Of the program in `cli_path`, where that is any that speaks ACP.
     pub acp: Option<AcpProgram>,
-    /// As the CLI's `--version` prints it.
-    pub cli_version: Option<String>,
 }
 
 impl LaunchRequest {
@@ -272,7 +268,6 @@ impl LaunchRequest {
             extra_env: Vec::new(),
             cli_path: None,
             acp: None,
-            cli_version: None,
         }
     }
 }
@@ -399,14 +394,6 @@ impl LaunchPlan {
     ) -> Result<Self, LaunchError> {
         let cli = harness.name();
         let can = harness.capabilities();
-        let oldest = can.min_version;
-        // One that can't be read is let through: it is newer than what is known here.
-        if let Some(found) = &request.cli_version
-            && version(found).is_some_and(|found| Some(found) < version(oldest))
-        {
-            let found = found.clone();
-            return Err(LaunchError::UnsupportedVersion { found, oldest });
-        }
         let session = match &request.mode {
             SessionMode::Fresh => None,
             SessionMode::Resume(id) | SessionMode::Fork(id) => Some(id),
@@ -478,10 +465,6 @@ pub enum LaunchError {
     UnknownCli {
         cli: &'static str,
     },
-    UnsupportedVersion {
-        found: String,
-        oldest: &'static str,
-    },
     ProgramNotGiven {
         cli: &'static str,
     },
@@ -499,9 +482,6 @@ impl fmt::Display for LaunchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnknownCli { cli } => write!(f, "this build of Meridian can't run {cli}"),
-            Self::UnsupportedVersion { found, oldest } => {
-                write!(f, "version {found} is too old: {oldest} or later is needed")
-            }
             Self::ProgramNotGiven { cli } => {
                 write!(
                     f,
@@ -517,23 +497,6 @@ impl fmt::Display for LaunchError {
 }
 
 impl std::error::Error for LaunchError {}
-
-fn version(text: &str) -> Option<Vec<u64>> {
-    release(version_word(text)?)
-}
-
-/// `codex-cli 0.180.0`, `2.1.358 (Claude Code)`, `opencode v2.6.7` and `meridian-engine/0.180.0 (…)` alike.
-fn version_word(text: &str) -> Option<&str> {
-    let words = text.split(|it: char| it.is_whitespace() || it == '/');
-    let mut words = words.map(|it| it.strip_prefix('v').unwrap_or(it));
-    words.find(|it| release(it).is_some())
-}
-
-/// Without what follows it, such as `-alpha.1`.
-fn release(word: &str) -> Option<Vec<u64>> {
-    let release = word.split(['-', '+']).next()?;
-    release.split('.').map(|part| part.parse().ok()).collect()
-}
 
 /// The host records the events before it writes the lines.
 #[derive(Debug, Default, PartialEq)]

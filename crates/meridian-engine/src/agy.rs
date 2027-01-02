@@ -81,7 +81,6 @@ impl Harness for Agy {
             chat_client: ChatClient::Starter,
             closing_check: false,
             default_cache_lifetime_secs: Some(1800),
-            min_version: "1.6.5",
             new_instructions: NewInstructions::Taken,
         }
     }

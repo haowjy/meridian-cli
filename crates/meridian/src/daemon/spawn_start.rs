@@ -3,13 +3,14 @@
 
 use super::Daemon;
 use super::briefing;
-use super::clearance::{Cleared, Launching, Seen};
+use super::clearance::Cleared;
 use super::converse::first_message;
 use super::environment::Environment;
 use super::fork::Copied;
 use super::from::{Chosen, Handoff, NOTHING_TO_RUN};
 use super::launch::{
-    Profile, Texts, check_description, check_headless, give_instructions, must_be_takeable,
+    Overrides, Profile, Texts, check_description, check_headless, give_instructions,
+    must_be_takeable,
 };
 use super::process::Start;
 use super::requests::{Asked, invalid};
@@ -53,19 +54,12 @@ impl Daemon {
         let handoff = self.handoff(asked, &new.from, &project).await?;
         let prepared = self.prepare(&asked.caller, (project, place), &task, new, handoff, env);
         let prepared = prepared.await?;
-        let look = async |asked: &mut Asked| {
-            if let Some(answer) = self.repeated(asked)? {
-                return Ok(Seen::Answer(answer));
-            }
-            Ok(Seen::Launch(
-                self.launching(&asked.caller, &prepared, &task)?,
-                (),
-            ))
-        };
-        match self.clear(asked, look).await? {
-            Seen::Answer(answer) => Ok(answer),
-            Seen::Launch(cleared, ()) => self.begin_or_show(asked, &task, prepared, cleared).await,
+        self.identify_again(asked)?;
+        if let Some(answer) = self.repeated(asked)? {
+            return Ok(answer);
         }
+        let cleared = self.clear_spawn(asked, &prepared, &task)?;
+        self.begin_or_show(asked, &task, prepared, cleared).await
     }
 
     /// What takes a while and leaves no trace: everything that a new spawn needs from its project and Mars.
@@ -110,22 +104,23 @@ impl Daemon {
                  into the prompt",
             ));
         }
-        let settled = self.settle(
-            &handoff,
-            choice,
-            (&project, &task_dir),
-            LaunchMode::Contained,
-            &env,
-        );
-        let settled = settled.await?;
-        new.model = settled.model;
-        (new.effort, new.approval) = (settled.effort, settled.approval);
+        let (chosen, profile, warnings) = self
+            .settle(
+                &handoff,
+                choice,
+                (&project, &task_dir),
+                LaunchMode::Contained,
+                &env,
+            )
+            .await?;
+        new.model = chosen.model;
+        (new.effort, new.approval) = (chosen.effort, chosen.approval);
         Ok(Prepared {
             env,
-            warnings: settled.warnings,
+            warnings,
             project,
             place,
-            source: Source::New(Box::new(new), settled.profile.map(Box::new)),
+            source: Source::New(Box::new(new), profile.map(Box::new)),
             handoff,
         })
     }
@@ -154,12 +149,12 @@ impl Daemon {
     }
 
     /// What a new spawn is started by, as things stand now.
-    pub fn launching(
+    pub fn clear_spawn(
         &self,
-        caller: &Caller,
+        asked: &Asked,
         prepared: &Prepared,
         task: &Task,
-    ) -> io::Result<Launching> {
+    ) -> io::Result<Cleared> {
         let Prepared {
             project,
             place,
@@ -174,33 +169,24 @@ impl Daemon {
             }
             Source::Copy(copied) => copied.recipe.harness,
         };
-        let (task_dir, limits) = self.may_begin(caller, project, place, task, Some(harness))?;
+        let (task_dir, limits) =
+            self.may_begin(&asked.caller, project, place, task, Some(harness))?;
         let mut texts = Texts::default();
         let (recipe, before) = match source {
             Source::Copy(copied) => (copied.recipe_within(limits), Some(&copied.before)),
             Source::New(new, profile) => {
                 let places = Places::new(project.root.as_deref(), task_dir)?;
-                let mut recipe = Recipe {
-                    program: new.program.clone(),
-                    args: new.args.clone(),
-                    model: new.model.clone(),
-                    model_override: new.model.clone(),
-                    harness_chosen: new.harness.is_some(),
-                    effort_override: new.effort.clone(),
-                    approval_override: new.approval,
-                    ..Recipe::new(harness, LaunchMode::Contained, places, limits)
-                };
-                match profile {
-                    Some(profile) => profile.apply(&mut recipe, &mut texts, project),
-                    None => {
-                        let own = new.system_prompt.clone();
-                        give_instructions(&mut recipe, &mut texts, own, project, None);
-                    }
+                let mut recipe = Recipe::new(harness, LaunchMode::Contained, places, limits);
+                recipe.harness_chosen = new.harness.is_some();
+                Overrides::from(&**new).apply(&mut recipe, profile.as_deref(), &mut texts, project);
+                if profile.is_none() {
+                    let own = new.system_prompt.clone();
+                    give_instructions(&mut recipe, &mut texts, own, project, None);
                 }
                 (recipe, None)
             }
         };
-        Launching::new((recipe, texts), before, project, env)
+        self.clear(asked, (recipe, texts), before, project, env)
     }
 
     /// What was asked for of this machine: with `--dry-run` only what it comes to.

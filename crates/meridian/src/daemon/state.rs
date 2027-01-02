@@ -19,9 +19,7 @@ use crate::wire::{
     ShimCommand, Status, TerminalInfo, Undelivered,
 };
 use meridian_engine::LaunchMode;
-use meridian_engine::adapter::{
-    Approval, ChatClient, HarnessKind, LaunchRequest, SessionMode, capabilities,
-};
+use meridian_engine::adapter::{Approval, ChatClient, HarnessKind, capabilities};
 use meridian_engine::core::ExecutionText;
 use meridian_engine::events::HarnessEvent;
 use serde::{Deserialize, Serialize};
@@ -129,20 +127,6 @@ pub struct Recipe {
 }
 
 impl Recipe {
-    /// For an engine to plan, less what its thread adds.
-    pub fn request(&self) -> LaunchRequest {
-        let mode = match (&self.resume, &self.fork) {
-            (Some(native_id), _) => SessionMode::Resume(native_id.clone()),
-            (None, Some(parent)) => SessionMode::Fork(parent.clone()),
-            (None, None) => SessionMode::Fresh,
-        };
-        LaunchRequest {
-            model: self.model_there().map(str::to_owned),
-            cli_path: self.program.clone(),
-            ..LaunchRequest::new(self.harness, mode, self.places.cwd.clone())
-        }
-    }
-
     /// What to tell the harness.
     pub fn model_there(&self) -> Option<&str> {
         self.harness_model.as_deref().or(self.model.as_deref())
@@ -946,10 +930,6 @@ pub struct State {
     context_tokens: Option<u64>,
 
     pub process: ProcessState,
-    /// Last recipe whose process proved itself (bound a conversation, started an execution, held a
-    /// TUI conversation, started its server, or exited cleanly). A failed launch never poisons
-    /// later continues or messages.
-    last_good_recipe: Option<Recipe>,
     /// Those before it that still run: a chat can be opened again once its TUI has gone on in another
     /// conversation.
     pub moved_on: Vec<ProcessState>,
@@ -972,8 +952,6 @@ pub struct ProcessState {
     pub runs: Option<Runs>,
     /// It gives the conversation that it goes on with its instructions anew.
     pub instructions_changed: bool,
-    /// Started to satisfy `rebuild_recipe_on_next_start`; restored if it fails before proving itself.
-    rebuilt_recipe: bool,
     pub started_ms: Option<u64>,
     pub ended_ms: Option<u64>,
     /// Its CLI may run.
@@ -1220,7 +1198,6 @@ impl State {
                 self.model = created.model;
                 if let Some(recipe) = created.recipe {
                     self.follow_recipe(&recipe);
-                    self.last_good_recipe = Some(recipe.clone());
                     self.process.runs = Some(Runs::Here(Box::new(recipe)));
                 }
             }
@@ -1253,15 +1230,9 @@ impl State {
                 let runs = Runs::There(Box::new(Remote::new(*there)));
                 self.start(proc_num, attempt_id, runs, ts_ms);
             }
-            Fact::ProcessHeld(conversation) => {
-                self.process.hold(conversation);
-                self.record_good_recipe();
-            }
+            Fact::ProcessHeld(conversation) => self.process.hold(conversation),
             Fact::ProcessShown(conversation) => self.process.show(conversation),
-            Fact::ServerReady { url } => {
-                self.process.server = Some(Server::Ready(url));
-                self.record_good_recipe();
-            }
+            Fact::ServerReady { url } => self.process.server = Some(Server::Ready(url)),
             Fact::ServerEnded { error } => {
                 self.process.server = Some(Server::Ended(error));
                 self.process.active.clear();
@@ -1416,30 +1387,6 @@ impl State {
                 self.settle();
                 self.process.cancelling = false;
                 self.process.permissions.clear();
-                let is_current = !self
-                    .moved_on
-                    .iter()
-                    .any(|it| it.proc_num > self.process.proc_num);
-                if is_current {
-                    let proved = self.process.executions > 0
-                        || !self.process.held.is_empty()
-                        || self.process.server.is_some()
-                        || (end.error.is_none()
-                            && !end.cancelled
-                            && self.process.exit.as_ref().is_none_or(|it| {
-                                it.code == Some(0) && it.signal.is_none() && it.error.is_none()
-                            }));
-                    if proved {
-                        self.record_good_recipe();
-                    } else {
-                        if self.process.rebuilt_recipe {
-                            self.rebuild_recipe_on_next_start = true;
-                        }
-                        if let Some(good) = self.last_good_recipe.clone() {
-                            self.follow_recipe(&good);
-                        }
-                    }
-                }
                 self.process.ended = Some(end);
                 self.process.ended_ms = Some(ts_ms);
             }
@@ -1459,32 +1406,16 @@ impl State {
         }
     }
 
-    /// Whether a process by this recipe goes on with a conversation that may not go by its instructions.
-    pub fn may_lack(&self, recipe: &Recipe) -> bool {
-        recipe.may_miss_in(self.instructions_held.as_deref())
-    }
-
     fn start(&mut self, proc_num: u32, attempt_id: String, runs: Runs, ts_ms: u64) {
-        let rebuilt = std::mem::take(&mut self.rebuild_recipe_on_next_start);
+        self.rebuild_recipe_on_next_start = false;
         self.idle = None;
         let mut started = ProcessState::new(proc_num, attempt_id, runs);
         started.started_ms = Some(ts_ms);
-        started.rebuilt_recipe = rebuilt;
         let last = std::mem::replace(&mut self.process, started);
         if last.runs.is_some() && last.ended.is_none() {
             self.moved_on.push(last);
         }
         self.show_own();
-    }
-
-    fn record_good_recipe(&mut self) {
-        let is_current = !self
-            .moved_on
-            .iter()
-            .any(|it| it.proc_num > self.process.proc_num);
-        if is_current && let Some(recipe) = self.process.recipe() {
-            self.last_good_recipe = Some(recipe.clone());
-        }
     }
 
     fn follow_recipe(&mut self, recipe: &Recipe) {
@@ -1560,14 +1491,7 @@ impl State {
     pub fn recipe_to_go_on(&self) -> io::Result<&Recipe> {
         let handle = &self.handle;
         let unknown = self.harness.filter(|it| !it.is_known());
-        let recipe = if self.process.ended.is_some() {
-            self.last_good_recipe
-                .as_ref()
-                .or_else(|| self.process.recipe())
-        } else {
-            self.process.recipe()
-        };
-        let mut why = match (unknown, recipe) {
+        let mut why = match (unknown, self.process.recipe()) {
             (None, Some(recipe)) => return Ok(recipe),
             (Some(cli), _) => format!(
                 "this build of Meridian can't run {}, so it can't continue {handle}",
@@ -1625,13 +1549,11 @@ impl State {
                 // Whoever says it of one that ran somewhere else found it there.
                 self.is_saved |= self.process.proc_num == 0;
                 self.native_id.get_or_insert(native_id);
-                self.record_good_recipe();
                 self.show_own();
             }
             HarnessEvent::ExecutionStarted { message_ids } => {
                 self.idle = None;
                 self.process.executions += 1;
-                self.record_good_recipe();
                 self.process.execution = Some(Execution {
                     started: self.process.read,
                     said: ExecutionText::default(),
@@ -2174,90 +2096,5 @@ impl State {
             unknown: it.state == MessageState::Unknown,
         });
         undelivered.collect()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::places::Places;
-    use meridian_engine::adapter::HarnessKind;
-
-    fn entry(ts_ms: u64, facts: Vec<Fact>) -> Entry {
-        Entry {
-            ts_ms,
-            request: None,
-            process: None,
-            log: None,
-            facts,
-        }
-    }
-
-    fn recipe(model: &str, effort: &str) -> Recipe {
-        let places = Places {
-            task_dir: PathBuf::from("/tmp"),
-            cwd: PathBuf::from("/tmp"),
-        };
-        let limits = Limits {
-            may_spawn: true,
-            remaining_depth: 1,
-            approval: Approval::Open,
-        };
-        Recipe {
-            model: Some(model.to_owned()),
-            harness_model: Some(model.to_owned()),
-            effort: Some(effort.to_owned()),
-            effort_override: Some(effort.to_owned()),
-            ..Recipe::new(HarnessKind::Agy, LaunchMode::Contained, places, limits)
-        }
-    }
-
-    #[test]
-    fn failed_start_does_not_poison_recipe_to_go_on() {
-        let mut state = State::default();
-        state.apply(entry(
-            1,
-            vec![Fact::ProcessStarted {
-                proc_num: 1,
-                attempt_id: "a1".into(),
-                recipe: Box::new(recipe("gemini-helium-medium", "medium")),
-                instructions_changed: false,
-            }],
-        ));
-        state.see(
-            HarnessEvent::NativeBound {
-                native_id: "conv-1".into(),
-            },
-            2,
-            2,
-        );
-        state.apply(entry(3, vec![Fact::ProcessEnded(ProcessEnd::default())]));
-
-        // A later continue with a conflicting effort fails at CLI startup.
-        state.apply(entry(
-            4,
-            vec![Fact::ProcessStarted {
-                proc_num: 2,
-                attempt_id: "a2".into(),
-                recipe: Box::new(recipe("gemini-helium-medium", "high")),
-                instructions_changed: false,
-            }],
-        ));
-        state.see(
-            HarnessEvent::HarnessExited {
-                code: Some(1),
-                signal: None,
-                killed: 0,
-                error: Some("--model gemini-helium-medium conflicts with --effort=high".into()),
-            },
-            5,
-            5,
-        );
-        state.apply(entry(6, vec![Fact::ProcessEnded(ProcessEnd::default())]));
-
-        let next = state.recipe_to_go_on().unwrap();
-        assert_eq!(next.effort.as_deref(), Some("medium"));
-        assert_eq!(next.effort_override.as_deref(), Some("medium"));
-        assert_eq!(state.model.as_deref(), Some("gemini-helium-medium"));
     }
 }
