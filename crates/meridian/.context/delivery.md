@@ -20,6 +20,11 @@ Messages, reports, waits and permission requests, for a spawn and for a chat ali
 - **What runs below a thread, what it is owed, and what keeps its assignment open are three questions**
   (`running_below`, `all_owed_to`, `holds_of`). A report is owed from the message that asked for it, also when another
   thread has adopted the spawn since. So never cancel a spawn because a report of it is owed.
+- **`spawn rearm` is a third thing that keeps an assignment open** (`Assignment::rearm`), beside what it is owed and a background
+  command of its CLI's. Only the latest counts, `spawn done` takes it back, and a message that comes meanwhile changes nothing about it. Its time
+  runs from when the spawn has nothing to do and nothing else keeps it open (`State::rearm_due`). Then the agent is asked once, and the
+  entry in the journal that asks it ends the rearm too: so its answer ends the spawn, unless it gives another reason. The seconds are
+  in the journal, so that a changed setting moves no open one. An older build that takes the home over ends such an assignment.
 - **What became of a report is in the journal of the thread that is owed it** (`receipts.rs`), never in the spawn's. An
   intent names its reports before anything is sent. Its text is fixed then: don't rebuild it from how things stand
   later. A resend is a new intent.

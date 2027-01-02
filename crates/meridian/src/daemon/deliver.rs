@@ -15,13 +15,13 @@ use super::offers::ChatOffer;
 use super::openings::{Opening, OpeningKind, Taker};
 use super::receipts::Receipts;
 use super::room::Rest;
-use super::state::{Debt, Fact, Message, Outcome, State};
+use super::state::{Debt, Fact, Message, Outcome, Rearm, State};
 use super::thread::Thread;
 use super::waits::is_of_wait;
 use super::{Daemon, Shared};
-use crate::limits::Caller;
+use crate::limits::{Audience, Caller};
 use crate::transport::random_id;
-use crate::wire::{Awaited, Status, ThreadState};
+use crate::wire::{Awaited, Status, ThreadState, duration, now_ms};
 use serde_json::json;
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
@@ -62,11 +62,13 @@ struct Given {
     reports: Vec<Debt>,
     /// Those that it is still owed when it has these, as they aren't ready.
     open: Vec<Debt>,
+    /// What it kept its assignment open for, whose time is up. It comes alone.
+    rearm: Option<Rearm>,
 }
 
 impl Given {
     fn is_empty(&self) -> bool {
-        self.held.0.is_empty() && self.reports.is_empty()
+        self.held.0.is_empty() && self.reports.is_empty() && self.rearm.is_none()
     }
 }
 
@@ -272,6 +274,18 @@ fn put_together(parts: &[Part], running: &[String], room: usize) -> String {
     text + &running
 }
 
+/// What an agent reads that said it would stay.
+fn rearm_text(rearm: &Rearm) -> String {
+    let (reason, idle) = (&rearm.reason, duration(rearm.idle_seconds));
+    let program = Audience::Agent.program();
+    format!(
+        "[Meridian] You kept this spawn open with this reason: {reason}\n\nYou have had nothing to do for {idle}. See how it \
+         stands. If you are done, answer with your whole report and end your turn: that answer replaces what you wrote \
+         before, and the spawn ends. To stay open for longer, run `{program} spawn rearm --reason \"...\"` again before you \
+         end your turn, with --long for something that takes more than a few minutes."
+    )
+}
+
 impl Daemon {
     /// The spawns of a thread that have something to do now, whoever gave it to them.
     pub fn running_below(&self, handle: &str) -> Vec<String> {
@@ -371,6 +385,7 @@ impl Daemon {
             }
         }
         self.look_at_chats(&note);
+        self.rearm_due_ms.set(u64::MAX);
         let mut more = true;
         while std::mem::take(&mut more) {
             for (thread, step) in self.next_steps(&note) {
@@ -394,8 +409,8 @@ impl Daemon {
                         given.map(drop)
                     }
                     Taker::Spawn => {
-                        let message = self.message_of(&thread.borrow(), given);
-                        thread.borrow_mut().record(vec![Fact::Message(message)])
+                        let facts = self.facts_of(&thread.borrow(), given);
+                        thread.borrow_mut().record(facts)
                     }
                 };
                 if let Err(error) = done {
@@ -439,18 +454,26 @@ impl Daemon {
         if it.behind {
             return Ok(None);
         }
-        let (owed, ending) = match state.process.execution {
-            // Neither is asked for before it has ended.
-            Some(_) => (Vec::new(), None),
+        let (owed, ending, rearm) = match state.process.execution {
+            // None is asked for before it has ended.
+            Some(_) => (Vec::new(), None, None),
             None => {
                 let owed = self.owed_to(state, in_memory)?;
-                let ending = state.ending(&holds_of(&state.receipts, &owed));
-                (owed, ending)
+                let holds = holds_of(&state.receipts, &owed);
+                let rearm = state.rearm_due(&holds);
+                (owed, state.ending(&holds), rearm)
             }
         };
         let went_wrong = matches!(ending, Some((Outcome::Failed | Outcome::Cancelled, _)));
         if let Some(opening) = opening.filter(|_| !went_wrong) {
-            let given = self.next_given(thread, &opening, owed)?;
+            let mut given = self.next_given(thread, &opening, owed)?;
+            if let Some((due_ms, rearm)) = rearm.filter(|_| given.is_empty()) {
+                if due_ms <= now_ms() {
+                    given.rearm = Some(rearm.clone());
+                } else {
+                    self.rearm_due_ms.set(self.rearm_due_ms.get().min(due_ms));
+                }
+            }
             if !given.is_empty() && !self.is_shared(&it.handle) {
                 return Ok(Some(Step::Give(opening, given)));
             }
@@ -492,6 +515,7 @@ impl Daemon {
                 held: self.next_held(thread, opening)?,
                 reports,
                 open,
+                rearm: None,
             }
         };
         self.offer(thread, process, word, given)
@@ -610,10 +634,20 @@ impl Daemon {
         (given, open.map(|it| it.debt).collect())
     }
 
-    fn message_of(&self, thread: &Thread, given: Given) -> Message {
+    /// What a spawn is sent. With the question about its rearm, that is over, so that it is asked once.
+    fn facts_of(&self, thread: &Thread, given: Given) -> Vec<Fact> {
         let id = thread.state.next_id();
-        let text = self.reports_text(thread, &given.reports, &given.open);
-        Message::of_reports(id, given.reports, text)
+        match &given.rearm {
+            Some(rearm) => {
+                let message = Message::of_reports(id, Vec::new(), rearm_text(rearm));
+                let over = Fact::AssignmentKeptOpen { rearm: None };
+                vec![over, Fact::Message(message)]
+            }
+            None => {
+                let text = self.reports_text(thread, &given.reports, &given.open);
+                vec![Fact::Message(Message::of_reports(id, given.reports, text))]
+            }
+        }
     }
 
     fn reports_text(&self, thread: &Thread, given: &[Debt], open: &[Debt]) -> String {

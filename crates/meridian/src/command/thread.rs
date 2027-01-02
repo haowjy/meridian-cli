@@ -193,6 +193,13 @@ pub fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> 
     if !state.waiting_for.is_empty() {
         lines.push(format!("Waiting for {}", state.waiting_for.join(", ")));
     }
+    if let Some(it) = &state.kept_open {
+        let asked = duration(it.asked_after_seconds);
+        lines.push(format!("It keeps itself open: {}", it.reason));
+        lines.push(format!(
+            "  Once it has had nothing to do for {asked}, it is asked whether it is done"
+        ));
+    }
     for permission in &state.permissions {
         let (id, tool, detail) = (&permission.id, &permission.tool, &permission.detail);
         lines.push(format!("It asks to use {tool} {detail}"));

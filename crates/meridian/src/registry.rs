@@ -161,6 +161,10 @@ pub static OPERATIONS: &[OperationSpec] = &[
         .by(CallerPolicy::OwnSpawnsOrSelf)
         .remotely(RemoteScope::Control)
         .by_the_log(),
+    asked_for_by("spawn rearm", op::Rearm, &["done"])
+        .by(CallerPolicy::OwnSpawnsOrSelf)
+        .remotely(RemoteScope::Control)
+        .by_the_log(),
     // To one of the caller's own spawns it is more than a note, which needs `Control`.
     asked_for_by(
         "message",
@@ -548,6 +552,7 @@ mod tests {
             {"op": "thread.interrupt", "handle": "p1"},
             {"op": "spawn.cancel", "handle": "p1"},
             {"op": "spawn.done", "handle": "p1"},
+            {"op": "spawn.rearm", "handle": "p1", "reason": "x"},
             {"op": "daemon.stop"},
             {"op": "thread.live", "machine": "x", "refresh": true},
             {"op": "spawn.list", "view": "active", "limit": 5},

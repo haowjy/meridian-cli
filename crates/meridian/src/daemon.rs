@@ -63,7 +63,7 @@ use crate::transport::{
     check_version, error, replace_private,
 };
 use crate::version;
-use crate::wire::{ClientRequest, ClientResponse, Opening, Refusal};
+use crate::wire::{ClientRequest, ClientResponse, Opening, Refusal, now_ms};
 use chats::Chats;
 use forward::Route;
 use guests::{Guests, MOST_STARTING_FOR_ALL};
@@ -116,6 +116,8 @@ struct Daemon {
     reading: Mutex<()>,
     /// Something [`follow_up`](Self::follow_up) should have written couldn't be.
     unwritten: Cell<bool>,
+    /// When the next agent is asked about its rearm. Each `follow_up` finds it again.
+    rearm_due_ms: Cell<u64>,
     waits: Waits,
     chats: Chats,
     stop: Notify,
@@ -240,6 +242,7 @@ fn hold(home: Home, _lock: ShimLock, supervised: bool) -> io::Result<Left> {
         last_told: Cell::default(),
         reading: Mutex::default(),
         unwritten: Cell::new(false),
+        rearm_due_ms: Cell::new(u64::MAX),
         waits: Waits::default(),
         chats: Chats::default(),
         stop: Notify::new(),
@@ -297,7 +300,7 @@ impl Daemon {
                         break Left::ForTheNext;
                     }
                     self.refresh_configuration();
-                    if self.unwritten.get() {
+                    if self.unwritten.get() || self.rearm_due_ms.get() <= now_ms() {
                         self.follow_up();
                         self.forget_closed();
                     }

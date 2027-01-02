@@ -205,7 +205,7 @@
       "crates/meridian/src/daemon/deliver.rs#due": "e2ee4261ef723c33409e5a9ee1786303ef0d7c954687c36591dbf51685f05d03",
       "crates/meridian/src/daemon/deliver.rs#Daemon::next_reports": "20058de4b357299602899dba38a517b8b5a99ad3b2c6f71296e814de8974c902",
       "crates/meridian/src/daemon/deliver.rs#Daemon::offer": "f8c86e22424cf272132bdf05d49c15eff5a32b9e09512b6233f01d0f29bdf149",
-      "crates/meridian/src/daemon/deliver.rs#Daemon::offer_along": "b94948a94655d7b74b079905e332a95d67e8eb88532d79b15db071c8bb47c703",
+      "crates/meridian/src/daemon/deliver.rs#Daemon::offer_along": "53d815bde59efec1a3038c354a97958deac68357154dd28a1e02f59628fbc255",
       "crates/meridian/src/daemon/deliver.rs#Daemon::lost": "86431f5fab48bafa9811b5ff72cdbeda443ad7ee4bb651aa044c4f6bb183a0de",
       "crates/meridian/src/daemon/chats.rs#Chats::opening": "b96126e9d01d12e0f8c89c59bf950f8e5109bdf93ba3408a25fb996b186822cf",
       "crates/meridian/src/daemon/chats.rs#Chats::asked_of": "67ba8924677d28b9ff2d85b996acb670dadc2fdd5834862c1a25fe29ec15dc46",
@@ -290,7 +290,7 @@
       "crates/meridian/src/chat/agy/saved.rs#of_offer": "ff0d9f8396d45879564a5acb52e5a8138e08941cc35e6244ab33a592e7b3dc39",
       "crates/meridian/src/chat/agy/saved.rs#find": "09b1990b187902a662f4c3ac32f56eeeb48da1420fcab1e1a72cccf4e46c97b6"
     },
-    "fingerprint": "5a50853d0b62686e65123b04747baad21b2b0793d52b86eb37c1c93881669357",
+    "fingerprint": "bcb92307df4bd1b362777ab44ae66d0acecc10df04fa256ad84041a3f7289377",
     "specFingerprint": "a52d53c72d16e116cb89719ed67797f42c22d5cce267089a0d73388af419dd32"
   }
 }

@@ -435,6 +435,15 @@ pub enum ClientRequest {
     },
     #[serde(rename = "spawn.done")]
     Done { handle: String },
+    /// Keep its assignment open past the end of its turn.
+    #[serde(rename = "spawn.rearm")]
+    Rearm {
+        handle: String,
+        reason: String,
+        /// For as long as a spawn may have nothing to do (`timeouts.child_idle_seconds`), before its agent is asked again.
+        #[serde(default)]
+        long: bool,
+    },
     #[serde(rename = "daemon.stop")]
     DaemonStop,
     /// The spawns that aren't over and the chats that are open, here and on the trusted machines.
@@ -697,6 +706,7 @@ impl ClientRequest {
             | Self::Answer { handle, .. }
             | Self::Interrupt { handle }
             | Self::Cancel { handle, .. }
+            | Self::Rearm { handle, .. }
             | Self::Done { handle } => Some(handle),
             _ => None,
         }
@@ -1399,6 +1409,9 @@ pub struct ThreadState {
     pub refusals: Vec<RefusedTool>,
     /// Spawns whose reports the assignment waits for.
     pub waiting_for: Vec<String>,
+    /// Why its agent keeps the assignment open (`spawn rearm`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_open: Option<KeptOpen>,
     /// The latest that was taken for it, whether or not the CLI has it yet.
     pub last_message: Option<LastMessage>,
     /// Messages the CLI never got, or may not have. One whose text was held is among those instead.
@@ -1514,6 +1527,14 @@ pub struct Permission {
     pub tool: String,
     pub detail: Value,
     pub opened_ms: u64,
+}
+
+/// Why an agent keeps its spawn open, though its turn may have ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct KeptOpen {
+    pub reason: String,
+    /// Once it has had nothing to do for so long, it is asked whether it is done.
+    pub asked_after_seconds: u64,
 }
 
 /// Not its text. It lets a sender find out whether a message arrived whose answer was lost.

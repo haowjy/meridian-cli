@@ -3,12 +3,17 @@
 use super::args::Args;
 use super::thread::{describe, thread_json, thread_text};
 use super::{Action, Commands, Common, DONE, FAILED, Reply, UNFINISHED, action};
-use crate::client::{Client, unexpected};
+use crate::client::{Client, program, unexpected};
+use meridian::plain::aside;
 use meridian::transport::{ClientStream, Connection, random_id};
 use meridian::wire::{Awaited, ClientRequest, ClientResponse, Status, ThreadState, WaitEnd};
 use serde_json::json;
 use std::io;
+use std::pin::pin;
 use std::time::{Duration, Instant};
+
+/// As a shell has it of a program that Ctrl-C ended.
+const INTERRUPTED: i32 = 130;
 
 pub const COMMANDS: Commands = Commands {
     usage: "  meridian-next spawn wait [<handle>] [--timeout <seconds>]
@@ -72,7 +77,12 @@ impl Waiting {
         // The same for as long as this is asked, so that the next daemon knows what the last one gave.
         let key = random_id()?;
         let mut also = self.of;
+        let names = also.iter().map(|it| it.handle.clone());
+        let names: Vec<_> = names.collect();
         let Awaited { handle, assignment } = also.remove(0);
+        // A cancel goes on by itself, and a tool has no terminal.
+        let may_leave = self.takes && !client.origin.from_mcp;
+        let mut left_by_person = pin!(tokio::signal::ctrl_c());
         loop {
             let left = self.timeout.map(|it| it.saturating_sub(begun.elapsed()));
             let request = ClientRequest::Wait {
@@ -83,7 +93,14 @@ impl Waiting {
                 takes: self.takes,
             };
             // Not `ask`, which would wait as long again.
-            match client.ask_and_stay(request, &key).await {
+            let answer = tokio::select! {
+                answer = client.ask_and_stay(request, &key) => answer,
+                Ok(()) = &mut left_by_person, if may_leave => {
+                    aside(&runs_on(&names));
+                    std::process::exit(INTERRUPTED);
+                }
+            };
+            match answer {
                 Ok((
                     ClientResponse::Waited {
                         reason,
@@ -111,6 +128,20 @@ impl Waiting {
                 Err(error) => return Err(error),
             }
         }
+    }
+}
+
+/// For whoever stops waiting, and may think that this stopped the spawn.
+fn runs_on(names: &[String]) -> String {
+    let program = program();
+    match names {
+        [name] => format!(
+            "{name} runs on. For its report: {program} spawn wait {name}. To end it: {program} spawn cancel {name}"
+        ),
+        names => format!(
+            "{} run on. For their reports: {program} spawn wait",
+            names.join(", ")
+        ),
     }
 }
 

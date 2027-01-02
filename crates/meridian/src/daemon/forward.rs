@@ -120,6 +120,7 @@ pub fn goes_to_runner(request: &ClientRequest) -> bool {
             | ClientRequest::Answer { .. }
             | ClientRequest::Interrupt { .. }
             | ClientRequest::Done { .. }
+            | ClientRequest::Rearm { .. }
             | ClientRequest::Message { .. }
     )
 }

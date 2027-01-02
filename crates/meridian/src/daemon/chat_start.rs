@@ -239,6 +239,9 @@ impl Daemon {
             _ if !thread.permissions().is_empty() => {
                 "waits for an answer to what it asks to do".to_owned()
             }
+            false if let Some(rearm) = state.open_assignment().and_then(|it| it.rearm.as_ref()) => {
+                format!("keeps itself open ({})", rearm.reason)
+            }
             false if !holds.is_empty() => format!("waits for {}", Debt::spawns(&holds).join(", ")),
             _ => "works".to_owned(),
         };
