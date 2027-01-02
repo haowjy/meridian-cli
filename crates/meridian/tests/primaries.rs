@@ -1242,7 +1242,11 @@ mod unix {
         terminal.wait_for("\"result\"");
         let day = home.root.path().join("sessions/2026/12/29");
         std::fs::create_dir_all(&day).unwrap();
-        std::fs::write(day.join(format!("rollout-2026-01-02T03-04-05-{id}.jsonl")), "").unwrap();
+        std::fs::write(
+            day.join(format!("rollout-2026-01-02T03-04-05-{id}.jsonl")),
+            "",
+        )
+        .unwrap();
         terminal.enter("exit 0");
         terminal.wait_for(&format!("\ncodex resume {id}"));
         terminal.wait_for("meridian-next --from c1");
@@ -1258,7 +1262,11 @@ mod unix {
         let id = state.native_id.unwrap();
         let day = theirs.join("sessions/2026/12/29");
         std::fs::create_dir_all(&day).unwrap();
-        std::fs::write(day.join(format!("rollout-2026-01-02T03-04-05-{id}.jsonl")), "").unwrap();
+        std::fs::write(
+            day.join(format!("rollout-2026-01-02T03-04-05-{id}.jsonl")),
+            "",
+        )
+        .unwrap();
         terminal.enter("exit 0");
         terminal.wait_for(&format!(
             "\nCODEX_HOME='{}' codex resume {id}",
