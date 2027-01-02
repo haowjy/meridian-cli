@@ -17,8 +17,8 @@ use crate::limits::{Caller, Origin};
 use crate::registry::OperationSpec;
 use crate::transport::{Connection, error, hash, is_random_id};
 use crate::wire::{
-    Awaited, BUILD, ChatStartRequest, ClientHello, ClientRequest, ClientResponse, Forked,
-    OperationSchemas, RemoteScope, SpawnFrom, SpawnRequest, Task, ThreadRef, op,
+    Awaited, BUILD, ChatStartRequest, ClientHello, ClientRequest, ClientResponse, OperationSchemas,
+    RemoteScope, SpawnFrom, SpawnRequest, Task, ThreadRef, op,
 };
 use serde::de::IgnoredAny;
 use serde_json::Value;
@@ -137,11 +137,7 @@ impl Daemon {
         let caller = self.identify(&via, &hello.origin, operation)?;
         let input_hash = input_hash(&hello.request, runs_on.as_deref())?;
         if let ClientRequest::Spawn(SpawnRequest {
-            from:
-                SpawnFrom::Fork(Forked {
-                    parent: parent @ ThreadRef::Caller,
-                    ..
-                }),
+            from: SpawnFrom::Fork(parent @ ThreadRef::Caller),
             ..
         }) = &mut hello.request
         {
@@ -456,21 +452,50 @@ impl Daemon {
                      there. Nothing was started",
                 ))
             }
-            ClientRequest::Spawn(SpawnRequest { task, from, env }) => {
+            ClientRequest::Spawn(SpawnRequest {
+                task,
+                from,
+                options,
+                env,
+            }) => {
                 if let Some(work) = &task.work {
                     super::launch::check_work(work)?;
                 }
                 let env = Environment::of(&asked.caller, env);
                 match (from, &asked.runs_on) {
-                    (SpawnFrom::New(new), None) => self.new_spawn(asked, task, new, env).await,
-                    (SpawnFrom::New(new), Some(machine)) => {
+                    (
+                        SpawnFrom::New {
+                            caller_dir, from, ..
+                        },
+                        None,
+                    ) => {
+                        self.new_spawn(asked, task, caller_dir, from, options, env)
+                            .await
+                    }
+                    (
+                        SpawnFrom::New {
+                            caller_dir,
+                            task_dir_there,
+                            ..
+                        },
+                        Some(machine),
+                    ) => {
                         // That machine reads its own.
-                        let accepted = self.begin_there(asked, machine, task, new, env.given())?;
+                        let accepted = self.begin_there(
+                            asked,
+                            machine,
+                            task,
+                            caller_dir,
+                            task_dir_there,
+                            options,
+                            env.given(),
+                        )?;
                         self.first_answer(accepted).await
                     }
-                    (SpawnFrom::Fork(forked), _) => self.fork(asked, task, forked, env).await,
-                    (SpawnFrom::Continued(continued), _) => {
-                        let handle = continued.handle.clone();
+                    (SpawnFrom::Fork(parent), _) => {
+                        self.fork(asked, task, parent, options, env).await
+                    }
+                    (SpawnFrom::Continued(handle), _) => {
                         let delivery = Delivery {
                             text: task.prompt,
                             may_join: true,
@@ -478,7 +503,7 @@ impl Daemon {
                             held: None,
                             env,
                             takeover: Some(Takeover {
-                                how: continued,
+                                options,
                                 work: task.work,
                                 dry_run: task.dry_run,
                             }),

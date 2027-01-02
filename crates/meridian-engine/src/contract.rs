@@ -175,20 +175,6 @@ pub enum NewInstructions {
     Added,
 }
 
-/// What of a fork's launch was chosen for the fork. A CLI that knows what its parent ran on last goes by that in all else, as a person
-/// may have changed it on the screen.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OwnInFork {
-    pub model: bool,
-    pub effort: bool,
-}
-
-impl OwnInFork {
-    pub fn is_none(&self) -> bool {
-        *self == Self::default()
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionMode {
     Fresh,
@@ -235,7 +221,6 @@ pub struct LaunchRequest {
     pub kind: HarnessKind,
     pub mode: SessionMode,
     pub model: Option<String>,
-    pub own_in_fork: OwnInFork,
     pub policy: Policy,
     /// Without one a launch is refused whose policy needs it.
     pub policy_hook: Option<PolicyHook>,
@@ -275,7 +260,6 @@ impl LaunchRequest {
             kind,
             mode,
             model: None,
-            own_in_fork: OwnInFork::default(),
             policy: Policy::default(),
             policy_hook: None,
             policy_settings: None,

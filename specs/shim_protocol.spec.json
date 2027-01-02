@@ -120,7 +120,7 @@
       "crates/meridian/src/daemon/deliver.rs#holds_of": "c73362eeca67347d024a2ff612e35811770eaf9f3c2c04e5faf8022cd623dec5",
       "crates/meridian/src/daemon/deliver.rs#Daemon::next_step": "c0ec9633f6674850d5fca10e3cc1abfb5b748e378babeff7cebd386fb9b3c863"
     },
-    "fingerprint": "6f5f4a120c2acaa89c89a59bf5aec0678d6ff9248c652a75adce76fc20ae1858",
+    "fingerprint": "549803fbf0d0d6e71060da805d22a3788d575bf58175cac980dd9ed1835cbc41",
     "specFingerprint": "b7f20c2ddcb6bcfc9d17d5e0b2535451827e93eff688c19fd0e854d667f19cb0"
   }
 }

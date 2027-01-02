@@ -9,7 +9,7 @@ pub use talk::{Gift, News, Prompt, Talk};
 
 use super::{
     Instructions, Surroundings, Telling, Tui, TuiConnection, TuiRequest, TuiServer, TuiServerPlan,
-    TuiServerRequest, names_any,
+    TuiServerRequest,
 };
 use crate::ATTEMPT_VARIABLE;
 use crate::codex::{
@@ -53,6 +53,19 @@ impl Tui for Codex {
     fn headless_args(&self, passed: &[String]) -> Vec<String> {
         let read = read_passed(passed).into_iter();
         read.flat_map(|it| it.as_settings).collect()
+    }
+
+    fn split_permissions(&self, passed: &[String]) -> (Vec<String>, Vec<String>) {
+        let mut other = Vec::new();
+        let mut perms = Vec::new();
+        for item in read_passed(passed) {
+            if item.permissions().next().is_some() {
+                perms.extend(item.as_given);
+            } else {
+                other.extend(item.as_given);
+            }
+        }
+        (other, perms)
     }
 
     fn own_permissions(&self, passed: &[String]) -> Option<Map<String, Value>> {
@@ -167,9 +180,10 @@ impl Passed {
             let (key, value) = (key.trim(), value.trim());
             let first = key.split('.').next().unwrap_or_default();
             let is_one = SETTINGS.contains(&first.trim_matches(['"', '\'']));
-            // In TOML, which is JSON for all but tables. A word without quotes is a string to Codex too.
-            let value = serde_json::from_str(value)
-                .unwrap_or_else(|_| json!(value.trim_matches(['"', '\''])));
+            let value = toml::from_str::<toml::Table>(&format!("v = {value}"))
+                .ok()
+                .and_then(|mut table| serde_json::to_value(table.remove("v")?).ok())
+                .unwrap_or_else(|| json!(value.trim_matches(['"', '\''])));
             is_one.then_some((key, value))
         })
     }
@@ -235,6 +249,7 @@ fn read_passed(passed: &[String]) -> Vec<Passed> {
         let as_settings = match name {
             "--sandbox" | "-s" => named("sandbox_mode", value()),
             "--ask-for-approval" | "-a" => named("approval_policy", value()),
+            "--profile" | "-p" => named("profile", Some(value().unwrap_or_default())),
             "-c" | "--config" => value().map_or_else(Vec::new, |it| set(&[&it])),
             "--enable" | "--disable" => {
                 value().map_or_else(Vec::new, |it| vec![name.to_owned(), it])
@@ -265,13 +280,21 @@ fn read_passed(passed: &[String]) -> Vec<Passed> {
 
 fn args(request: &TuiRequest) -> Result<Vec<String>, &'static str> {
     let is_remote = |arg: &String| arg.starts_with("--remote");
-    if request.passed.iter().any(is_remote) {
+    if request
+        .passed
+        .iter()
+        .take_while(|it| *it != "--")
+        .any(is_remote)
+    {
         return Err(
             "Meridian runs the server that this Codex connects to, so --remote can't be given",
         );
     }
-    if names_any(request.passed, &["--profile"])
-        || request.passed.iter().any(|it| it.starts_with("-p"))
+    let read = read_passed(request.passed);
+    if read
+        .iter()
+        .flat_map(Passed::permissions)
+        .any(|(key, _)| key == "profile")
     {
         return Err(
             "Codex drops --profile without a word where it connects to a server, as it does here. Give the settings of that \
@@ -283,8 +306,9 @@ fn args(request: &TuiRequest) -> Result<Vec<String>, &'static str> {
     let model = request.model.into_iter();
     let model = model.flat_map(|model| ["--model", model]);
     let args = session.chain(model).map(str::to_owned);
-    let passed = read_passed(request.passed).into_iter();
-    let passed = passed.filter(|it| it.permissions().next().is_none());
+    let passed = read
+        .into_iter()
+        .filter(|it| it.permissions().next().is_none());
     Ok(args.chain(passed.flat_map(|it| it.as_given)).collect())
 }
 

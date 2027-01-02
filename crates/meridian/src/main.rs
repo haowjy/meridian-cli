@@ -17,8 +17,8 @@ mod session_log;
 
 use client::{Client, Preferences, code_of, program, usage_here};
 use command::{
-    Args, Command, How, JSON_USAGE, Reading, Start, absolute, asks_for_help, asks_for_json,
-    environment, environment_with, error_json, take_directory,
+    Args, Command, JSON_USAGE, Reading, Start, absolute, asks_for_help, asks_for_json, environment,
+    environment_with, error_json, read_how, take_directory,
 };
 use meridian::plain::{aside, plain};
 use meridian::transport::{FAILED, Home};
@@ -257,12 +257,23 @@ fn parse(mut args: Vec<String>, preferences: &Preferences) -> Result<Program, St
             let mut args = Args::new(args.split_off(1));
             let machine = args.value("--machine")?;
             if args.flag("--tui") {
-                let mut request = chat_request(How::read(&mut args, false)?)?;
+                let options = read_how(&mut args, false)?;
                 let env = args.env()?;
                 let [handle] = args.positional("one handle")?;
-                request.resume = Some(match machine {
+                let resume = Some(match machine {
                     Some(machine) => format!("{machine}/{handle}"),
                     None => handle,
+                });
+                let request = Box::new(ChatStartRequest {
+                    resume,
+                    options,
+                    caller_dir: Some(absolute(".")?),
+                    terminal: chat::terminal(),
+                    env: Vec::new(),
+                    from: Vec::new(),
+                    work: None,
+                    prompt: None,
+                    dry_run: false,
                 });
                 return Ok(Program::Chat {
                     request,
@@ -332,50 +343,37 @@ fn parse_chat(mut args: Args) -> Result<Program, String> {
     if json && !start.dry_run {
         return Err("a chat takes this terminal, so --json goes only with --dry-run".to_owned());
     }
-    if start.harness == Some(HarnessKind::Fake) && start.how.program.is_none() {
+    if start.options.harness == Some(HarnessKind::Fake) && start.options.program.is_none() {
         return Err("--harness fake needs a --program".to_owned());
     }
     if start.resume.is_some() && start.work.is_some() {
         return Err("a continued chat keeps its work item".to_owned());
     }
-    let mut request = chat_request(start.how)?;
-    request.task_dir = start.task_dir.map(absolute).transpose()?;
-    if start.prompt.is_given() || start.prompt.has_files() {
+    let mut options = start.options;
+    options.task_dir = start.task_dir.map(absolute).transpose()?;
+    let prompt = if start.prompt.is_given() || start.prompt.has_files() {
         let text = start.prompt.text(&Reading {
             for_tool: false,
             is_elsewhere: false,
             most: LONGEST_FIRST_PROMPT,
         });
         let text = text.map_err(|why| why.to_string())?;
-        request.prompt = Some(text).filter(|it| !it.trim().is_empty());
-    }
-    (request.resume, request.agent, request.skills) = (start.resume, start.agent, start.skills);
-    (request.harness, request.from, request.work) = (start.harness, start.from, start.work);
-    request.dry_run = start.dry_run;
-    Ok(Program::Chat { request, env, json })
-}
-
-/// What a chat may be given anew each time that it is opened.
-fn chat_request(how: How) -> Result<Box<ChatStartRequest>, String> {
-    Ok(Box::new(ChatStartRequest {
-        resume: None,
-        harness: None,
-        program: how.program,
-        args: how.args,
-        model: how.model,
-        effort: how.effort,
-        approval: how.approval,
+        Some(text).filter(|it| !it.trim().is_empty())
+    } else {
+        None
+    };
+    let request = Box::new(ChatStartRequest {
+        resume: start.resume,
+        options,
         caller_dir: Some(absolute(".")?),
-        task_dir: None,
         terminal: chat::terminal(),
         env: Vec::new(),
-        agent: None,
-        skills: Vec::new(),
-        from: Vec::new(),
-        work: None,
-        prompt: None,
-        dry_run: false,
-    }))
+        from: start.from,
+        work: start.work,
+        prompt,
+        dry_run: start.dry_run,
+    });
+    Ok(Program::Chat { request, env, json })
 }
 
 async fn stop_daemon(client: &Client, json: bool) -> io::Result<ExitCode> {

@@ -67,6 +67,11 @@ trait Tui: Harness {
         passed.to_vec()
     }
 
+    /// Splits `passed` into `(other_args, permission_args)`, stopping at `--`.
+    fn split_permissions(&self, passed: &[String]) -> (Vec<String>, Vec<String>) {
+        (passed.to_vec(), Vec::new())
+    }
+
     /// Where these arguments say what the agent may do unasked, what the CLI's requests have to name of that. They count then, and ours
     /// leave it out.
     fn own_permissions(&self, _passed: &[String]) -> Option<Map<String, Value>> {
@@ -338,16 +343,19 @@ pub fn tui_add_server(
     }
 }
 
-/// Whether one of the person's own arguments has one of these names.
-fn names_any(passed: &[String], names: &[&str]) -> bool {
-    let mut passed = passed.iter().take_while(|arg| *arg != "--");
-    passed.any(|arg| names.contains(&arg.split('=').next().unwrap_or_default()))
-}
-
 /// The arguments a person gave the TUI, for a headless run that goes on from its conversation.
 pub fn headless_args(kind: HarnessKind, passed: &[String]) -> Vec<String> {
     let tui = tui_of(kind);
     tui.map_or_else(|| passed.to_vec(), |it| it.headless_args(passed))
+}
+
+/// Splits CLI arguments into `(other_args, permission_args)`, stopping at `--`.
+pub fn split_permissions(kind: HarnessKind, passed: &[String]) -> (Vec<String>, Vec<String>) {
+    let tui = tui_of(kind);
+    tui.map_or_else(
+        || (passed.to_vec(), Vec::new()),
+        |it| it.split_permissions(passed),
+    )
 }
 
 /// Where the CLI's own arguments, as somebody passed them, say what its agent may do unasked: what [`Policy::own_permissions`] is then.

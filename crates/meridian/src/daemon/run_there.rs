@@ -26,12 +26,13 @@ use crate::limits::{Audience, is_handle, refused};
 use crate::machine::{self, is_machine_id};
 use crate::transport::random_id;
 use crate::wire::{
-    Accepted, ClientRequest, ClientResponse, NEVER_STARTED, NewSpawn, RemoteStart, RunsOn, Task,
-    ThreadState, refusal, why_and_how,
+    Accepted, ClientRequest, ClientResponse, LaunchOptions, NEVER_STARTED, RemoteStart, RunsOn,
+    Task, ThreadState, refusal, why_and_how,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 use tokio::task::spawn_local;
@@ -130,12 +131,15 @@ impl Daemon {
     }
 
     /// Have the spawn on disk here, before that machine hears of it.
+    #[allow(clippy::too_many_arguments, reason = "fields of one SpawnRequest")]
     pub fn begin_there(
         self: &Rc<Self>,
         asked: &Asked,
         machine: &str,
         mut task: Task,
-        mut new: NewSpawn,
+        caller_dir: Option<PathBuf>,
+        mut task_dir_there: Option<String>,
+        mut options: LaunchOptions,
         env: &[(String, String)],
     ) -> io::Result<Accepted> {
         self.takes_new_work()?;
@@ -144,26 +148,26 @@ impl Daemon {
         }
         let caller = &asked.caller;
         let is_owner = caller.is_owner();
-        let says_how = new.program.is_some() || !new.args.is_empty();
-        if !is_owner && (says_how || new.task_dir_there.is_some()) {
+        let says_how = options.program.is_some() || !options.args.is_empty();
+        if !is_owner && (says_how || task_dir_there.is_some()) {
             return Err(refused(
                 "only a person names a program, arguments for it or a directory on another machine",
             ));
         }
-        if new.agent.is_none() && new.skills.is_empty() && new.harness.is_none() {
+        if !options.names_one() {
             return Err(invalid(NOTHING_TO_RUN));
         }
         if let Some(text) = &task.description {
             super::launch::check_description(text)?;
         }
         task.work = self.work_of(asked, task.work.take())?;
-        let (project, place) = self.placed(asked, new.caller_dir.take(), new.task_dir.take())?;
+        let (project, place) = self.placed(asked, caller_dir, options.task_dir.take())?;
         let project = project.with_variables(caller, env)?;
         let max_depth = project.config.effective_config.spawn.max_depth;
         let (task_dir, limits) = caller.child(&place, max_depth)?;
-        let asked_in = new.task_dir_there.is_some() && project.shared;
+        let asked_in = task_dir_there.is_some() && project.shared;
         let asked_in = asked_in.then(|| project.id.clone());
-        let (project_id, root) = match (&new.task_dir_there, &project.root) {
+        let (project_id, root) = match (&task_dir_there, &project.root) {
             (Some(_), _) => (None, None),
             (None, Some(root)) if project.shared => (Some(project.id.clone()), Some(root)),
             (None, _) => {
@@ -176,16 +180,16 @@ impl Daemon {
         };
         let thread = self.next_thread(&project.id, 'p')?;
         let handle = thread.handle.clone();
-        let there = match (new.task_dir_there.take(), root) {
+        let there = match (task_dir_there.take(), root) {
             (Some(directory), _) => directory,
             (None, Some(root)) => place_of(&task_dir, root)?,
             (None, None) => unreachable!("one of the two says where"),
         };
-        new.task_dir = Some(there.into());
+        options.task_dir = Some(there.into());
         let start = RemoteStart {
             handle: handle.clone(),
             task,
-            spawn: new,
+            options,
             project: project_id,
             remaining_depth: (!is_owner).then_some(limits.remaining_depth),
             approval: Default::default(),
@@ -198,7 +202,7 @@ impl Daemon {
         }
         let created = Created {
             parent: caller.parent_name(),
-            agent: start.spawn.agent.clone(),
+            agent: start.options.agent.clone(),
             work_dir_name: start.task.work.clone(),
             description: start.task.description.clone().filter(|it| !it.is_empty()),
             asked_by: Some(self.caller_record(asked)),

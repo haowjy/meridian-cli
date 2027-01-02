@@ -13,7 +13,7 @@ pub use listed::*;
 
 use crate::limits::Origin;
 use crate::machine::Kind;
-use meridian_engine::adapter::{Approval, HarnessKind, HookedInstructions, OwnInFork};
+use meridian_engine::adapter::{Approval, HarnessKind, HookedInstructions};
 use meridian_engine::events::HarnessEvent;
 use schemars::JsonSchema;
 use serde::de::IgnoredAny;
@@ -108,8 +108,6 @@ pub struct ShimLaunch {
     /// one, and never writes to this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork: Option<String>,
-    #[serde(default, skip_serializing_if = "OwnInFork::is_none")]
-    pub own_in_fork: OwnInFork,
     pub system_prompt_file: Option<PathBuf>,
     /// The file with what the agent is held to (`meridian_engine::policy::Policy`). It is open without one, as an older build has all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -664,7 +662,8 @@ pub struct RemoteStart {
     pub task: Task,
     /// Its directory is one there, or else below the project's root, with `/` between its parts. It says nothing of an
     /// environment, which is that of the machine it runs on.
-    pub spawn: NewSpawn,
+    #[serde(default)]
+    pub options: LaunchOptions,
     /// The ID of the project, which is the same on both machines. Absent when the directory alone says where.
     pub project: Option<String>,
     /// How many more levels of spawns fit below it, if an agent asks. For a person this machine decides.
@@ -688,23 +687,12 @@ impl ClientRequest {
     /// The program and the arguments that it wants a CLI to be started with. What another machine sends says it by
     /// [`NewSpawn::how`] alone.
     pub fn how(&self) -> (Option<&Path>, &[String]) {
-        let (program, args) = match self {
-            Self::Spawn(SpawnRequest {
-                from: SpawnFrom::New(new),
-                ..
-            }) => return new.how(),
-            Self::Spawn(SpawnRequest {
-                from: SpawnFrom::Continued(it),
-                ..
-            }) => (&it.program, &it.args),
-            Self::Spawn(SpawnRequest {
-                from: SpawnFrom::Fork(it),
-                ..
-            }) => (&it.program, &it.args),
-            Self::ChatStart(it) => (&it.program, &it.args),
+        let options = match self {
+            Self::Spawn(it) => &it.options,
+            Self::ChatStart(it) => &it.options,
             _ => return (None, &[]),
         };
-        (program.as_deref(), args)
+        options.how()
     }
 
     /// The thread it is about. One of another machine is `NAME/p42`. Another machine names a spawn that it asked for by
@@ -712,12 +700,10 @@ impl ClientRequest {
     pub fn target_mut(&mut self) -> Option<&mut String> {
         match self {
             Self::Spawn(SpawnRequest { from, .. }) => match from {
-                SpawnFrom::Continued(Continued { handle, .. })
-                | SpawnFrom::Fork(Forked {
-                    parent: ThreadRef::Thread(handle),
-                    ..
-                }) => Some(handle),
-                SpawnFrom::New(_) | SpawnFrom::Fork(_) => None,
+                SpawnFrom::Continued(handle) | SpawnFrom::Fork(ThreadRef::Thread(handle)) => {
+                    Some(handle)
+                }
+                SpawnFrom::New { .. } | SpawnFrom::Fork(ThreadRef::Caller) => None,
             },
             Self::ChatStart(ChatStartRequest { resume, .. }) => resume.as_mut(),
             Self::ChatStarted { handle, .. }
@@ -741,6 +727,8 @@ impl ClientRequest {
 pub struct SpawnRequest {
     pub task: Task,
     pub from: SpawnFrom,
+    #[serde(default)]
+    pub options: LaunchOptions,
     pub env: Vec<(String, String)>,
 }
 
@@ -758,101 +746,82 @@ pub struct Task {
     pub dry_run: bool,
 }
 
-/// What a spawn begins from. Each says only what it may choose.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum SpawnFrom {
-    New(NewSpawn),
-    Continued(Continued),
-    Fork(Forked),
-}
-
+/// Options that any start (new, continued, or forked) can carry. What a continue can't take is refused by [`LaunchOptions::check_continue`].
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct NewSpawn {
-    /// Absent when the agent's own is to be used.
+pub struct LaunchOptions {
+    /// Absent when the agent's own is to be used. On a fork, must match the parent's.
     #[schemars(with = "Option<String>")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<HarnessKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     #[schemars(with = "Option<String>")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval: Option<Approval>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<String>,
-    /// The directory that whoever asks is in. It says which project a person means.
-    pub caller_dir: Option<PathBuf>,
     /// Where it is to work, if that was said: else where the agent that asks works, or the person is. Of a start on another
     /// machine, its place below the project's root there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_dir: Option<PathBuf>,
-    /// One of the project's agents, which Mars knows.
+    /// One of the project's agents, which Mars knows. Empty for none on a fork.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
     /// Skills of the project's, beside those of the agent. Mars adds what these bring along.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<String>,
-    /// A directory on the machine that is to run it, when that is another one. Without it, the one that is to the project
-    /// there what the task directory is to it here.
-    pub task_dir_there: Option<String>,
-    /// The sessions whose work it is to know of. The first one's agent, harness and model stand in for those that are absent here.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub from: Vec<ThreadRef>,
 }
 
-impl NewSpawn {
+impl LaunchOptions {
     /// See [`ClientRequest::how`].
     pub fn how(&self) -> (Option<&Path>, &[String]) {
         (self.program.as_deref(), &self.args)
     }
+
+    /// What is to run.
+    pub fn names_one(&self) -> bool {
+        self.harness.is_some() || self.agent.is_some() || !self.skills.is_empty()
+    }
+
+    /// The one place that refuses options a continued spawn or chat can't take, for both the command line and the wire.
+    pub fn check_continue(&self, what: &str) -> Result<(), String> {
+        if self.names_one() || self.task_dir.is_some() {
+            return Err(format!(
+                "a continued {what} keeps its agent, skills, harness and directory"
+            ));
+        }
+        if self.system_prompt.is_some() {
+            return Err(format!("a continued {what} keeps its instructions"));
+        }
+        Ok(())
+    }
 }
 
-/// An ended spawn to go on with, which then becomes the caller's. What is absent stays as it was.
+/// What a spawn begins from.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Continued {
-    pub handle: String,
-    pub program: Option<PathBuf>,
-    pub args: Vec<String>,
-    pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<String>,
-    #[schemars(with = "Option<String>")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub approval: Option<Approval>,
-}
-
-/// A copy of a conversation, in a spawn of its own. What is absent is as its parent has it.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Forked {
-    pub parent: ThreadRef,
-    /// Its parent's, or it is refused: no harness reads another's conversations.
-    #[schemars(with = "Option<String>")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub harness: Option<HarnessKind>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub program: Option<PathBuf>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub args: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<String>,
-    #[schemars(with = "Option<String>")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub approval: Option<Approval>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub system_prompt: Option<String>,
-    /// Where it is to work. Its harness starts where its parent's does.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub task_dir: Option<PathBuf>,
-    /// Empty for none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent: Option<String>,
-    /// Beside those of its parent.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub skills: Vec<String>,
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum SpawnFrom {
+    New {
+        /// The directory that whoever asks is in. It says which project a person means.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caller_dir: Option<PathBuf>,
+        /// A directory on the machine that is to run it, when that is another one. Without it, the one that is to the project
+        /// there what the task directory is to it here.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task_dir_there: Option<String>,
+        /// The sessions whose work it is to know of. The first one's agent, harness and model stand in for those that are absent here.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        from: Vec<ThreadRef>,
+    },
+    Continued(String),
+    Fork(ThreadRef),
 }
 
 /// A thread that a new one begins from.
@@ -872,32 +841,16 @@ pub const LONGEST_FIRST_PROMPT: usize = 48 << 10;
 pub struct ChatStartRequest {
     /// Continue this chat, or open this spawn's conversation in a chat. What else is absent stays as it was, and so does its directory.
     pub resume: Option<String>,
-    #[schemars(with = "Option<String>")]
-    pub harness: Option<HarnessKind>,
-    pub program: Option<PathBuf>,
-    pub args: Vec<String>,
-    pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<String>,
-    #[schemars(with = "Option<String>")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub approval: Option<Approval>,
-    /// As in [`NewSpawn`].
+    #[serde(default)]
+    pub options: LaunchOptions,
+    /// The directory that whoever asks is in. It says which project a person means.
     #[serde(default)]
     pub caller_dir: Option<PathBuf>,
-    #[serde(default)]
-    pub task_dir: Option<PathBuf>,
     pub terminal: TerminalInfo,
     /// For the server behind the TUI, for Mars, and for where it keeps its sessions. Where none of that is needed, only what sets
     /// a launch's configuration.
     #[serde(default)]
     pub env: Vec<(String, String)>,
-    #[serde(default)]
-    pub agent: Option<String>,
-    /// As in [`NewSpawn`].
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub skills: Vec<String>,
-    /// As in [`NewSpawn`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub from: Vec<ThreadRef>,
     /// Of a new chat, as in [`Task`].

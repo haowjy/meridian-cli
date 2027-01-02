@@ -131,7 +131,7 @@ What `clients/claude/register.ts` rests on, 2.1.358:
 - **A Codex fork reads only the instructions and tools from the cache**, as any new thread does: Codex's cache key is the
   thread's ID (0.180.0: 8,832 of 15,150 tokens, both for a fork of a spawn and for one of a chat).
 - **`codex app-server` takes few of the TUI's arguments** and exits with an error at any other, also at a first prompt.
-  `headless_args` in `tui/codex.rs` keeps the settings for a fork of a chat and leaves out what is for the screen.
+  `headless_args` in `tui/codex.rs` keeps the settings for a headless run and leaves out what is for the screen.
 - **A Codex TUI's conversations are read from its requests and their answers** (`TuiLink` in `tui/codex.rs`). A side
   conversation (`ephemeral`) and a subagent's (`parentThreadId`) aren't the person's and are left out; one
   whose request ID begins with `tui-dynamic-` is held but not shown. `thread/unsubscribe` ends nothing: an
@@ -235,6 +235,7 @@ What `clients/pi/meridian-next.ts` rests on, 1.12.0:
   What a deny rule of the settings refuses is in no such list, and the agent goes on: only the text of the tool's error, `permission
   check failed`, tells it (1.6.7).
 
+- **`agy --sandbox` does not hold with `--dangerously-skip-permissions`**: passing both lets commands write outside the workspace and reach the network. So `--sandbox` counts as a permission argument in `tui/agy.rs`.
 - **`agy` forks only as `agy acp`** (`session/fork`), which saves the fork without a message or a model call. A plain
   `agy --conversation` then resumes it. Nothing of the conversation is cached.
 - **`agy acp` runs without our `--settings` while it makes a fork**: it takes none. As traced on Linux

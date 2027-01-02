@@ -1,6 +1,6 @@
 //! Claude's TUI, and the hooks that tell Meridian where it is.
 
-use super::{CHAT, Instructions, Plugin, Tui, TuiRequest, names_any, utf8};
+use super::{CHAT, Instructions, Plugin, Tui, TuiRequest, utf8};
 use crate::claude::{Claude, NOT_THE_FIRST, be_an_agent, policy as claude_policy};
 use serde_json::{Map, Value, json};
 
@@ -29,9 +29,36 @@ impl Tui for Claude {
         Some(Instructions::ByOption("--append-system-prompt-file"))
     }
 
+    fn split_permissions(&self, passed: &[String]) -> (Vec<String>, Vec<String>) {
+        let mut other = Vec::new();
+        let mut perms = Vec::new();
+        let mut args = passed.iter();
+        while let Some(arg) = args.next() {
+            if arg == "--" {
+                other.push(arg.clone());
+                other.extend(args.cloned());
+                break;
+            }
+            let (name, has_value) = match arg.split_once('=') {
+                Some((name, _)) => (name, true),
+                None => (arg.as_str(), false),
+            };
+            match name {
+                "--permission-mode" => {
+                    perms.push(arg.clone());
+                    if !has_value && let Some(next) = args.next() {
+                        perms.push(next.clone());
+                    }
+                }
+                "--dangerously-skip-permissions" => perms.push(arg.clone()),
+                _ => other.push(arg.clone()),
+            }
+        }
+        (other, perms)
+    }
+
     fn own_permissions(&self, passed: &[String]) -> Option<Map<String, Value>> {
-        let modes = ["--permission-mode", "--dangerously-skip-permissions"];
-        names_any(passed, &modes).then(Map::new)
+        (!self.split_permissions(passed).1.is_empty()).then(Map::new)
     }
 
     fn plugin(&self) -> Option<Plugin> {

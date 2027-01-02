@@ -493,18 +493,17 @@ mod tests {
     #[test]
     fn no_start_with_something_unknown_is_read() {
         let task = json!({"prompt": "x"});
-        let new = json!({"args": []});
+        let options = json!({"args": []});
         let herdr = json!({"kind": "herdr", "id": "x"});
-        let continued = json!({"handle": "p1", "args": []});
         let starts = [
-            json!({"op": "spawn.create", "task": task, "env": [], "from": {"new": new}}),
-            json!({"op": "spawn.create", "task": task, "env": [], "from": {"continued": continued}}),
-            json!({"op": "chat.start", "args": [], "terminal": {"kind": "plain"}}),
-            json!({"op": "chat.start", "args": [], "terminal": herdr}),
-            json!({"op": "remote.start", "handle": "p1", "task": task, "spawn": new, "remaining_depth": 1}),
+            json!({"op": "spawn.create", "task": task, "env": [], "from": {"new": {}}, "options": options}),
+            json!({"op": "spawn.create", "task": task, "env": [], "from": {"continued": "p1"}, "options": options}),
+            json!({"op": "chat.start", "options": options, "terminal": {"kind": "plain"}}),
+            json!({"op": "chat.start", "options": options, "terminal": herdr}),
+            json!({"op": "remote.start", "handle": "p1", "task": task, "options": options, "remaining_depth": 1}),
         ];
         let read = |start: &Value| serde_json::from_value::<ClientRequest>(start.clone());
-        let parts = ["", "/task", "/from/new", "/from/continued", "/spawn"];
+        let parts = ["", "/task", "/from/new", "/options"];
         let mut tried = 0;
         for start in starts {
             read(&start).unwrap();
@@ -521,7 +520,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(tried, 11);
+        assert_eq!(tried, 14);
     }
 
     /// Every variant of the request has its row and every row its variant.
@@ -538,9 +537,9 @@ mod tests {
 
         let samples = json!([
             {"op": "daemon.ping"},
-            {"op": "spawn.create", "task": {"prompt": "x"}, "env": [], "from":
-                {"new": {"args": [], "task_dir": "/", "harness": "claude"}}},
-            {"op": "chat.start", "args": [], "task_dir": "/", "terminal": {"kind": "plain"}},
+            {"op": "spawn.create", "task": {"prompt": "x"}, "env": [], "from": {"new": {}},
+                "options": {"args": [], "task_dir": "/", "harness": "claude"}},
+            {"op": "chat.start", "options": {"args": [], "task_dir": "/"}, "terminal": {"kind": "plain"}},
             {"op": "chat.started", "handle": "c1", "proc_num": 1},
             {"op": "chat.exited", "handle": "c1", "proc_num": 1, "code": 0},
             {"op": "chat.report_conversation", "native_id": "x", "shown": true},
@@ -583,7 +582,7 @@ mod tests {
         ]);
         let between_machines = json!([
             {"op": "remote.start", "handle": "p1", "project": "x", "remaining_depth": null, "task": {"prompt": "x"},
-                "spawn": {"args": [], "task_dir": "."}},
+                "options": {"args": [], "task_dir": "."}},
             {"op": "remote.cancel", "start": "x"},
             {"op": "remote.known", "start": "x"},
             {"op": "remote.report", "handle": "p1", "start": "x", "state": {

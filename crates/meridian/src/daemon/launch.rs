@@ -24,9 +24,9 @@ use crate::mars::{
 };
 use crate::places::Places;
 use crate::transport::{error, hash};
-use crate::wire::{ChatStartRequest, Continued, Forked, NewSpawn, now_ms};
+use crate::wire::{LaunchOptions, now_ms};
 use meridian_engine::adapter::{
-    Approval, HarnessKind, NewInstructions, OwnInFork, capabilities, forks_cold, refuses_message,
+    HarnessKind, NewInstructions, capabilities, forks_cold, refuses_message, split_permissions,
     tui_takes_instructions,
 };
 use meridian_engine::{LaunchMode, plain_path};
@@ -270,137 +270,75 @@ pub enum ResumeAs {
     },
 }
 
-/// What a launch overrides on a recipe, whether that is new, goes on, or is a copy's.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Overrides<'a> {
-    pub program: Option<&'a Path>,
-    pub args: &'a [String],
-    pub model: Option<&'a str>,
-    pub effort: Option<&'a str>,
-    pub approval: Option<Approval>,
-    /// In the place of the recipe's, or none where it is empty. A new thread's is in its profile by then.
-    pub agent: Option<&'a str>,
-    /// Beside those of the recipe.
-    pub skills: &'a [String],
-    pub system_prompt: Option<&'a str>,
-}
-
-impl<'a> From<&'a ChatStartRequest> for Overrides<'a> {
-    fn from(request: &'a ChatStartRequest) -> Self {
-        Self {
-            program: request.program.as_deref(),
-            args: &request.args,
-            model: request.model.as_deref(),
-            effort: request.effort.as_deref(),
-            approval: request.approval,
-            ..Self::default()
-        }
+/// Put these options, and any resolved profile, over a recipe. A model by another of its names changes nothing.
+pub fn apply(
+    options: &LaunchOptions,
+    recipe: &mut Recipe,
+    profile: Option<&Profile>,
+    texts: &mut Texts,
+    project: &Project,
+) -> io::Result<()> {
+    recipe.normalize_permissions();
+    let (other_args, perm_args) = split_permissions(recipe.harness, &options.args);
+    if options.approval.is_some() && !perm_args.is_empty() {
+        return Err(invalid(format!(
+            "give either --approval or {}'s own permission arguments, not both",
+            recipe.harness.name()
+        )));
     }
-}
-
-impl<'a> From<&'a Continued> for Overrides<'a> {
-    fn from(continued: &'a Continued) -> Self {
-        Self {
-            program: continued.program.as_deref(),
-            args: &continued.args,
-            model: continued.model.as_deref(),
-            effort: continued.effort.as_deref(),
-            approval: continued.approval,
-            ..Self::default()
-        }
+    let (_, is_other_agent) = agent_of(options, recipe);
+    if let Some(program) = &options.program {
+        recipe.program = Some(program.clone());
     }
-}
-
-impl<'a> From<&'a Forked> for Overrides<'a> {
-    fn from(forked: &'a Forked) -> Self {
-        Self {
-            program: forked.program.as_deref(),
-            args: &forked.args,
-            model: forked.model.as_deref(),
-            effort: forked.effort.as_deref(),
-            approval: forked.approval,
-            agent: forked.agent.as_deref(),
-            skills: &forked.skills,
-            system_prompt: forked.system_prompt.as_deref(),
-        }
+    if !other_args.is_empty() {
+        recipe.args = other_args;
     }
-}
-
-impl<'a> From<&'a NewSpawn> for Overrides<'a> {
-    fn from(new: &'a NewSpawn) -> Self {
-        Self {
-            program: new.program.as_deref(),
-            args: &new.args,
-            model: new.model.as_deref(),
-            effort: new.effort.as_deref(),
-            approval: new.approval,
-            system_prompt: new.system_prompt.as_deref(),
-            ..Self::default()
-        }
+    if let Some(effort) = &options.effort {
+        recipe.effort_override = Some(effort.clone());
     }
-}
-
-impl Overrides<'_> {
-    /// Put these overrides, and any resolved profile, over a recipe. A model by another of its names changes nothing.
-    pub fn apply(
-        &self,
-        recipe: &mut Recipe,
-        profile: Option<&Profile>,
-        texts: &mut Texts,
-        project: &Project,
-    ) -> io::Result<()> {
-        if let Some(program) = self.program {
-            recipe.program = Some(program.to_owned());
-        }
-        if !self.args.is_empty() {
-            recipe.args = self.args.to_vec();
-        }
-        if let Some(effort) = self.effort {
-            recipe.effort_override = Some(effort.to_owned());
-        }
-        if let Some(text) = self.system_prompt {
-            recipe.by_hand_hash = Some(texts.add(text.to_owned()));
-        }
-        if let Some(profile) = profile {
-            profile.apply(recipe, texts, project)?;
-        } else {
-            if let Some(model) = self.model {
-                if !is_model_of(recipe, model) {
-                    recipe.model = Some(model.to_owned());
-                    recipe.harness_model = None;
-                }
-                recipe.model_override = Some(model.to_owned());
+    if let Some(text) = &options.system_prompt {
+        recipe.by_hand_hash = Some(texts.add(text.clone()));
+    }
+    if let Some(profile) = profile {
+        profile.apply(recipe, texts, project)?;
+    } else {
+        if let Some(model) = &options.model {
+            if !is_model_of(recipe, model) {
+                recipe.model = Some(model.clone());
+                recipe.harness_model = None;
             }
-            if self.agent.is_some_and(str::is_empty) && recipe.agent.take().is_some() {
-                (recipe.policy_hash, recipe.system_prompt_hash) = (None, None);
-                recipe.limits.may_spawn = true;
-            }
-            if recipe.system_prompt_hash.is_none() || self.system_prompt.is_some() {
-                give_instructions(recipe, texts, None, project, None)?;
-            }
+            recipe.model_override = Some(model.clone());
         }
-        recipe.approval_override = self.approval.or(recipe.approval_override);
-        Ok(())
-    }
-
-    /// Of this recipe's, and whether that is another one.
-    fn agent_of(&self, recipe: &Recipe) -> (Option<String>, bool) {
-        let named = self
-            .agent
-            .map(|it| Some(it.to_owned()).filter(|it| !it.is_empty()));
-        let agent = named.unwrap_or_else(|| recipe.agent.clone());
-        let is_other = agent != recipe.agent;
-        (agent, is_other)
-    }
-
-    /// What of its own a copy of this recipe's conversation goes by.
-    pub fn own_in_copy(&self, recipe: &Recipe) -> OwnInFork {
-        let (_, is_other_agent) = self.agent_of(recipe);
-        OwnInFork {
-            model: self.model.is_some() || is_other_agent,
-            effort: self.effort.is_some() || is_other_agent,
+        if options.agent.as_deref().is_some_and(str::is_empty) && recipe.agent.take().is_some() {
+            (recipe.policy_hash, recipe.system_prompt_hash) = (None, None);
+            recipe.limits.may_spawn = true;
+        }
+        if recipe.system_prompt_hash.is_none() || options.system_prompt.is_some() {
+            give_instructions(recipe, texts, None, project, None)?;
         }
     }
+    if let Some(approval) = options.approval {
+        recipe.approval_override = Some(approval);
+        recipe.permission_args.clear();
+    } else if !perm_args.is_empty() {
+        recipe.permission_args = perm_args;
+        recipe.approval_override = None;
+    } else if is_other_agent {
+        recipe.approval_override = None;
+        recipe.permission_args.clear();
+    }
+    Ok(())
+}
+
+/// Of this recipe's, and whether that is another one.
+fn agent_of(options: &LaunchOptions, recipe: &Recipe) -> (Option<String>, bool) {
+    let named = options
+        .agent
+        .as_deref()
+        .map(|it| Some(it.to_owned()).filter(|it| !it.is_empty()));
+    let agent = named.unwrap_or_else(|| recipe.agent.clone());
+    let is_other = agent != recipe.agent;
+    (agent, is_other)
 }
 
 /// For a chat's person, before it starts, when its CLI starts elsewhere than it works.
@@ -543,14 +481,14 @@ impl Daemon {
         })
     }
 
-    /// What an ended thread's next process starts by: its last recipe, held to the caller's limits, with `overrides` and any
+    /// What an ended thread's next process starts by: its last recipe, held to the caller's limits, with `options` and any
     /// renewed `profile` over it.
     pub fn resume_recipe(
         &self,
         caller: &Caller,
         thread: &Thread,
         how: ResumeAs,
-        overrides: Overrides<'_>,
+        options: &LaunchOptions,
         project: &Project,
         profile: Option<&Profile>,
     ) -> io::Result<(Recipe, Texts)> {
@@ -578,23 +516,23 @@ impl Daemon {
             ..most
         };
         let mut texts = Texts::of(thread);
-        overrides.apply(&mut recipe, profile, &mut texts, project)?;
+        apply(options, &mut recipe, profile, &mut texts, project)?;
         Ok((recipe, texts))
     }
 
     /// The profile that the next process of a conversation with this recipe needs anew, also a copy's: where it `is_due`, after `config
-    /// reload --force`, or for other `overrides`. `mode` is that of the next process. Everything else stays, above all the harness.
+    /// reload --force`, or for other `options`. `mode` is that of the next process. Everything else stays, above all the harness.
     pub async fn profile_again(
         &self,
         (recipe, is_due): &(Recipe, bool),
         project: &Project,
         mode: LaunchMode,
-        overrides: Overrides<'_>,
+        options: &LaunchOptions,
         env: &[(String, String)],
     ) -> io::Result<Option<Profile>> {
-        let (agent, is_other_agent) = overrides.agent_of(recipe);
+        let (agent, is_other_agent) = agent_of(options, recipe);
         let mut skills = recipe.skills.clone();
-        let more = overrides
+        let more = options
             .skills
             .iter()
             .filter(|it| !recipe.skills.contains(it));
@@ -602,9 +540,15 @@ impl Daemon {
         let is_due = *is_due
             || is_other_agent
             || skills.len() > recipe.skills.len()
-            || overrides.system_prompt.is_some();
-        let model = overrides.model.filter(|it| !is_model_of(recipe, it));
-        let effort = overrides.effort.filter(|it| !is_effort_of(recipe, it));
+            || options.system_prompt.is_some();
+        let model = options
+            .model
+            .as_deref()
+            .filter(|it| !is_model_of(recipe, it));
+        let effort = options
+            .effort
+            .as_deref()
+            .filter(|it| !is_effort_of(recipe, it));
         let has_one = agent.is_some() || !skills.is_empty();
         if !has_one || !(is_due || model.is_some() || effort.is_some()) {
             return Ok(None);
@@ -626,10 +570,7 @@ impl Daemon {
                     effort: chosen_effort.or(recipe.effort.clone()),
                     outranks_profile: false,
                 };
-                (args.model, args.effort) = (
-                    overrides.model.map(str::to_owned),
-                    overrides.effort.map(str::to_owned),
-                );
+                (args.model, args.effort) = (options.model.clone(), options.effort.clone());
             }
             false => {
                 args.model = model.map(str::to_owned).or(chosen_model);

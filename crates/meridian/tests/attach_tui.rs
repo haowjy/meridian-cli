@@ -171,7 +171,7 @@ fn a_spawn_that_has_no_screen_to_open_says_so() {
     let own = home.show("c1").native_id.unwrap();
     assert_ne!(own, session);
     let asks = serde_json::from_value(json!({
-        "op": "chat.start", "resume": "p1", "args": [], "terminal": {"kind": "plain"},
+        "op": "chat.start", "resume": "p1", "options": {}, "terminal": {"kind": "plain"},
     }));
     let answer = format!("{:?}", chat.ask(&own, &asks.unwrap()));
     assert!(

@@ -6,7 +6,7 @@ use super::briefing::{Given, give, opening};
 use super::clearance::Cleared;
 use super::launch::Texts;
 use super::requests::Asked;
-use super::spawn_start::{Prepared, Source, introduction};
+use super::spawn_start::{Prepared, introduction};
 use super::state::Recipe;
 use super::thread::Thread;
 use crate::files;
@@ -24,17 +24,13 @@ impl Daemon {
         task: &Task,
         Prepared {
             project,
-            source,
+            copied,
             mut warnings,
             handoff,
             ..
         }: Prepared,
         mut cleared: Cleared,
     ) -> io::Result<ClientResponse> {
-        let copied = match source {
-            Source::Copy(copied, ..) => Some(copied),
-            Source::New(..) => None,
-        };
         let work_dir_name = self.work_for(asked, task, copied.as_deref(), &handoff)?;
         warnings.append(&mut cleared.warnings);
         warnings.append(&mut cleared.policy_notes);

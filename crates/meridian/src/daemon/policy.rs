@@ -231,13 +231,14 @@ pub fn hold(
     let primary = is_chat.then_some(&config.primary);
     let mut notes = Vec::new();
 
+    recipe.normalize_permissions();
     let named = match (recipe.approval_override, rules) {
         (None, Some(rules)) => rules.approval()?,
         (named, _) => named,
     };
     let approval = named.or(primary.and_then(|it| it.approval));
     let approval = approval.unwrap_or_default();
-    let by_arguments = own_permissions(cli, &recipe.args);
+    let by_arguments = own_permissions(cli, &recipe.permission_args);
     let mut policy = Policy {
         approval: by_arguments.is_none().then_some(approval),
         allow_native_subagents: config

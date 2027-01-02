@@ -8,17 +8,16 @@ use super::Daemon;
 use super::clearance::Before;
 use super::environment::Environment;
 use super::from::Handoff;
-use super::launch::{Overrides, Profile};
+use super::launch::Profile;
 use super::requests::{Asked, invalid};
 use super::run_there::name_there;
 use super::settings::Project;
-use super::spawn_start::{Prepared, Source};
+use super::spawn_start::Prepared;
 use super::state::Recipe;
 use crate::limits::{Audience, Limits, refused};
 use crate::places::Place;
-use crate::wire::{ClientResponse, Forked, Task, ThreadRef};
+use crate::wire::{ClientResponse, LaunchOptions, Task, ThreadRef};
 use meridian_engine::LaunchMode;
-use meridian_engine::adapter::headless_args;
 use std::io;
 use std::rc::Rc;
 
@@ -87,30 +86,33 @@ impl Daemon {
         self: &Rc<Self>,
         asked: &mut Asked,
         task: Task,
-        forked: Forked,
+        parent: ThreadRef,
+        options: LaunchOptions,
         env: Environment,
     ) -> io::Result<ClientResponse> {
         // First without an environment, which can take a login shell to read.
-        let (copied, project, place) = self.to_copy(asked, &forked)?;
+        let (copied, project, place) = self.to_copy(asked, &parent, &options)?;
         let harness = Some(copied.recipe.harness);
         self.may_begin(&asked.caller, &project, &place, &task, harness)?;
         let env = env.read().await?;
         let profile = {
             let project = project.with_variables(&asked.caller, &env)?;
-            let (last, overrides) = ((copied.recipe, false), Overrides::from(&forked));
-            self.profile_again(&last, &project, LaunchMode::Contained, overrides, &env)
+            let last = (copied.recipe, false);
+            self.profile_again(&last, &project, LaunchMode::Contained, &options, &env)
                 .await?
         };
         self.identify_again(asked)?;
         if let Some(answer) = self.repeated(asked)? {
             return Ok(answer);
         }
-        let (copied, project, place) = self.to_copy(asked, &forked)?;
+        let (copied, project, place) = self.to_copy(asked, &parent, &options)?;
         let prepared = Prepared {
             project: project.with_variables(&asked.caller, &env)?,
             warnings: profile.iter().flat_map(Profile::warnings).collect(),
             place,
-            source: Source::Copy(Box::new(copied), Box::new(forked), profile.map(Box::new)),
+            options,
+            profile: profile.map(Box::new),
+            copied: Some(Box::new(copied)),
             env,
             handoff: Handoff::default(),
         };
@@ -118,17 +120,22 @@ impl Daemon {
         self.begin_or_show(asked, &task, prepared, cleared).await
     }
 
-    fn to_copy(&self, asked: &Asked, forked: &Forked) -> io::Result<(Copied, Project, Place)> {
-        let ThreadRef::Thread(parent) = &forked.parent else {
+    fn to_copy(
+        &self,
+        asked: &Asked,
+        parent: &ThreadRef,
+        options: &LaunchOptions,
+    ) -> io::Result<(Copied, Project, Place)> {
+        let ThreadRef::Thread(parent) = parent else {
             unreachable!("`asked` names the caller's thread")
         };
-        let copied = self.copied(asked, parent, forked)?;
+        let copied = self.copied(asked, parent, options)?;
         let project = self.project_of(&self.thread(parent)?)?;
         let place = Place::Saved(copied.recipe.places.task_dir.clone());
         Ok((copied, project, place))
     }
 
-    fn copied(&self, asked: &Asked, parent: &str, forked: &Forked) -> io::Result<Copied> {
+    fn copied(&self, asked: &Asked, parent: &str, options: &LaunchOptions) -> io::Result<Copied> {
         // A copy knows all that was said there.
         if asked.caller.handle() != Some(parent) && !self.is_own(&asked.caller, parent)? {
             return Err(refused(format!(
@@ -167,7 +174,7 @@ impl Daemon {
             ..state.recipe_to_go_on()?.clone()
         };
         let cli = recipe.harness;
-        if let Some(other) = forked.harness.filter(|it| *it != cli) {
+        if let Some(other) = options.harness.filter(|it| *it != cli) {
             return Err(invalid(format!(
                 "{handle}'s conversation is {}'s, and {} can't read it. `spawn --from {handle} --harness {}` starts one there that is \
                  told where the work stands",
@@ -177,15 +184,12 @@ impl Daemon {
             )));
         }
         let mut moves = false;
-        if let Some(named) = &forked.task_dir {
+        if let Some(named) = &options.task_dir {
             let task_dir = Place::Named(named.clone()).look()?;
             moves = task_dir != recipe.places.task_dir;
             recipe.places.task_dir = task_dir;
         }
         recipe.places.must_be_there()?;
-        if state.is_chat() {
-            recipe.args = headless_args(recipe.harness, &recipe.args);
-        }
         let execution = state.process.execution.as_ref();
         let calls = execution.is_some_and(|it| !it.tools.is_empty());
         let calling = match asked.caller.handle() == Some(handle) || calls {

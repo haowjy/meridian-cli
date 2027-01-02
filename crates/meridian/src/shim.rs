@@ -189,7 +189,6 @@ fn request(
     let (policy, policy_hook) = policy(launch, &read)?;
     Ok(LaunchRequest {
         model: launch.model.clone(),
-        own_in_fork: launch.own_in_fork,
         policy,
         policy_hook,
         system_prompt: system_prompt.map(|it| read(it)).transpose()?,

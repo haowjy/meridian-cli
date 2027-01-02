@@ -24,7 +24,7 @@ use meridian::transport::{ClientStream, Connection};
 use meridian::wire::{ClientRequest, ClientResponse, Printed};
 use meridian_engine::adapter::agy_tui;
 use serde_json::json;
-pub use start::{How, Reading, Start};
+pub use start::{Reading, Start, read_how};
 use std::io;
 use std::pin::Pin;
 use std::time::Duration;

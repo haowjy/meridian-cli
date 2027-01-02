@@ -468,9 +468,9 @@ impl CodexAdapter {
 
     /// A fork would run on the configured model and effort, so its parent is asked for its own first, unless the fork has both.
     fn find_thread(&mut self, out: &mut AdapterStep) {
-        let own = self.request.own_in_fork;
+        let needs_parent = self.request.model.is_none() || self.request.policy.effort.is_none();
         match &self.request.mode {
-            SessionMode::Fork(parent) if !(own.model && own.effort) => {
+            SessionMode::Fork(parent) if needs_parent => {
                 let params = json!({ "threadId": parent, "includeTurns": false });
                 self.call(PARENT, "thread/read", params, out);
             }
@@ -485,13 +485,11 @@ impl CodexAdapter {
             return self.give_up(failure, error, out);
         }
         let of_parent = |name: &str| text(&result["thread"], name).map(str::to_owned);
-        let own = request.own_in_fork;
-        if !own.model {
-            request.model = of_parent("/model").or(request.model.take());
+        if request.model.is_none() {
+            request.model = of_parent("/model");
         }
-        if !own.effort {
-            let effort = &mut request.policy.effort;
-            *effort = of_parent("/reasoningEffort").or(effort.take());
+        if request.policy.effort.is_none() {
+            request.policy.effort = of_parent("/reasoningEffort");
         }
         if request.model.is_none() {
             let problem = "thread/read without the model that the parent runs on";

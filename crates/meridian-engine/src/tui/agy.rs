@@ -4,7 +4,7 @@
 
 mod talk;
 
-use super::{Instructions, Tui, TuiRequest, names_any, utf8};
+use super::{Instructions, Tui, TuiRequest, utf8};
 use crate::agy::rules::rules;
 use crate::agy::{Agy, plugin_files, policy, server_rule, within};
 use crate::policy::{Policy, PolicyHook, quoted};
@@ -102,14 +102,36 @@ impl Tui for Agy {
         Ok(args)
     }
 
+    fn split_permissions(&self, passed: &[String]) -> (Vec<String>, Vec<String>) {
+        let mut other = Vec::new();
+        let mut perms = Vec::new();
+        let mut args = passed.iter();
+        while let Some(arg) = args.next() {
+            if arg == "--" {
+                other.push(arg.clone());
+                other.extend(args.cloned());
+                break;
+            }
+            let (name, value) = option(arg).unwrap_or_default();
+            match name {
+                "mode" => {
+                    perms.push(arg.clone());
+                    if value.is_none()
+                        && let Some(next) = args.next()
+                    {
+                        perms.push(next.clone());
+                    }
+                }
+                // `--dangerously-skip-permissions` disables `--sandbox` in agy, so `--sandbox` must keep Meridian from adding it.
+                "dangerously-skip-permissions" | "sandbox" => perms.push(arg.clone()),
+                _ => other.push(arg.clone()),
+            }
+        }
+        (other, perms)
+    }
+
     fn own_permissions(&self, passed: &[String]) -> Option<Map<String, Value>> {
-        let modes = [
-            "--mode",
-            "-mode",
-            "--dangerously-skip-permissions",
-            "-dangerously-skip-permissions",
-        ];
-        names_any(passed, &modes).then(Map::new)
+        (!self.split_permissions(passed).1.is_empty()).then(Map::new)
     }
 
     fn instructions(&self) -> Option<Instructions> {

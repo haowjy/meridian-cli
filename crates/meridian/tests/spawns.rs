@@ -10,8 +10,8 @@ use meridian::config::load::resolve_project_identity;
 use meridian::limits::Claim;
 
 use meridian::wire::{
-    Accepted, ClientRequest, ClientResponse, LogEvent, LogLine, NewSpawn, SpawnFrom, SpawnRequest,
-    Status, Task, ThreadState,
+    Accepted, ClientRequest, ClientResponse, LaunchOptions, LogEvent, LogLine, SpawnFrom,
+    SpawnRequest, Status, Task, ThreadState,
 };
 use meridian_engine::adapter::HarnessKind;
 use meridian_engine::events::HarnessEvent;
@@ -457,13 +457,17 @@ fn a_repeated_request_does_nothing_more() {
                 prompt: prompt.to_owned(),
                 ..Task::default()
             },
-            from: SpawnFrom::New(NewSpawn {
+            from: SpawnFrom::New {
+                caller_dir: Some(home.work.path().into()),
+                task_dir_there: None,
+                from: Vec::new(),
+            },
+            options: LaunchOptions {
                 harness: Some(HarnessKind::Fake),
                 program: Some(AGENT.into()),
                 system_prompt: Some("Be brief.".to_owned()),
-                caller_dir: Some(home.work.path().into()),
-                ..NewSpawn::default()
-            }),
+                ..LaunchOptions::default()
+            },
             env: vec![("PATH".to_owned(), String::new())],
         })
     };

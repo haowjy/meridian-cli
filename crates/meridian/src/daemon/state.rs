@@ -20,7 +20,9 @@ use crate::wire::{
     ShimCommand, Status, TerminalInfo, Undelivered,
 };
 use meridian_engine::LaunchMode;
-use meridian_engine::adapter::{Approval, ChatClient, HarnessKind, OwnInFork, capabilities};
+use meridian_engine::adapter::{
+    Approval, ChatClient, HarnessKind, capabilities, split_permissions,
+};
 use meridian_engine::core::ExecutionText;
 use meridian_engine::events::HarnessEvent;
 use serde::{Deserialize, Serialize};
@@ -74,6 +76,10 @@ pub struct Recipe {
     pub harness: HarnessKind,
     pub program: Option<PathBuf>,
     pub args: Vec<String>,
+    /// The CLI's own permission arguments, kept apart from `args` so another `--arg` doesn't drop them.
+    /// At most one of `permission_args` and `approval_override` is set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub permission_args: Vec<String>,
     /// By the name that is the same in every harness.
     pub model: Option<String>,
     /// What the harness itself calls it, where that is another name.
@@ -101,8 +107,6 @@ pub struct Recipe {
     /// Without one to resume: the native session that the thread begins as a copy of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork: Option<String>,
-    #[serde(default, skip_serializing_if = "OwnInFork::is_none")]
-    pub own_in_fork: OwnInFork,
     pub mode: LaunchMode,
     /// Of a chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -153,12 +157,34 @@ impl Recipe {
         self.goes_on() && held != Some(self.instructions())
     }
 
+    /// Splits any permission arguments left in `args` by an older build into `permission_args`, and enforces that at most one of
+    /// `permission_args` and `approval_override` is set (keeping `permission_args` when an older build had both).
+    pub fn normalize_permissions(&mut self) {
+        let (other, perms) = split_permissions(self.harness, &self.args);
+        if !perms.is_empty() {
+            self.args = other;
+            self.permission_args.extend(perms);
+        }
+        if !self.permission_args.is_empty() {
+            self.approval_override = None;
+        }
+    }
+
+    /// All CLI arguments for a launch, with permission arguments ahead of `args` (so never after `--`).
+    pub fn all_args(&self) -> Vec<String> {
+        let mut all = self.permission_args.clone();
+        all.extend(self.args.iter().cloned());
+        all
+    }
+
     /// For the copy of a conversation that a TUI with this recipe made. Its agent knows what `parent`'s was told, so it goes on
     /// as that would. The CLI and its screen are those of the TUI.
     pub fn of_copy(&self, parent: Self) -> Self {
         Self {
             program: self.program.clone(),
             args: self.args.clone(),
+            permission_args: self.permission_args.clone(),
+            approval_override: self.approval_override,
             mode: self.mode,
             terminal: self.terminal.clone(),
             native_store: self.native_store.clone(),
@@ -173,6 +199,7 @@ impl Recipe {
             harness,
             program: None,
             args: Vec::new(),
+            permission_args: Vec::new(),
             model: None,
             harness_model: None,
             model_override: None,
@@ -182,7 +209,6 @@ impl Recipe {
             native_store: None,
             system_prompt_hash: None,
             by_hand_hash: None,
-            own_in_fork: OwnInFork::default(),
             resume: None,
             fork: None,
             mode,
@@ -283,11 +309,17 @@ impl There {
     }
 
     pub fn chosen(&self) -> Chosen {
-        let spawn = &self.start["spawn"];
-        let text = |name: &str| spawn[name].as_str().map(str::to_owned);
+        let Some(options) = self
+            .start
+            .get("options")
+            .or_else(|| self.start.get("spawn"))
+        else {
+            return Chosen::default();
+        };
+        let text = |name: &str| options[name].as_str().map(str::to_owned);
         Chosen {
             agent: text("agent"),
-            harness: HarnessKind::deserialize(&spawn["harness"]).ok(),
+            harness: HarnessKind::deserialize(&options["harness"]).ok(),
             model: text("model"),
             effort: text("effort"),
         }

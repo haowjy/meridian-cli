@@ -13,7 +13,7 @@ use home::{Home, in_runtime, text};
 use meridian::limits::{Claim, Origin};
 use meridian::transport;
 use meridian::wire::{
-    ClientHello, ClientRequest, ClientResponse, EnvReview, NewSpawn, Opening, SpawnFrom,
+    ClientHello, ClientRequest, ClientResponse, EnvReview, LaunchOptions, Opening, SpawnFrom,
     SpawnRequest, Task,
 };
 use meridian_engine::adapter::HarnessKind;
@@ -83,18 +83,23 @@ fn start() -> Vec<&'static str> {
 
 /// A start whose client says that it can ask somebody.
 fn with_a_person(home: &Home, claim: Claim) -> ClientResponse {
-    let from = SpawnFrom::New(NewSpawn {
+    let from = SpawnFrom::New {
+        caller_dir: Some(home.work.path().to_owned()),
+        task_dir_there: None,
+        from: Vec::new(),
+    };
+    let options = LaunchOptions {
         harness: Some(HarnessKind::Fake),
         program: Some(AGENT.into()),
-        caller_dir: Some(home.work.path().to_owned()),
-        ..NewSpawn::default()
-    });
+        ..LaunchOptions::default()
+    };
     let request = SpawnRequest {
         task: Task {
             prompt: "one".to_owned(),
             ..Task::default()
         },
         from,
+        options,
         env: Vec::new(),
     };
     let hello = ClientHello {

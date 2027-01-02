@@ -13,7 +13,7 @@ use super::deliver::{LONGEST, MOST_IN_CHAT};
 use super::describe::Reader;
 use super::environment::Environment;
 use super::held::HeldMessage;
-use super::launch::{Overrides, Profile, ResumeAs, Texts, must_be_takeable, price};
+use super::launch::{Profile, ResumeAs, Texts, must_be_takeable, price};
 use super::openings::{Opening, OpeningKind};
 use super::process::Start;
 use super::requests::{Asked, invalid};
@@ -24,7 +24,7 @@ use super::thread::Thread;
 use super::{Daemon, Shared};
 use crate::limits::{Audience, Caller, refused};
 use crate::wire::{
-    Accepted, ClientResponse, Continued, HeldBack, HeldBecause, HeldUp, Refusal, Successor,
+    Accepted, ClientResponse, HeldBack, HeldBecause, HeldUp, LaunchOptions, Refusal, Successor,
     WouldStart, now_ms, utc, why_and_how,
 };
 use meridian_engine::LaunchMode;
@@ -46,22 +46,23 @@ pub struct Delivery {
 
 /// `spawn --continue`: it makes the caller the parent of an ended thread. A running one gets its prompt as a message.
 pub struct Takeover {
-    pub how: Continued,
+    pub options: LaunchOptions,
     pub work: Option<String>,
     pub dry_run: bool,
 }
 
 impl Takeover {
-    /// For one that runs, if nothing was asked for that only a start could bring.
-    fn must_be_a_message(&self, handle: &str) -> io::Result<()> {
-        let Continued {
-            handle: _,
+    /// For one that runs or is shown in a chat, if nothing was asked for that only a start could bring.
+    fn must_be_a_message(&self, handle: &str, in_chat: bool) -> io::Result<()> {
+        self.options.check_continue("spawn").map_err(invalid)?;
+        let LaunchOptions {
             program,
             args,
             model,
             effort,
             approval,
-        } = &self.how;
+            ..
+        } = &self.options;
         let given = [
             ("--model", model.is_some()),
             ("--effort", effort.is_some()),
@@ -72,15 +73,27 @@ impl Takeover {
         ];
         let given: Vec<_> = given.iter().filter(|it| it.1).map(|it| it.0).collect();
         if !given.is_empty() {
-            return Err(invalid(format!(
-                "{handle} is running, and a running program can't be given {}. Without that it gets the prompt as a message",
-                given.join(", ")
-            )));
+            let reason = match in_chat {
+                true => format!(
+                    "{handle} is shown in a chat, which can't be given {}. Without that it is held for the chat",
+                    given.join(", ")
+                ),
+                false => format!(
+                    "{handle} is running, and a running program can't be given {}. Without that it gets the prompt as a message",
+                    given.join(", ")
+                ),
+            };
+            return Err(invalid(reason));
         }
         match self.dry_run {
-            true => Err(invalid(format!(
-                "{handle} is running, so nothing would start: it would get the prompt as a message"
-            ))),
+            true => Err(invalid(match in_chat {
+                true => format!(
+                    "{handle} is shown in a chat, so nothing would start: it would be held for the chat"
+                ),
+                false => format!(
+                    "{handle} is running, so nothing would start: it would get the prompt as a message"
+                ),
+            })),
             false => Ok(()),
         }
     }
@@ -191,7 +204,8 @@ impl Daemon {
             if !matches!(receives, Receives::Wakes | Receives::Closes)
                 && let Some(takeover) = delivery.takeover.take()
             {
-                takeover.must_be_a_message(handle)?;
+                let in_chat = matches!(receives, Receives::InChat { .. });
+                takeover.must_be_a_message(handle, in_chat)?;
             }
             match receives {
                 Receives::InChat { because, is_cold } => {
@@ -206,7 +220,7 @@ impl Daemon {
                 Receives::Closes => change.await,
                 Receives::Wakes => {
                     let last = thread.borrow().state.process.proc_num;
-                    let takeover = delivery.takeover.as_ref().map(|it| &it.how);
+                    let takeover = delivery.takeover.as_ref().map(|it| &it.options);
                     if let Some(ready) = readied.as_ref().filter(|it| it.after == last) {
                         let (project, profile) = (&ready.project, ready.profile.as_ref());
                         let (recipe, note) =
@@ -542,15 +556,12 @@ impl Daemon {
     ) -> io::Result<Readied> {
         let after = thread.borrow().state.process.proc_num;
         let leftovers = self.leftovers(thread).await?;
-        let overrides = delivery
-            .takeover
-            .as_ref()
-            .map(|it| Overrides::from(&it.how))
-            .unwrap_or_default();
+        let none = LaunchOptions::default();
+        let options = delivery.takeover.as_ref().map_or(&none, |it| &it.options);
         let env = delivery.env.read().await?;
         let project = project.with_variables(&asked.caller, &env)?;
         let last = thread.borrow().state.recipe_to_renew()?;
-        let profile = self.profile_again(&last, &project, LaunchMode::Contained, overrides, &env);
+        let profile = self.profile_again(&last, &project, LaunchMode::Contained, options, &env);
         let profile = profile.await?;
         Ok(Readied {
             after,
@@ -593,10 +604,13 @@ impl Daemon {
         &self,
         asked: &Asked,
         thread: &Shared,
-        takeover: Option<&Continued>,
+        takeover: Option<&LaunchOptions>,
         project: &Project,
         profile: Option<&Profile>,
     ) -> io::Result<((Recipe, Texts), bool)> {
+        if let Some(options) = takeover {
+            options.check_continue("spawn").map_err(invalid)?;
+        }
         let is_takeover = takeover.is_some();
         self.takes_new_work()?;
         let caller = &asked.caller;
@@ -607,12 +621,13 @@ impl Daemon {
         }
         let thread = thread.borrow();
         let native_id = conversation(&thread.state)?.clone();
-        let overrides = takeover.map(Overrides::from).unwrap_or_default();
+        let none = LaunchOptions::default();
+        let options = takeover.unwrap_or(&none);
         let (mut recipe, texts) = self.resume_recipe(
             caller,
             &thread,
             ResumeAs::Spawn { note },
-            overrides,
+            options,
             project,
             profile,
         )?;

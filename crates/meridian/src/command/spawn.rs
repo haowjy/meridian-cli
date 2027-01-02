@@ -1,7 +1,7 @@
 //! `spawn`: start an agent, wait for it and print its report.
 
 use super::args::{Args, absolute};
-use super::start::{How, Reading, Start, read_named};
+use super::start::{Reading, Start, read_named};
 use super::thread::would_start;
 use super::wait::Waiting;
 use super::{Action, Common, DONE, Entry, Reply, action, environment_with, say_warnings};
@@ -9,8 +9,7 @@ use crate::client::{Client, unexpected};
 use crate::sent;
 use meridian::plain::aside;
 use meridian::wire::{
-    Accepted, ClientRequest, ClientResponse, Continued, Forked, NewSpawn, SpawnFrom, SpawnRequest,
-    Task, ThreadRef,
+    Accepted, ClientRequest, ClientResponse, SpawnFrom, SpawnRequest, Task, ThreadRef,
 };
 use serde_json::json;
 use std::io;
@@ -134,69 +133,31 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
     }
     let names_one = start.names_one();
     let Start {
-        how,
+        mut options,
         resume,
         from: sources,
-        harness,
-        agent,
-        skills,
         task_dir,
         work,
         prompt,
         dry_run,
     } = start;
-    let How {
-        program,
-        args: passed,
-        model,
-        effort,
-        approval,
-    } = how;
     // One that is relative means this project's directory here, and that place in the project there.
     let (task_dir, task_dir_there) = match task_dir {
         Some(it) if is_elsewhere && is_absolute_anywhere(&it) => (None, Some(it)),
         it => (it.map(absolute).transpose()?, None),
     };
+    options.task_dir = task_dir;
     let from = match (fork, resume) {
-        (Some(parent), _) => SpawnFrom::Fork(Forked {
-            parent: parent.map_or(ThreadRef::Caller, ThreadRef::Thread),
-            harness,
-            program,
-            args: passed,
-            model,
-            effort,
-            approval,
-            system_prompt: None,
-            task_dir,
-            agent,
-            skills,
-        }),
-        (None, Some(handle)) => SpawnFrom::Continued(Continued {
-            handle,
-            program,
-            args: passed,
-            model,
-            effort,
-            approval,
-        }),
+        (Some(parent), _) => SpawnFrom::Fork(parent.map_or(ThreadRef::Caller, ThreadRef::Thread)),
+        (None, Some(handle)) => SpawnFrom::Continued(handle),
         (None, None) if !names_one && sources.is_empty() => {
             return Err("--agent, --skills, --harness, --fork or --from is required".to_owned());
         }
-        (None, None) => SpawnFrom::New(NewSpawn {
-            harness,
-            program,
-            args: passed,
-            model,
-            effort,
-            approval,
-            system_prompt: None,
+        (None, None) => SpawnFrom::New {
             caller_dir: Some(absolute(".")?),
-            task_dir,
-            agent,
-            skills,
             task_dir_there,
             from: sources,
-        }),
+        },
     };
     let only_now: Vec<_> = own_env.iter().map(|it| it.0.clone()).collect();
     let env = environment_with(own_env);
@@ -208,26 +169,17 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
             dry_run,
         },
         from,
+        options,
         env,
     };
     Ok(action(async move |client, json| {
         // It is there for a person and for tests. The agent's shell may be in a sandbox of its CLI's, and its tool isn't.
-        let program = match &request.from {
-            SpawnFrom::New(new) => new.program.as_ref(),
-            SpawnFrom::Continued(continued) => continued.program.as_ref(),
-            SpawnFrom::Fork(forked) => forked.program.as_ref(),
-        };
-        if client.origin.from_mcp && program.is_some() {
+        if client.origin.from_mcp && request.options.program.is_some() {
             return Err(io::Error::other("--program is not allowed over MCP"));
         }
         let for_tool = client.origin.from_mcp;
         let system_prompt = system_prompt_file.map(|path| read_named(path, for_tool));
-        let system_prompt = system_prompt.transpose()?;
-        match &mut request.from {
-            SpawnFrom::New(new) => new.system_prompt = system_prompt,
-            SpawnFrom::Fork(forked) => forked.system_prompt = system_prompt,
-            SpawnFrom::Continued(_) => {}
-        }
+        request.options.system_prompt = system_prompt.transpose()?;
         request.task.prompt = prompt.text(&Reading {
             for_tool,
             is_elsewhere,
@@ -240,7 +192,19 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
             }
             // It is on a person's screen.
             ClientResponse::Held(held) => {
-                let text = sent::held(&held, json);
+                let mut warnings = Vec::new();
+                if !held.refused && !only_now.is_empty() {
+                    warnings.push(format!(
+                        "{} is shown in a chat, so --env ({}) was not used",
+                        held.handle,
+                        only_now.join(", ")
+                    ));
+                }
+                let prefix = say_warnings(client, &warnings, json);
+                let text = match json {
+                    true => sent::held(&held, true),
+                    false => prefix + &sent::held(&held, false),
+                };
                 return Ok(Reply::new(text, json, u8::from(held.refused)));
             }
             other => return Err(unexpected(&other)),
