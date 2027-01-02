@@ -99,3 +99,99 @@ fn a_conversation_is_found_by_each_of_its_ids() {
         assert!(why.contains(words), "{answer}");
     }
 }
+
+#[test]
+fn missing_handle_and_mismatched_file_identity_are_refused() {
+    let home = Home::new();
+    let stores = tempfile::tempdir().unwrap();
+    let claude = stores.path().join("claude");
+    let codex = stores.path().join("codex");
+    let pi = stores.path().join("pi");
+    std::fs::create_dir_all(claude.join("projects/p")).unwrap();
+    std::fs::create_dir_all(codex.join("sessions/2026/12/31")).unwrap();
+    std::fs::create_dir_all(pi.join("p")).unwrap();
+
+    // A Pi file whose own ID looks like a Meridian handle (`p999`) must never be reached by `session log p999`.
+    let pi_handle = format!(
+        "{}\n{}\n",
+        json!({"type": "session", "id": "p999", "version": 3, "cwd": "/"}),
+        json!({"type": "message", "id": "1", "parentId": null, "message": {"role": "user", "content": "Wrong session"}}),
+    );
+    std::fs::write(pi.join("p/2026_p999.jsonl"), pi_handle).unwrap();
+
+    // Claude file with >20 history rows before a message claiming another sessionId.
+    let claude_id = "11111111-1111-4111-8111-111111111111";
+    let mut claude_body = String::new();
+    for _ in 0..25 {
+        claude_body.push_str(&format!("{}\n", json!({"type": "file-history-snapshot"})));
+    }
+    claude_body.push_str(&format!(
+        "{}\n",
+        json!({"type": "user", "sessionId": "other-claude", "message": {"role": "user", "content": "Hi"}})
+    ));
+    let claude_file = claude.join(format!("projects/p/{claude_id}.jsonl"));
+    std::fs::write(&claude_file, claude_body).unwrap();
+
+    // Codex file with an event_msg before session_meta claiming another id.
+    let codex_id = "22222222-2222-4222-8222-222222222222";
+    let codex_body = format!(
+        "{}\n{}\n",
+        json!({"type": "event_msg", "payload": {}}),
+        json!({"type": "session_meta", "payload": {"id": "other-codex"}}),
+    );
+    std::fs::write(
+        codex.join(format!(
+            "sessions/2026/12/31/rollout-2026-12-31T00-05-07-{codex_id}.jsonl"
+        )),
+        codex_body,
+    )
+    .unwrap();
+
+    // Pi file with >20 blank lines before a header claiming another id.
+    let pi_body = format!(
+        "{}{}\n{}\n",
+        "\n".repeat(25),
+        json!({"type": "session", "id": "team_1234", "version": 3, "cwd": "/"}),
+        json!({"type": "message", "id": "1", "parentId": null, "message": {"role": "user", "content": "Hi"}}),
+    );
+    let pi_file = pi.join("p/2026_prefixed.jsonl");
+    std::fs::write(&pi_file, pi_body).unwrap();
+
+    let ask = |args: &[&str]| {
+        let mut command = home.command(args);
+        command
+            .env("CLAUDE_CONFIG_DIR", &claude)
+            .env("CODEX_HOME", &codex)
+            .env("PI_CODING_AGENT_SESSION_DIR", &pi);
+        let output = command.output().unwrap();
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+
+    // Missing Meridian handle never falls through to Pi's `p999` file.
+    let missing = ask(&["session", "log", "p999", "--json"]);
+    assert_eq!(missing["error"]["code"], "not_found", "{missing}");
+
+    // Each mismatched file is refused by ID.
+    for (id, own) in [
+        (claude_id, "other-claude"),
+        (codex_id, "other-codex"),
+        ("prefixed", "team_1234"),
+    ] {
+        let answer = ask(&["session", "log", id, "--json"]);
+        let why = answer["error"]["message"].as_str().unwrap_or_default();
+        assert!(
+            why.contains(own) && why.contains("--file"),
+            "{id}: {answer}"
+        );
+    }
+
+    // With --file, the conversation's own ID is shown.
+    let via_file = ask(&[
+        "session",
+        "log",
+        "--file",
+        pi_file.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(via_file["session_id"], "team_1234", "{via_file}");
+}

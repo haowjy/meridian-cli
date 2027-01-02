@@ -163,3 +163,40 @@ fn every_cli_s_conversation_has_the_same_numbers() {
         assert_eq!(said, wanted, "{}", cli.name());
     }
 }
+
+#[test]
+fn a_damaged_pi_entry_does_not_become_the_branch() {
+    let lines = [
+        json!({"type": "session", "id": "pi-1", "version": 3, "cwd": "/"}),
+        json!({"type": "message", "id": "1", "parentId": null, "message": {"role": "user", "content": "Hello"}}),
+        json!({"type": "message", "id": "2", "parentId": "1", "message": {"role": "assistant", "content": "Kept."}}),
+        // Unusable entries: empty id, missing parentId, and unsupported leaf directive.
+        json!({"type": "message", "id": "", "parentId": "2", "message": {"role": "assistant", "content": "Bad id."}}),
+        json!({"type": "message", "id": "3", "message": {"role": "assistant", "content": "No parent."}}),
+        json!({"type": "leaf", "id": "4", "parentId": "2"}),
+    ];
+    let store = tempfile::tempdir().unwrap();
+    let path = store.path().join("2026_pi-1.jsonl");
+    let body: String = lines.iter().map(|it| format!("{it}\n")).collect();
+    std::fs::write(&path, body).unwrap();
+    let Kept::InFiles { read, .. } = conversations(HarnessKind::Pi).unwrap().kept else {
+        unreachable!();
+    };
+    let mut said = Vec::new();
+    let mut tell = |step| {
+        if let Step::Item {
+            turn,
+            item,
+            content: Content::Said { by, text },
+        } = step
+        {
+            said.push(format!("{turn}.{item} {by:?} {text}"));
+        }
+    };
+    let mut builder = Builder::new(&mut tell);
+    read(std::fs::File::open(&path).unwrap(), &mut builder).unwrap();
+    let summary = builder.finish();
+    assert_eq!(summary.id.as_deref(), Some("pi-1"));
+    assert!(summary.incomplete);
+    assert_eq!(said, ["1.1 User Hello", "2.1 Assistant Kept."]);
+}
