@@ -91,7 +91,7 @@ impl Contexts {
         }
     }
 
-    fn from_project(&self, field: &str) -> bool {
+    fn is_from_project(&self, field: &str) -> bool {
         self.settings
             .provenance
             .get(field)
@@ -191,7 +191,7 @@ impl Contexts {
                     if let Ok(path) = &located
                         && !self.only_users
                         && context.clone_remote().is_none()
-                        && self.from_project(&key)
+                        && self.is_from_project(&key)
                         && self.outside_project_path(path).is_some()
                         && self.settings.project_agreed != Some(true)
                     {
@@ -305,7 +305,7 @@ impl Project {
                 .filter_map(|(field, written)| {
                     let written = written.as_deref()?;
                     let key = format!("context.{name}.{field}");
-                    if !contexts.from_project(&key) {
+                    if !contexts.is_from_project(&key) {
                         return None;
                     }
                     let path = contexts.locate(context, &key, written).ok()?;

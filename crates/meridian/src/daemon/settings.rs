@@ -155,8 +155,15 @@ impl Daemon {
 
     /// The project that a caller is in, who names a directory.
     pub fn project_for(&self, asked: &Asked, directory: &Path) -> io::Result<Project> {
-        let own = self.base(asked)?.project;
-        own.map_or_else(|| self.project_at(directory), Ok)
+        match self.base(asked)?.project {
+            Some(mut project) => {
+                if project.root.is_none() && project.origin.is_none() {
+                    project.origin = Some(directory.to_owned());
+                }
+                Ok(project)
+            }
+            None => self.project_at(directory),
+        }
     }
 
     /// The project of a directory, with its configuration as the files have it now. For whoever asks, that is
@@ -185,7 +192,11 @@ impl Daemon {
         let thread = thread.borrow();
         let state = &thread.state;
         let root = state.project_root.clone();
-        self.project_known(state.project.clone(), state.project_shared, root)
+        let mut project = self.project_known(state.project.clone(), state.project_shared, root)?;
+        if project.root.is_none() {
+            project.origin = state.process.recipe().map(|it| it.places.cwd.clone());
+        }
+        Ok(project)
     }
 
     pub fn project_known(

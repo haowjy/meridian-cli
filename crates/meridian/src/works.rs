@@ -666,7 +666,7 @@ impl Works {
     }
 
     fn set_task_dir(&self, item: &mut Item, directory: Option<&Path>) -> io::Result<()> {
-        item.fields.remove("task_dir_machine");
+        item.fields.shift_remove("task_dir_machine");
         let Some(directory) = directory else {
             item.set("task_dir", Value::Null);
             return Ok(());
@@ -683,7 +683,7 @@ impl Works {
 
     fn set_parent(&self, item: &mut Item, parent: Option<&str>) -> io::Result<()> {
         let Some(parent) = parent else {
-            item.fields.remove("parent");
+            item.fields.shift_remove("parent");
             return Ok(());
         };
         let parent = self.get(parent)?;

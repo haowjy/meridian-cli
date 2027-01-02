@@ -57,8 +57,8 @@ impl Daemon {
             // Whoever gives it the item says what is wrong.
             _ => None,
         };
-        let spot = match (work, item) {
-            (Some(_), item) => Spot::of_item(&project, works.as_ref(), item.as_ref(), stands_in),
+        let spot = match (&works, item) {
+            (Some(works), item) => Spot::of_item(&project, Some(works), item.as_ref(), stands_in),
             (None, _) => self.spot(asked, &project, stands_in)?,
         };
         Ok(Placed {

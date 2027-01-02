@@ -225,20 +225,24 @@ fn list(shown: Shown, limit: Option<usize>) -> Result<Action, String> {
     let limit = limit.or((shown == Shown::Done).then_some(DONE_LISTED));
     Ok(action(async move |client, json| {
         let here = Here::ask(client, directory).await?;
-        let (mut items, mut warnings) = here.works()?.all();
+        let (all_items, mut warnings) = here.works()?.all();
         warnings.extend(here.context.problems.iter().cloned());
-        items.retain(|it| match shown {
-            Shown::Open => !it.is_done(),
-            Shown::Done => it.is_done(),
-            Shown::All => true,
-        });
+        let mut items: Vec<_> = all_items
+            .iter()
+            .filter(|it| match shown {
+                Shown::Open => !it.is_done(),
+                Shown::Done => it.is_done(),
+                Shown::All => true,
+            })
+            .cloned()
+            .collect();
         // The latest first, as in every list.
         items.sort_by_cached_key(|it| std::cmp::Reverse((it.created_at(), it.name().to_owned())));
         let ordered = behind_parents(&items);
         let all = ordered.len();
         let ordered = ordered.into_iter().take(limit.unwrap_or(all));
         let (shown_items, depths): (Vec<_>, Vec<_>) = ordered
-            .map(|(it, depth)| (here.listed_in(it, &items), depth))
+            .map(|(it, depth)| (here.listed_in(it, &all_items), depth))
             .unzip();
         let left_out = all - shown_items.len();
         let text = match json {
