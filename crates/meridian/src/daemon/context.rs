@@ -1,6 +1,7 @@
 //! What a project keeps for its agents outside of Meridian: its contexts, and in two of those its work items and its standing orders.
 //! Only read here, and git is never run: a repository that was never cloned is said to be missing.
 
+use super::briefing::links_of;
 use super::launch::check_work;
 use super::requests::{Asked, invalid};
 use super::room::{Rest, Room};
@@ -14,6 +15,7 @@ use crate::config::schema::{
 use crate::files;
 use crate::git::{Linked, is_checkout};
 use crate::limits::{Audience, refused};
+use crate::platform;
 use crate::transport::{error, usual_home};
 use crate::wire::{StandingFile, StandingOrders, WorkItem, WorkList};
 use meridian_engine::plain_path;
@@ -464,6 +466,11 @@ impl Daemon {
         };
         let (agent, own_work, is_chat) = caller.map(own).unwrap_or_default();
         let name = asked.caller.handle().map(str::to_owned);
+        let is_own_work = work.is_none() || work == own_work;
+        let work_link = name
+            .as_deref()
+            .filter(|_| is_thread && is_own_work)
+            .map(|handle| plain_path(&links_of(&project).join(handle).join("work")));
         let root = project.root.as_ref();
         let mut orders = StandingOrders {
             project: root.and_then(|it| Some(it.file_name()?.to_string_lossy().into_owned())),
@@ -482,7 +489,12 @@ impl Daemon {
             read_standing(&contexts, agent.as_deref(), &mut orders);
             if let Some(name) = work {
                 match find_work(&contexts, &name) {
-                    Ok(work) => orders.work = Some(work),
+                    Ok(mut found) => {
+                        if let Some(link) = work_link.filter(|it| platform::is_link(&found.work_dir, it)) {
+                            found.work_dir = link;
+                        }
+                        orders.work = Some(found);
+                    }
                     Err(problem) if is_asked_for => {
                         let problem = format!("work item {name}: {problem}");
                         return Err(error(io::ErrorKind::NotFound, problem));
