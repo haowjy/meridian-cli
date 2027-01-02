@@ -278,12 +278,12 @@ pub fn stores_of(
 ) -> Vec<PathBuf> {
     let above = |path: &Path, levels: usize| path.ancestors().nth(levels).map(Path::to_owned);
     // Of the conversations that Python's Pi had for itself, some are in this directory and some in one of it for each project.
-    let own_of_pi = home.join("meridian-pi").join("sessions");
+    let own_of_pi = Path::new("meridian-pi").join("sessions");
     if let Some(recorded) = recorded.map(Path::new) {
         let store = match cli {
             HarnessKind::Claude | HarnessKind::Agy => above(recorded, 2),
             HarnessKind::Codex => above(recorded, 1),
-            HarnessKind::Pi if recorded != own_of_pi => above(recorded, 1),
+            HarnessKind::Pi if !recorded.ends_with(&own_of_pi) => above(recorded, 1),
             _ => None,
         };
         return vec![store.unwrap_or_else(|| recorded.to_owned())];
@@ -302,7 +302,7 @@ pub fn stores_of(
     };
     let mut stores = Vec::new();
     if cli == HarnessKind::Pi {
-        stores.push(own_of_pi);
+        stores.push(home.join(own_of_pi));
     }
     stores.extend(native_store(cli, surroundings));
     stores
