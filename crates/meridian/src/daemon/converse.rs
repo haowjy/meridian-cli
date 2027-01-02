@@ -597,12 +597,15 @@ impl Daemon {
         };
         let handle = &thread.borrow().handle.clone();
         let mut facts = Vec::new();
+        let mut new_work = None;
         if let Some(changes) = takeover {
             let parent = caller.parent_name();
             facts.push(Fact::ThreadAdopted { parent });
             if changes.work.is_some() {
-                let work_dir_name = self.work_of(asked, changes.work)?;
-                facts.push(Fact::WorkChanged { work_dir_name });
+                new_work = self.work_of(asked, changes.work)?;
+                facts.push(Fact::WorkChanged {
+                    work_dir_name: new_work.clone(),
+                });
             }
         }
         let mut warnings = ready
@@ -631,25 +634,30 @@ impl Daemon {
             warnings,
             successors,
         });
-        let new_work = facts.iter().find_map(|it| match it {
-            Fact::WorkChanged { work_dir_name } => work_dir_name.clone(),
-            _ => None,
-        });
-        let is_changed = new_work.is_some();
-        let work = new_work.or_else(|| thread.borrow().state.work_dir_name.clone());
-        let given = self.give(&ready.project, handle, work.as_deref(), cleared.recipe())?;
+        let given = {
+            let thread = thread.borrow();
+            let work = new_work.as_ref().or(thread.state.work_dir_name.as_ref());
+            self.give(
+                &ready.project,
+                handle,
+                work.map(String::as_str),
+                cleared.recipe(),
+            )?
+        };
         let mut notice = thread.borrow().notice(&ready.leftovers)?;
-        if let Some(link) = given.work.as_ref().filter(|_| is_changed) {
-            let changed = format!(
-                "[Meridian] You work on another work item from now on. {}.",
-                briefing::work_directory(link)
-            );
+        if let Some(work) = new_work {
+            let directory = given
+                .work
+                .path()
+                .map(briefing::work_directory)
+                .unwrap_or_else(|| "No work directory is available".to_owned());
+            let changed = format!("[Meridian] Your work item is now {work}. {directory}.");
             notice = Some(notice.map_or(changed.clone(), |it| format!("{changed}\n\n{it}")));
         }
         let start = Start {
             facts,
             cleared,
-            given: given.variables,
+            given,
             message: delivery.message(attempt.2.clone(), asked, note, notice),
             request: asked.record(&response)?,
         };

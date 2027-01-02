@@ -201,7 +201,7 @@ pub fn opening(handle: &str, caller: &Caller, given: &Given, places: &Places) ->
     if places.task_dir != places.cwd {
         text += &format!(". Your shell starts elsewhere, in {}", shown(&places.cwd));
     }
-    if let Some(work) = &given.work {
+    if let Some(work) = given.work.path() {
         text += &format!("\n- {}", work_directory(work));
     }
     text
@@ -230,10 +230,37 @@ fn variable_of(context: &str) -> String {
 
 /// What one process of a thread gets beside its instructions.
 pub struct Given {
-    /// The link to the directory of its work item, if it has one that is there.
-    pub work: Option<PathBuf>,
+    pub work: WorkLink,
     /// For its environment. **No other variable of Meridian's tells an agent something**, and none of these is a secret.
     pub variables: Vec<(String, String)>,
+}
+
+/// A spawn can change work items. Never leave the old link pointing at another item after the journal
+/// changes, or publish the new one before it does. A kill between the two leaves no link until the next start.
+pub struct WorkLink {
+    link: PathBuf,
+    target: Option<PathBuf>,
+}
+
+impl WorkLink {
+    pub fn path(&self) -> Option<&Path> {
+        self.target.as_ref().map(|_| self.link.as_path())
+    }
+
+    pub fn publish(&self) -> io::Result<()> {
+        lead(&self.link, self.target.as_deref())
+    }
+
+    pub fn retire_if_changed(&self) -> io::Result<()> {
+        if self
+            .target
+            .as_ref()
+            .is_some_and(|path| platform::is_link(path, &self.link))
+        {
+            return Ok(());
+        }
+        remove(&self.link)
+    }
 }
 
 /// The directory of all links to what this project's sessions work on.
@@ -258,10 +285,10 @@ impl Daemon {
         fs::create_dir_all(&links)?;
         let task_dir = plain_path(&recipe.places.task_dir);
         lead(&links.join("task"), Some(&task_dir))?;
-        let work = work_dir_name.and_then(|it| project.work_dir(it));
-        let link = links.join("work");
-        lead(&link, work.as_deref())?;
-        let work = work.map(|_| plain_path(&link));
+        let work = WorkLink {
+            link: plain_path(&links.join("work")),
+            target: work_dir_name.and_then(|it| project.work_dir(it)),
+        };
         let root = project.root.as_deref().map(plain_path);
         let is_spawn = recipe.mode != LaunchMode::NativeTui;
         let mut variables = vec![("MERIDIAN_CHAT_ID".to_owned(), handle.to_owned())];
@@ -275,7 +302,10 @@ impl Daemon {
         let paths = [
             (PROJECT_VARIABLE.to_owned(), root),
             (TASK_DIR_VARIABLE.to_owned(), Some(task_dir)),
-            (WORK_DIR_VARIABLE.to_owned(), work.clone()),
+            (
+                WORK_DIR_VARIABLE.to_owned(),
+                work.path().map(Path::to_owned),
+            ),
         ];
         let contexts = project.contexts().0.into_iter();
         let contexts = contexts.map(|it| (variable_of(&it.name), Some(it.path)));

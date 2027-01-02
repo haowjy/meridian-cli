@@ -10,6 +10,7 @@
 //! as `ok`. It may say so after the process has ended (`chat_exited`). The wait has a thread of its own: chats last
 //! for days, and would use up the runtime's few blocking ones.
 
+use super::briefing::Given;
 use super::clearance::Cleared;
 use super::courier::until;
 use super::state::{
@@ -98,8 +99,7 @@ pub struct Start {
     /// Journaled in the same entry, before the start.
     pub facts: Vec<Fact>,
     pub cleared: Cleared,
-    /// Meridian's own variables for its agent.
-    pub given: Vec<(String, String)>,
+    pub given: Given,
     pub message: Message,
     pub request: Option<RequestRecord>,
 }
@@ -127,7 +127,7 @@ impl Daemon {
             proc_num,
             &attempt_id,
             start.cleared,
-            start.given,
+            start.given.variables,
         )?;
         recipe.cache_ttl_seconds = cache_lifetime(recipe.harness, &launch.env);
         let launch = ShimLaunch {
@@ -142,9 +142,21 @@ impl Daemon {
             instructions_changed,
         });
         facts.push(Fact::Message(start.message));
+        let work = start.given.work;
+        work.retire_if_changed()?;
         thread.borrow_mut().record_request(facts, start.request)?;
-        self.starting.update(|count| count + 1);
-        spawn_local(self.clone().supervise(thread, proc_num, Some(launch)));
+        let launch = match work.publish() {
+            Ok(()) => {
+                self.starting.update(|count| count + 1);
+                Some(launch)
+            }
+            Err(error) => {
+                let why = format!("couldn't link the work directory: {error}");
+                thread.borrow_mut().given_up.insert(proc_num, Some(why));
+                None
+            }
+        };
+        spawn_local(self.clone().supervise(thread, proc_num, launch));
         Ok(())
     }
 

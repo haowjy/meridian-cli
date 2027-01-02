@@ -1627,6 +1627,61 @@ fn write(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
+/// A start that could not record the change must not send a reader of the old report to another work item.
+#[test]
+fn a_work_link_never_runs_ahead_of_the_journal() {
+    let home = Home::new();
+    let root = home.work.path();
+    write(
+        &root.join("meridian.toml"),
+        "[context.work]\npath = 'notes'\n",
+    );
+    for name in ["first", "next"] {
+        write(&root.join("notes").join(name).join("__status.json"), "{}");
+    }
+    let start = [
+        "spawn",
+        "--harness",
+        "fake",
+        "--program",
+        AGENT,
+        "--work",
+        "first",
+        "--prompt",
+        "one",
+    ];
+    home.run(&start);
+    home.end("p1");
+    let project = resolve_project_identity(root, None);
+    let link = home
+        .root
+        .path()
+        .join("projects")
+        .join(project.id)
+        .join("sessions/p1/work");
+    let first = root.join("notes/first").canonicalize().unwrap();
+    assert_eq!(link.canonicalize().unwrap(), first);
+    let journal = Blocked::new(home.journal("p1"));
+    let again = [
+        "spawn",
+        "--continue",
+        "p1",
+        "--work",
+        "next",
+        "--prompt",
+        "two",
+    ];
+    let refused = home.output(&again);
+    journal.release();
+    assert!(!refused.status.success());
+    assert!(!link.exists() || link.canonicalize().unwrap() == first);
+    home.run(&again);
+    assert_eq!(
+        link.canonicalize().unwrap(),
+        root.join("notes/next").canonicalize().unwrap()
+    );
+}
+
 /// A repository's own file must not get at the user's other clones, whatever it calls its remote.
 #[test]
 fn a_projects_context_reaches_no_other_clone() {

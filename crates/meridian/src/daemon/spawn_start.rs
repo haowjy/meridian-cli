@@ -276,7 +276,7 @@ impl Daemon {
         let start = Start {
             facts,
             cleared,
-            given: given.variables,
+            given,
             message,
             request: asked.record(&response)?,
         };

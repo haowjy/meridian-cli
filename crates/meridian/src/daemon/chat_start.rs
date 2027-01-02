@@ -308,9 +308,9 @@ impl Daemon {
             Some(thread) => thread.borrow().state.work_dir_name.clone(),
             None => handoff.work(),
         };
-        let given = self
-            .give(project, &handle, work.as_deref(), recipe)?
-            .variables;
+        let given = self.give(project, &handle, work.as_deref(), recipe)?;
+        given.work.publish()?;
+        let given = given.variables;
         let (tui_attempt_id, record_path) = tui_attempt(&thread.borrow(), &process);
         let answer = ChatLaunch {
             handle: handle.clone(),
