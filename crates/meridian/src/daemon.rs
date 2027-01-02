@@ -72,7 +72,7 @@ use index::{Found, Index};
 use link::Link;
 use meridian_engine::adapter::HookedInstructions;
 use remote::Via;
-use requests::{ClientEnd, invalid};
+use requests::invalid;
 use silence::Unmet;
 use state::ProcessState;
 use std::cell::{Cell, RefCell};
@@ -114,7 +114,6 @@ struct Daemon {
     waits: Waits,
     chats: Chats,
     stop: Notify,
-    stopping: RefCell<Vec<Connection<ServerStream>>>,
     link: Link,
     guests: Guests,
     others: Others,
@@ -237,7 +236,6 @@ fn hold(home: Home, lock: ShimLock, supervised: bool) -> io::Result<Left> {
         waits: Waits::default(),
         chats: Chats::default(),
         stop: Notify::new(),
-        stopping: RefCell::default(),
         link: Link::new()?,
         guests: Guests::default(),
         others: Others::default(),
@@ -251,15 +249,12 @@ fn hold(home: Home, lock: ShimLock, supervised: bool) -> io::Result<Left> {
         // wait for has threads besides these.
         .max_blocking_threads(16 + MOST_STARTING_FOR_ALL)
         .build()?;
-    let result = LocalSet::new().block_on(&runtime, daemon.clone().serve());
-    let stopping = daemon.stopping.take();
-    drop(daemon);
+    let result = LocalSet::new().block_on(&runtime, daemon.serve());
     runtime.shutdown_timeout(Duration::from_secs(1));
     let result = result.and_then(|left| index.mark_stopped().map(|()| left));
-    // EOF tells the stop clients that the old index is closed and the next daemon may take the lock.
+    // Close the index before releasing `daemon.lock` so the next daemon or caller sees it closed.
     drop(index);
     drop(lock);
-    drop(stopping);
     result
 }
 
@@ -364,23 +359,18 @@ impl Daemon {
                 }
                 _ => {
                     let mut hello = *hello;
-                    let runs_on = match self.addressee(&mut hello) {
-                        Ok(Route::Here) => None,
-                        Ok(Route::StartOn(machine)) => Some(machine),
-                        Ok(Route::Ask(other)) => {
-                            return self.forward(connection, hello, &other).await;
+                    match self.addressee(&mut hello) {
+                        Ok(Route::Here) => {
+                            self.serve_client(&mut connection, hello, Via::Local, None)
+                                .await
                         }
-                        Err(error) => return connection.send(&refusal(&error)).await,
-                    };
-                    let end = self
-                        .clone()
-                        .serve_client(&mut connection, hello, Via::Local, runs_on)
-                        .await?;
-                    if matches!(end, ClientEnd::Stopping) {
-                        self.stopping.borrow_mut().push(connection);
-                        self.stop.notify_one();
+                        Ok(Route::StartOn(machine)) => {
+                            self.serve_client(&mut connection, hello, Via::Local, Some(machine))
+                                .await
+                        }
+                        Ok(Route::Ask(other)) => self.forward(connection, hello, &other).await,
+                        Err(error) => connection.send(&refusal(&error)).await,
                     }
-                    Ok(())
                 }
             },
             Ok(Some(Opening::Shim(hello))) => self.serve_shim(connection, hello).await,
