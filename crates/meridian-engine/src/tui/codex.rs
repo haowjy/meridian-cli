@@ -8,7 +8,7 @@ pub use offer::{Look, Seen};
 pub use talk::{Gift, News, Prompt, Talk};
 
 use super::{
-    Instructions, Surroundings, Telling, Tui, TuiConnection, TuiRequest, TuiServerPlan,
+    Instructions, Surroundings, Telling, Tui, TuiConnection, TuiRequest, TuiServer, TuiServerPlan,
     TuiServerRequest, any_in,
 };
 use crate::ATTEMPT_VARIABLE;
@@ -28,6 +28,22 @@ use std::path::Path;
 impl Tui for Codex {
     fn args(&self, request: &TuiRequest) -> Result<Vec<String>, &'static str> {
         args(request)
+    }
+
+    fn add_server(&self, args: &mut Vec<String>, server: TuiServer, is_resume: bool) {
+        // `resume <id>` is a subcommand and stays first.
+        let at = if is_resume && args.first().map(String::as_str) == Some("resume") {
+            2.min(args.len())
+        } else {
+            0
+        };
+        let more = [
+            "--remote",
+            server.url,
+            "--remote-auth-token-env",
+            server.secret_variable,
+        ];
+        args.splice(at..at, more.into_iter().map(str::to_owned));
     }
 
     fn instructions(&self) -> Option<Instructions> {
@@ -214,13 +230,9 @@ fn args(request: &TuiRequest) -> Result<Vec<String>, &'static str> {
     }
     let session = request.native_id.filter(|_| request.is_resume);
     let session = session.into_iter().flat_map(|id| ["resume", id]);
-    let server = request.server.into_iter().flat_map(|server| {
-        let secret = ["--remote-auth-token-env", server.secret_variable];
-        ["--remote", server.url].into_iter().chain(secret)
-    });
     let model = request.model.into_iter();
     let model = model.flat_map(|model| ["--model", model]);
-    let args = session.chain(server).chain(model).map(str::to_owned);
+    let args = session.chain(model).map(str::to_owned);
     Ok(args.chain(request.passed.iter().cloned()).collect())
 }
 

@@ -36,6 +36,9 @@ trait Tui: Harness {
     /// The person's own arguments go after Meridian's. The error is for the person.
     fn args(&self, request: &TuiRequest) -> Result<Vec<String>, &'static str>;
 
+    /// Adds the server's address to arguments already planned for this TUI, once that server listens.
+    fn add_server(&self, _args: &mut Vec<String>, _server: TuiServer, _is_resume: bool) {}
+
     /// How its agent is given instructions without taking a setting of the person's away, if it can be.
     fn instructions(&self) -> Option<Instructions> {
         None
@@ -311,8 +314,6 @@ pub struct TuiRequest<'a> {
     pub instructions: Option<&'a Path>,
     /// The conversation that goes on may not have these.
     pub instructions_changed: bool,
-    /// Its server, once that listens.
-    pub server: Option<TuiServer<'a>>,
     pub policy: &'a Policy,
     pub policy_hook: Option<&'a PolicyHook>,
     /// The person's own arguments.
@@ -345,6 +346,18 @@ pub fn plan_tui(request: &TuiRequest) -> Result<TuiPlan, &'static str> {
 fn utf8(path: &Path) -> Result<&str, &'static str> {
     path.to_str()
         .ok_or("Meridian's home has a path that isn't UTF-8")
+}
+
+/// Adds the server's address to arguments already planned by [`plan_tui`], once that server listens.
+pub fn tui_add_server(
+    kind: HarnessKind,
+    args: &mut Vec<String>,
+    server: TuiServer,
+    is_resume: bool,
+) {
+    if let Some(tui) = tui_of(kind) {
+        tui.add_server(args, server, is_resume);
+    }
 }
 
 /// Whether one of the person's own arguments has one of these names.
