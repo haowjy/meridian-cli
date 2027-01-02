@@ -197,7 +197,9 @@ def list_work_items(runtime_root: Path) -> tuple[list[WorkItem], list[str]]:
                 "Remove one to resolve: "
                 f"active={child}, archive={archived_work_dir(paths, child.name)}"
             )
-        items.append(load_work_item_from_dir(child, archived=False, mark_unsupported=True))
+        item = load_work_item_from_dir(child, archived=False, mark_unsupported=True)
+        if item.status != "done":
+            items.append(item)
     return sorted(items, key=lambda item: (item.created_at, item.name)), warnings
 
 
@@ -210,16 +212,21 @@ def list_archived_work_items(
     paths = project_paths_for_work_store(runtime_root)
     if paths.work_dir is None or paths.work_archive_dir is None:
         return [], []
+    active_dirs = _list_work_item_dirs(paths.work_dir)
     archived_dirs = _list_work_item_dirs(paths.work_archive_dir)
-    if not archived_dirs:
+    if not active_dirs and not archived_dirs:
         return [], []
 
     if limit < 0:
         raise ValueError("limit must be non-negative.")
-    active_names = {child.name for child in _list_work_item_dirs(paths.work_dir)}
+    active_names = {child.name for child in active_dirs}
 
     items: list[WorkItem] = []
     warnings: list[str] = []
+    for child in active_dirs:
+        item = load_work_item_from_dir(child, archived=False, mark_unsupported=True)
+        if item.status == "done":
+            items.append(item)
     for child in archived_dirs:
         if child.name in active_names:
             warnings.append(

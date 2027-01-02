@@ -245,3 +245,42 @@ def test_interrupted_reopen_leaves_the_item_archived(
     reopened = work_repository.reopen_work_item(runtime_root, item.name)
     assert reopened.status == "open"
     assert (runtime_root / "work" / item.name / "notes.md").is_file()
+
+
+def test_names_and_parent_round_trip_and_rename_prepends_names(tmp_path: Path) -> None:
+    runtime_root = state_root(tmp_path)
+    item = work_repository.create_work_item(
+        runtime_root,
+        "alpha",
+        description="keep description",
+        goal="keep goal",
+        project=tmp_path,
+    )
+    status_path = runtime_root / "work" / item.name / "__status.json"
+    initial = json.loads(status_path.read_text(encoding="utf-8"))
+    assert "names" not in initial
+    assert "parent" not in initial
+
+    # Rename with no prior names records [new, old_folder].
+    renamed = work_repository.rename_work_item(runtime_root, "alpha", "beta")
+    assert renamed.name == "beta"
+    beta_status = runtime_root / "work" / "beta" / "__status.json"
+    assert json.loads(beta_status.read_text(encoding="utf-8"))["names"] == ["beta", "alpha"]
+
+    # Adding parent and updating keeps both without warning as unknown fields.
+    payload = json.loads(beta_status.read_text(encoding="utf-8"))
+    payload["parent"] = "root-item"
+    beta_status.write_text(json.dumps(payload), encoding="utf-8")
+    with capture_logs() as logs, warning_cache_scope():
+        work_repository.update_work_item(runtime_root, "beta", description="updated")
+    assert not [log for log in logs if log["event"] == "Keeping unknown work item metadata fields."]
+    updated = json.loads(beta_status.read_text(encoding="utf-8"))
+    assert updated["names"] == ["beta", "alpha"]
+    assert updated["parent"] == "root-item"
+
+    # A second rename prepends the new name ahead of existing names.
+    work_repository.rename_work_item(runtime_root, "beta", "gamma")
+    gamma_status = runtime_root / "work" / "gamma" / "__status.json"
+    gamma_payload = json.loads(gamma_status.read_text(encoding="utf-8"))
+    assert gamma_payload["names"] == ["gamma", "beta", "alpha"]
+    assert gamma_payload["parent"] == "root-item"
