@@ -31,12 +31,14 @@
   ambiguous); `state/id-floor` (`ids.rs`) keeps newly allocated IDs above every imported ID, also when Rust's home is another folder than
   Python's. A parent must be strictly older than its spawn, so there can be no cycle.
 - **The handle that a person gives goes through `Daemon::resolve`** (`daemon/named.rs`), which says what an old ID means: first
-  in the caller's project (preferring the thread whose own ID it is, then an alias, and of several the one used last—decided from journals alone
-  so an index rebuild gives the same answer), also if it was left behind there, then the thread with that handle, then the only one anywhere
-  (counting those left behind elsewhere too). Don't ask the index for an alias anywhere else.
+  in the caller's project (preferring an imported thread whose own ID it is, then a left-behind session whose own ID it is, then an
+  imported alias, then any other left-behind match—decided from journals alone so an index rebuild gives the same answer), then the thread
+  with that handle, then the only one anywhere (counting those left behind elsewhere too). Don't ask the index for an alias anywhere else.
 - **A session with neither a spawn record nor a conversation is left behind**: it becomes no thread, and `state/left-behind.jsonl` says what
-  it was. That file is updated off the daemon's request thread (`blocking`) after all sessions are in their places, and an entry is dropped
-  only once its own `(project, chat)` is a thread here, so it outlives Python's own files, shared-spawn chats, and a failed import.
+  it was (including `is_chat`). That file is updated off the daemon's request thread (`blocking`) after all sessions are in their places, and
+  an entry is dropped only once that very session is a thread here (using the same `Identity::same` check as `Table::recognize`, so two
+  sessions of one chat stay separate entries). It therefore outlives Python's own files, shared-spawn chats, child-to-primary continuations,
+  and a failed import.
 - **A conversation has no owner.** Several sessions may have the same one, and each records it in its own journal. Lookups by conversation
   (`Index::find_by_native`, `Index::with_conversation`) return the thread used last.
 - **An imported thread has no recipe yet.** Python's launch policy isn't read or stored here; the next pull request reads what it needs at
