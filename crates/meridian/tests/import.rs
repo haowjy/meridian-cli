@@ -530,12 +530,17 @@ fn shared_conversation_stays_on_each_thread_and_lookup_picks_latest() {
     .unwrap();
 
     let during = import(&home, python.path());
-    assert_eq!(during["new"], 2, "{during}");
+    // Python Meridian's PID leases are checked only on Unix (`running_since` returns `None` on Windows).
+    if cfg!(unix) {
+        assert_eq!(during["new"], 2, "{during}");
+    }
     assert_eq!(home.show("p51").parent.as_deref(), Some("c50"));
 
     fs::remove_file(&lease).unwrap();
     let after = import(&home, python.path());
-    assert_eq!(after["new"], 1, "{after}");
+    if cfg!(unix) {
+        assert_eq!(after["new"], 1, "{after}");
+    }
     let repeat = import(&home, python.path());
     assert_eq!(repeat["new"], 0, "{repeat}");
     assert_eq!(repeat["updated"], 0, "{repeat}");
