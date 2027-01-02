@@ -3,7 +3,7 @@
 //!
 //! **Mars is asked only for a thread with an agent or skills**, in the environment that the CLI gets (`environment.rs`) and never the daemon's
 //! (`daemon/launch.rs`). It may take seconds: afterwards the caller is identified, and a repeated request looked for,
-//! again. What it answers is kept in `inputs/` and stays the same until the model changes or `config reload --force`
+//! again. What it answers is kept in `inputs/` and stays the same until the model or effort changes or `config reload --force`
 //! has asked for a new one, so that the prompt cache survives. The harness and the conversation never change with it.
 //!
 //! **A profile narrows what the caller gives**: `policy.rs` works out what of it holds, and says what doesn't.
@@ -513,7 +513,7 @@ impl Daemon {
     }
 
     /// The profile that an ended thread's next process needs anew: after `config reload --force`, or for
-    /// another model. `mode` is that of the next process. Everything else about it stays, above all its harness and conversation.
+    /// another model or effort. `mode` is that of the next process. Everything else about it stays, above all its harness and conversation.
     pub async fn profile_again(
         &self,
         thread: &Shared,
@@ -525,15 +525,16 @@ impl Daemon {
         let (recipe, is_due) = {
             let thread = thread.borrow();
             let state = &thread.state;
-            let Some(recipe) = state.process.recipe().cloned() else {
+            let Ok(recipe) = state.recipe_to_go_on().cloned() else {
                 return Ok(None);
             };
             let is_due = state.rebuild_recipe_on_next_start;
             (recipe, is_due)
         };
         let model = overrides.model.filter(|it| !is_model_of(&recipe, it));
+        let effort = overrides.effort.filter(|it| !is_effort_of(&recipe, it));
         let has_one = recipe.agent.is_some() || !recipe.skills.is_empty();
-        if !has_one || !(is_due || model.is_some()) {
+        if !has_one || !(is_due || model.is_some() || effort.is_some()) {
             return Ok(None);
         }
         let wanted = Wanted {
@@ -541,8 +542,7 @@ impl Daemon {
                 agent: recipe.agent.clone(),
                 harness: Some(recipe.harness),
                 model: model.map(str::to_owned).or(recipe.model_override.clone()),
-                effort: overrides
-                    .effort
+                effort: effort
                     .map(str::to_owned)
                     .or(recipe.effort_override.clone()),
                 approval: None,
@@ -554,8 +554,8 @@ impl Daemon {
         };
         let profile = self.profile(project, &recipe.places.cwd, wanted, env);
         let profile = profile.await?;
-        // Another name for the model it has is no reason to give up its cache.
-        let is_same = !is_due && is_model_of(&recipe, &profile.bundle.routing.model);
+        // Another name for the model and effort it already has is no reason to give up its cache.
+        let is_same = !is_due && is_same_routing(&recipe, &profile);
         Ok((!is_same).then_some(profile))
     }
 
@@ -595,4 +595,33 @@ fn is_model_of(recipe: &Recipe, model: &str) -> bool {
     let own = [&recipe.model, &recipe.harness_model, &recipe.model_override];
     let mut own = own.into_iter().flatten();
     own.any(|it| models_equivalent(it, model))
+}
+
+/// Whether going on with this effort changes nothing.
+fn is_effort_of(recipe: &Recipe, effort: &str) -> bool {
+    let wanted = Some(effort).filter(|it| !matches!(*it, "auto" | "default"));
+    match (recipe.effort.as_deref(), wanted) {
+        (Some(own), Some(wanted)) => own.eq_ignore_ascii_case(wanted),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// Whether Mars settled on the same model, harness model and effort that the recipe already has.
+fn is_same_routing(recipe: &Recipe, profile: &Profile) -> bool {
+    let routing = &profile.bundle.routing;
+    let same_harness_model = routing.harness_model.is_empty()
+        || recipe.harness_model.as_deref() == Some(routing.harness_model.as_str());
+    let resolved_effort = profile
+        .bundle
+        .execution_policy
+        .effort
+        .as_deref()
+        .filter(|it| !matches!(*it, "auto" | "default"));
+    let same_effort = match (recipe.effort.as_deref(), resolved_effort) {
+        (Some(own), Some(new)) => own.eq_ignore_ascii_case(new),
+        (None, None) => true,
+        _ => false,
+    };
+    is_model_of(recipe, &routing.model) && same_harness_model && same_effort
 }

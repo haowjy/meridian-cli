@@ -216,8 +216,10 @@ pub fn hold(
     }
 
     let execution = rules.map(|it| &it.execution);
-    let effort = recipe.effort_override.as_deref();
-    let effort = effort.or_else(|| execution?.effort.as_deref());
+    // Mars has already folded `effort_override` into `execution.effort` (including any model clamping).
+    let effort = execution
+        .and_then(|it| it.effort.as_deref())
+        .or(recipe.effort_override.as_deref());
     let effort = effort.or_else(|| Some(primary?.effort?.as_str()));
     // A fork's parent may have been a chat, and gone by the settings for one.
     let of_parent = recipe.effort.as_deref().filter(|_| recipe.fork.is_some());
