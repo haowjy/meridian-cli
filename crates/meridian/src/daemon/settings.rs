@@ -107,7 +107,7 @@ fn env_notice(root: Option<&Path>, config: &CompiledConfig) -> Option<ConfigNoti
     };
     let (code, message) = match is_declined {
         true => ("declined_env", declined()),
-        false => ("unconfirmed_env", unconfirmed(root, config, true)?),
+        false => ("unconfirmed_env", unconfirmed(root, config)?),
     };
     Some(ConfigNotice {
         code: code.to_owned(),

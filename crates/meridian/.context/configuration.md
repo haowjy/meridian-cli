@@ -8,8 +8,8 @@ The settings of a person and of a project, what Mars says of an agent and its sk
   settings. Python Meridian writes it too, so it is read and written under the lock that both take.
 - **`[env]` of `meridian.toml`, the folders in its `[workspace]` and its contexts in a clone count only as their owner has said yes to them** (`Agreed` in
   `config/schema.rs`), in every project, since a clone brings them too, and no list of harmless variables is ever complete. It is one question
-  for both, and the folders raise it only for an agent that asks before it acts. The config layer reads them into `CompiledConfig::project_env`
-  and `project_folders` and nowhere else, and `Daemon::configuration` alone merges it, by the record of `daemon/confirmed.rs`. So get a project's configuration from
+  for both, in every approval mode. The config layer reads them into `CompiledConfig::project_env`
+  and `project_folders`. Contexts also appear in the settings; `Contexts::of` leaves out those that don't count. `Daemon::configuration` alone applies the record of `daemon/confirmed.rs`. So get a project's configuration from
   `Daemon::configuration`, never from `ConfigStore`.
 - **A setting that holds a secret says so in its row of `KEY_CATALOG`** (`secret`), or `config show` gives it to every
   agent.

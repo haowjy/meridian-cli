@@ -137,11 +137,7 @@ impl Launching {
             may_lack: recipe.may_miss_in(goes_by),
             recipe,
             texts,
-            open: unconfirmed(
-                project.root.as_deref(),
-                &project.config,
-                !held.policy.approval.is_open(),
-            ),
+            open: unconfirmed(project.root.as_deref(), &project.config),
             held,
             most,
             env,

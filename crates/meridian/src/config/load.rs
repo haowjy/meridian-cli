@@ -167,8 +167,8 @@ pub struct CompiledConfig {
     pub project_folders: Aside,
 }
 
-/// `[env]` of the project's `meridian.toml`, or the folders that it names, which an agent or a clone may have written. **But for a context,
-/// which everyone may be told of, as it is read it is in no other field**: only [`CompiledConfig::count_project_env`] and [`CompiledConfig::count_project_folders`] put it there.
+/// What needs the owner's agreement: the project's variables and folders. Contexts are also in the merged settings;
+/// `Contexts::of` checks [`CompiledConfig::lets_into`] before using them.
 #[derive(Debug, Clone, Default)]
 pub struct Aside {
     /// The variables by name, or the folders' paths by `workspace.<name>` and `context.<name>`.
@@ -238,7 +238,7 @@ impl CompiledConfig {
         }
     }
 
-    /// Whether an agent that asks before it acts works in this context without a question.
+    /// Whether this context counts for the project.
     pub fn lets_into(&self, context: &str) -> bool {
         let folders = &self.project_folders;
         let is_asked_about = folders.values.contains_key(&format!("context.{context}"));

@@ -860,7 +860,7 @@ pub struct Merged {
     /// `[env]` of the project's `meridian.toml`, which is in none of the others.
     pub project_env: BTreeMap<String, String>,
     /// The same of the folders that it names, `workspace.<name>` and `context.<name>`: each one's path. A context is here only where it is
-    /// in a clone, which is outside of the project, and is in `config` too: everyone may be told of it.
+    /// in a clone, which is outside of the project. It stays in `config` too, for display.
     pub project_folders: BTreeMap<String, String>,
 }
 

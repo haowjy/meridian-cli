@@ -2,7 +2,7 @@
 //! in `[workspace]`, and those contexts that are in a clone.
 //!
 //! **A clone can bring them. A variable can have any program run any code, and in a folder an agent works without a question**, so they
-//! are asked about in every project, the folders only where the agent asks before it acts. They count only while they are what the owner has said
+//! are asked about in every project. They count only while they are what the owner has said
 //! yes to, which [`Daemon::configuration`] sees to for all that reads them. Without an answer everything starts without them, and says
 //! so ([`unconfirmed`]).
 //!
@@ -124,8 +124,7 @@ fn listed<'a>(names: impl ExactSizeIterator<Item = &'a str>) -> String {
 }
 
 /// What this project sets and waits for its owner to look at it, by name, and how they do that. For everyone, so without the values.
-/// The folders matter only to an agent that `asks` before it acts.
-pub fn unconfirmed(root: Option<&Path>, config: &CompiledConfig, asks: bool) -> Option<String> {
+pub fn unconfirmed(root: Option<&Path>, config: &CompiledConfig) -> Option<String> {
     let root = plain_path(root?);
     let (env, folders) = (&config.project_env, &config.project_folders);
     let mut open = Vec::new();
@@ -133,7 +132,7 @@ pub fn unconfirmed(root: Option<&Path>, config: &CompiledConfig, asks: bool) -> 
         let names = listed(env.values.keys().map(String::as_str));
         open.push(format!("`[env]`: {names}"));
     }
-    if asks && folders.is_open() {
+    if folders.is_open() {
         let names: Vec<_> = folders
             .values
             .keys()

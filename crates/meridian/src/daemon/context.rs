@@ -98,8 +98,12 @@ pub struct ContextFolder {
 impl Contexts {
     /// Those that count for what starts in the project.
     fn of(project: &Project) -> Self {
+        let mut config = project.config.effective_config.clone();
+        config
+            .context
+            .retain(|name, _| project.config.lets_into(name));
         Self {
-            config: project.config.effective_config.clone(),
+            config,
             provenance: Some(project.config.provenance.clone()),
             home: project.home.clone(),
             root: project.root.clone(),
@@ -347,7 +351,7 @@ impl Project {
                     Ok(path) => found.push(ContextFolder {
                         name: name_here,
                         path: plain_path(&path),
-                        is_open: context.access == Access::Rw && self.config.lets_into(name),
+                        is_open: context.access == Access::Rw,
                     }),
                     Err(problem) => missing.push(format!("[context.{name}]: {problem}")),
                 }

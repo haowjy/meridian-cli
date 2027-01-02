@@ -40,6 +40,5 @@ Who asks is settled in `callers.rs`. This is what they may do then, and what an 
   (`Daemon::base`), never what the files around its directory say. What only narrows (`[spawn]`) counts from
   the project's files for everyone, and so do `[timeouts]`; the `[context]` of an agent on another machine comes from the user's
   alone. A folder of `[workspace]` in `meridian.toml`, and a context of it that is in a clone, counts only once its owner has said yes to it, as
-  `[env]` does, since a clone brings that: an agent in `auto` or `confirm` works in it without a question. Of such a context every agent is told
-  all the same (`CompiledConfig::lets_into` is about the question alone).
+  `[env]` does, since a clone brings that. `Contexts::of` checks this before a context becomes a folder, a link, a variable or a source of standing orders.
   A new key that a project may set is judged in `JUDGED` in `tests/config.rs`, which fails for one that nobody has judged.
