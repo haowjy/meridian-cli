@@ -66,6 +66,8 @@ Messages, reports, waits and permission requests, for a spawn and for a chat ali
   `permission.refused`) is shown with its detail and reason in the report too, so a lead knows what was blocked. So a tool's name from an adapter must not have
   its arguments in it: an ACP title often does (`tool_name` in `acp.rs`). Whoever waits in `spawn` or `spawn wait` isn't asked: they read there how to
   attach.
+- **Only a request that is nothing but a command is shown short** (`shown_command` in the engine's `events.rs`). One with any field that
+  its adapter doesn't name as minor is shown whole, such as Codex's for a host or Claude's outside of its sandbox.
 - **No agent is told what another asks for**: `keep_from_agents` takes it, and what was refused, out of every answer to one,
   after this machine has noted what another said, and `is_kept_from` drops the lines of a log, also in `forward.rs`, as an
   older build on the other machine sends them. No chat shows a notice for them.

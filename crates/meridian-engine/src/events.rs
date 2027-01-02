@@ -333,9 +333,14 @@ fn scrubbed(text: &str) -> String {
 }
 
 /// A request to run a command, as it is shown to whoever decides. Of anything else they are shown all of the request: a part of it could
-/// hide what they allow.
-pub fn shown_command(input: &Value, reason: Option<&str>) -> Option<String> {
+/// hide what they allow. So it is none where the request has a field that isn't in `minor`, as with a tool of another kind that calls one
+/// of its arguments `command`, or a command that is to run outside of the sandbox.
+pub fn shown_command(input: &Value, minor: &[&str], reason: Option<&str>) -> Option<String> {
     let command = input["command"].as_str().filter(|it| !it.is_empty())?;
+    let mut others = input.as_object()?.iter().filter(|it| it.0 != "command");
+    if others.any(|(name, value)| !value.is_null() && !minor.contains(&name.as_str())) {
+        return None;
+    }
     Some(match reason {
         Some(reason) => format!("{command} ({reason})"),
         None => command.to_owned(),

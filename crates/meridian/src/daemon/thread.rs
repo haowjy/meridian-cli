@@ -971,6 +971,8 @@ impl Thread {
         };
         for permission in &mut permissions {
             room.fit_value(&mut permission.detail, &self.log_path());
+            let shown = permission.summary.take();
+            permission.summary = shown.map(|it| room.fit(&it, &self.log_path()));
         }
         let mut refusals = found.map_or(Vec::new(), |it| it.refusals.clone());
         for refusal in &mut refusals {

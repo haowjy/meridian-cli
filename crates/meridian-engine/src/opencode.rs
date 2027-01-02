@@ -20,7 +20,7 @@ use crate::contract::{
     Owed, Phase, Readiness, SessionMode, StreamState, Surroundings, Usage, all_of, cancelled,
     failed, text, withdrawn,
 };
-use crate::events::{HarnessEvent, recorded_payload, shown_command};
+use crate::events::{HarnessEvent, recorded_payload};
 use crate::policy::Policy;
 use crate::transcript::Conversations;
 use serde_json::{Map, Value, json};
@@ -1326,7 +1326,7 @@ impl OpenCodeAdapter {
             id: id.into(),
             tool: tool.into(),
             detail: asked.clone(),
-            summary: shown_command(&asked["metadata"], None),
+            summary: None,
         });
         let fields = asked["fields"].as_array().cloned().unwrap_or_default();
         let ask = Ask {

@@ -450,7 +450,11 @@ impl AcpAdapter {
             id: id.clone(),
             tool,
             detail: call.clone(),
-            summary: shown_command(&call["rawInput"], None),
+            summary: shown_command(
+                &call["rawInput"],
+                &["description", "timeout", "variant", "is_background"],
+                None,
+            ),
         });
         let permission = Permission {
             rpc_id: rpc_id.clone(),

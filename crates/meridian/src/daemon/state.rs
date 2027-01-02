@@ -7,7 +7,7 @@
 use super::from::Chosen;
 use super::held::{HeldMessage, HeldMessages};
 use super::offers::{ChatOffer, Offers};
-use super::permissions::shortened;
+use super::permissions::{shorten, shortened};
 use super::receipts::Receipts;
 use crate::hub::keys::Kind;
 use crate::limits::{Audience, Limits, Who, is_handle};
@@ -1756,15 +1756,12 @@ impl State {
         &mut self,
         tool: String,
         detail: Value,
-        summary: Option<String>,
+        mut summary: Option<String>,
         by: RefusedBy,
         why: Option<String>,
     ) {
         let detail = shortened(detail);
-        let summary = summary.map(|text| match shortened(Value::String(text)) {
-            Value::String(text) => text,
-            _ => unreachable!(),
-        });
+        summary.iter_mut().for_each(shorten);
         let refusal = RefusedTool {
             tool,
             by,
