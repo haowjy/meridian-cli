@@ -521,16 +521,25 @@ impl Caller {
 
     /// The most that a dormant thread gets when the caller wakes it: never more than at its birth, nor, when the caller asks for work,
     /// more than a new spawn of the caller's. A note asks for none, and still has an agent work that may be more open than the caller.
+    /// Only the person's own `--approval` (`approval_chosen`) lifts the approval limit for this one start.
     pub fn waking(
         &self,
         at_birth: Limits,
         places: &Places,
         note: bool,
+        approval_chosen: bool,
         max_depth: u32,
     ) -> io::Result<Limits> {
         places.must_be_there()?;
         let Some(own) = self.limits()? else {
-            return Ok(at_birth);
+            let approval = match approval_chosen {
+                true => Approval::Open,
+                false => at_birth.approval,
+            };
+            return Ok(Limits {
+                approval,
+                ..at_birth
+            });
         };
         self.may_start()?;
         match note {

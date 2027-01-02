@@ -17,13 +17,14 @@ use super::thread::Thread;
 use super::{Daemon, Shared};
 use crate::config::load::place_in_project;
 use crate::config::schema::MeridianConfig;
-use crate::limits::{Claim, as_it_was, is_meridians, refused};
+use crate::limits::{Caller, Claim, Limits, as_it_was, is_meridians, refused};
 use crate::mars::{
     self, Inherited, LaunchBundle, LaunchBundleArgs, MarsError, gives_spawns, harnesses_that,
     models_equivalent, run_launch_bundle,
 };
 use crate::places::Places;
 use crate::transport::{error, hash};
+use crate::wire::{ChatStartRequest, Continued};
 use meridian_engine::adapter::{Approval, HarnessKind, refuses_message, tui_takes_instructions};
 use meridian_engine::{LaunchMode, plain_path};
 use std::fs;
@@ -211,31 +212,73 @@ pub fn give_instructions(recipe: &mut Recipe, texts: &mut Texts, own: Option<Str
     recipe.system_prompt_hash = all.map(|it| texts.add(it));
 }
 
-/// What is asked for of a process that goes on: another model, and another effort.
-pub type Changes<'a> = (Option<&'a str>, Option<&'a str>);
+/// How an ended thread is started again.
+#[derive(Clone, Copy)]
+pub enum ResumeAs {
+    Chat,
+    /// `note` is true when a non-parent agent wakes it without asking for work.
+    Spawn {
+        note: bool,
+    },
+}
 
-/// Go on by a new profile, or with another model where the thread has none. A model by another of its names
-/// changes nothing.
-pub fn change_model(
-    recipe: &mut Recipe,
-    (model, effort): Changes,
-    profile: Option<&Profile>,
-    texts: &mut Texts,
-) {
-    if let Some(effort) = effort {
-        recipe.effort_override = Some(effort.to_owned());
+/// What a launch overrides on a recipe, new or continued: program, arguments, model, effort and approval.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Overrides<'a> {
+    pub program: Option<&'a Path>,
+    pub args: &'a [String],
+    pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
+    pub approval: Option<Approval>,
+}
+
+impl<'a> From<&'a ChatStartRequest> for Overrides<'a> {
+    fn from(request: &'a ChatStartRequest) -> Self {
+        Self {
+            program: request.program.as_deref(),
+            args: &request.args,
+            model: request.model.as_deref(),
+            effort: request.effort.as_deref(),
+            approval: request.approval,
+        }
     }
-    if let Some(profile) = profile {
-        return profile.apply(recipe, texts);
+}
+
+impl<'a> From<&'a Continued> for Overrides<'a> {
+    fn from(continued: &'a Continued) -> Self {
+        Self {
+            program: continued.program.as_deref(),
+            args: &continued.args,
+            model: continued.model.as_deref(),
+            effort: continued.effort.as_deref(),
+            approval: continued.approval,
+        }
     }
-    let Some(model) = model else {
-        return;
-    };
-    if !is_model_of(recipe, model) {
-        recipe.model = Some(model.to_owned());
-        recipe.harness_model = None;
+}
+
+impl Overrides<'_> {
+    /// Put these overrides, and any resolved profile, over a recipe. A model by another of its names changes nothing.
+    pub fn apply(&self, recipe: &mut Recipe, profile: Option<&Profile>, texts: &mut Texts) {
+        if let Some(program) = self.program {
+            recipe.program = Some(program.to_owned());
+        }
+        if !self.args.is_empty() {
+            recipe.args = self.args.to_vec();
+        }
+        if let Some(effort) = self.effort {
+            recipe.effort_override = Some(effort.to_owned());
+        }
+        if let Some(profile) = profile {
+            profile.apply(recipe, texts);
+        } else if let Some(model) = self.model {
+            if !is_model_of(recipe, model) {
+                recipe.model = Some(model.to_owned());
+                recipe.harness_model = None;
+            }
+            recipe.model_override = Some(model.to_owned());
+        }
+        recipe.approval_override = self.approval.or(recipe.approval_override);
     }
-    recipe.model_override = Some(model.to_owned());
 }
 
 /// For a chat's person, before it starts, when its CLI starts elsewhere than it works.
@@ -385,6 +428,45 @@ impl Daemon {
         })
     }
 
+    /// What an ended thread's next process starts by: its last recipe, held to the caller's limits, with `overrides` and any
+    /// renewed `profile` over it.
+    pub fn resume_recipe(
+        &self,
+        caller: &Caller,
+        thread: &Thread,
+        how: ResumeAs,
+        overrides: Overrides<'_>,
+        project: &Project,
+        profile: Option<&Profile>,
+    ) -> io::Result<(Recipe, Texts)> {
+        self.must_be_free(&thread.handle)?;
+        let state = &thread.state;
+        let mut recipe = state.recipe_to_go_on()?.clone();
+        let config = &project.config.effective_config;
+        let (mode, note) = match how {
+            ResumeAs::Chat => (LaunchMode::NativeTui, false),
+            ResumeAs::Spawn { note } => {
+                check_headless(config, recipe.harness)?;
+                (LaunchMode::Contained, note)
+            }
+        };
+        recipe.mode = mode;
+        let most = caller.waking(
+            state.at_birth(),
+            &recipe.places,
+            note,
+            overrides.approval.is_some(),
+            config.spawn.max_depth,
+        )?;
+        recipe.limits = Limits {
+            may_spawn: recipe.limits.may_spawn,
+            ..most
+        };
+        let mut texts = Texts::default();
+        overrides.apply(&mut recipe, profile, &mut texts);
+        Ok((recipe, texts))
+    }
+
     /// The profile that an ended thread's next process needs anew: after `config reload --force`, or for
     /// another model. `mode` is that of the next process. Everything else about it stays, above all its harness and conversation.
     pub async fn profile_again(
@@ -392,7 +474,7 @@ impl Daemon {
         thread: &Shared,
         project: &Project,
         mode: LaunchMode,
-        (model, effort): Changes<'_>,
+        overrides: Overrides<'_>,
         env: &[(String, String)],
     ) -> io::Result<Option<Profile>> {
         let (recipe, is_due) = {
@@ -404,7 +486,7 @@ impl Daemon {
             let is_due = state.rebuild_recipe_on_next_start;
             (recipe, is_due)
         };
-        let model = model.filter(|it| !is_model_of(&recipe, it));
+        let model = overrides.model.filter(|it| !is_model_of(&recipe, it));
         let has_one = recipe.agent.is_some() || !recipe.skills.is_empty();
         if !has_one || !(is_due || model.is_some()) {
             return Ok(None);
@@ -414,7 +496,10 @@ impl Daemon {
                 agent: recipe.agent.clone(),
                 harness: Some(recipe.harness),
                 model: model.map(str::to_owned).or(recipe.model_override.clone()),
-                effort: effort.map(str::to_owned).or(recipe.effort_override.clone()),
+                effort: overrides
+                    .effort
+                    .map(str::to_owned)
+                    .or(recipe.effort_override.clone()),
                 approval: None,
             },
             skills: recipe.skills.clone(),

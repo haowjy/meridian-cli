@@ -8,7 +8,7 @@ use super::from::{Chosen, Handoff};
 use super::held::HeldMessage;
 use super::instructions::price;
 use super::launch::{
-    Profile, Texts, change_model, check_work, give_instructions, where_a_chat_works,
+    Overrides, Profile, ResumeAs, Texts, check_work, give_instructions, where_a_chat_works,
 };
 use super::plugins;
 use super::process::{SERVER_ENDED, tui_attempt};
@@ -19,7 +19,7 @@ use super::state::{
 };
 use super::thread::Thread;
 use super::{Daemon, Shared};
-use crate::limits::{Audience, Limits, PROXY_SECRET_VARIABLE, with_configured};
+use crate::limits::{Audience, PROXY_SECRET_VARIABLE, with_configured};
 use crate::places::{Place, Places};
 use crate::policy_file::policy_hook;
 use crate::transport::{error, random_uuid};
@@ -28,9 +28,8 @@ use crate::wire::{
     WouldStart, refused_as,
 };
 use meridian_engine::adapter::{
-    Approval, ChatClient, HarnessKind, Policy, Surroundings, TuiPlan, TuiRequest, TuiServer,
-    capabilities, is_session_saved, plan_tui, takes_new_session_id, tui_add_server,
-    tui_secret_variable,
+    ChatClient, HarnessKind, Policy, Surroundings, TuiPlan, TuiRequest, TuiServer, capabilities,
+    is_session_saved, plan_tui, takes_new_session_id, tui_add_server, tui_secret_variable,
 };
 use meridian_engine::events::HarnessEvent;
 use meridian_engine::{LaunchMode, plain_path};
@@ -97,12 +96,11 @@ impl Daemon {
         let project = project.with_variables(&asked.caller, &request.env)?;
         let profile = match &thread {
             Some(thread) => {
-                let asked = (request.model.as_deref(), request.effort.as_deref());
                 let profile = self.profile_again(
                     thread,
                     &project,
                     LaunchMode::NativeTui,
-                    asked,
+                    Overrides::from(&request),
                     &request.env,
                 );
                 let profile = profile.await?;
@@ -269,7 +267,8 @@ impl Daemon {
         let mut recipe = Recipe::new(harness, LaunchMode::NativeTui, places, limits);
         recipe.harness_chosen = request.harness.is_some();
         let mut texts = Texts::default();
-        change_by(&mut recipe, request, profile, &mut texts);
+        Overrides::from(request).apply(&mut recipe, profile, &mut texts);
+        recipe.terminal = Some(request.terminal.clone());
         if profile.is_none() {
             give_instructions(&mut recipe, &mut texts, None);
         }
@@ -643,12 +642,14 @@ impl Daemon {
     ) -> io::Result<(Option<String>, (Recipe, Texts))> {
         let thread = thread.borrow();
         let (handle, state) = (&thread.handle, &thread.state);
-        let recipe = state.recipe_to_go_on()?;
-        let mut at_birth = state.at_birth();
-        if asked.caller.is_owner() && request.approval.is_some() {
-            at_birth.approval = Approval::Open;
-        }
-        self.must_be_free(handle)?;
+        let (mut recipe, texts) = self.resume_recipe(
+            &asked.caller,
+            &thread,
+            ResumeAs::Chat,
+            Overrides::from(request),
+            project,
+            profile,
+        )?;
         let is_chat = state.is_chat();
         if !is_chat && request.prompt.is_some() {
             let program = Audience::Person.program();
@@ -669,18 +670,8 @@ impl Daemon {
             let instead = format!("`{program} --continue {shown}` opens it");
             return Err(only_showed(handle, shown, &instead));
         }
-        let mut recipe = recipe.clone();
-        recipe.mode = LaunchMode::NativeTui;
-        let max_depth = project.config.effective_config.spawn.max_depth;
-        let caller = &asked.caller;
-        let most = caller.waking(at_birth, &recipe.places, false, max_depth)?;
-        recipe.limits = Limits {
-            may_spawn: recipe.limits.may_spawn,
-            ..most
-        };
         recipe.resume = native_id.clone().filter(|_| is_saved);
-        let mut texts = Texts::default();
-        change_by(&mut recipe, request, profile, &mut texts);
+        recipe.terminal = Some(request.terminal.clone());
         Ok((native_id, (recipe, texts)))
     }
 
@@ -729,21 +720,4 @@ impl Daemon {
             change.await;
         }
     }
-}
-
-/// What the person asks for a chat, new or not.
-fn change_by(
-    recipe: &mut Recipe,
-    request: &ChatStartRequest,
-    profile: Option<&Profile>,
-    texts: &mut Texts,
-) {
-    recipe.program = request.program.clone().or(recipe.program.take());
-    if !request.args.is_empty() {
-        recipe.args = request.args.clone();
-    }
-    recipe.terminal = Some(request.terminal.clone());
-    let asked = (request.model.as_deref(), request.effort.as_deref());
-    change_model(recipe, asked, profile, texts);
-    recipe.approval_override = request.approval.or(recipe.approval_override);
 }

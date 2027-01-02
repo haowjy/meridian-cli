@@ -13,7 +13,7 @@ use super::describe::Reader;
 use super::environment::Environment;
 use super::held::HeldMessage;
 use super::instructions::price;
-use super::launch::{Profile, Texts, change_model, check_headless, must_be_takeable};
+use super::launch::{Overrides, Profile, ResumeAs, Texts, must_be_takeable};
 use super::openings::{Opening, OpeningKind};
 use super::process::Start;
 use super::requests::{Asked, invalid};
@@ -22,15 +22,13 @@ use super::state::{Fact, Message, ProcessEnd, Purpose, Recipe, State};
 use super::successors::{NOT_RUNNING, Wanted};
 use super::thread::Thread;
 use super::{Daemon, Shared};
-use crate::limits::{Audience, Caller, Limits, refused};
+use crate::limits::{Audience, Caller, refused};
 use crate::wire::{
-    Accepted, ClientResponse, HeldBack, HeldBecause, HeldUp, Refusal, Successor, now_ms, utc,
-    why_and_how,
+    Accepted, ClientResponse, Continued, HeldBack, HeldBecause, HeldUp, Refusal, Successor, now_ms,
+    utc, why_and_how,
 };
 use meridian_engine::LaunchMode;
-use meridian_engine::adapter::Approval;
 use std::io;
-use std::path::PathBuf;
 use std::rc::Rc;
 
 /// What to give a thread.
@@ -42,18 +40,8 @@ pub struct Delivery {
     /// The held message that `text` is taken from.
     pub held: Option<String>,
     pub env: Environment,
-    /// `spawn --continue`: it makes the caller the thread's parent. Absent for a message.
-    pub takeover: Option<Takeover>,
-}
-
-/// What a continued spawn is started with instead of what it had.
-pub struct Takeover {
-    pub program: Option<PathBuf>,
-    pub args: Vec<String>,
-    pub model: Option<String>,
-    pub effort: Option<String>,
-    pub approval: Option<Approval>,
-    pub work: Option<String>,
+    /// `spawn --continue` (with any `--work`): it makes the caller the thread's parent. Absent for a message.
+    pub takeover: Option<(Continued, Option<String>)>,
 }
 
 /// What takes a while to learn before an ended thread's CLI is started again.
@@ -162,7 +150,7 @@ impl Daemon {
                     Receives::Wakes => {
                         let last = thread.borrow().state.process.proc_num;
                         let ready = readied.as_ref().filter(|it| it.after == last);
-                        let takeover = delivery.takeover.as_ref();
+                        let takeover = delivery.takeover.as_ref().map(|(it, _)| it);
                         if let Some(ready) = ready {
                             let (project, profile) = (&ready.project, ready.profile.as_ref());
                             let (recipe, note) =
@@ -505,18 +493,14 @@ impl Daemon {
     ) -> io::Result<Readied> {
         let after = thread.borrow().state.process.proc_num;
         let leftovers = self.leftovers(thread).await?;
-        let takeover = delivery.takeover.as_ref();
-        let model = takeover.and_then(|it| it.model.as_deref());
-        let effort = takeover.and_then(|it| it.effort.as_deref());
+        let overrides = delivery
+            .takeover
+            .as_ref()
+            .map(|(it, _)| Overrides::from(it))
+            .unwrap_or_default();
         let env = delivery.env.read().await?;
         let project = project.with_variables(&asked.caller, &env)?;
-        let profile = self.profile_again(
-            thread,
-            &project,
-            LaunchMode::Contained,
-            (model, effort),
-            &env,
-        );
+        let profile = self.profile_again(thread, &project, LaunchMode::Contained, overrides, &env);
         let profile = profile.await?;
         Ok(Readied {
             after,
@@ -532,7 +516,7 @@ impl Daemon {
         &self,
         asked: &Asked,
         thread: &Shared,
-        takeover: Option<&Takeover>,
+        takeover: Option<&Continued>,
         project: &Project,
         profile: Option<&Profile>,
     ) -> io::Result<((Recipe, Texts), bool)> {
@@ -540,42 +524,22 @@ impl Daemon {
         self.takes_new_work()?;
         let caller = &asked.caller;
         let handle = &thread.borrow().handle.clone();
-        self.must_be_free(handle)?;
         let note = !is_takeover && !self.is_own(caller, handle)?;
-        let config = &project.config.effective_config;
-        let mut texts = Texts::default();
-        let recipe = {
-            let thread = thread.borrow();
-            let state = &thread.state;
-            if is_takeover && !caller.is_owner() && self.is_below(&caller.key(), handle)? {
-                return Err(refused(format!("{handle} is above this session")));
-            }
-            let native_id = conversation(state)?.clone();
-            let mut recipe = state.recipe_to_go_on()?.clone();
-            let mut at_birth = state.at_birth();
-            if caller.is_owner() && takeover.is_some_and(|it| it.approval.is_some()) {
-                at_birth.approval = Approval::Open;
-            }
-            check_headless(config, recipe.harness)?;
-            let most = caller.waking(at_birth, &recipe.places, note, config.spawn.max_depth)?;
-            recipe.limits = Limits {
-                may_spawn: recipe.limits.may_spawn,
-                ..most
-            };
-            recipe.resume = Some(native_id);
-            if let Some(changes) = takeover {
-                recipe.program = changes.program.clone().or(recipe.program);
-                if !changes.args.is_empty() {
-                    recipe.args = changes.args.clone();
-                }
-            }
-            let model = takeover.and_then(|it| it.model.as_deref());
-            let effort = takeover.and_then(|it| it.effort.as_deref());
-            let approval = takeover.and_then(|it| it.approval);
-            change_model(&mut recipe, (model, effort), profile, &mut texts);
-            recipe.approval_override = approval.or(recipe.approval_override);
-            recipe
-        };
+        if is_takeover && !caller.is_owner() && self.is_below(&caller.key(), handle)? {
+            return Err(refused(format!("{handle} is above this session")));
+        }
+        let thread = thread.borrow();
+        let native_id = conversation(&thread.state)?.clone();
+        let overrides = takeover.map(Overrides::from).unwrap_or_default();
+        let (mut recipe, texts) = self.resume_recipe(
+            caller,
+            &thread,
+            ResumeAs::Spawn { note },
+            overrides,
+            project,
+            profile,
+        )?;
+        recipe.resume = Some(native_id);
         Ok(((recipe, texts), note))
     }
 
@@ -598,11 +562,11 @@ impl Daemon {
         };
         let handle = &thread.borrow().handle.clone();
         let mut facts = Vec::new();
-        if let Some(changes) = takeover {
+        if let Some((_, work)) = takeover {
             let parent = caller.parent_name();
             facts.push(Fact::ThreadAdopted { parent });
-            if changes.work.is_some() {
-                let work_dir_name = self.work_of(asked, changes.work)?;
+            if work.is_some() {
+                let work_dir_name = self.work_of(asked, work)?;
                 facts.push(Fact::WorkChanged { work_dir_name });
             }
         }
