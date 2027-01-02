@@ -36,7 +36,14 @@ impl Daemon {
             None => self.base(asked).ok().and_then(|it| it.project),
         };
         if let Some(project) = project.map(|it| it.id) {
-            if let Some(it) = named.iter().find(|it| it.project == project) {
+            let local = named.iter().find(|it| it.project == project);
+            if let Some(it) = local.filter(|it| it.is_own) {
+                return Ok(Some(it.handle.clone()));
+            }
+            if let Some(why) = left_behind::why_own(&self.home.root, Some(&project), id)? {
+                return Err(why);
+            }
+            if let Some(it) = local {
                 return Ok(Some(it.handle.clone()));
             }
             if let Some(why) = left_behind::why(&self.home.root, Some(&project), id)? {
@@ -50,19 +57,27 @@ impl Daemon {
             return left_behind::why(&self.home.root, None, id)?.map_or(Ok(None), Err);
         }
         // Within each project `Index::named` already put the winning thread first (own ID, then most recently used).
+        let left_by_project = left_behind::projects(&self.home.root, id)?;
         let mut per_project = Vec::new();
         for it in &named {
             if per_project
                 .iter()
                 .all(|seen: &&super::index::Named| seen.project != it.project)
             {
+                // A left-behind session's own ID outranks another thread's alias in that project.
+                if !it.is_own && left_by_project.get(&it.project).copied().unwrap_or(false) {
+                    continue;
+                }
                 per_project.push(it);
             }
         }
-        let left: Vec<_> = left_behind::projects(&self.home.root, id)?
-            .into_iter()
+        let left: Vec<_> = left_by_project
+            .into_keys()
             .filter(|project| per_project.iter().all(|it| it.project != *project))
             .collect();
+        if per_project.is_empty() {
+            return left_behind::why(&self.home.root, None, id)?.map_or(Ok(None), Err);
+        }
         if let [only] = &per_project[..]
             && left.is_empty()
         {

@@ -12,6 +12,49 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// Who a Python session is:
+/// - A person's chat: its chat ID (or its spawn ID only if neither side has a chat ID).
+/// - A spawn: its chat ID and its spawn ID together. Where one side lacks one of the two, the other decides;
+///   where both have it and it differs, they are two sessions.
+#[derive(Clone, Copy)]
+pub struct Identity<'a> {
+    pub project: &'a str,
+    pub is_chat: bool,
+    pub chat: Option<&'a str>,
+    pub spawn: Option<&'a str>,
+}
+
+impl<'a> Identity<'a> {
+    pub fn of_known(it: &'a Known) -> Option<Self> {
+        let imp = it.imported.as_ref()?;
+        Some(Self {
+            project: it.project.as_str(),
+            is_chat: it.handle.starts_with('c'),
+            chat: imp.chat.as_deref(),
+            spawn: imp.spawn.as_deref(),
+        })
+    }
+
+    pub fn same(&self, other: &Self) -> bool {
+        if self.project != other.project || self.is_chat != other.is_chat {
+            return false;
+        }
+        if self.is_chat {
+            return matches!(
+                (self.chat.or(self.spawn), other.chat.or(other.spawn)),
+                (Some(a), Some(b)) if a == b
+            );
+        }
+        let agrees = |a: Option<&str>, b: Option<&str>| match (a, b) {
+            (Some(a), Some(b)) => a == b,
+            _ => true,
+        };
+        let shares_any = (self.chat.is_some() && other.chat.is_some())
+            || (self.spawn.is_some() && other.spawn.is_some());
+        shares_any && agrees(self.chat, other.chat) && agrees(self.spawn, other.spawn)
+    }
+}
+
 /// One spawn's record, one chat's, or both where the two are of one session. A person's chat with several primary spawns is one record.
 pub struct Record<'a> {
     pub project: &'a str,
@@ -157,8 +200,8 @@ impl<'a> Table<'a> {
             problems: Vec::new(),
         };
         table.recognize(known);
-        table.name(known);
         table.look_for_conversations(home);
+        table.name(known);
         table
     }
 
@@ -230,7 +273,9 @@ impl<'a> Table<'a> {
                 }
             }
         }
-        let mut by_own_priority: Vec<_> = (0..self.records.len()).collect();
+        let mut by_own_priority: Vec<_> = (0..self.records.len())
+            .filter(|at| matches!(self.records[*at].fate, Fate::Import | Fate::LeaveBehind))
+            .collect();
         by_own_priority.sort_by_key(|at| {
             let r = &self.records[*at];
             Reverse((r.spawn.is_some(), r.last_ms()))
@@ -266,7 +311,9 @@ impl<'a> Table<'a> {
                 }
             }
         }
-        let mut latest: Vec<_> = (0..self.records.len()).collect();
+        let mut latest: Vec<_> = (0..self.records.len())
+            .filter(|at| matches!(self.records[*at].fate, Fate::Import | Fate::LeaveBehind))
+            .collect();
         latest.sort_by_key(|at| Reverse(self.records[*at].last_ms()));
         for &at in &latest {
             let record = &mut self.records[at];
@@ -285,6 +332,19 @@ impl<'a> Table<'a> {
                 if let Entry::Vacant(free) = self.by_id.entry(key) {
                     free.insert(Owner::Record(at));
                     record.ids.push(id);
+                }
+            }
+        }
+        // Skipped records (running or unreadable store) keep their own ID for reporting and id-floor without stealing known names.
+        for record in &mut self.records {
+            if matches!(record.fate, Fate::Runs | Fate::Unseen) && record.ids.is_empty() {
+                let own = if record.is_chat() {
+                    record.chat_id().or_else(|| record.spawn_id())
+                } else {
+                    record.spawn_id().or_else(|| record.chat_id())
+                };
+                if let Some(id) = own {
+                    record.ids.push(id.to_owned());
                 }
             }
         }
@@ -329,15 +389,17 @@ impl<'a> Table<'a> {
                 }
             }
         }
-        let agrees = |a: Option<&str>, b: Option<&str>| match (a, b) {
-            (Some(a), Some(b)) => a == b,
-            _ => true,
-        };
         let mut seen_keys: HashSet<(&str, bool, Option<&str>, Option<&str>)> = HashSet::new();
         let mut found = HashSet::new();
         for record in &mut self.records {
             let project = record.project;
             let (r_chat, r_spawn) = (record.chat_id(), record.spawn_id());
+            let record_id = Identity {
+                project,
+                is_chat: record.is_chat(),
+                chat: r_chat,
+                spawn: r_spawn,
+            };
             let key = (project, record.is_chat(), r_chat, r_spawn);
             if !seen_keys.insert(key) {
                 self.problems.push(format!(
@@ -349,6 +411,7 @@ impl<'a> Table<'a> {
                 r_chat
                     .or(r_spawn)
                     .and_then(|k| chat_by_key.get(&(project, k)).copied())
+                    .filter(|it| Identity::of_known(it).is_some_and(|k| record_id.same(&k)))
             } else {
                 let candidates = r_spawn
                     .and_then(|s| spawn_by_spawn.get(&(project, s)))
@@ -362,15 +425,7 @@ impl<'a> Table<'a> {
                     )
                     .copied();
                 let compatible = |it: &&'a Known| {
-                    let Some(imp) = &it.imported else {
-                        return false;
-                    };
-                    let (k_chat, k_spawn) = (imp.chat.as_deref(), imp.spawn.as_deref());
-                    let shares_any = (r_chat.is_some() && k_chat.is_some())
-                        || (r_spawn.is_some() && k_spawn.is_some());
-                    shares_any
-                        && agrees(r_chat, k_chat)
-                        && agrees(r_spawn, k_spawn)
+                    Identity::of_known(it).is_some_and(|k| record_id.same(&k))
                         && !found.contains(&it.handle)
                 };
                 // Prefer an exact (chat, spawn) match before a partial one where one side lacked a field.
@@ -455,10 +510,15 @@ impl<'a> Table<'a> {
         Ok(())
     }
 
-    /// No new thread may have an ID that a session of Python Meridian's had, also one that is left behind.
+    /// No new thread may have an ID that a session of Python Meridian's had, also one that is left behind or running.
     fn pass_all_used(&self, ids: &Ids) -> io::Result<()> {
         let (mut max_p, mut max_c) = (0u64, 0u64);
-        for (_, id) in self.by_id.keys() {
+        let all_ids = self.by_id.keys().map(|(_, id)| id.as_str()).chain(
+            self.records
+                .iter()
+                .flat_map(|r| r.ids.iter().map(String::as_str)),
+        );
+        for id in all_ids {
             let Some(kind) = id.chars().next().filter(|it| matches!(it, 'p' | 'c')) else {
                 continue;
             };

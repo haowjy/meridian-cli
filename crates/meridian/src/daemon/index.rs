@@ -244,6 +244,7 @@ pub struct Named {
     pub handle: String,
     pub project: String,
     pub is_imported: bool,
+    pub is_own: bool,
 }
 
 /// A thread in a list.
@@ -939,6 +940,7 @@ impl Index {
                 handle: row.get(0)?,
                 project: row.get(1)?,
                 is_imported: row.get(2)?,
+                is_own: row.get(3)?,
             })
         });
         let rows = rows.map_err(failed)?;
