@@ -229,8 +229,7 @@ impl Daemon {
         handoff: &Handoff,
     ) -> io::Result<(Option<String>, Option<String>)> {
         if let Some(word) = &task.work {
-            let (folder, note) = self.work_called(asked, project, word, task.dry_run)?;
-            return Ok((Some(folder), note));
+            return self.work_called(asked, project, word, task.dry_run);
         }
         let folder = match copied.and_then(|it| it.work.clone()) {
             Some(folder) => Some(folder),

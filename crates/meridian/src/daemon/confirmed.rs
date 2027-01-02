@@ -1,5 +1,5 @@
 //! What the owner has said of what a project gives to every agent in it: the variables in `[env]` of its `meridian.toml`, the folders
-//! in `[workspace]`, and those contexts that are in a clone.
+//! in `[workspace]`, and those contexts that are in a clone or lead out of the project.
 //!
 //! **A clone can bring them, and a variable can have any program run any code**, so the owner is asked once for each project, and that
 //! covers what changes in them later too. They count only after a yes, which [`Daemon::configuration`] sees to for all that reads them.

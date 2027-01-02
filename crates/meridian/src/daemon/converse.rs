@@ -562,11 +562,13 @@ impl Daemon {
             if let Some(word) = named {
                 let (folder, note) = self.work_called(asked, &ready.project, &word, false)?;
                 made = note;
-                work = Some(folder);
-                changed = true;
-                facts.push(Fact::WorkChanged {
-                    work_dir_name: work.clone(),
-                });
+                if let Some(folder) = folder {
+                    work = Some(folder);
+                    changed = true;
+                    facts.push(Fact::WorkChanged {
+                        work_dir_name: work.clone(),
+                    });
+                }
             }
         }
         let mut warnings = ready

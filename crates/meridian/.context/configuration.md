@@ -6,7 +6,7 @@ The settings of a person and of a project, what Mars says of an agent and its sk
 
 - **`config.toml` holds what the person sets, and nothing here writes to it.** What a command finds out is this machine's state and
   goes in Meridian's own directories, as which hub it is in does (`hub/device.key`).
-- **`[env]` of `meridian.toml`, the folders in its `[workspace]` and its contexts in a clone count only once their owner has said yes to the
+- **`[env]` of `meridian.toml`, the folders in its `[workspace]` and its contexts in a clone or leading out of the project count only once their owner has said yes to the
   project** (`Agreed` in `config/schema.rs`), since a clone brings them too, and no list of harmless variables is ever complete. It is one
   question for each project, in every approval mode, and its answer also covers what changes there later. The config layer reads them into
   `CompiledConfig::project_env` and `project_folders`. Contexts also appear in the settings; `Contexts::get` leaves out those that don't count.

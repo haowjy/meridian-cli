@@ -471,7 +471,7 @@ pub fn usual_home() -> Option<PathBuf> {
 }
 
 /// The real path of a directory that may not exist yet, without creating it.
-fn resolved(path: &Path) -> io::Result<PathBuf> {
+pub fn resolved(path: &Path) -> io::Result<PathBuf> {
     let path = std::path::absolute(path)?;
     let mut existing = path.ancestors();
     let (parent, real) = existing

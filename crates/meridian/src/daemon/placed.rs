@@ -140,31 +140,40 @@ impl Daemon {
     }
 
     /// The folder of the work item that something is to be for, by the word it is asked for with, and what to tell whoever asked. **One
-    /// that isn't there is made**, so nothing may refuse the start after this.
+    /// that isn't there is made**, so nothing may refuse the start after this. Where the work context isn't confirmed or reachable, the
+    /// start goes on without the item and warns.
     pub fn work_called(
         &self,
         asked: &Asked,
         project: &Project,
         word: &str,
         dry_run: bool,
-    ) -> io::Result<(String, Option<String>)> {
+    ) -> io::Result<(Option<String>, Option<String>)> {
+        let works = match project.works() {
+            Ok(works) => works,
+            Err(why) => {
+                let note = format!("starting without work item {word}: {why}");
+                return Ok((None, Some(note)));
+            }
+        };
         // That machine has the item, and this one may have nothing of it.
         if asked.caller.machine.is_some() {
-            return Ok((self.folder_called(project, word.to_owned())?, None));
+            let folder = works
+                .find(word)?
+                .map_or_else(|| word.to_owned(), |it| it.folder);
+            return Ok((Some(folder), None));
         }
-        let works = project.works();
-        let works = works.map_err(|why| invalid(format!("no work item can be given: {why}")))?;
         if let Some(item) = works.find(word)? {
-            return Ok((item.folder, None));
+            return Ok((Some(item.folder), None));
         }
         if dry_run {
             let name = new_name(word)?;
             let note = format!("it would make the work item {name}");
-            return Ok((name, Some(note)));
+            return Ok((Some(name), Some(note)));
         }
         let folder = works.start(word, &New::default())?.item.folder;
         let note = format!("made the work item {folder}, as there was none of this name");
-        Ok((folder, Some(note)))
+        Ok((Some(folder), Some(note)))
     }
 
     /// The folder of an item that is known by this word, or the word itself.

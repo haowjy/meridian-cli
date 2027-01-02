@@ -12,13 +12,14 @@ use serde::Serialize;
 use toml::{Table, Value};
 
 use super::schema::{
-    ApplyTier, ConfigProblem, ConfigWarning, FileSource, Layer, LayerInput, Merged, MeridianConfig,
-    Places, ProjectIdentity, RESERVED, ReadBy, key_meta, merge, render_key, with_variables,
+    ApplyTier, ConfigProblem, ConfigWarning, ContextPlace, FileSource, Layer, LayerInput, Merged,
+    MeridianConfig, PathWords, Places, ProjectIdentity, RESERVED, ReadBy, key_meta, merge,
+    place_context, render_key, with_variables,
 };
 use crate::files;
 use crate::git::{Linked, PROJECT_FILE, bytes, is_checkout, root_around, tracks};
 use crate::platform::{Identity, identity};
-use crate::transport::hash;
+use crate::transport::{hash, resolved};
 use meridian_engine::plain_path;
 
 const LOCAL_FILE: &str = "meridian.local.toml";
@@ -423,8 +424,42 @@ fn compile(
         provenance,
         warnings,
         project_env,
-        project_folders,
+        mut project_folders,
     } = merge(layers, &places)?;
+    if let Some(root) = project_root {
+        let real_root = canonical(root);
+        for (name, context) in &config.context {
+            if context.clone_remote().is_some() {
+                continue;
+            }
+            let outside: Vec<String> = [("path", &context.path), ("archive", &context.archive)]
+                .into_iter()
+                .filter_map(|(field, written)| {
+                    let written = written.as_deref()?;
+                    let key = format!("context.{name}.{field}");
+                    let from_project = provenance
+                        .get(&key)
+                        .and_then(|it| it.last())
+                        .is_some_and(|it| it.layer == Layer::Project);
+                    if !from_project {
+                        return None;
+                    }
+                    let place =
+                        place_context(written, false, false, Some(root), &PathWords::default())
+                            .ok()?;
+                    let ContextPlace::InProject(joined) = place else {
+                        return None;
+                    };
+                    let real = resolved(&joined).ok()?;
+                    (!real.starts_with(&real_root))
+                        .then(|| plain_path(&real).display().to_string())
+                })
+                .collect();
+            if !outside.is_empty() {
+                project_folders.insert(format!("context.{name}"), outside.join(" and "));
+            }
+        }
+    }
     let user = layers
         .iter()
         .filter(|layer| layer.source.layer == Layer::User);

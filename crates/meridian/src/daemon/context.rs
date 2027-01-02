@@ -166,11 +166,27 @@ impl Contexts {
             // A whole clone may be one.
             let whole = context.and_then(|it| it.clone_remote()).map(|_| ".");
             let whole = whole.filter(|_| field == "path");
+            let key = format!("context.{name}.{field}");
             let found = match (context, written.or(whole)) {
-                (Some(context), Some(written)) => {
-                    self.locate(context, &format!("context.{name}.{field}"), written)
+                (Some(context), Some(written)) => self.locate(context, &key, written),
+                _ => {
+                    if self.only_users
+                        && self.settings.effective_config.context.get(name).is_some_and(
+                            |it| match field {
+                                "path" => it.path.is_some() || it.clone_remote().is_some(),
+                                _ => it.archive.is_some(),
+                            },
+                        )
+                    {
+                        Err("is set by the project, which doesn't count for this caller".to_owned())
+                    } else if let Some(warning) =
+                        self.settings.warnings.iter().find(|it| it.key == key)
+                    {
+                        Err(warning.message.clone())
+                    } else {
+                        Ok(self.default(name, field)?)
+                    }
                 }
-                _ => Ok(self.default(name, field)?),
             };
             Some((field, found))
         });

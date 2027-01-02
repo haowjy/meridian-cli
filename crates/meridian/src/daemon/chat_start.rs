@@ -334,7 +334,7 @@ impl Daemon {
                 Some(word) => {
                     let (folder, note) = self.work_called(asked, project, &word, dry_run)?;
                     warnings.extend(note);
-                    Some(folder)
+                    folder
                 }
                 None => handoff.work(),
             },

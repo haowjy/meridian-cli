@@ -372,13 +372,13 @@ fn a_project_cannot_give_a_spawn_a_clone_before_its_owner_agrees() {
         .join("projects")
         .join(project.id)
         .join("sessions");
-    let before = home.refusal(&start);
+    let before = home.run(&start);
     assert!(before.contains(HOW), "{before}");
-    assert!(!links.join("p1").exists());
+    assert!(!links.join("p1/work").exists());
     home.confirm(home.work.path(), true);
     home.run(&start);
     assert_eq!(
-        links.join("p1/work").canonicalize().unwrap(),
+        links.join("p2/work").canonicalize().unwrap(),
         work.canonicalize().unwrap()
     );
 }

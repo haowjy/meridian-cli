@@ -23,8 +23,8 @@ usage:
   meridian-next context [<name>] [--verbose]
 
   The project, its context folders, and the work item and task directory of this session.
-  With a name (or --name <name>), only that folder's path: work (your work item's directory), work.archive, kb, or any
-  [context.<name>] of the project.",
+  With a name (or --name <name>), only that folder's path: work (your work item's directory), work.root, work.archive, kb,
+  or any [context.<name>] of the project.",
         parse: parse_context,
     },
     Entry {
@@ -162,6 +162,13 @@ impl Here {
     }
 }
 
+fn folder_label(name: &str) -> String {
+    match name {
+        "work" => "work.root".to_owned(),
+        other => other.replace(' ', "."),
+    }
+}
+
 /// Only what the name stands for, for a shell to take.
 fn path_called(here: &Here, name: &str) -> io::Result<PathBuf> {
     let folders = &here.context.folders;
@@ -169,11 +176,12 @@ fn path_called(here: &Here, name: &str) -> io::Result<PathBuf> {
         return here.item(None).map(|it| here.directory_of(&it));
     }
     let wanted = match name {
-        "archive" => "work archive".to_owned(),
+        "work.root" => "work".to_owned(),
+        "archive" | "work_archive" | "work.archive" => "work archive".to_owned(),
         name => name.replace('.', " "),
     };
     folders.get(&wanted).cloned().ok_or_else(|| {
-        let names = folders.keys().map(|it| it.replace(' ', "."));
+        let names = folders.keys().map(|it| folder_label(it));
         let names = names.collect::<Vec<_>>().join(", ");
         let problems = here.context.problems.iter();
         let problems: String = problems.map(|it| format!("\n{it}")).collect();
@@ -208,8 +216,16 @@ fn parse_context(mut args: Args, _: &mut Common) -> Result<Action, String> {
         let context = &here.context;
         if json {
             let mut told = json!(context);
+            let mut folders: serde_json::Map<String, serde_json::Value> = context
+                .folders
+                .iter()
+                .map(|(name, path)| (folder_label(name), json!(path)))
+                .collect();
+            let active_dir = item.map(|it| here.directory_of(it));
+            folders.insert("work".to_owned(), json!(active_dir));
+            told["folders"] = serde_json::Value::Object(folders);
             told["work"] = json!(item.map(Item::name));
-            told["active_work_dir"] = json!(item.map(|it| here.directory_of(it)));
+            told["active_work_dir"] = json!(active_dir);
             return Ok(Reply::new(told.to_string(), json, DONE));
         }
         let mut lines = vec![format!("project_id: {}", context.project_id)];
@@ -225,19 +241,18 @@ fn parse_context(mut args: Args, _: &mut Common) -> Result<Action, String> {
         lines.extend(about.map(|(what, it)| format!("{what}: {it}")));
         lines.push(match item {
             Some(item) => format!(
-                "work_item: {} ({})",
-                item.name(),
-                shown_path(&here.directory_of(item))
+                "work: {} ({})",
+                shown_path(&here.directory_of(item)),
+                item.name()
             ),
             None => format!(
-                "work_item: none (`{} work start <name>` makes one)",
+                "work: none (`{} work start <name>` makes one)",
                 program()
             ),
         });
         let folders = context.folders.iter();
         lines.extend(folders.map(|(name, path)| {
-            let name = name.replace(' ', ".");
-            format!("{name}: {}", shown_path(path))
+            format!("{}: {}", folder_label(name), shown_path(path))
         }));
         let text = with_warnings(lines.join("\n") + "\n", &context.problems);
         Ok(Reply::new(text, json, DONE))
