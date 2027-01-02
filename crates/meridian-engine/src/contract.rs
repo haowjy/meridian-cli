@@ -162,17 +162,11 @@ pub enum NewInstructions {
     /// It has that of each launch.
     Taken,
     /// It keeps the one it began with. A launch with [`LaunchRequest::instructions_changed`] goes by its own instead, which
-    /// the next one needs again. An older version than this doesn't start with that.
-    Replaced { since: &'static str },
+    /// the next one needs again.
+    Replaced,
     /// A launch with that adds it at the end of the conversation, which then has it for good. All that came before stays
     /// in the provider's cache.
     Added,
-}
-
-/// Whether a CLI that calls itself this, if it does, has what came with that version.
-pub fn is_version_from(found: Option<&str>, since: &str) -> bool {
-    let found = found.and_then(version);
-    found.is_some() && found >= version(since)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

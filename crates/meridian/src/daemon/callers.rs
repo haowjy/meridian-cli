@@ -473,7 +473,7 @@ impl Daemon {
             return Ok(None);
         };
         let new = capabilities(recipe.harness).new_instructions;
-        if shown == thread.handle || !matches!(new, NewInstructions::Replaced { .. }) {
+        if shown == thread.handle || new != NewInstructions::Replaced {
             return Ok(None);
         }
         let shown = self.thread(shown)?;

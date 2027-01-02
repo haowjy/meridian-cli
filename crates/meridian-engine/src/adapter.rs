@@ -3,7 +3,6 @@
 pub use crate::contract::{
     AcpProgram, ChatClient, Connection, HarnessCapabilities, HarnessKind, HttpRequest, HttpServer,
     LaunchError, LaunchPlan, LaunchRequest, NewInstructions, Readiness, SessionMode,
-    is_version_from,
 };
 pub use crate::fake::FakeLine;
 pub use crate::own_files::OwnFiles;

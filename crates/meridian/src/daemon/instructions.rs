@@ -11,37 +11,7 @@
 use super::settings::{Project, cache_ttl_ms};
 use super::state::{Recipe, State};
 use crate::wire::now_ms;
-use meridian_engine::adapter::{NewInstructions, capabilities, is_version_from};
-
-/// What a process that goes on with a conversation is to do about its instructions.
-#[derive(Default)]
-pub struct Renewal {
-    /// It gives them anew.
-    pub is_due: bool,
-    /// For whoever starts it.
-    pub warning: Option<String>,
-}
-
-impl Renewal {
-    /// `said` is what the CLI of this very recipe says of its version.
-    pub fn new(may_lack: bool, recipe: &Recipe, said: Option<&str>) -> Self {
-        let too_old = match capabilities(recipe.harness).new_instructions {
-            NewInstructions::Replaced { since } if !is_version_from(said, since) => Some(since),
-            _ => None,
-        };
-        let warning = too_old.filter(|_| may_lack).map(|since| {
-            let name = recipe.harness.name();
-            format!(
-                "this session's instructions have changed, but it may keep its old ones: {name} doesn't say that it is \
-                 version {since} or later, which can be given others"
-            )
-        });
-        Self {
-            is_due: may_lack && too_old.is_none(),
-            warning,
-        }
-    }
-}
+use meridian_engine::adapter::{NewInstructions, capabilities};
 
 /// What a thread's next process costs whoever starts it by this recipe, where that has other instructions. `is_renewed` when it
 /// gives them anew. One whose CLI can't do that keeps its old ones, and the prompt cache.

@@ -2,7 +2,7 @@
 //! have come meanwhile. Each request then checks what it needs of its caller, and nothing may `await`
 //! between those checks and the journal.
 
-use super::converse::{Delivery, Takeover};
+use super::converse::Delivery;
 use super::describe::Reader;
 use super::environment::Environment;
 use super::forward::goes_to_runner;
@@ -455,6 +455,9 @@ impl Daemon {
                 )))
             }
             ClientRequest::Spawn(SpawnRequest { task, from, env }) => {
+                if let Some(work) = &task.work {
+                    super::launch::check_work(work)?;
+                }
                 let env = Environment::of(&asked.caller, env);
                 match (from, &asked.runs_on) {
                     (SpawnFrom::New(new), None) => self.new_spawn(asked, task, new, env).await,
@@ -470,22 +473,16 @@ impl Daemon {
                         unreachable!("`asked` names the caller's thread")
                     }
                     (SpawnFrom::Continued(continued), _) => {
+                        let handle = continued.handle.clone();
                         let delivery = Delivery {
                             text: task.prompt,
                             may_join: true,
                             wake: true,
                             held: None,
                             env,
-                            takeover: Some(Takeover {
-                                program: continued.program,
-                                args: continued.args,
-                                model: continued.model,
-                                effort: continued.effort,
-                                approval: continued.approval,
-                                work: task.work,
-                            }),
+                            takeover: Some((continued, task.work)),
                         };
-                        self.converse(asked, &continued.handle, delivery).await
+                        self.converse(asked, &handle, delivery).await
                     }
                 }
             }

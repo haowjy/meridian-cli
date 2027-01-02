@@ -20,9 +20,6 @@ and `chat_start.rs` do this.
   question (`ask_instead`), and the client makes the same request again after the answer. **So nothing lasting may be done before the
   start is past `clear`**: no line in a journal, no handle, no request key. **A value of a variable goes into `EnvReview` and into no
   error, warning or log.**
-- **A CLI is asked for its version only where the option for it may be needed** (`Launching::may_lack`).
-  One that is too old, or doesn't say, starts without it, and whoever asked is told that the old ones may stay. Decide and
-  ask about the recipe that is started, never the one before it.
 
 ## What an agent is told and given
 

@@ -20,7 +20,6 @@ pub mod shim;
 pub mod stores;
 pub mod transcripts;
 pub mod transport;
-mod version;
 pub mod wire;
 
 #[cfg_attr(unix, path = "platform/unix.rs")]

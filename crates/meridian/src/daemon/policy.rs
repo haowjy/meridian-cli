@@ -157,6 +157,14 @@ fn tools_of(rule: &ToolRuleSpec, harness: HarnessKind) -> Option<&[String]> {
     }
 }
 
+/// What approval mode a start gets from what was chosen or its profile (`named`), else a chat's settings, else open.
+pub fn default_approval(named: Option<Approval>, mode: LaunchMode, project: &Project) -> Approval {
+    let settings = (mode == LaunchMode::NativeTui)
+        .then_some(project.config.effective_config.primary.approval)
+        .flatten();
+    named.or(settings).unwrap_or_default()
+}
+
 /// Into the recipe goes what it comes to: its limits, for all that it starts, and the policy, whose text goes with the others. `rules`
 /// are those of its profile.
 pub fn hold(
@@ -179,12 +187,11 @@ pub fn hold(
              codex or agy, or have a person start it with --approval open"
         )));
     }
-    let named = recipe.approval_override;
-    let named = match (named, rules) {
+    let named = match (recipe.approval_override, rules) {
         (None, Some(rules)) => rules.approval()?,
-        _ => named,
+        (named, _) => named,
     };
-    let wanted = named.or_else(|| primary?.approval).unwrap_or_default();
+    let wanted = default_approval(named, recipe.mode, project);
     let approval = wanted.min(most);
     if approval < wanted && named.is_some() {
         notes.push(format!(
