@@ -5,7 +5,7 @@
 //! This keeps agents inside what they were given. It is no defence against a program that means to get out:
 //! one that sheds its environment and detaches itself is taken for the owner.
 
-use crate::places::{Place, Places};
+use crate::places::Place;
 use crate::platform;
 use crate::transport::{HOME_VARIABLE, error, hash};
 use meridian_engine::adapter::{Approval, HarnessKind, ToolCaller};
@@ -535,12 +535,10 @@ impl Caller {
     pub fn waking(
         &self,
         at_birth: Limits,
-        places: &Places,
         note: bool,
         approval_chosen: bool,
         max_depth: u32,
     ) -> io::Result<Limits> {
-        places.must_be_there()?;
         let Some(own) = self.limits()? else {
             let approval = match approval_chosen {
                 true => Approval::Open,

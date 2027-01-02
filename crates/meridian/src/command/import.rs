@@ -21,7 +21,8 @@ usage:
   the other gets a new one. Inside its own project, the old ID still means it.
   A session is left behind when its CLI has deleted the conversation and there is no spawn record of it either.
   `spawn show` with its ID says what it was.
-  They can't be continued or forked here yet, nor used with --from. `spawn show` says how to resume one in its CLI.
+  Continue, message, fork or attach to one like any other: it goes on in the same conversation, as its agent is now and with
+  no more rights than it had. One that runs under Python Meridian at that moment is refused, except for a fork and --from.
 
   --python-home <dir>   where Python Meridian keeps its state (default: $MERIDIAN_HOME, else ~/.meridian)
 ",
