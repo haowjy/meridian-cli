@@ -602,11 +602,11 @@ impl Thread {
                         kept = held.map(Fact::ProcessHeld).into_iter().collect();
                     }
                     LogEvent::Harness(event) => match visit_of(event) {
-                        Ok(it) => kept = visit(self, proc_num, it)?.facts,
-                        Err(event) if is_kept(&event) => {
+                        SeenEvent::Visit(it) => kept = visit(self, proc_num, it)?.facts,
+                        SeenEvent::Other(event) if is_kept(&event) => {
                             kept = self.kept_facts(event, line.ts_ms)?;
                         }
-                        Err(event) => seen = Some((event, line.ts_ms)),
+                        SeenEvent::Other(event) => seen = Some((event, line.ts_ms)),
                     },
                     LogEvent::ProxyReady { url } => kept = vec![Fact::ServerReady { url }],
                     LogEvent::ServerExited { error } => {
@@ -1075,8 +1075,13 @@ fn terminal_label(terminal: &TerminalInfo) -> Option<&str> {
     }
 }
 
+enum SeenEvent {
+    Visit(Visit),
+    Other(HarnessEvent),
+}
+
 /// Of an event that tells where a process is, or what a conversation there goes by.
-fn visit_of(event: HarnessEvent) -> Result<Visit, HarnessEvent> {
+fn visit_of(event: HarnessEvent) -> SeenEvent {
     let (native_id, told_by, shown, goes_by, begins) = match event {
         HarnessEvent::ConversationHeld {
             native_id,
@@ -1093,9 +1098,9 @@ fn visit_of(event: HarnessEvent) -> Result<Visit, HarnessEvent> {
             name,
             told_by,
         } => (native_id, told_by, false, GoesBy::Told(name), false),
-        other => return Err(other),
+        other => return SeenEvent::Other(other),
     };
-    Ok(Visit {
+    SeenEvent::Visit(Visit {
         native_id,
         told_by,
         shown,

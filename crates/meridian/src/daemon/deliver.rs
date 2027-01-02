@@ -187,9 +187,9 @@ fn head_of(spawn: &str, state: &ThreadState) -> String {
             true => format!(
                 "\nIt can be continued without the refused action: `{program} spawn --continue {spawn} --prompt <text>`"
             ),
-            false => format!(
-                "\nTo go on with it: `{program} spawn --continue {spawn} --prompt <text>`"
-            ),
+            false => {
+                format!("\nTo go on with it: `{program} spawn --continue {spawn} --prompt <text>`")
+            }
         };
     }
     if let Some(machine) = &state.machine {

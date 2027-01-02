@@ -526,7 +526,8 @@ impl ClaudeAdapter {
         let subtype = text(request, "/subtype").unwrap_or("untyped");
         if let ("can_use_tool", Some(tool)) = (subtype, text(request, "/tool_name")) {
             self.permissions.insert(id.into(), request.clone());
-            let reason = text(request, "/decision_reason").or_else(|| text(request, "/description"));
+            let reason =
+                text(request, "/decision_reason").or_else(|| text(request, "/description"));
             let summary = summarize_input(&request["input"], reason);
             out.events.push(HarnessEvent::PermissionOpened {
                 id: id.into(),

@@ -109,7 +109,7 @@ pub fn help_for(args: &[String]) -> Option<String> {
         [] => None,
         [only] => Some(only.usage.trim_end().to_owned()),
         many => {
-            let mut text = format!("Subcommands (`meridian-next <command> -h`):\n");
+            let mut text = String::from("Subcommands (`meridian-next <command> -h`):\n");
             for entry in many {
                 text += &summary_line(entry);
             }

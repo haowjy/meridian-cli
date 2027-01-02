@@ -1186,19 +1186,15 @@ fn summarize_request(kind: Approval, params: &Value, detail: &Value) -> Option<S
     let reason = text(params, "/reason");
     match kind {
         Approval::Command => {
-            let cmd = text(params, "/command")
-                .map(str::to_owned)
-                .or_else(|| {
-                    params["argv"]
-                        .as_array()
-                        .map(|items| {
-                            items
-                                .iter()
-                                .filter_map(Value::as_str)
-                                .collect::<Vec<_>>()
-                                .join(" ")
-                        })
-                });
+            let cmd = text(params, "/command").map(str::to_owned).or_else(|| {
+                params["argv"].as_array().map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+            });
             with_reason(cmd, reason)
         }
         Approval::FileChange => {

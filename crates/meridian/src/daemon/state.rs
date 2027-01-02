@@ -972,6 +972,8 @@ pub struct ProcessState {
     pub runs: Option<Runs>,
     /// It gives the conversation that it goes on with its instructions anew.
     pub instructions_changed: bool,
+    /// Started to satisfy `rebuild_recipe_on_next_start`; restored if it fails before proving itself.
+    rebuilt_recipe: bool,
     pub started_ms: Option<u64>,
     pub ended_ms: Option<u64>,
     /// Its CLI may run.
@@ -1429,8 +1431,13 @@ impl State {
                             }));
                     if proved {
                         self.record_good_recipe();
-                    } else if let Some(good) = self.last_good_recipe.clone() {
-                        self.follow_recipe(&good);
+                    } else {
+                        if self.process.rebuilt_recipe {
+                            self.rebuild_recipe_on_next_start = true;
+                        }
+                        if let Some(good) = self.last_good_recipe.clone() {
+                            self.follow_recipe(&good);
+                        }
                     }
                 }
                 self.process.ended = Some(end);
@@ -1458,10 +1465,11 @@ impl State {
     }
 
     fn start(&mut self, proc_num: u32, attempt_id: String, runs: Runs, ts_ms: u64) {
-        self.rebuild_recipe_on_next_start = false;
+        let rebuilt = std::mem::take(&mut self.rebuild_recipe_on_next_start);
         self.idle = None;
         let mut started = ProcessState::new(proc_num, attempt_id, runs);
         started.started_ms = Some(ts_ms);
+        started.rebuilt_recipe = rebuilt;
         let last = std::mem::replace(&mut self.process, started);
         if last.runs.is_some() && last.ended.is_none() {
             self.moved_on.push(last);

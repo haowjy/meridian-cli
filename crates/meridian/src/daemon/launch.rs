@@ -542,9 +542,7 @@ impl Daemon {
                 agent: recipe.agent.clone(),
                 harness: Some(recipe.harness),
                 model: model.map(str::to_owned).or(recipe.model_override.clone()),
-                effort: effort
-                    .map(str::to_owned)
-                    .or(recipe.effort_override.clone()),
+                effort: effort.map(str::to_owned).or(recipe.effort_override.clone()),
                 approval: None,
             },
             skills: recipe.skills.clone(),

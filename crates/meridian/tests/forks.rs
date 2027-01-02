@@ -278,11 +278,7 @@ fn one_that_is_stopped_while_it_is_made_never_has_a_conversation() {
 #[test]
 fn a_fork_keeps_its_parents_work_item_unless_overridden() {
     let home = Home::new();
-    let parent_args = [
-        &spawn("fake", "one", &[])[..],
-        &["--work", "alpha"],
-    ]
-    .concat();
+    let parent_args = [&spawn("fake", "one", &[])[..], &["--work", "alpha"]].concat();
     let parent = home.run(&parent_args);
     home.end(&parent);
 

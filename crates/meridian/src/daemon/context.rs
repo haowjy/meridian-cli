@@ -490,7 +490,9 @@ impl Daemon {
             if let Some(name) = work {
                 match find_work(&contexts, &name) {
                     Ok(mut found) => {
-                        if let Some(link) = work_link.filter(|it| platform::is_link(&found.work_dir, it)) {
+                        if let Some(link) =
+                            work_link.filter(|it| platform::is_link(&found.work_dir, it))
+                        {
                             found.work_dir = link;
                         }
                         orders.work = Some(found);
