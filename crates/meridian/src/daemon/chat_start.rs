@@ -141,18 +141,19 @@ impl Daemon {
                 let skills = std::mem::take(&mut request.skills);
                 let choice = handoff.choose(asked, skills, Some(DEFAULT_HARNESS));
                 let directory = place.as_ref().expect("a new chat has one").look()?;
-                let settled = self.settle(
-                    &handoff,
-                    choice,
-                    (&project, &directory),
-                    LaunchMode::NativeTui,
-                    &request.env,
-                );
-                let settled = settled.await?;
-                (request.harness, request.model) = (settled.harness, settled.model);
-                (request.effort, request.approval) = (settled.effort, settled.approval);
-                warnings.extend(settled.warnings);
-                settled.profile
+                let (chosen, profile, settled_warnings) = self
+                    .settle(
+                        &handoff,
+                        choice,
+                        (&project, &directory),
+                        LaunchMode::NativeTui,
+                        &request.env,
+                    )
+                    .await?;
+                (request.harness, request.model) = (chosen.harness, chosen.model);
+                (request.effort, request.approval) = (chosen.effort, chosen.approval);
+                warnings.extend(settled_warnings);
+                profile
             }
         };
         let project = &project;
