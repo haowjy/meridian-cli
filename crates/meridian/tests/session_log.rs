@@ -24,7 +24,7 @@ fn keep(store: &Path, id: &str, text: &str) {
 /// A thread that was over when it got here, with its conversation in this store.
 fn write_thread(home: &Home, handle: &str, id: &str, store: &Path) {
     let created = json!({"type": "thread.created", "handle": handle, "project": home.project().file_name().unwrap().to_str(), "parent": null, "remaining_depth": 2,
-        "old_ids": [format!("old-{handle}")], "harness": "claude", "agent": "helper", "native_store": store});
+        "old_ids": [format!("p9{}", &handle[1..])], "harness": "claude", "agent": "helper", "native_store": store});
     let bound = json!({"type": "log", "event": {"type": "native.bound", "native_id": id}});
     let ended = json!({"type": "process.ended", "error": null, "cancelled": false, "leftovers": [],
         "leftovers_may_be_incomplete": false});
@@ -80,7 +80,7 @@ fn a_conversation_is_found_by_each_of_its_ids() {
         let text = answer["entries"][0]["content"].as_str();
         text.map_or_else(|| answer.to_string(), str::to_owned)
     };
-    for id in ["p1", "old-p1", "cccc-3"] {
+    for id in ["p1", "p91", "cccc-3"] {
         assert_eq!(said(id), SAID, "{id}");
     }
     assert_eq!(ask("cccc-3")["spawn_agent"], "helper");

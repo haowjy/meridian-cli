@@ -4,13 +4,13 @@
 use super::args::{Args, absolute};
 use super::thread::at_home;
 use super::{Action, Common, DONE, Entry, Reply, action};
-use crate::client::{Client, code_of, program};
+use crate::client::{Client, code_of, program, unexpected};
 use crate::session_log::page::{Place, Window};
 use crate::session_log::{Asked, Known, View, show};
 use meridian::limits::is_handle;
 use meridian::transcripts::{self, Transcript};
 use meridian::transport::error;
-use meridian::wire::{Status, ThreadState};
+use meridian::wire::{ClientRequest, ClientResponse, Status, ThreadState};
 use meridian_engine::adapter::HarnessKind;
 use serde_json::json;
 use std::io::{self, ErrorKind};
@@ -243,14 +243,16 @@ async fn thread(client: &Client, name: &str) -> io::Result<Option<ThreadState>> 
         return Err(why);
     }
     // A copy of a CLI's directory has the same IDs.
-    match client.threads_of(name).await?.as_slice() {
-        [] => Ok(None),
-        [handle] => client.show(handle, None).await.map(Some),
-        several => {
-            let several = several.join(" and ");
+    let native_id = name.to_owned();
+    match client.ask(ClientRequest::ThreadsOf { native_id }).await? {
+        ClientResponse::Thread(state) => Ok(Some(*state)),
+        ClientResponse::ThreadsOf { handles } if handles.is_empty() => Ok(None),
+        ClientResponse::ThreadsOf { handles } => {
+            let several = handles.join(" and ");
             let problem = format!("{name} is the conversation of {several}. Name one of them");
             Err(error(ErrorKind::InvalidInput, problem))
         }
+        other => Err(unexpected(&other)),
     }
 }
 
@@ -280,7 +282,10 @@ async fn find(client: &Client, name: &str) -> io::Result<(Kept, Known)> {
         ));
     }
     let Some((cli, id)) = state.harness.zip(state.native_id.clone()) else {
-        return refuse(format!("{handle} has no conversation yet"));
+        return refuse(match &state.cannot_continue {
+            Some(why) => why.clone(),
+            None => format!("{handle} has no conversation yet"),
+        });
     };
     if !transcripts::is_readable(cli) {
         return refuse(format!(
@@ -295,8 +300,7 @@ async fn find(client: &Client, name: &str) -> io::Result<(Kept, Known)> {
 fn known(state: &ThreadState) -> Known {
     let status = json!(state.status);
     let status = status.as_str().unwrap_or_default();
-    // Not by its assignment, which one that was over when it got here has none of.
-    let is_spawn = !state.handle.starts_with('c');
+    let is_spawn = !state.is_chat();
     Known {
         label: None,
         agent: state.agent.clone(),

@@ -222,6 +222,7 @@ impl Client {
             origin: self.origin.clone(),
             key,
             asks_person: self.asks_person,
+            directory: std::env::current_dir().ok(),
             request,
         }));
         let home = Home::from_environment()?;
@@ -245,14 +246,6 @@ impl Client {
         let handle = handle.to_owned();
         match self.ask(ClientRequest::Show { handle, assignment }).await? {
             ClientResponse::Thread(state) => Ok(*state),
-            other => Err(unexpected(&other)),
-        }
-    }
-
-    pub async fn threads_of(&self, native_id: &str) -> io::Result<Vec<String>> {
-        let native_id = native_id.to_owned();
-        match self.ask(ClientRequest::ThreadsOf { native_id }).await? {
-            ClientResponse::ThreadsOf { handles } => Ok(handles),
             other => Err(unexpected(&other)),
         }
     }

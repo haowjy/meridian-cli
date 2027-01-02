@@ -14,8 +14,12 @@ use std::path::{Component, Path, PathBuf};
 
 /// The store of a CLI that is started like this. Absent where nothing tells.
 pub fn of_launch(cli: HarnessKind, surroundings: Surroundings) -> Option<String> {
-    let store = native_store(cli, surroundings)?;
-    Some(real(&store).to_string_lossy().into_owned())
+    native_store(cli, surroundings).map(|it| recorded(&it))
+}
+
+/// How a store is written down.
+pub fn recorded(store: &Path) -> String {
+    real(store).to_string_lossy().into_owned()
 }
 
 /// Whether two that this machine recorded are one now. One that isn't known is the same only as another that isn't.

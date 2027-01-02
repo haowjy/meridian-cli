@@ -819,3 +819,6 @@ impl ShimProcess {
         }
     }
 }
+
+/// Windows' allocator does it by itself.
+pub fn give_memory_back() {}

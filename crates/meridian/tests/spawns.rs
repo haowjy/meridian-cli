@@ -972,7 +972,7 @@ fn threads_that_were_over_when_they_got_here_are_shown_and_say_what_goes_on_with
     home.kill_daemon();
     let write = |handle: &str, recipe: Value, end: Value| {
         let mut created = json!({"type": "thread.created", "handle": handle, "project": home.project().file_name().unwrap().to_str(),
-            "parent": null, "remaining_depth": 2, "description": "from before", "old_ids": [format!("old-{handle}")]});
+            "parent": null, "remaining_depth": 2, "description": "from before", "old_ids": [format!("p9{}", &handle[1..])]});
         match recipe.is_null() {
             true => (created["harness"], created["agent"]) = (json!("claude"), json!("helper")),
             false => created["recipe"] = recipe,
@@ -1017,7 +1017,7 @@ fn threads_that_were_over_when_they_got_here_are_shown_and_say_what_goes_on_with
         ("p35", "cancelled"),
     ];
     assert_eq!(listed, expected.into());
-    let shown = home.show("old-p34");
+    let shown = home.show("p934");
     assert_eq!(
         (shown.handle.as_str(), shown.reason.as_deref()),
         ("p34", Some("it crashed"))

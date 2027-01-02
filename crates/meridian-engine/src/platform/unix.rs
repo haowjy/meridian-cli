@@ -485,6 +485,11 @@ pub fn own_birth() -> io::Result<String> {
     Ok(format!("{}{}", os::birth_prefix()?, own.started))
 }
 
+pub fn running_since(pid: u32) -> io::Result<Option<Duration>> {
+    let running = os::running(pid)?;
+    running.map(|it| os::since(it.started)).transpose()
+}
+
 /// The start time in a recorded birth. `None` if that was before this boot, which it can't outlive.
 fn started_this_boot(birth: &str) -> io::Result<Option<u64>> {
     match birth.strip_prefix(&os::birth_prefix()?) {

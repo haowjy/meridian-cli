@@ -150,6 +150,7 @@ impl Daemon {
                 ),
             }));
         }
+        state.must_be_ours()?;
         let native_id = state.native_id.clone().ok_or_else(|| {
             invalid(format!(
                 "{handle} hasn't got as far as a conversation, so there is nothing to fork"

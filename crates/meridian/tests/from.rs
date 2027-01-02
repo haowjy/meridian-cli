@@ -54,8 +54,7 @@ impl Home {
 
     fn successors(&self) -> Vec<(String, String)> {
         self.run(&["daemon", "stop"]);
-        let index = self.state().join("index-v14.sqlite3");
-        let index = Connection::open(index).unwrap();
+        let index = Connection::open(self.index()).unwrap();
         let mut query = index
             .prepare("SELECT source, handle FROM successors ORDER BY handle, source")
             .unwrap();

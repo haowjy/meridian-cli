@@ -100,6 +100,7 @@ fn with_a_person(home: &Home, claim: Claim) -> ClientResponse {
         },
         key: Some("one-of-the-test".to_owned()),
         asks_person: true,
+        directory: None,
         request: ClientRequest::Spawn(request),
     };
     in_runtime(async {

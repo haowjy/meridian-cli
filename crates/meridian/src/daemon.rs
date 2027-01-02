@@ -26,10 +26,12 @@ mod hub_files;
 mod hub_problems;
 mod hub_requests;
 mod hub_trust;
+pub mod import;
 mod index;
 mod launch;
 mod link;
 mod live;
+mod named;
 pub mod offers;
 mod openings;
 mod peers;
@@ -83,6 +85,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 use thread::{GoesBy, Thread, Visit};
 use tokio::sync::{Mutex, Notify};
@@ -119,6 +122,8 @@ struct Daemon {
     stop: Notify,
     link: Link,
     guests: Guests,
+    /// Held by the one import that may run.
+    importing: Arc<Mutex<()>>,
     others: Others,
     unmet: Unmet,
 }
@@ -242,6 +247,7 @@ fn hold(home: Home, lock: ShimLock, supervised: bool) -> io::Result<Left> {
         stop: Notify::new(),
         link: Link::new()?,
         guests: Guests::default(),
+        importing: Arc::default(),
         others: Others::default(),
         unmet: Unmet::default(),
         home,
@@ -652,10 +658,14 @@ impl Daemon {
 
     /// Whether `handle` is a spawn of `above`, at any depth.
     fn is_below(&self, handle: &str, above: &str) -> io::Result<bool> {
+        let mut seen = std::collections::BTreeSet::from([handle.to_owned()]);
         let mut at = self.parent_of(handle)?;
         while let Some(parent) = at {
             if parent == above {
                 return Ok(true);
+            }
+            if !seen.insert(parent.clone()) {
+                break;
             }
             at = self.parent_of(&parent)?;
         }

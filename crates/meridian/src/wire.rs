@@ -4,9 +4,11 @@
 //! replaced, so either may be the older one. Add a name, never change what one means.
 
 mod hub;
+mod import;
 mod listed;
 
 pub use hub::*;
+pub use import::*;
 pub use listed::*;
 
 use crate::limits::Origin;
@@ -158,6 +160,7 @@ impl Opening {
             origin,
             key,
             asks_person: false,
+            directory: None,
             request,
         }))
     }
@@ -271,6 +274,10 @@ pub struct ClientHello {
     /// A person sits before this program, and it can ask them what has to be confirmed before something starts.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub asks_person: bool,
+    /// Where this program runs. An ID of Python Meridian's means what it meant in the project there: two may each have had a `c12`. Of an
+    /// agent its own project counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory: Option<PathBuf>,
     pub request: ClientRequest,
 }
 
@@ -374,7 +381,8 @@ pub enum ClientRequest {
         assignment: Option<String>,
     },
     /// Which threads on this machine have this conversation, by the ID that its CLI gave it. **Only what reads a conversation asks for it.**
-    /// What changes a thread needs Meridian's own ID for it, as this one could mean another thread.
+    /// What changes a thread needs Meridian's own ID for it, as this one could mean another thread. Of one thread the answer is how it
+    /// stands, as its handle could mean another one to this caller (`Daemon::resolve`).
     #[serde(rename = "thread.of_conversation")]
     ThreadsOf { native_id: String },
     /// Answered once these assignments have their reports.
@@ -450,6 +458,9 @@ pub enum ClientRequest {
     },
     #[serde(rename = "daemon.stop")]
     DaemonStop,
+    /// Bring over the sessions that Python Meridian has in its home. Asked again, it brings what is new.
+    #[serde(rename = "import.run")]
+    Import { python_home: PathBuf },
     /// The spawns that aren't over and the chats that are open, here and on the trusted machines.
     #[serde(rename = "thread.live")]
     Live {
@@ -1130,6 +1141,7 @@ pub enum ClientResponse {
     },
     Stopping,
     Threads(ThreadList),
+    /// None, or several. Of one alone the answer is [`Thread`](Self::Thread).
     ThreadsOf {
         handles: Vec<String>,
     },
@@ -1154,6 +1166,7 @@ pub enum ClientResponse {
     HubMachines(HubMachines),
     HubCandidate(HubCandidate),
     HubTrust(HubTrust),
+    Imported(ImportReport),
     Error {
         message: String,
         /// Says for a program what `message` says for people.
@@ -1535,9 +1548,14 @@ pub struct ThreadState {
 impl ThreadState {
     /// Of a chat without a conversation of its own, whose it had on its screen.
     pub fn only_showed(&self) -> Option<&str> {
-        let is_chat = self.assignment.is_empty();
         let shown = self.moved_to.as_deref();
-        shown.filter(|_| is_chat && self.native_id.is_none())
+        shown.filter(|_| self.is_chat() && self.native_id.is_none())
+    }
+
+    /// Whether it is a person's chat and no spawn. One of another machine is `desk/c3`.
+    pub fn is_chat(&self) -> bool {
+        let handle = self.handle.rsplit('/').next();
+        handle.is_some_and(|it| it.starts_with('c'))
     }
 
     /// See [`ClientResponse::names_mut`].

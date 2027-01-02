@@ -354,7 +354,7 @@ pub fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> 
             state.conflicted_with.join(", ")
         ));
     }
-    let is_chat = state.assignment.is_empty();
+    let is_chat = state.is_chat();
     if let Some(why) = &state.cannot_continue {
         lines.extend(waited.is_none().then(|| why.clone()));
     } else if is_chat && state.ended {

@@ -2,8 +2,9 @@
 
 use meridian::plain::plain_line;
 use meridian::wire::{
-    ConfigReloaded, ConfigSetting, ConfigShown, HeldUp, HubPresence, OperationSchemas,
-    OtherMachine, StandingOrders, ThreadList, ThreadSummary, WorkItem, WorkList, ago, duration,
+    ConfigReloaded, ConfigSetting, ConfigShown, HeldUp, HubPresence, ImportReport,
+    OperationSchemas, OtherMachine, StandingOrders, ThreadList, ThreadSummary, WorkItem, WorkList,
+    ago, duration,
 };
 use serde_json::{Value, json};
 use std::path::Path;
@@ -269,6 +270,72 @@ pub fn work(list: &WorkList) -> String {
         ),
     };
     with_warnings(text + "\n", &list.warnings)
+}
+
+/// What an import did. What can fail for hundreds of files is only counted beyond the first few: `--json` has all of it.
+pub fn import(report: &ImportReport) -> String {
+    const SHOWN: usize = 10;
+    let sessions = |count: usize| match count {
+        1 => "1 session".to_owned(),
+        count => format!("{count} sessions"),
+    };
+    let home = shown_path(&report.python_home);
+    let mut lines = vec![format!(
+        "Imported from {home}: {} new, {} updated, {} unchanged.",
+        report.new, report.updated, report.unchanged
+    )];
+    if report.kept > 0 {
+        let (stay, them) = match report.kept {
+            1 => ("stays as it was", "it"),
+            _ => ("stay as they were", "them"),
+        };
+        lines.push(format!(
+            "{} {stay} imported: Python Meridian has less of {them} now, or the CLI has deleted the conversation.",
+            sessions(report.kept)
+        ));
+    }
+    if report.continued_here > 0 {
+        lines.push(format!(
+            "{} were continued here since they were imported, so they weren't looked at.",
+            sessions(report.continued_here)
+        ));
+    }
+    let mut list = |head: String, items: Vec<String>| {
+        if items.is_empty() {
+            return;
+        }
+        lines.push(head);
+        let more = items.len().saturating_sub(SHOWN);
+        lines.extend(items.into_iter().take(SHOWN).map(|it| format!("  {it}")));
+        lines.extend((more > 0).then(|| format!("  and {more} more (--json lists all)")));
+    };
+    let skipped = report.skipped.iter();
+    let skipped = skipped.map(|it| format!("{} in {}: {}", it.session, it.project, it.why));
+    list(
+        format!("{} skipped for now:", sessions(report.skipped.len())),
+        skipped.collect(),
+    );
+    let new_ids = report.new_ids.iter();
+    let new_ids = new_ids.map(|it| format!("{} in {} is {}", it.old, it.project, it.new));
+    list(
+        format!(
+            "{} got a new ID, as another one has the old:",
+            sessions(report.new_ids.len())
+        ),
+        new_ids.collect(),
+    );
+    list(
+        "Not everything could be read:".to_owned(),
+        report.problems.clone(),
+    );
+    if report.left_behind > 0 {
+        lines.push(format!(
+            "{} left behind: the CLI has deleted the conversation, and there is no record of what came of it. {} says what each was.",
+            sessions(report.left_behind),
+            shown_path(&report.left_behind_file)
+        ));
+    }
+    lines.join("\n") + "\n"
 }
 
 /// As a person writes it: Windows' `\\?\` is left out where the path works without.

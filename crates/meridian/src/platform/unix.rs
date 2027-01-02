@@ -519,3 +519,12 @@ impl ShimProcess {
         let _ = self.0.wait();
     }
 }
+
+/// Memory that was needed only once goes back to the system. By itself the allocator keeps it.
+pub fn give_memory_back() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: it changes nothing that is in use.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}

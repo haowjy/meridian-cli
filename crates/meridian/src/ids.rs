@@ -10,7 +10,7 @@
 //! Meridian doesn't run there.
 
 use crate::platform;
-use crate::transport::{error, names_in, replace};
+use crate::transport::{error, names_in, replace, replace_private};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -24,6 +24,8 @@ pub struct Ids {
     claims: PathBuf,
     /// Python Meridian's, by project.
     projects: PathBuf,
+    /// Highest `p` and `c` numbers imported into this home, so new IDs stay above them without claiming old IDs in `machine/ids/`.
+    floor: PathBuf,
 }
 
 /// Of the entries that are called so.
@@ -42,6 +44,7 @@ impl Ids {
         Self {
             claims: home.join("machine").join("ids"),
             projects: home.join("projects"),
+            floor: home.join("state").join("id-floor"),
         }
     }
 
@@ -56,7 +59,9 @@ impl Ids {
                 self.last(kind)?.unwrap_or(first - 1)
             }
         };
-        last = last.max(self.counted(&self.projects.join(project), kind));
+        last = last
+            .max(self.floor(kind))
+            .max(self.counted(&self.projects.join(project), kind));
         loop {
             let number = last + 1;
             if self.claim(kind, number, project)? {
@@ -66,21 +71,59 @@ impl Ids {
         }
     }
 
+    /// Keep new IDs above these numbers, without claiming any old ID in `machine/ids/`.
+    pub fn raise(&self, p: u64, c: u64) -> io::Result<()> {
+        let (old_p, old_c) = self.read_floor();
+        let (new_p, new_c) = (old_p.max(p), old_c.max(c));
+        if (new_p, new_c) == (old_p, old_c) {
+            return Ok(());
+        }
+        if let Some(parent) = self.floor.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        replace_private(&self.floor, format!("{new_p} {new_c}\n").as_bytes())
+    }
+
+    fn floor(&self, kind: char) -> u64 {
+        let (p, c) = self.read_floor();
+        if kind == 'p' { p } else { c }
+    }
+
+    fn read_floor(&self) -> (u64, u64) {
+        let Ok(text) = fs::read_to_string(&self.floor) else {
+            return (0, 0);
+        };
+        let mut parts = text.split_whitespace();
+        let p = parts.next().and_then(|it| it.parse().ok()).unwrap_or(0);
+        let c = parts.next().and_then(|it| it.parse().ok()).unwrap_or(0);
+        (p, c)
+    }
+
+    fn place(&self, kind: char, number: u64) -> PathBuf {
+        let of_kind = self.claims.join(kind.to_string());
+        of_kind.join((number / IN_ONE_DIRECTORY).to_string())
+    }
+
     /// Make this claim, to stay. False when somebody has it.
     fn claim(&self, kind: char, number: u64, project: &str) -> io::Result<bool> {
-        let of_kind = self.claims.join(kind.to_string());
-        let directory = of_kind.join((number / IN_ONE_DIRECTORY).to_string());
+        let claimed = self.claim_unsynced(kind, number, project)?;
+        if claimed {
+            platform::sync_directory(&self.place(kind, number))?;
+        }
+        Ok(claimed)
+    }
+
+    fn claim_unsynced(&self, kind: char, number: u64, project: &str) -> io::Result<bool> {
+        let directory = self.place(kind, number);
         if !directory.is_dir() {
             fs::create_dir_all(&directory)?;
-            platform::sync_directory(&of_kind)?;
+            platform::sync_directory(&self.claims.join(kind.to_string()))?;
         }
         let target = format!("../../../../projects/{project}");
         match platform::claim(target.as_ref(), &directory.join(format!("{kind}{number}"))) {
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
-            made => made?,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+            made => made.map(|()| true),
         }
-        platform::sync_directory(&directory)?;
-        Ok(true)
     }
 
     fn check_format(&self) -> io::Result<()> {

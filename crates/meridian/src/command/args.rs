@@ -35,6 +35,7 @@ const WITH_VALUE: &[&str] = &[
     "--program",
     "--prompt",
     "--prompt-file",
+    "--python-home",
     "--reason",
     "--reason-file",
     "--retire-at",

@@ -4,6 +4,7 @@
 mod args;
 mod cancel;
 mod config;
+mod import;
 mod lists;
 mod message;
 mod schema;
@@ -54,6 +55,7 @@ const ALL: &[&[Entry]] = &[
     work::COMMANDS,
     config::COMMANDS,
     session::COMMANDS,
+    import::COMMANDS,
     schema::COMMANDS,
 ];
 

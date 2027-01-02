@@ -84,12 +84,16 @@ impl Home {
         assert!(matches!(answer, ClientResponse::Done), "{answer:?}");
     }
 
-    /// Only while no daemon runs. Returns where it was.
-    pub fn delete_index(&self) -> PathBuf {
+    pub fn index(&self) -> PathBuf {
         let files = std::fs::read_dir(self.state()).unwrap();
         let mut files = files.map(|it| it.unwrap().path());
         let index = files.find(|it| it.extension().is_some_and(|it| it == "sqlite3"));
-        let index = index.expect("a daemon has run");
+        index.expect("a daemon has run")
+    }
+
+    /// Only while no daemon runs. Returns where it was.
+    pub fn delete_index(&self) -> PathBuf {
+        let index = self.index();
         for suffix in ["-wal", "-shm"] {
             let mut file = index.clone().into_os_string();
             file.push(suffix);

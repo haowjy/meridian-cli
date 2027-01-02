@@ -28,7 +28,7 @@ the wire, or a CLI. A build may be older or newer than whoever wrote what it rea
   - **The link to what a session works on is `projects/<project>/sessions/<ID>/work`** (`WorkLink` in `briefing.rs`). An ID is given out
     once, so no directory there is both programs', and Python passes over one that has none of its own files.
 
-  Python's own are the rest of `projects/`, `context/` and everything else: write nothing there. This program's own are `state/`, `run/`, `secrets/`, `hub/`, `clients/`
+  Python's own are the rest of `projects/`, `context/` and everything else: write nothing there, and take no lock there. An import reads `projects/` (`python.rs`). This program's own are `state/`, `run/`, `secrets/`, `hub/`, `clients/`
   and `bin/meridian`.
 - **The shim's part of `wire.rs` is a promise once `meridian-next` is released**: what its stdin carries, the
   greeting, the commands and the log's lines. A shim keeps its build while daemons are replaced, so either side may be
