@@ -1,0 +1,174 @@
+//! What a turn and an item look like to a reader.
+
+use super::{Item, Turn};
+use meridian_engine::transcript::{Content, Role, ToolCall, preview, squeezed};
+
+/// The most of a call that is on one line.
+pub const LINE: usize = 200;
+const RESULT: usize = 240;
+/// Of a turn in which nothing was said, so many calls are named, each by so much.
+const NAMED: usize = 5;
+const NAME: usize = 60;
+
+/// Of the text of a message, by its CLI, and then without needless space.
+pub struct Readable(pub fn(&str) -> String);
+
+impl Readable {
+    pub fn of(&self, text: &str) -> String {
+        let text = (self.0)(&text.replace("\r\n", "\n"));
+        let mut short = String::with_capacity(text.len());
+        let mut breaks = 0;
+        for it in text.trim().chars() {
+            breaks = if it == '\n' { breaks + 1 } else { 0 };
+            if breaks <= 2 {
+                short.push(it);
+            }
+        }
+        short
+    }
+}
+
+/// `verb target`.
+pub fn call(tool: &ToolCall, limit: Option<usize>) -> String {
+    let about = match limit {
+        Some(limit) => preview(&tool.body, limit),
+        None => squeezed(&tool.body),
+    };
+    match (tool.name.as_str(), about.is_empty()) {
+        ("stdin", _) => "(stdin)".to_owned(),
+        (name, true) => name.to_owned(),
+        (name, false) => format!("{name} {about}"),
+    }
+}
+
+/// The calls of a turn in which nothing was said.
+pub fn calls(items: &[&Item]) -> String {
+    let named = items.iter().take(NAMED).map(|it| match &it.content {
+        Content::Call(tool) => call(tool, Some(NAME)),
+        _ => "(tool output)".to_owned(),
+    });
+    let mut named: Vec<_> = named.collect();
+    if items.len() > NAMED {
+        named.push(format!("+{} more", items.len() - NAMED));
+    }
+    named.join(" · ")
+}
+
+pub fn count(count: usize, one: &str) -> String {
+    let more = if count == 1 { "" } else { "s" };
+    format!("{count} {one}{more}")
+}
+
+/// `expand` is the command that shows all of it.
+pub fn turn(turn: &Turn, readable: &Readable, expand: &str) -> String {
+    let texts: Vec<_> = turn.items.iter().map(|it| readable.of(it.text())).collect();
+    let says_something = |at: usize| !texts[at].is_empty();
+    let shown = turn.shown(says_something);
+    // Of this kind, how many aren't shown.
+    let hidden = |role: &str| {
+        let is_hidden = |at: &usize| {
+            turn.items[*at].role_name() == role && says_something(*at) && !shown.contains(at)
+        };
+        (0..texts.len()).filter(is_hidden).count()
+    };
+    let tools = turn.tools();
+    let names_calls = shown.is_empty() && !tools.is_empty();
+    let hidden = [
+        (hidden("assistant"), "earlier message"),
+        (if names_calls { 0 } else { tools.len() }, "tool call"),
+        (hidden("injected"), "injected message"),
+        (hidden("annotation"), "annotation"),
+    ];
+    let said = match turn.role {
+        Role::Setup => readable.of(turn.setup()),
+        _ if names_calls => calls(&tools),
+        _ => {
+            let shown = shown.iter().map(|it| texts[*it].as_str());
+            shown.collect::<Vec<_>>().join("\n\n")
+        }
+    };
+    let label = match turn.role {
+        Role::Setup if turn.segment > 0 => "compaction summary",
+        Role::Setup => "system prompt",
+        role => super::role_name(role),
+    };
+    let hidden = hidden.into_iter().filter(|it| it.0 > 0);
+    let hidden: Vec<_> = hidden.map(|(many, one)| count(many, one)).collect();
+    let mut lines = vec![format!("[{}] {label}", turn.number)];
+    if !said.is_empty() {
+        lines.push(said);
+    }
+    if !hidden.is_empty() {
+        lines.push(format!("({}: {expand})", hidden.join(", ")));
+    } else if names_calls {
+        lines.push(format!("({expand})"));
+    }
+    lines.join("\n")
+}
+
+/// Its one line in a list of calls.
+pub fn tool_line(place: &str, tool: &ToolCall, is_whole: bool) -> String {
+    format!("{place} {}", call(tool, (!is_whole).then_some(LINE)))
+}
+
+/// One of a turn's.
+pub fn item(place: &str, item: &Item, readable: &Readable) -> String {
+    match &item.content {
+        Content::Call(tool) => {
+            let line = format!("[{place}] {}", call(tool, Some(LINE)));
+            match item.failed {
+                true => format!("{line}\n  (failed)"),
+                false => line,
+            }
+        }
+        Content::Output => {
+            let first = item.result.as_deref().unwrap_or("(no output)");
+            format!("[{place}] (tool output): {first}")
+        }
+        _ => said(place, item, readable),
+    }
+}
+
+/// With all of the call and its result.
+pub fn whole_item(place: &str, item: &Item, readable: &Readable) -> String {
+    let result = item.result.as_ref().map(|it| indented(&readable.of(it)));
+    match &item.content {
+        Content::Call(tool) => {
+            let result = result.unwrap_or_else(|| "  (no result)".to_owned());
+            let input = tool.input.as_ref();
+            match input.filter(|it| **it != squeezed(&tool.body)) {
+                Some(input) => format!(
+                    "[{place}] {}\nInput:\n{}\nOutput:\n{result}",
+                    call(tool, Some(LINE)),
+                    indented(&input.replace("\r\n", "\n"))
+                ),
+                None => format!("[{place}] {}\n{result}", call(tool, None)),
+            }
+        }
+        Content::Output => format!("[{place}] (tool output)\n{}", result.unwrap_or_default()),
+        _ => said(place, item, readable),
+    }
+}
+
+fn said(place: &str, item: &Item, readable: &Readable) -> String {
+    let text = readable.of(item.text());
+    let gap = if text.is_empty() { "" } else { "\n" };
+    format!("[{place}] {}{gap}{text}", item.role_name())
+}
+
+fn indented(text: &str) -> String {
+    if text.is_empty() {
+        return "  (no output)".to_owned();
+    }
+    let lines = text.lines().map(|it| match it.is_empty() {
+        true => String::new(),
+        false => format!("  {it}"),
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+pub fn first_line(text: &str, readable: &Readable) -> Option<String> {
+    let text = readable.of(text);
+    let line = text.lines().find(|it| !it.trim().is_empty())?;
+    Some(preview(line, RESULT))
+}

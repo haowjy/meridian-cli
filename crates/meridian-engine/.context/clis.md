@@ -17,6 +17,24 @@ OpenCode's is from its source and wasn't tried with the program.
 | `agy` | it has no variable | `~/.gemini` |
 | an ACP agent | nothing tells | |
 
+In there, by the conversation's ID (`transcript.rs` of each CLI):
+
+| CLI | Conversation |
+|---|---|
+| Claude | `projects/<directory>/<id>.jsonl`; a subagent's is `<id>/subagents/agent-*.jsonl` beside it and isn't found by ID |
+| Codex | `sessions/<year>/<month>/<day>/rollout-<time>-<id>.jsonl`, or in `archived_sessions/` |
+| Pi | `<directory>/<time>_<id>.jsonl` |
+| OpenCode | the rows of `session_message` and `session_part`, as OpenCode 2 writes them. What only version 1's tables have isn't read |
+| `agy` | `<program>/brain/<id>/.system_generated/logs/transcript_full.jsonl` |
+
+- **OpenCode writes to its database meanwhile** (in WAL mode, where a reader holds up nobody): it is opened read-only, in one short transaction.
+- **A line may be cut, or hold half of a character** where a CLI cut a text (Claude does). Such a line is mended and not dropped.
+- **The name of a file says whose it is, and the file says it too**, but for `agy`'s: Claude in `sessionId` of every line, Codex in its first line, Pi in its header. In 4,600 files of one
+  person they never differed. Pi's ID is all that follows the first `_`, and a person may choose one with a `_` in it.
+- **Pi's file is a tree**: the conversation is the branch that ends at the last entry, and what another branch says isn't shown. An entry that can't be used (no ID, no `parentId`, or a
+  `leaf`, which another Pi storage writes) never becomes that end: the one before it stays, and the reader marks the conversation incomplete (`Summary::incomplete`).
+- **Claude and Codex once had a message's text elsewhere** (`message` or `text` of a Claude line, `payload.text` of a Codex one), as Python Meridian still reads it. None of the 3,900 files looked at has that, so the Rust readers don't check them.
+
 Not seen from outside: Pi's `sessionDir` setting and `--session-dir`, and a wrapper program that sets one of the variables itself.
 
 ## Tool calls in the feed

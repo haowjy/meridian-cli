@@ -9,6 +9,7 @@ use super::deliver::Owed;
 use super::state::{Debt, RequestRecord};
 use crate::wire::{Relation, SpawnView};
 use crate::{platform, stores};
+use meridian_engine::adapter::HarnessKind;
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, params, params_from_iter};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -812,6 +813,22 @@ impl Index {
             UNION ALL SELECT handle FROM thread_aliases WHERE old_id = ?1 LIMIT 1";
         let found = self.database.query_row(query, [id], |row| row.get(0));
         found.optional().map_err(failed)
+    }
+
+    /// Only of what runs here: another machine's have IDs of their own there.
+    pub fn with_conversation(&self, native_id: &str) -> io::Result<Vec<String>> {
+        // By the index, which begins with the harness.
+        let harnesses = HarnessKind::ALL.map(|it| format!("'{}'", it.name()));
+        let query = format!(
+            "SELECT handle FROM threads WHERE harness IN ({}) AND native_id = ? AND machine IS NULL ORDER BY created_at, handle",
+            harnesses.join(", ")
+        );
+        let mut query = self.database.prepare_cached(&query).map_err(failed)?;
+        let found = query.query_map([native_id], |row| row.get(0));
+        found
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
     }
 }
 
