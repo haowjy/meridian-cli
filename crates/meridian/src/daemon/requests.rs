@@ -29,6 +29,11 @@ use tokio::io::{AsyncRead, AsyncWrite};
 /// As JSON. A shim has to be given it in one line, with what Meridian tells the agent before it.
 const LONGEST_MESSAGE: usize = 3 << 20;
 
+pub enum ClientEnd {
+    Replied,
+    Stopping,
+}
+
 /// Who asks, and the key that makes asking again safe.
 pub struct Asked {
     pub via: Via,
@@ -192,18 +197,22 @@ impl Daemon {
         mut hello: ClientHello,
         via: Via,
         runs_on: Option<String>,
-    ) -> io::Result<()> {
+    ) -> io::Result<ClientEnd> {
         let mut asked = match self.asked(&mut hello, via, runs_on).await {
             Ok(asked) => asked,
-            Err(error) => return connection.send(&refusal(&error)).await,
+            Err(error) => {
+                connection.send(&refusal(&error)).await?;
+                return Ok(ClientEnd::Replied);
+            }
         };
         let response = match hello.request {
-            ClientRequest::DaemonStop if self.permit(&asked).is_ok() => {
-                connection.send(&ClientResponse::Stopping).await?;
-                self.stop.notify_one();
-                // The caller sees the connection close when this daemon has stopped.
-                return std::future::pending().await;
-            }
+            ClientRequest::DaemonStop => match self.permit(&asked) {
+                Ok(()) => {
+                    connection.send(&ClientResponse::Stopping).await?;
+                    return Ok(ClientEnd::Stopping);
+                }
+                Err(error) => Err(error),
+            },
             ClientRequest::Wait {
                 handle,
                 assignment,
@@ -218,7 +227,7 @@ impl Daemon {
                     takes,
                 };
                 match self.serve_wait(&mut asked, wanted, connection).await {
-                    Ok(()) => return Ok(()),
+                    Ok(()) => return Ok(ClientEnd::Replied),
                     Err(error) => Err(error),
                 }
             }
@@ -229,7 +238,7 @@ impl Daemon {
             } => {
                 let attached = self.attach(&mut asked, &handle, after, can_answer, connection);
                 match attached.await {
-                    Ok(()) => return Ok(()),
+                    Ok(()) => return Ok(ClientEnd::Replied),
                     Err(error) => Err(error),
                 }
             }
@@ -238,7 +247,7 @@ impl Daemon {
                 response = self.perform(&mut asked, request) => {
                     response.or_else(|why| self.ask_instead(&asked, why))
                 }
-                _ = connection.receive::<IgnoredAny>() => return Ok(()),
+                _ = connection.receive::<IgnoredAny>() => return Ok(ClientEnd::Replied),
             },
         };
         let mut response = response.unwrap_or_else(|error| {
@@ -254,7 +263,8 @@ impl Daemon {
                 connection.send(&refusal(&error)).await
             }
             sent => sent,
-        }
+        }?;
+        Ok(ClientEnd::Replied)
     }
 
     /// Another machine's daemon does it for its own clients.

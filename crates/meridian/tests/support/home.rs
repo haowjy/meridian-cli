@@ -2,9 +2,13 @@
 
 #[path = "process.rs"]
 mod process;
+#[path = "temp.rs"]
+mod temp;
 
 #[allow(unused_imports, reason = "not every test asks")]
 pub use process::alive;
+pub use temp::TestDir;
+use temp::cleanup_failed;
 
 use meridian::config::load::resolve_project_identity;
 use meridian::limits::{Claim, Origin};
@@ -24,9 +28,9 @@ pub const LIMIT: Duration = Duration::from_secs(120);
 
 /// A home of its own. At the end nothing of it still runs, even after a failure.
 pub struct Home {
-    pub root: tempfile::TempDir,
+    pub root: TestDir,
     /// Where commands run.
-    pub work: tempfile::TempDir,
+    pub work: TestDir,
     pub program: PathBuf,
 }
 
@@ -45,8 +49,8 @@ pub fn put_program(program: &Path, at: &Path) {
 
 impl Home {
     pub fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let work = tempfile::tempdir().unwrap();
+        let root = TestDir::new("mn-home-");
+        let work = TestDir::new("mn-work-");
         // A repository, so that it is a project.
         let git = work.path().join(".git");
         for name in ["objects", "refs"] {
@@ -149,15 +153,15 @@ impl Home {
         // In a closure the panic would name this line.
         match self.output_within(directory, args) {
             Ok(output) => output,
-            Err(hung) => panic!("{args:?} hangs: {hung:?}"),
+            Err(error) => panic!("{args:?}: {error}"),
         }
     }
 
-    fn output_within(&self, directory: &Path, args: &[&str]) -> Result<Output, Option<Output>> {
+    fn output_within(&self, directory: &Path, args: &[&str]) -> io::Result<Output> {
         let mut command = self.command(args);
         command.current_dir(directory);
         let command = command.stdout(Stdio::piped()).stderr(Stdio::piped());
-        within_limit(command.spawn().unwrap())
+        within_limit(command.spawn()?)
     }
 
     #[track_caller]
@@ -325,6 +329,72 @@ impl Home {
             std::thread::sleep(Duration::from_millis(5));
         }
     }
+
+    fn cleanup_command(&self, args: &[&str]) -> io::Result<Vec<u8>> {
+        let output = self
+            .output_within(self.work.path(), args)
+            .map_err(|error| io::Error::other(format!("{args:?}: {error}")))?;
+        if !output.status.success() {
+            let why = text(&output.stdout) + &text(&output.stderr);
+            return Err(io::Error::other(format!(
+                "{args:?}: {}: {why}",
+                output.status
+            )));
+        }
+        Ok(output.stdout)
+    }
+
+    fn cleanup_thread(&self, handle: &str) -> io::Result<()> {
+        let state = || -> io::Result<ThreadState> {
+            let json = self.cleanup_command(&["spawn", "show", handle, "--json"])?;
+            Ok(serde_json::from_slice(&json)?)
+        };
+        let first = state()?;
+        if first.ended {
+            return Ok(());
+        }
+        if first.runs_on.is_some() {
+            // The home of the other machine waits for its own processes.
+            self.cleanup_command(&["spawn", "cancel", handle, "--give-up"])?;
+            return Ok(());
+        }
+        if !handle.starts_with('c') {
+            self.cleanup_command(&["spawn", "cancel", handle])?;
+        }
+        // A chat ends when its TUI goes away. For a spawn the cancellation command waits on the
+        // assignment, which can be over before the shim and CLI leave.
+        let start = Instant::now();
+        while !state()?.ended {
+            if start.elapsed() >= LIMIT {
+                return Err(io::Error::other(format!(
+                    "{handle} still runs after {LIMIT:?}"
+                )));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Ok(())
+    }
+
+    fn stop_daemon(&self) -> io::Result<()> {
+        #[cfg(windows)]
+        let daemon = std::thread::scope(|scope| {
+            // Some tests drop Home inside a Tokio runtime of their own.
+            let watch = std::thread::Builder::new().spawn_scoped(scope, || {
+                in_runtime(async {
+                    tokio::time::timeout(LIMIT, process::watch_daemon(self.root.path())).await?
+                })
+            })?;
+            watch
+                .join()
+                .map_err(|_| io::Error::other("watching the daemon panicked"))?
+        });
+        self.cleanup_command(&["daemon", "stop"])?;
+        #[cfg(windows)]
+        if let Some(daemon) = daemon? {
+            process::wait_for_daemon(daemon, LIMIT)?;
+        }
+        Ok(())
+    }
 }
 
 /// A person who watches a thread in a terminal and could answer it, across daemons, until this is dropped.
@@ -406,27 +476,23 @@ async fn watch(root: &Path, handle: &str, counted: &Sender<()>) -> io::Result<()
 
 impl Drop for Home {
     fn drop(&mut self) {
-        let work = self.work.path();
         // A living shim, even one only just starting, would start the daemon again.
+        let mut failures = Vec::new();
         for thread in self.every_thread() {
-            let handle = handle_in(&thread);
-            // One that another machine runs isn't waited for.
-            // A panic here, after a test that failed, would end the other tests too.
-            let gave_up = self.output_within(work, &["spawn", "cancel", &handle, "--give-up"]);
-            if gave_up.is_ok_and(|it| !it.status.success()) {
-                let _ = self.output_within(work, &["spawn", "cancel", &handle]);
-            }
-            // Can't be cancelled, but ends soon after its TUI, which has lost its stdin.
-            for _ in 0..100 {
-                let shown = self.output_within(work, &["spawn", "show", &handle, "--json"]);
-                let shown = shown.map_or(String::new(), |it| text(&it.stdout));
-                if !handle.starts_with('c') || !shown.contains(r#""ended":false"#) {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(20));
+            if let Err(error) = self.cleanup_thread(&handle_in(&thread)) {
+                failures.push(error.to_string());
             }
         }
-        let _ = self.output_within(work, &["daemon", "stop"]);
+        if let Err(error) = self.stop_daemon() {
+            failures.push(error.to_string());
+        }
+        if !failures.is_empty() {
+            cleanup_failed(format_args!(
+                "{}: {}",
+                self.root.path().display(),
+                failures.join("; ")
+            ));
+        }
     }
 }
 
@@ -436,7 +502,7 @@ impl Drop for Home {
 pub fn output_of(child: Child) -> Output {
     match within_limit(child) {
         Ok(output) => output,
-        Err(hung) => panic!("it hangs: {hung:?}"),
+        Err(error) => panic!("{error}"),
     }
 }
 
@@ -450,7 +516,7 @@ pub fn said_by(command: &mut Command) -> Output {
         .spawn();
     match within_limit(child.unwrap()) {
         Ok(output) => output,
-        Err(hung) => panic!("{:?} hangs: {hung:?}", command.get_args()),
+        Err(error) => panic!("{:?}: {error}", command.get_args()),
     }
 }
 
@@ -498,17 +564,20 @@ impl Lines {
 }
 
 /// Or what it had said when it was killed for taking longer than anything may, unless something else holds its pipes.
-fn within_limit(child: Child) -> Result<Output, Option<Output>> {
+fn within_limit(child: Child) -> io::Result<Output> {
     let pid = child.id();
     let (say, ended) = channel();
     std::thread::spawn(move || say.send(child.wait_with_output()));
     if let Ok(output) = ended.recv_timeout(LIMIT) {
-        return Ok(output.unwrap());
+        return output;
     }
     // It is gone when something that it started has kept its pipes open.
     try_kill(&[pid]);
     let said = ended.recv_timeout(Duration::from_secs(5));
-    Err(said.ok().map(Result::unwrap))
+    Err(io::Error::new(
+        io::ErrorKind::TimedOut,
+        format!("process {pid} hangs: {said:?}"),
+    ))
 }
 
 /// Of a thread's directory.
@@ -560,5 +629,5 @@ fn try_kill(pids: &[u32]) -> bool {
         }
         command.arg(pid.to_string());
     }
-    command.output().unwrap().status.success()
+    command.output().is_ok_and(|it| it.status.success())
 }

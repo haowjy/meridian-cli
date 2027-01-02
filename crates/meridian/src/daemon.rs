@@ -71,7 +71,7 @@ use index::{Found, Index};
 use link::Link;
 use meridian_engine::adapter::HookedInstructions;
 use remote::Via;
-use requests::invalid;
+use requests::{ClientEnd, invalid};
 use silence::Unmet;
 use state::ProcessState;
 use std::cell::{Cell, RefCell};
@@ -118,6 +118,7 @@ struct Daemon {
     waits: Waits,
     chats: Chats,
     stop: Notify,
+    stopping: RefCell<Vec<Connection<ServerStream>>>,
     link: Link,
     guests: Guests,
     others: Others,
@@ -197,7 +198,7 @@ pub fn run_as_service() -> io::Result<ExitCode> {
     }
 }
 
-fn hold(home: Home, _lock: ShimLock, supervised: bool) -> io::Result<Left> {
+fn hold(home: Home, lock: ShimLock, supervised: bool) -> io::Result<Left> {
     let found = check_version(&home.root)?;
     if let Err(error) = platform::raise_file_limit() {
         daemon_log!("can't raise the limit on open files: {error}");
@@ -242,6 +243,7 @@ fn hold(home: Home, _lock: ShimLock, supervised: bool) -> io::Result<Left> {
         waits: Waits::default(),
         chats: Chats::default(),
         stop: Notify::new(),
+        stopping: RefCell::default(),
         link: Link::new()?,
         guests: Guests::default(),
         others: Others::default(),
@@ -255,11 +257,16 @@ fn hold(home: Home, _lock: ShimLock, supervised: bool) -> io::Result<Left> {
         // wait for has threads besides these.
         .max_blocking_threads(16 + MOST_STARTING_FOR_ALL)
         .build()?;
-    let result = LocalSet::new().block_on(&runtime, daemon.serve());
+    let result = LocalSet::new().block_on(&runtime, daemon.clone().serve());
+    let stopping = daemon.stopping.take();
+    drop(daemon);
     runtime.shutdown_timeout(Duration::from_secs(1));
-    let left = result?;
-    index.mark_stopped()?;
-    Ok(left)
+    let result = result.and_then(|left| index.mark_stopped().map(|()| left));
+    // EOF tells the stop clients that the old index is closed and the next daemon may take the lock.
+    drop(index);
+    drop(lock);
+    drop(stopping);
+    result
 }
 
 impl Daemon {
@@ -363,18 +370,23 @@ impl Daemon {
                 }
                 _ => {
                     let mut hello = *hello;
-                    match self.addressee(&mut hello) {
-                        Ok(Route::Here) => {
-                            self.serve_client(&mut connection, hello, Via::Local, None)
-                                .await
+                    let runs_on = match self.addressee(&mut hello) {
+                        Ok(Route::Here) => None,
+                        Ok(Route::StartOn(machine)) => Some(machine),
+                        Ok(Route::Ask(other)) => {
+                            return self.forward(connection, hello, &other).await;
                         }
-                        Ok(Route::StartOn(machine)) => {
-                            self.serve_client(&mut connection, hello, Via::Local, Some(machine))
-                                .await
-                        }
-                        Ok(Route::Ask(other)) => self.forward(connection, hello, &other).await,
-                        Err(error) => connection.send(&refusal(&error)).await,
+                        Err(error) => return connection.send(&refusal(&error)).await,
+                    };
+                    let end = self
+                        .clone()
+                        .serve_client(&mut connection, hello, Via::Local, runs_on)
+                        .await?;
+                    if matches!(end, ClientEnd::Stopping) {
+                        self.stopping.borrow_mut().push(connection);
+                        self.stop.notify_one();
                     }
+                    Ok(())
                 }
             },
             Ok(Some(Opening::Shim(hello))) => self.serve_shim(connection, hello).await,

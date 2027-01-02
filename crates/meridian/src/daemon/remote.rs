@@ -110,6 +110,7 @@ impl Daemon {
                 self.clone()
                     .serve_client(&mut connection, hello, via, None)
                     .await
+                    .map(drop)
             }
             Err(error) => connection.send(&refusal(&error)).await,
         };
