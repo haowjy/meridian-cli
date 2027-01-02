@@ -94,10 +94,8 @@ fn a_fork_out_of_a_tool_call_is_told_that_its_parent_still_runs_it() {
     let by_a_person = home.run(&["spawn", "--fork", &parent, "--prompt", "by a person"]);
     let said = format!("{parent} was in a tool call when it was copied");
     assert!(by_a_person.contains(&said), "{by_a_person}");
-    assert!(
-        by_a_person.contains("Your user asked for you"),
-        "{by_a_person}"
-    );
+    let told = |handle: &str| std::fs::read_to_string(home.journal(handle)).unwrap();
+    assert!(told("p4").contains("Your user started you"));
 
     let own = home.end("p2");
     assert_eq!(
@@ -105,10 +103,7 @@ fn a_fork_out_of_a_tool_call_is_told_that_its_parent_still_runs_it() {
         (&Some(parent.clone()), &Some(parent.clone()))
     );
     assert!(own.report.contains(&said), "{own:?}");
-    assert!(
-        own.report.contains(&format!("{parent} asked for you")),
-        "{own:?}"
-    );
+    assert!(told("p2").contains(&format!("{parent}, another agent, started you")));
     // One forked again carries on none of its parent's agents.
     home.end(&parent);
     let after = home.run(&["spawn", "--fork", &parent, "--prompt", "after", "--bg"]);
@@ -278,4 +273,28 @@ fn one_that_is_stopped_while_it_is_made_never_has_a_conversation() {
         assert!(refused.contains("nothing to continue"), "{refused}");
     }
     assert_eq!(home.show(&parent.handle).native_id, parent.native_id);
+}
+
+#[test]
+fn a_fork_keeps_its_parents_work_item_unless_overridden() {
+    let home = Home::new();
+    let parent_args = [&spawn("fake", "one", &[])[..], &["--work", "alpha"]].concat();
+    let parent = home.run(&parent_args);
+    home.end(&parent);
+
+    let kept = home.run(&["spawn", "--bg", "--fork", &parent, "--prompt", "two"]);
+    home.end(&kept);
+    assert_eq!(
+        home.facts(&kept, "thread.created")[0]["work_dir_name"],
+        json!("alpha")
+    );
+
+    let other = home.run(&[
+        "spawn", "--bg", "--fork", &parent, "--work", "beta", "--prompt", "three",
+    ]);
+    home.end(&other);
+    assert_eq!(
+        home.facts(&other, "thread.created")[0]["work_dir_name"],
+        json!("beta")
+    );
 }

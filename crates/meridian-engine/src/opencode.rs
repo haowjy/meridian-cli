@@ -131,7 +131,6 @@ impl Harness for OpenCode {
             forks_apart: false,
             can_join_mid_execution: true,
             supports_permissions: true,
-            reports_background: true,
             takes_skills: false,
             takes_extensions: false,
             needs_program: false,
@@ -140,7 +139,6 @@ impl Harness for OpenCode {
             chat_client: ChatClient::ServersShim,
             closing_check: true,
             default_cache_lifetime_secs: None,
-            min_version: "2.6.7",
             new_instructions: NewInstructions::Added,
         }
     }
@@ -1328,6 +1326,7 @@ impl OpenCodeAdapter {
             id: id.into(),
             tool: tool.into(),
             detail: asked.clone(),
+            summary: None,
         });
         let fields = asked["fields"].as_array().cloned().unwrap_or_default();
         let ask = Ask {

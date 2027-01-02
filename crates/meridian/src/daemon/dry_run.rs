@@ -2,14 +2,15 @@
 //! the CLI is planned by what plans the real one: for a spawn the shim's own function.
 
 use super::Daemon;
+use super::briefing::{give, opening};
 use super::clearance::Cleared;
 use super::launch::Texts;
 use super::requests::Asked;
-use super::spawn_start::{Prepared, Source};
+use super::spawn_start::{Prepared, Source, introduction};
 use super::state::Recipe;
 use crate::files;
 use crate::shim;
-use crate::wire::{ClientResponse, ShimLaunch, Task, WouldStart};
+use crate::wire::{ClientResponse, Task, WouldStart};
 use std::io;
 use std::path::{Path, PathBuf};
 use tokio::task::spawn_blocking;
@@ -28,31 +29,30 @@ impl Daemon {
         }: Prepared,
         mut cleared: Cleared,
     ) -> io::Result<ClientResponse> {
-        let work = self.work_of(asked, task.work.clone())?;
-        let work_dir_name = work.or_else(|| handoff.work());
-        warnings.append(&mut cleared.warnings);
-        warnings.append(&mut cleared.policy_notes);
-        let thread = self.dry_thread(&project.id);
         let copied = match source {
             Source::Copy(copied) => Some(copied),
             Source::New(..) => None,
         };
-        let introduction = match &copied {
-            Some(copied) => Some(copied.introduction(&thread.handle, &asked.caller)),
-            None => handoff.introduction(),
-        };
-        let prompt = match introduction {
-            Some(notice) => format!("{notice}\n\n{}", task.prompt),
-            None => task.prompt.clone(),
-        };
-        let root = cleared.root.clone();
+        let work_dir_name = self.work_for(asked, task, copied.as_deref(), &handoff)?;
+        warnings.append(&mut cleared.warnings);
+        warnings.append(&mut cleared.policy_notes);
+        let thread = self.dry_thread(&project.id);
+        let recipe = cleared.recipe();
+        let given = give(&project, &thread.handle, work_dir_name.as_deref(), recipe)?;
+        let opening = opening(&thread.handle, &asked.caller, &given, &recipe.places);
+        let introduction = introduction(&thread.handle, opening, copied.as_deref(), &handoff);
+        let prompt = format!("{introduction}\n\n{}", task.prompt);
         let (policy, changed) = (cleared.policy.clone(), cleared.instructions_changed);
         let (texts, (recipe, env)) = cleared.into_unkept();
-        let launch = self.launch_by(&thread, 1, &thread.handle, &recipe, env, root.as_deref())?;
-        let launch = ShimLaunch {
-            instructions_changed: changed,
-            ..launch
-        };
+        let launch = self.launch_by(
+            &thread,
+            1,
+            &thread.handle,
+            &recipe,
+            changed,
+            env,
+            given.variables,
+        )?;
         let length = length_of_instructions(&recipe, &texts, thread.inputs())?;
         // It reads the person's own files.
         let plan = spawn_blocking(move || {
@@ -69,7 +69,7 @@ impl Daemon {
             warnings,
             effort: policy.effort,
             approval: policy.approval,
-            ..would_start(recipe, (program, args), root, length)
+            ..would_start(recipe, (program, args), project.root, length)
         })))
     }
 }

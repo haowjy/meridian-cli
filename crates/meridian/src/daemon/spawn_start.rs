@@ -2,13 +2,15 @@
 //! disk. A fork (`fork.rs`) and another machine's start (`run_for.rs`) begin here too.
 
 use super::Daemon;
-use super::clearance::{Cleared, Launching, Seen};
+use super::briefing;
+use super::clearance::Cleared;
 use super::converse::first_message;
 use super::environment::Environment;
 use super::fork::Copied;
 use super::from::{Chosen, Handoff, NOTHING_TO_RUN};
 use super::launch::{
-    Profile, Texts, check_description, check_headless, give_instructions, must_be_takeable,
+    Overrides, Profile, Texts, check_description, check_headless, give_instructions,
+    must_be_takeable,
 };
 use super::process::Start;
 use super::requests::{Asked, invalid};
@@ -52,19 +54,12 @@ impl Daemon {
         let handoff = self.handoff(asked, &new.from, &project).await?;
         let prepared = self.prepare(&asked.caller, (project, place), &task, new, handoff, env);
         let prepared = prepared.await?;
-        let look = async |asked: &mut Asked| {
-            if let Some(answer) = self.repeated(asked)? {
-                return Ok(Seen::Answer(answer));
-            }
-            Ok(Seen::Launch(
-                self.launching(&asked.caller, &prepared, &task)?,
-                (),
-            ))
-        };
-        match self.clear(asked, look).await? {
-            Seen::Answer(answer) => Ok(answer),
-            Seen::Launch(cleared, ()) => self.begin_or_show(asked, &task, prepared, cleared).await,
+        self.identify_again(asked)?;
+        if let Some(answer) = self.repeated(asked)? {
+            return Ok(answer);
         }
+        let cleared = self.clear_spawn(asked, &prepared, &task)?;
+        self.begin_or_show(asked, &task, prepared, cleared).await
     }
 
     /// What takes a while and leaves no trace: everything that a new spawn needs from its project and Mars.
@@ -109,22 +104,23 @@ impl Daemon {
                  into the prompt",
             ));
         }
-        let settled = self.settle(
-            &handoff,
-            choice,
-            (&project, &task_dir),
-            LaunchMode::Contained,
-            &env,
-        );
-        let settled = settled.await?;
-        new.model = settled.model;
-        (new.effort, new.approval) = (settled.effort, settled.approval);
+        let (chosen, profile, warnings) = self
+            .settle(
+                &handoff,
+                choice,
+                (&project, &task_dir),
+                LaunchMode::Contained,
+                &env,
+            )
+            .await?;
+        new.model = chosen.model;
+        (new.effort, new.approval) = (chosen.effort, chosen.approval);
         Ok(Prepared {
             env,
-            warnings: settled.warnings,
+            warnings,
             project,
             place,
-            source: Source::New(Box::new(new), settled.profile.map(Box::new)),
+            source: Source::New(Box::new(new), profile.map(Box::new)),
             handoff,
         })
     }
@@ -147,16 +143,18 @@ impl Daemon {
         if let Some(text) = &task.description {
             check_description(text)?;
         }
-        caller.child(place, config.spawn.max_depth)
+        let begun = caller.child(place, config.spawn.max_depth)?;
+        project.check_spawn_directory(&begun.0)?;
+        Ok(begun)
     }
 
     /// What a new spawn is started by, as things stand now.
-    pub fn launching(
+    pub fn clear_spawn(
         &self,
-        caller: &Caller,
+        asked: &Asked,
         prepared: &Prepared,
         task: &Task,
-    ) -> io::Result<Launching> {
+    ) -> io::Result<Cleared> {
         let Prepared {
             project,
             place,
@@ -171,30 +169,24 @@ impl Daemon {
             }
             Source::Copy(copied) => copied.recipe.harness,
         };
-        let (task_dir, limits) = self.may_begin(caller, project, place, task, Some(harness))?;
+        let (task_dir, limits) =
+            self.may_begin(&asked.caller, project, place, task, Some(harness))?;
         let mut texts = Texts::default();
         let (recipe, before) = match source {
             Source::Copy(copied) => (copied.recipe_within(limits), Some(&copied.before)),
             Source::New(new, profile) => {
                 let places = Places::new(project.root.as_deref(), task_dir)?;
-                let mut recipe = Recipe {
-                    program: new.program.clone(),
-                    args: new.args.clone(),
-                    model: new.model.clone(),
-                    model_override: new.model.clone(),
-                    harness_chosen: new.harness.is_some(),
-                    effort_override: new.effort.clone(),
-                    approval_override: new.approval,
-                    ..Recipe::new(harness, LaunchMode::Contained, places, limits)
-                };
-                match profile {
-                    Some(profile) => profile.apply(&mut recipe, &mut texts),
-                    None => give_instructions(&mut recipe, &mut texts, new.system_prompt.clone()),
+                let mut recipe = Recipe::new(harness, LaunchMode::Contained, places, limits);
+                recipe.harness_chosen = new.harness.is_some();
+                Overrides::from(&**new).apply(&mut recipe, profile.as_deref(), &mut texts, project);
+                if profile.is_none() {
+                    let own = new.system_prompt.clone();
+                    give_instructions(&mut recipe, &mut texts, own, project, None);
                 }
                 (recipe, None)
             }
         };
-        Launching::new((recipe, texts), before, project, env)
+        self.clear(asked, (recipe, texts), before, project, env)
     }
 
     /// What was asked for of this machine: with `--dry-run` only what it comes to.
@@ -209,6 +201,18 @@ impl Daemon {
             true => self.spawn_to_be(asked, task, prepared, cleared).await,
             false => self.begin(asked, task, prepared, cleared, None),
         }
+    }
+
+    /// The work item of a spawn to be: as asked, else that of what it copies, of the caller, or of what it goes on from.
+    pub fn work_for(
+        &self,
+        asked: &Asked,
+        task: &Task,
+        copied: Option<&Copied>,
+        handoff: &Handoff,
+    ) -> io::Result<Option<String>> {
+        let wanted = task.work.clone().or_else(|| copied?.work.clone());
+        Ok(self.work_of(asked, wanted)?.or_else(|| handoff.work()))
     }
 
     /// Have the spawn on disk before anything of it runs. `report_to` when it is another machine's, which gets its report.
@@ -226,15 +230,14 @@ impl Daemon {
         mut cleared: Cleared,
         report_to: Option<ReportTo>,
     ) -> io::Result<ClientResponse> {
-        let work = self.work_of(asked, task.work.clone())?;
-        let work_dir_name = work.or_else(|| handoff.work());
-        warnings.append(&mut cleared.warnings);
-        warnings.append(&mut cleared.policy_notes);
-        let thread = self.next_thread(&project.id, 'p')?;
         let copied = match source {
             Source::Copy(copied) => Some(copied),
             Source::New(..) => None,
         };
+        let work_dir_name = self.work_for(asked, task, copied.as_deref(), &handoff)?;
+        warnings.append(&mut cleared.warnings);
+        warnings.append(&mut cleared.policy_notes);
+        let thread = self.next_thread(&project.id, 'p')?;
         let handle = thread.handle.clone();
         let thread = Rc::new(RefCell::new(thread));
         let attempt = self.next_attempt(&thread);
@@ -248,6 +251,7 @@ impl Daemon {
             warnings,
         };
         let response = ClientResponse::Accepted(accepted);
+        let created_work = work_dir_name.clone();
         let created = Created {
             parent: asked.caller.parent_name(),
             work_dir_name,
@@ -263,20 +267,21 @@ impl Daemon {
             .as_ref()
             .and_then(|it| it.before.instructions_held.clone());
         facts.extend(held.map(|name| Fact::InstructionsHeld { name }));
-        let introduction = match copied {
-            Some(copied) => Some(copied.introduction(&handle, &asked.caller)),
-            None => handoff.introduction(),
-        };
+        let recipe = cleared.recipe();
+        let given = briefing::give(&project, &handle, created_work.as_deref(), recipe)?;
+        let opening = briefing::opening(&handle, &asked.caller, &given, &recipe.places);
+        let introduction = introduction(&handle, opening, copied.as_deref(), &handoff);
         let mut message = first_message(
             attempt.2.clone(),
             &asked.caller,
             task.prompt.clone(),
-            introduction,
+            Some(introduction),
         );
         message.report_to = report_to;
         let start = Start {
             facts,
             cleared,
+            given,
             message,
             request: asked.record(&response)?,
         };
@@ -284,4 +289,19 @@ impl Daemon {
         self.threads.borrow_mut().insert(handle, thread);
         Ok(response)
     }
+}
+
+/// What a new spawn is told ahead of its task.
+pub fn introduction(
+    handle: &str,
+    opening: String,
+    copied: Option<&Copied>,
+    handoff: &Handoff,
+) -> String {
+    let (first, last) = match copied {
+        Some(copied) => (Some(copied.introduction(handle)), None),
+        None => (None, handoff.introduction()),
+    };
+    let parts = first.into_iter().chain([opening]).chain(last);
+    Vec::from_iter(parts).join("\n\n")
 }

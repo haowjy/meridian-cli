@@ -60,11 +60,14 @@ Messages, reports, waits and permission requests, for a spawn and for a chat ali
   from another machine one who may control spawns here. A change of `[hub]` wakes everyone who is attached, so whoever loses
   that right stops counting at once. They count before the log is caught up with, which can take longer than they have. An
   `attach` that is suspended counts too, like a terminal that somebody left open and walked away from.
-- **The agent that asked hears why.** The report, which other agents read, names only each tool that was refused and who
-  refused it (`RefusedBy`). The arguments and the person's or the CLI's words are beside it in `ThreadState::refusals`, for a
-  person. What the CLI refused by itself (`permission.refused`) is among them. So a tool's name from an adapter must not have
+- **The agent that asked hears why.** The report, which other agents read, names only the tool and who
+  refused it (`RefusedBy`) for interactive permissions (`Person`, `Nobody`), keeping the arguments and the person's
+  words beside it in `ThreadState::refusals` for a person. What the CLI refused by itself (`RefusedBy::Cli`,
+  `permission.refused`) is shown with its detail and reason in the report too, so a lead knows what was blocked. So a tool's name from an adapter must not have
   its arguments in it: an ACP title often does (`tool_name` in `acp.rs`). Whoever waits in `spawn` or `spawn wait` isn't asked: they read there how to
   attach.
+- **Only a request that is nothing but a command is shown short** (`shown_command` in the engine's `events.rs`). One with any field that
+  its adapter doesn't name as minor is shown whole, such as Codex's for a host or Claude's outside of its sandbox.
 - **No agent is told what another asks for**: `keep_from_agents` takes it, and what was refused, out of every answer to one,
   after this machine has noted what another said, and `is_kept_from` drops the lines of a log, also in `forward.rs`, as an
   older build on the other machine sends them. No chat shows a notice for them.

@@ -181,7 +181,6 @@ pub const RULES: Rules = Rules {
                     &["places", "policy_file", "stores"],
                 ),
                 ("reading for an agent", &["files"]),
-                ("which version a CLI is", &["version"]),
                 ("connections and the home", &["transport"]),
                 ("text for a terminal", &["plain"]),
                 ("shim lock and detaching", &["lib"]),

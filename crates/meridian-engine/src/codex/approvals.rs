@@ -1,6 +1,7 @@
 //! What Codex asks its client to approve or to answer, and how each is allowed and declined.
 
 use crate::contract::text;
+use crate::events::shown_command;
 use serde_json::{Map, Value, json};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +36,29 @@ impl Approval {
             Self::Questions => "requestUserInput",
             Self::Elicitation => text(params, "/serverName").unwrap_or("mcp"),
         }
+    }
+
+    /// A command as Codex's own TUI shows it. That names the host and the permissions too where it asks for those (`networkApprovalContext`,
+    /// `additionalPermissions`), so with them all of the request is shown, as with input to a command that runs already.
+    pub(crate) fn shown(self, params: &Value) -> Option<String> {
+        const MINOR: &[&str] = &[
+            "kind",
+            "threadId",
+            "turnId",
+            "itemId",
+            "approvalId",
+            "startedAtMs",
+            "environmentId",
+            "cwd",
+            "reason",
+            "commandActions",
+            "proposedExecpolicyAmendment",
+            "proposedNetworkPolicyAmendments",
+            "availableDecisions",
+        ];
+        let is_new = text(params, "/kind").is_none_or(|it| it == "command");
+        (self == Self::Command && is_new)
+            .then(|| shown_command(params, MINOR, text(params, "/reason")))?
     }
 
     /// The result to answer with. Never one that holds for longer than this request.
@@ -81,6 +105,34 @@ impl Approval {
             Self::Permissions => is_empty(&result["permissions"]),
             Self::Questions => is_empty(&result["answers"]),
             Self::Elicitation => text(result, "/action") != Some("accept"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A person who isn't shown what else a command asks for allows it without knowing.
+    #[test]
+    fn a_command_is_shown_alone_only_where_it_is_all_that_is_asked_for() {
+        let shown = |more: Value| {
+            let mut params = json!({ "command": "curl x", "cwd": "/work", "reason": "to look" });
+            let more = more.as_object().unwrap().clone();
+            params.as_object_mut().unwrap().extend(more);
+            Approval::Command.shown(&params)
+        };
+        let alone = Some("curl x (to look)".to_owned());
+        assert_eq!(
+            shown(json!({ "kind": "command", "additionalPermissions": null })),
+            alone
+        );
+        for more in [
+            json!({ "networkApprovalContext": { "host": "x", "protocol": "https" } }),
+            json!({ "additionalPermissions": { "network": { "enabled": true } } }),
+            json!({ "kind": "stdin" }),
+        ] {
+            assert_eq!(shown(more.clone()), None, "{more}");
         }
     }
 }

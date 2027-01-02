@@ -101,7 +101,6 @@ impl Harness for Pi {
             // Only an extension asks: Pi has none of its own.
             supports_permissions: true,
             // A command that it left running may go on.
-            reports_background: false,
             takes_skills: true,
             takes_extensions: true,
             needs_program: false,
@@ -110,7 +109,6 @@ impl Harness for Pi {
             chat_client: ChatClient::InTheTui,
             closing_check: false,
             default_cache_lifetime_secs: None,
-            min_version: "1.11.0",
             new_instructions: NewInstructions::Taken,
         }
     }
@@ -562,6 +560,7 @@ impl PiAdapter {
             id: id.into(),
             tool: method.into(),
             detail: line.clone(),
+            summary: None,
         });
         let question = Question {
             method: method.into(),

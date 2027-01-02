@@ -177,6 +177,15 @@ fn head_of(spawn: &str, state: &ThreadState) -> String {
     if state.status == Status::Cancelled {
         head += "\nIt was stopped. Don't start it again unless you are asked to.";
     }
+    if state.status == Status::Failed
+        && state.native_id.is_some()
+        && state.cannot_continue.is_none()
+        && state.machine.is_none()
+    {
+        let program = Audience::Agent.program();
+        head +=
+            &format!("\nTo go on with it: `{program} spawn --continue {spawn} --prompt <text>`");
+    }
     if let Some(machine) = &state.machine {
         head += &format!("\nIt ran on {machine}, where the files that it names are.");
     }

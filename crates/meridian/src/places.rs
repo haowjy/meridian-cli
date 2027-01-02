@@ -60,11 +60,6 @@ pub enum Place {
 }
 
 impl Place {
-    pub fn path(&self) -> &Path {
-        let (Self::Named(path) | Self::Saved(path)) = self;
-        path
-    }
-
     pub fn look(&self) -> io::Result<PathBuf> {
         let real = match self {
             Self::Named(path) => look_at(path),
@@ -100,34 +95,5 @@ impl Places {
             })?;
         }
         Ok(())
-    }
-
-    /// What its agent has to be told, or it would work in the wrong tree: its commands run in `cwd`. `None` where both are
-    /// one directory. It names the files with instructions and doesn't quote them: in a worktree they are mostly the ones that
-    /// the CLI has loaded already.
-    pub fn instructions(&self) -> Option<String> {
-        if self.task_dir == self.cwd {
-            return None;
-        }
-        let (task_dir, cwd) = (plain_path(&self.task_dir), plain_path(&self.cwd));
-        let (task, start) = (task_dir.display(), cwd.display());
-        Some(format!(
-            "# Where you work\n\
-             \n\
-             Your task directory is {task}\n\
-             Do your work there: what you read, change, create, build, test and commit is in that directory, unless your \
-             task names another place.\n\
-             \n\
-             Your commands and tools don't start there. They start in {start}\n\
-             That is the root of the project, which others use too: change nothing there unless your task says so. A \
-             relative path means a file in it, not in your task directory. So:\n\
-             - Begin each command by changing the directory: `cd \"{task}\" && <command>`. Don't count on an earlier `cd`.\n\
-             - Give tools that take a path the full one, which begins with {task}\n\
-             \n\
-             The `AGENTS.md` or `CLAUDE.md` of your task directory, and those of the directories in it, count for your work \
-             there. Where they differ from what you were shown, read them before you begin.\n\
-             \n\
-             A spawn that you start works in your task directory as well, unless you give it another with --task-dir."
-        ))
     }
 }

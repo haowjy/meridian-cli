@@ -42,7 +42,6 @@ fn agy_is_launched_so_that_it_alone_writes_and_reads_no_commands() {
     let mode = SessionMode::Resume("native".into());
     let mut request = LaunchRequest::new(HarnessKind::Agy, mode, "/work".into());
     request.model = Some("gemini-4-hydrogen-low".into());
-    request.cli_version = Some("1.6.5".into());
     let plan = plan_launch(&request).unwrap();
     let args: Vec<_> = plan.args.iter().map(|arg| arg.to_str().unwrap()).collect();
     assert_eq!(args[..2], ["-p", ""]);

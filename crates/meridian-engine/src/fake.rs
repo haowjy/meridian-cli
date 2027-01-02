@@ -37,7 +37,6 @@ impl Harness for Fake {
             forks_apart: false,
             can_join_mid_execution: true,
             supports_permissions: true,
-            reports_background: true,
             takes_skills: false,
             takes_extensions: false,
             needs_program: false,
@@ -46,7 +45,6 @@ impl Harness for Fake {
             chat_client: ChatClient::InTheTui,
             closing_check: false,
             default_cache_lifetime_secs: None,
-            min_version: "0",
             new_instructions: NewInstructions::Taken,
         }
     }

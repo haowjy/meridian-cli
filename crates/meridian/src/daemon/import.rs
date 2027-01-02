@@ -68,6 +68,8 @@ pub struct Gone {
 pub struct Known {
     pub handle: String,
     pub project: String,
+    pub created_ms: u64,
+    pub old_ids: Vec<String>,
     pub imported: Option<KnownImport>,
 }
 

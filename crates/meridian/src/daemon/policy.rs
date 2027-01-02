@@ -7,6 +7,7 @@
 //!
 //! **What a CLI can't be held to is said**, as is what of a profile isn't applied: nothing that it denies is open without a word.
 
+use super::briefing::links_of;
 use super::launch::Texts;
 use super::requests::invalid;
 use super::settings::Project;
@@ -39,7 +40,7 @@ pub struct Held {
 }
 
 /// Mars writes both for nothing.
-fn chosen(name: &str) -> Option<&str> {
+pub fn chosen(name: &str) -> Option<&str> {
     Some(name).filter(|it| !matches!(*it, "auto" | "default"))
 }
 
@@ -156,6 +157,14 @@ fn tools_of(rule: &ToolRuleSpec, harness: HarnessKind) -> Option<&[String]> {
     }
 }
 
+/// What approval mode a start gets from what was chosen or its profile (`named`), else a chat's settings, else open.
+pub fn default_approval(named: Option<Approval>, mode: LaunchMode, project: &Project) -> Approval {
+    let settings = (mode == LaunchMode::NativeTui)
+        .then_some(project.config.effective_config.primary.approval)
+        .flatten();
+    named.or(settings).unwrap_or_default()
+}
+
 /// Into the recipe goes what it comes to: its limits, for all that it starts, and the policy, whose text goes with the others. `rules`
 /// are those of its profile.
 pub fn hold(
@@ -178,12 +187,11 @@ pub fn hold(
              codex or agy, or have a person start it with --approval open"
         )));
     }
-    let named = recipe.approval_override;
-    let named = match (named, rules) {
+    let named = match (recipe.approval_override, rules) {
         (None, Some(rules)) => rules.approval()?,
-        _ => named,
+        (named, _) => named,
     };
-    let wanted = named.or_else(|| primary?.approval).unwrap_or_default();
+    let wanted = default_approval(named, recipe.mode, project);
     let approval = wanted.min(most);
     if approval < wanted && named.is_some() {
         notes.push(format!(
@@ -194,6 +202,10 @@ pub fn hold(
     recipe.limits.approval = approval;
     let mut policy = Policy {
         approval,
+        allow_native_subagents: config
+            .harness
+            .get(name)
+            .is_some_and(|it| it.allow_native_subagents),
         ..Policy::default()
     };
     if !holds(cli, approval) {
@@ -204,9 +216,12 @@ pub fn hold(
     }
 
     let execution = rules.map(|it| &it.execution);
-    let effort = recipe.effort_override.as_deref();
-    let effort = effort.or_else(|| execution?.effort.as_deref());
-    let effort = effort.or_else(|| Some(primary?.effort?.as_str()));
+    // Mars was told of `effort_override` and a chat's settings, and names the level that the model has, or none where it takes none. `agy`
+    // refuses one that isn't the one in the model's name.
+    let effort = match execution {
+        Some(it) => it.effort.as_deref(),
+        None => (recipe.effort_override.as_deref()).or_else(|| Some(primary?.effort?.as_str())),
+    };
     // A fork's parent may have been a chat, and gone by the settings for one.
     let of_parent = recipe.effort.as_deref().filter(|_| recipe.fork.is_some());
     let effort = effort.or(of_parent).and_then(chosen);
@@ -254,6 +269,12 @@ fn add_folders(policy: &mut Policy, recipe: &Recipe, project: &Project, notes: &
             )),
         }
     }
+    // A session names files in its work item's directory by a link in the first, and the directory is in one of the others.
+    policy.folders.push(plain_path(&links_of(project)));
+    let (contexts, missing) = project.contexts();
+    let open = contexts.iter().filter(|it| it.is_open);
+    policy.folders.extend(open.map(|it| it.path.clone()));
+    notes.extend(missing.iter().cloned());
     if !policy.approval.is_open() {
         let all = [&places.cwd].into_iter().chain(&policy.folders);
         let mut repositories: Vec<_> = all

@@ -90,7 +90,7 @@ impl<'a> Scene<'a> {
     }
 
     fn told(&self) -> String {
-        format!("Your task directory is {}", self.tree.display())
+        format!("Your task directory: `{}`", self.tree.display())
     }
 }
 
@@ -112,7 +112,7 @@ fn a_cli_starts_in_the_project_and_its_agent_knows_where_it_works(cli: &Cli) {
         let asked = requests.last().expect("a request with tools");
         assert_eq!(
             asked.matches(&scene.told()).count(),
-            1,
+            if how == "--fork" { 2 } else { 1 },
             "{} {how}: {asked}",
             cli.name
         );
@@ -257,7 +257,7 @@ fn live_places_of_agy_that_summarizes() {
     // More than it would take in one file.
     let filler = "One more line of what this agent is told.\n".repeat(1_000);
     fs::write(&own, format!("You are Heron-58.\n{filler}")).unwrap();
-    let told = scene.told();
+    let told = "`$MERIDIAN_TASK_DIR` holds it";
     let ends = |handle: &str, how: &str| {
         let state = scene.home.end(handle);
         assert_eq!(state.status, Status::Ok, "{how}: {state:?}");
@@ -271,7 +271,7 @@ fn live_places_of_agy_that_summarizes() {
         for asked in &asked {
             let system = asked["systemInstruction"].to_string();
             let messages = asked["contents"].to_string();
-            for text in ["You are Heron-58.", &told] {
+            for text in ["You are Heron-58.", told] {
                 assert_eq!(system.matches(text).count(), 1, "{how}: {text}: {system}");
                 assert!(!messages.contains(text), "{how}: {text}: {messages}");
             }

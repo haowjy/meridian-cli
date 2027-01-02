@@ -20,7 +20,6 @@
 //! its caller's or the daemon's. The shell has 10 seconds and is ended with all it started; what else it prints is
 //! skipped.
 
-use super::clearance::Seen;
 use super::courier::{Turns, until};
 use super::describe::Reader;
 use super::environment::Environment;
@@ -120,6 +119,9 @@ impl Daemon {
         // Before anything runs for it.
         let caller = self.starter(asked, &start)?;
         self.takes_new_work()?;
+        if let Some(work) = &start.task.work {
+            super::launch::check_work(work)?;
+        }
         let mut new = start.spawn.clone();
         let named = new.task_dir.take().unwrap_or_default();
         let (project, task_dir) = match &start.project {
@@ -176,25 +178,16 @@ impl Daemon {
                 .await?;
             self.must_have_program(&prepared, &about_path)?;
             prepared.warnings.extend(elsewhere);
-            let look = async |asked: &mut Asked| {
-                if let Some(answer) = self.known_start(asked, id)? {
-                    return Ok(Seen::Answer(answer));
-                }
-                asked.caller = self.starter(asked, &start)?;
-                Ok(Seen::Launch(
-                    self.launching(&asked.caller, &prepared, &start.task)?,
-                    (),
-                ))
-            };
-            let cleared = self.clear(asked, look).await?;
-            Ok::<_, io::Error>((prepared, cleared))
+            Ok::<_, io::Error>(prepared)
         };
         let guest = self.guests.get(&id.0);
-        let (prepared, cleared) = self.guests.in_turn(&guest, prepare).await?;
-        let cleared = match cleared {
-            Seen::Answer(answer) => return Ok(answer),
-            Seen::Launch(cleared, ()) => cleared,
-        };
+        let prepared = self.guests.in_turn(&guest, prepare).await?;
+        self.identify_again(asked)?;
+        if let Some(answer) = self.known_start(asked, id)? {
+            return Ok(answer);
+        }
+        asked.caller = self.starter(asked, &start)?;
+        let cleared = self.clear_spawn(asked, &prepared, &start.task)?;
         let report_to = ReportTo {
             machine: id.0.clone(),
             kind: kind_of(asked)?,
@@ -238,7 +231,7 @@ impl Daemon {
             env,
             &self.home.root,
             &self.home.launchers(),
-            root,
+            Vec::new(),
             String::new(),
         )?;
         let path = env.iter().find(|(name, _)| is_variable(name, "PATH"));

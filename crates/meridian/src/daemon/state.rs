@@ -8,7 +8,7 @@ use super::from::Chosen;
 use super::held::{HeldMessage, HeldMessages};
 use super::import::{Gone, Imported};
 use super::offers::{ChatOffer, Offers};
-use super::permissions::shortened;
+use super::permissions::{shorten, shortened};
 use super::receipts::Receipts;
 use crate::hub::keys::Kind;
 use crate::limits::{Audience, Limits, Who, is_handle};
@@ -20,9 +20,7 @@ use crate::wire::{
     ShimCommand, Status, TerminalInfo, Undelivered,
 };
 use meridian_engine::LaunchMode;
-use meridian_engine::adapter::{
-    Approval, ChatClient, HarnessKind, LaunchRequest, SessionMode, capabilities,
-};
+use meridian_engine::adapter::{Approval, ChatClient, HarnessKind, capabilities};
 use meridian_engine::core::ExecutionText;
 use meridian_engine::events::HarnessEvent;
 use serde::{Deserialize, Serialize};
@@ -130,20 +128,6 @@ pub struct Recipe {
 }
 
 impl Recipe {
-    /// For an engine to plan, less what its thread adds.
-    pub fn request(&self) -> LaunchRequest {
-        let mode = match (&self.resume, &self.fork) {
-            (Some(native_id), _) => SessionMode::Resume(native_id.clone()),
-            (None, Some(parent)) => SessionMode::Fork(parent.clone()),
-            (None, None) => SessionMode::Fresh,
-        };
-        LaunchRequest {
-            model: self.model_there().map(str::to_owned),
-            cli_path: self.program.clone(),
-            ..LaunchRequest::new(self.harness, mode, self.places.cwd.clone())
-        }
-    }
-
     /// What to tell the harness.
     pub fn model_there(&self) -> Option<&str> {
         self.harness_model.as_deref().or(self.model.as_deref())
@@ -1434,11 +1418,6 @@ impl State {
         }
     }
 
-    /// Whether a process by this recipe goes on with a conversation that may not go by its instructions.
-    pub fn may_lack(&self, recipe: &Recipe) -> bool {
-        recipe.may_miss_in(self.instructions_held.as_deref())
-    }
-
     fn start(&mut self, proc_num: u32, attempt_id: String, runs: Runs, ts_ms: u64) {
         self.rebuild_recipe_on_next_start = false;
         self.idle = None;
@@ -1663,13 +1642,19 @@ impl State {
                 }
             }
             HarnessEvent::BackgroundChanged { running } => self.process.background = running,
-            HarnessEvent::PermissionOpened { id, tool, detail } => {
+            HarnessEvent::PermissionOpened {
+                id,
+                tool,
+                detail,
+                summary,
+            } => {
                 let (process, line) = (self.process.proc_num, self.process.read.line);
                 self.process.permissions.push(Permission {
                     id: format!("{process}.{line}"),
                     harness_id: id,
                     tool,
                     detail,
+                    summary,
                     opened_ms: at_ms,
                 })
             }
@@ -1677,9 +1662,13 @@ impl State {
                 self.process.permissions.retain(|it| it.harness_id != id)
             }
             HarnessEvent::PermissionRefused {
-                tool, detail, why, ..
+                tool,
+                detail,
+                summary,
+                why,
+                ..
             } => {
-                self.refused(tool, detail, RefusedBy::Cli, Some(why));
+                self.refused(tool, detail, summary, RefusedBy::Cli, Some(why));
             }
             HarnessEvent::ExecutionCompleted { .. } => {
                 self.end_execution(&MessageState::Answered);
@@ -1796,16 +1785,31 @@ impl State {
         };
         let permission = self.process.permissions.remove(at);
         if !allow {
-            self.refused(permission.tool, permission.detail, by, why);
+            self.refused(
+                permission.tool,
+                permission.detail,
+                permission.summary,
+                by,
+                why,
+            );
         }
     }
 
-    fn refused(&mut self, tool: String, detail: Value, by: RefusedBy, why: Option<String>) {
+    fn refused(
+        &mut self,
+        tool: String,
+        detail: Value,
+        mut summary: Option<String>,
+        by: RefusedBy,
+        why: Option<String>,
+    ) {
         let detail = shortened(detail);
+        summary.iter_mut().for_each(shorten);
         let refusal = RefusedTool {
             tool,
             by,
             detail,
+            summary,
             why,
         };
         self.on_open_assignment(|assignment| assignment.refusals.push(refusal));

@@ -9,15 +9,9 @@ mod home;
 
 use chats::{CLAUDE, Chat};
 use home::Home;
-#[cfg(unix)]
-use meridian::wire::Accepted;
 use serde_json::Value;
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
-#[cfg(unix)]
-use std::{process::Stdio, time::Duration};
 
 /// With a directory of its own for what Claude saves.
 struct Claude {
@@ -48,17 +42,6 @@ impl Claude {
         let given = serde_json::from_str(&chat.given).unwrap();
         chat.exit();
         given
-    }
-
-    /// One that runs this to say its version.
-    #[cfg(unix)]
-    fn program(&self, name: &str, version: &str) -> String {
-        let path = self.home.work.path().join(name);
-        let version = format!("[ \"$1\" = --version ] && {{ {version}; exit; }}");
-        let script = format!("#!/bin/sh\n{version}\nexec {} \"$@\"\n", CLAUDE[3]);
-        std::fs::write(&path, script).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        path.to_str().unwrap().to_owned()
     }
 
     /// The first chat, which Claude has saved.
@@ -104,6 +87,37 @@ fn a_changed_claude_session_is_launched_so_for_good_and_another_as_ever() {
     }
 }
 
+/// To give it its instructions anew costs the whole prompt cache, and nobody would notice that it was for nothing.
+#[test]
+fn a_session_gets_its_profile_anew_only_for_another_effort() {
+    let claude = Claude::new();
+    let settings = claude.home.root.path().join("config.toml");
+    std::fs::write(settings, "[primary]\neffort = \"high\"\n").unwrap();
+    let effort = |given: &[String]| {
+        let at = given.iter().position(|it| it == "--effort");
+        at.map(|it| given[it + 1].clone())
+    };
+    claude.define("Say RUBY.");
+    let first = claude.begin();
+    assert_eq!(effort(&first).as_deref(), Some("high"), "{first:?}");
+
+    claude.define("Say COBALT.");
+    for same in [&[][..], &["--effort", "high"], &["--model", "claude/haiku"]] {
+        let given = claude.launch(&[&["--continue", "c1"], same].concat());
+        assert!(!is_renewed(&given), "{same:?}: {given:?}");
+        assert_eq!(effort(&given).as_deref(), Some("high"), "{given:?}");
+    }
+    let low = claude.launch(&["--continue", "c1", "--effort", "low"]);
+    assert!(is_renewed(&low), "{low:?}");
+    assert_eq!(effort(&low).as_deref(), Some("low"), "{low:?}");
+
+    // Mars names none where the model takes none.
+    let policy = claude.home.work.path().join("policy.json");
+    std::fs::write(policy, r#"{ "effort": null }"#).unwrap();
+    let none = claude.launch(&["--continue", "c1", "--effort", "max"]);
+    assert_eq!(effort(&none), None, "{none:?}");
+}
+
 /// Its session can't be found for a while, and what is started in its place never runs.
 #[test]
 fn a_claude_session_that_failed_to_begin_again_is_not_taken_for_a_new_one() {
@@ -118,13 +132,6 @@ fn a_claude_session_that_failed_to_begin_again_is_not_taken_for_a_new_one() {
     let failed = home::said_by(&mut claude.command(&missing));
     std::fs::rename(&away, &saved).unwrap();
     assert!(!failed.status.success(), "{failed:?}");
-    // It is asked for its version, though that start went on with nothing.
-    #[cfg(unix)]
-    {
-        let old = claude.program("old", "echo 2.1.252");
-        let given = claude.launch(&["--continue", "c1", "--program", &old]);
-        assert!(!is_renewed(&given), "{given:?}");
-    }
     let given = claude.launch(&["--continue", "c1", "--program", CLAUDE[3]]);
     assert!(is_renewed(&given), "{given:?}");
 }
@@ -151,41 +158,6 @@ fn a_session_is_looked_for_where_the_configuration_has_it_saved() {
         claude.home.run(&["config", "reload"]);
         goes_on(claude.home.command(&["--continue", "c1"]));
     }
-}
-
-/// What its CLI can do is asked before the fork, and its parent may go on by another CLI meanwhile.
-#[cfg(unix)]
-#[test]
-fn a_fork_goes_by_the_cli_that_it_is_started_with() {
-    let claude = Claude::new();
-    let work = claude.home.work.path();
-    let program = |name: &str, version: &str| claude.program(name, version);
-    claude.define("Say RUBY.");
-    claude.begin();
-    claude.define("Say COBALT.");
-    let new = program("new", "echo 99.0.0");
-    let given = claude.launch(&["--continue", "c1", "--model", "sonnet", "--program", &new]);
-    assert!(is_renewed(&given));
-
-    let slow = "touch asked; while [ ! -e answer ]; do sleep 0.01; done; echo 99.0.0";
-    program("new", slow);
-    let mut fork = claude.command(&["spawn", "--bg", "--fork", "c1", "--prompt", "go", "--json"]);
-    let fork = fork.stdout(Stdio::piped()).spawn().unwrap();
-    while !work.join("asked").exists() {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let old = program("old", "echo 2.0.0");
-    assert!(!is_renewed(&claude.launch(&[
-        "--continue",
-        "c1",
-        "--program",
-        &old
-    ])));
-    std::fs::write(work.join("answer"), "").unwrap();
-    let fork = home::output_of(fork);
-    let accepted: Accepted = serde_json::from_slice(&fork.stdout).unwrap();
-    let warned = |it: &String| it.contains("may keep its old ones");
-    assert!(accepted.warnings.iter().any(warned), "{accepted:?}");
 }
 
 /// Codex goes by what is in a conversation's history.

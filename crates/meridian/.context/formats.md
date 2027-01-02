@@ -25,7 +25,10 @@ the wire, or a CLI. A build may be older or newer than whoever wrote what it rea
     project.
   - **`config.toml` is changed under `locks/user-config.lock`** (`config/edit.rs`).
 
-  Python's own are `projects/`, `context/` and the rest: write nothing there, and take no lock there. An import reads `projects/` (`python.rs`). This program's own are `state/`, `run/`, `secrets/`, `hub/`, `clients/`
+  - **The link to what a session works on is `projects/<project>/sessions/<ID>/work`** (`WorkLink` in `briefing.rs`). An ID is given out
+    once, so no directory there is both programs', and Python passes over one that has none of its own files.
+
+  Python's own are the rest of `projects/`, `context/` and everything else: write nothing there, and take no lock there. An import reads `projects/` (`python.rs`). This program's own are `state/`, `run/`, `secrets/`, `hub/`, `clients/`
   and `bin/meridian`.
 - **The shim's part of `wire.rs` is a promise once `meridian-next` is released**: what its stdin carries, the
   greeting, the commands and the log's lines. A shim keeps its build while daemons are replaced, so either side may be
@@ -41,8 +44,6 @@ the wire, or a CLI. A build may be older or newer than whoever wrote what it rea
   see [which payloads can be cut](../../meridian-engine/.context/clis.md#tool-calls-in-the-feed).
   The journal keeps none of these fields. The state reader skips payloads before the tagged event is decoded,
   including after restart; forwarding still reads the original line.
-  `meridian-next attach p1` shows short plain-text call summaries, labels subagent calls and shows reported
-  failures. Use `meridian-next attach --tui p1` to open the native conversation for details.
 - **A build refuses a start that it can't read all of**, from a program on its own machine and from another one: `NewSpawn`,
   `ChatStartRequest` and what else a start is made of have `deny_unknown_fields`, and so has every type inside them, as it doesn't reach into those. Leave out a new field there where it has no value
   (`skip_serializing_if`), or an older build refuses every start. One for another machine is journaled as it was asked for (`There::start`): a build that

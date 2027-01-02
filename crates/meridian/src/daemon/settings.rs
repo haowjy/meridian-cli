@@ -2,6 +2,7 @@
 //! starting warm threads by a new one.
 
 use super::confirmed::unconfirmed;
+use super::context::ContextFolder;
 use super::requests::{Asked, invalid};
 use super::state::{Created, Fact};
 use super::{Daemon, Shared};
@@ -20,7 +21,7 @@ use crate::wire::{
 use meridian_engine::adapter::{HarnessKind, capabilities};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tokio::sync::watch;
 use tokio::task::yield_now;
 
@@ -36,6 +37,10 @@ pub struct Project {
     /// Absent outside of any project.
     pub root: Option<PathBuf>,
     pub config: Arc<CompiledConfig>,
+    /// Meridian's.
+    pub home: PathBuf,
+    /// Resolved once for this project's effective configuration.
+    pub(super) contexts: OnceLock<(Vec<ContextFolder>, Vec<String>)>,
 }
 
 impl Project {
@@ -48,7 +53,11 @@ impl Project {
         let config = self.config;
         let config = config.with_variables(ReadBy::Launch, caller.is_owner(), variable);
         let config = config.map_err(|problem| invalid(problem.to_string()))?;
-        Ok(Self { config, ..self })
+        Ok(Self {
+            config,
+            contexts: OnceLock::new(),
+            ..self
+        })
     }
 
     /// A thread that begins in it, none of whose processes gets more than this.
@@ -105,7 +114,7 @@ fn env_notice(root: Option<&Path>, config: &CompiledConfig) -> Option<ConfigNoti
     };
     let (code, message) = match is_declined {
         true => ("declined_env", declined()),
-        false => ("unconfirmed_env", unconfirmed(root, config, true)?),
+        false => ("unconfirmed_env", unconfirmed(root, config)?),
     };
     Some(ConfigNotice {
         code: code.to_owned(),
@@ -168,6 +177,8 @@ impl Daemon {
             shared: identity.shared,
             root,
             config,
+            home: self.home.root.clone(),
+            contexts: OnceLock::new(),
         })
     }
 
@@ -180,6 +191,8 @@ impl Daemon {
             shared: state.project_shared,
             root: state.project_root.clone(),
             config: self.configuration(state.project_root.as_deref())?,
+            home: self.home.root.clone(),
+            contexts: OnceLock::new(),
         })
     }
 

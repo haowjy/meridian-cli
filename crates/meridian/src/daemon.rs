@@ -1,6 +1,7 @@
 //! The one daemon of a home. It alone writes threads' journals, and learns what CLIs do only from
 //! their shims' logs. All of it runs on one thread, so what has no `await` in it can't interleave.
 
+mod briefing;
 mod callers;
 mod chat_start;
 mod chats;
@@ -27,7 +28,6 @@ mod hub_requests;
 mod hub_trust;
 pub mod import;
 mod index;
-mod instructions;
 mod launch;
 mod link;
 mod live;
@@ -66,7 +66,6 @@ use crate::transport::{
     Connection, DaemonKey, HOME_VARIABLE, Home, Listener, STATE_VERSION, VERSION_FILE,
     check_version, error, names_in, replace_private,
 };
-use crate::version;
 use crate::wire::{ClientRequest, ClientResponse, Opening, Refusal, now_ms};
 use chats::Chats;
 use forward::Route;
@@ -90,7 +89,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use thread::{GoesBy, Thread, Visit};
 use tokio::sync::{Mutex, Notify};
-use tokio::task::{LocalSet, spawn_blocking, spawn_local, yield_now};
+use tokio::task::{LocalSet, spawn_local, yield_now};
 use tokio::time::{Instant, interval, sleep};
 use waits::Waits;
 
@@ -503,12 +502,6 @@ impl Daemon {
         {
             daemon_log!("can't delete the plugins of chats that have ended: {error}");
         }
-        let records = self.home.root.join("run");
-        spawn_blocking(move || {
-            if let Err(error) = version::clean_up(&records) {
-                daemon_log!("can't clean up in {}: {error}", records.display());
-            }
-        });
         self.follow_up();
         self.forget_closed();
         Ok(())

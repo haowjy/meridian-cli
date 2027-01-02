@@ -2,28 +2,33 @@
 
 use super::args::Args;
 use super::session::find;
-use super::{Action, Commands, Common, DONE, Reply, action};
+use super::{Action, Common, DONE, Entry, Reply, action};
 use crate::session_search::{Found, One, Scope, across, conversations, in_one};
 use std::io;
 
-pub const COMMANDS: Commands = Commands {
-    usage: "  meridian-next session search <text> [--workspace | --global | --work <name>] [--limit <n>]
+pub const COMMANDS: &[Entry] = &[Entry {
+    name: "session search",
+    summary: "search across sessions or within one session",
+    usage: "\
+usage:
+  meridian-next session search <text> [--workspace | --global | --work <name>] [--limit <n>]
   meridian-next session search <text> <session> [--limit <n>]
   meridian-next session search <text> --file <path> [--limit <n>]
-      Find where something was said or done, each place with the command that opens it: `session search \"retry limit\"`.
-      Of this project's sessions, or of those named below, it finds words in the newest sessions first. Several words have to stand
-      side by side, signs between them don't count (`a-b` finds `a_b`), and the last word may go on if it has three letters or
-      more: `retr` finds `retry`, but not `autoretry`. What was said in the last moments may be missing; then the second line says
-      so and the next search finds it. A change or deletion made outside Meridian may also be found only by the search after.
-      In one session, named as for `session log`, it finds any piece of text, from the beginning on.
-      --workspace                  the projects in this one's [workspace] too
-      --global                     every project on this machine
-      --work <name>                only the sessions of this work item
-      --limit <n>                  at most so many places: 100, or in one session all of them
-      --file <path>                in this file, which one of the CLIs wrote
-",
-    parse: &[("session search", parse)],
-};
+
+  Find where something was said or done, each place with the command that opens it: `session search \"retry limit\"`.
+  Of this project's sessions, or of those named below, it finds words in the newest sessions first. Several words have to stand
+  side by side, signs between them don't count (`a-b` finds `a_b`), and the last word may go on if it has three letters or
+  more: `retr` finds `retry`, but not `autoretry`. What was said in the last moments may be missing; then the second line says
+  so and the next search finds it. A change or deletion made outside Meridian may also be found only by the search after.
+  In one session, named as for `session log`, it finds any piece of text, from the beginning on.
+
+  --workspace             the projects in this one's [workspace] too
+  --global                every project on this machine
+  --work <name>           only the sessions of this work item
+  --limit <n>             at most so many places: 100, or in one session all of them
+  --file <path>           in this file, which one of the CLIs wrote",
+    parse,
+}];
 
 fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
     let scope = Scope {

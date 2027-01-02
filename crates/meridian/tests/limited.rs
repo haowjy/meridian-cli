@@ -231,7 +231,8 @@ fn skills_are_asked_for_again_as_they_were_named() {
             assert!(it["agent"].is_null(), "{it}");
             let told = it["system_prompt_hash"].as_str().unwrap();
             let told = std::fs::read_to_string(home.project().join("inputs").join(told)).unwrap();
-            (told, may_spawn)
+            let own = told.split("\n\n").next().unwrap().to_owned();
+            (own, may_spawn)
         });
     let first = ("Test.".to_owned(), true);
     let then = ("Test more.".to_owned(), false);

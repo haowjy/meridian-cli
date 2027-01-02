@@ -1,7 +1,7 @@
 //! Claude's TUI, and the hooks that tell Meridian where it is.
 
 use super::{CHAT, Instructions, Plugin, Tui, TuiRequest, names_any, utf8};
-use crate::claude::{Claude, NOT_THE_FIRST, policy as claude_policy};
+use crate::claude::{Claude, NOT_THE_FIRST, be_an_agent, policy as claude_policy};
 use serde_json::{Value, json};
 
 const FILES: [(&str, &str); 4] = [
@@ -121,5 +121,7 @@ fn args(request: &TuiRequest) -> Result<Vec<String>, &'static str> {
     let args = args.chain([session, native_id]).chain(model);
     let args = args.chain(changed.into_iter().flatten());
     let args = args.map(str::to_owned).chain(claude_policy::args(policy));
+    let agent = request.agent.map(be_an_agent);
+    let args = args.chain(agent.into_iter().flatten());
     Ok(args.chain(passed.iter().cloned()).collect())
 }

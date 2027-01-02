@@ -24,10 +24,13 @@ pub const ANEW: &str = "--anew";
 /// What was read is kept so often.
 const KEEP: Duration = Duration::from_secs(2);
 
-pub const USAGE: &str = "  meridian-next session index [--anew]
-      Bring the index for `session search` up to date. Searches do that by themselves, in the background; this shows what goes wrong.
-      --anew                       delete it first, and make it again from all conversations
-";
+pub const USAGE: &str = "\
+usage:
+  meridian-next session index [--anew]
+
+  Bring the index for `session search` up to date. Searches do that by themselves, in the background; this shows what goes wrong.
+
+  --anew                  delete it first, and make it again from all conversations";
 
 /// Start one in the background, unless one runs. It gets nothing of this program's: no agent's identity, as it goes on after that.
 pub fn start(home: &Home, anew: bool) -> io::Result<()> {

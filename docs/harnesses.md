@@ -840,11 +840,9 @@ offers `compact-now` only if the latest response's input reaches `compact_min_to
 [that size](notifications.md#small-sessions-may-go-cold) gets no reminder or ping. Start agy in a herdr terminal or tmux pane and leave it in the foreground
 there so Meridian can verify the terminal. If the model chooses `compact-now`, Meridian types
 `/compact` while the cache is warm. Meridian leaves tmux copy mode, clears the input box,
-types `/compact`, checks for exactly `/compact` and its active slash suggestion before sending
-Enter, and waits up to three minutes for confirmation. This works with a custom statusline.
+types `/compact`, presses Enter, and waits up to three minutes for confirmation. This works with a custom statusline.
 A draft left in the input box is deleted, not saved: send or copy it before you step away.
-If Meridian skips compaction after typing, `/compact` can remain in the box. Leave the terminal
-alone while compaction is running. Outside herdr or tmux, the reminder still asks for the update but does not offer
+Leave the terminal alone while compaction is running. Outside herdr or tmux, the reminder still asks for the update but does not offer
 to compact.
 
 When idle prompts end (after `compact-now`, `stop-waiting`, the last ping, a cold deadline,

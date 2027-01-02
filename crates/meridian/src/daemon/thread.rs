@@ -10,10 +10,10 @@ use super::state::{
     ProcessState, RequestRecord, State,
 };
 use crate::platform::create_private;
-use crate::transport::{error, hash, replace_private};
+use crate::transport::{error, replace_private};
 use crate::wire::{
-    Awaited, Cursor, KeptOpen, LastMessage, LogEvent, LogLine, Permission, Status, TerminalInfo,
-    ThreadState, now_ms, utc,
+    Awaited, Cursor, KeptOpen, LastMessage, LogEvent, LogLine, Permission, RefusedBy, Status,
+    TerminalInfo, ThreadState, now_ms, utc,
 };
 use meridian_engine::adapter::HarnessKind;
 use meridian_engine::events::HarnessEvent;
@@ -202,8 +202,8 @@ impl Thread {
     }
 
     /// Keep a large text that processes are started with, once however many start with it, by the hash that recipes name.
-    pub fn keep_input(&self, text: &str) -> io::Result<()> {
-        let path = self.input_path(&hash(text));
+    pub fn keep_input(&self, name: &str, text: &str) -> io::Result<()> {
+        let path = self.input_path(name);
         if !path.exists() {
             fs::create_dir_all(&self.inputs)?;
             replace_private(&path, text.as_bytes())?;
@@ -608,11 +608,11 @@ impl Thread {
                         kept = held.map(Fact::ProcessHeld).into_iter().collect();
                     }
                     LogEvent::Harness(event) => match visit_of(event) {
-                        Ok(it) => kept = visit(self, proc_num, it)?.facts,
-                        Err(event) if is_kept(&event) => {
+                        SeenEvent::Visit(it) => kept = visit(self, proc_num, it)?.facts,
+                        SeenEvent::Other(event) if is_kept(&event) => {
                             kept = self.kept_facts(event, line.ts_ms)?;
                         }
-                        Err(event) => seen = Some((event, line.ts_ms)),
+                        SeenEvent::Other(event) => seen = Some((event, line.ts_ms)),
                     },
                     LogEvent::ProxyReady { url } => kept = vec![Fact::ServerReady { url }],
                     LogEvent::ServerExited { error } => {
@@ -823,9 +823,13 @@ impl Thread {
                 others.push(format!("(Another reply: {place})"));
             }
         }
-        // An agent reads this, so it has nothing of what was refused, nor anybody's words.
+        // A person's words and interactive permission arguments stay out of other agents' reports;
+        // what a CLI refused by itself is shown so a lead knows what was blocked.
         let refusals = assignment.refusals.iter();
-        others.extend(refusals.map(|it| format!("(Not allowed: {}, {})", it.tool, it.by.cause())));
+        others.extend(refusals.map(|it| match it.by {
+            RefusedBy::Cli => format!("({it})"),
+            _ => format!("(Not allowed: {}, {})", it.tool, it.by.cause()),
+        }));
         let running = assignment.running.iter();
         others.extend(running.map(|spawn| format!("(Still running: {spawn})")));
         if !others.is_empty() {
@@ -973,6 +977,8 @@ impl Thread {
         };
         for permission in &mut permissions {
             room.fit_value(&mut permission.detail, &self.log_path());
+            let shown = permission.summary.take();
+            permission.summary = shown.map(|it| room.fit(&it, &self.log_path()));
         }
         let mut refusals = found.map_or(Vec::new(), |it| it.refusals.clone());
         for refusal in &mut refusals {
@@ -1077,8 +1083,13 @@ fn terminal_label(terminal: &TerminalInfo) -> Option<&str> {
     }
 }
 
+enum SeenEvent {
+    Visit(Visit),
+    Other(HarnessEvent),
+}
+
 /// Of an event that tells where a process is, or what a conversation there goes by.
-fn visit_of(event: HarnessEvent) -> Result<Visit, HarnessEvent> {
+fn visit_of(event: HarnessEvent) -> SeenEvent {
     let (native_id, told_by, shown, goes_by, begins) = match event {
         HarnessEvent::ConversationHeld {
             native_id,
@@ -1095,9 +1106,9 @@ fn visit_of(event: HarnessEvent) -> Result<Visit, HarnessEvent> {
             name,
             told_by,
         } => (native_id, told_by, false, GoesBy::Told(name), false),
-        other => return Err(other),
+        other => return SeenEvent::Other(other),
     };
-    Ok(Visit {
+    SeenEvent::Visit(Visit {
         native_id,
         told_by,
         shown,

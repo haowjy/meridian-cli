@@ -9,9 +9,7 @@ mod opencode;
 mod pi;
 mod replay;
 
-use meridian_engine::adapter::{
-    AcpProgram, HarnessKind, LaunchError, LaunchRequest, SessionMode, capabilities, plan_launch,
-};
+use meridian_engine::adapter::{AcpProgram, HarnessKind, LaunchRequest, SessionMode, plan_launch};
 use meridian_engine::events::HarnessEvent as Event;
 use replay::*;
 use serde_json::{Value, json};
@@ -162,7 +160,6 @@ fn launches_say_what_was_asked() {
     let mut request = LaunchRequest::new(HarnessKind::Claude, mode, "/work".into());
     request.model = Some("haiku".into());
     request.account_dir = Some("/accounts/work".into());
-    request.cli_version = Some("2.1.358 (Claude Code)".into());
     let line = |request: &LaunchRequest| {
         let plan = plan_launch(request).unwrap();
         let args: Vec<_> = plan.args.iter().map(|arg| arg.to_str().unwrap()).collect();
@@ -174,7 +171,8 @@ fn launches_say_what_was_asked() {
         "-p --input-format stream-json --output-format stream-json --verbose \
          --include-partial-messages --permission-prompt-tool stdio "
             .to_owned()
-            + &format!("--resume {native} --model haiku --dangerously-skip-permissions")
+            + &format!("--resume {native} --model haiku --dangerously-skip-permissions ")
+            + "--disallowedTools=Agent(Explore),Agent(Plan),Agent(General-purpose),Agent(general-purpose)"
     );
     request.mode = SessionMode::Fork(native.into());
     let (fork, _) = line(&request);
@@ -182,6 +180,12 @@ fn launches_say_what_was_asked() {
     assert_eq!(
         fork,
         args.replace(&resumes, &format!("{resumes} --fork-session"))
+    );
+    request.policy.allow_native_subagents = true;
+    request.policy.denied_tools.push("Write".into());
+    assert_eq!(
+        line(&request).0.split_once("--disallowedTools=").unwrap().1,
+        "Write"
     );
     let expected = [
         ("CLAUDE_CONFIG_DIR", "/accounts/work"),
@@ -191,14 +195,8 @@ fn launches_say_what_was_asked() {
         env,
         expected.map(|(name, value)| (name.into(), value.into()))
     );
-    let found = "2.1.99 (Claude Code)".to_owned();
-    request.cli_version = Some(found.clone());
-    let oldest = capabilities(HarnessKind::Claude).min_version;
-    let too_old = LaunchError::UnsupportedVersion { found, oldest };
-    assert_eq!(plan_launch(&request).unwrap_err(), too_old);
 
-    let mut request = LaunchRequest::new(HarnessKind::Codex, SessionMode::Fresh, "/work".into());
-    request.cli_version = Some("codex-cli 0.180.0".into());
+    let request = LaunchRequest::new(HarnessKind::Codex, SessionMode::Fresh, "/work".into());
     assert_eq!(
         line(&request).0,
         "app-server --stdio -c allow_login_shell=false -c approval_policy=\"never\" -c sandbox_mode=\"danger-full-access\""

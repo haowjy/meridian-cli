@@ -49,7 +49,7 @@ fn about(env: &EnvReview) -> String {
     let variables = env.variables.iter();
     let variables = variables.map(|it| (visible(&it.name), it));
     let folders = env.folders.iter();
-    let folders = folders.map(|it| (format!("[workspace.{}] path", visible(&it.name)), it));
+    let folders = folders.map(|it| (format!("[{}]", visible(&it.name)), it));
     for (name, EnvVariable { value, change, .. }) in variables.chain(folders) {
         let change = match change {
             None => "",

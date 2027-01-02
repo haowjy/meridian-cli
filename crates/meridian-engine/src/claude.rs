@@ -9,7 +9,7 @@ use crate::contract::{
     LaunchRequest, NewInstructions, Owed, Phase, Readiness, SessionMode, Surroundings, Timer,
     Usage, cancelled, failed, text, text_if_any,
 };
-use crate::events::HarnessEvent;
+use crate::events::{HarnessEvent, shown_command};
 use crate::policy::{Approval, Policy};
 use crate::transcript::Conversations;
 use serde_json::{Map, Value, json};
@@ -42,6 +42,8 @@ pub(crate) const CONFIG_VARIABLE: &str = "CLAUDE_CONFIG_DIR";
 /// How long after its background work Claude may start the execution that answers it. Seen: 1.7 s.
 const QUIET_MS: u64 = 5_000;
 const INTERRUPT_LIMIT_MS: u64 = 30_000;
+/// What a request to run a command may have without all of it being shown. Not `dangerouslyDisableSandbox`, which Claude's own screen names.
+const MINOR: &[&str] = &["description", "timeout", "run_in_background"];
 const USAGE: [&str; 4] = [
     "input_tokens",
     "output_tokens",
@@ -90,7 +92,6 @@ impl Harness for Claude {
             forks_apart: false,
             can_join_mid_execution: true,
             supports_permissions: true,
-            reports_background: true,
             takes_skills: false,
             takes_extensions: false,
             needs_program: false,
@@ -100,8 +101,7 @@ impl Harness for Claude {
             closing_check: false,
             // An hour on some accounts. The shorter one is never wrong about a warm cache.
             default_cache_lifetime_secs: Some(300),
-            min_version: "2.1.345",
-            new_instructions: NewInstructions::Replaced { since: "2.1.257" },
+            new_instructions: NewInstructions::Replaced,
         }
     }
 
@@ -145,6 +145,16 @@ impl Harness for Claude {
     }
 }
 
+/// Have it be this agent in the place of its own prompt. What the agent is stands in what is appended to that.
+pub(crate) fn be_an_agent(name: &str) -> [String; 4] {
+    let agent = json!({ name: {
+        "description": "Meridian agent profile",
+        "prompt": "Follow the agent profile in the appended system prompt.",
+    } });
+    let [define, choose] = ["--agents", "--agent"].map(str::to_owned);
+    [define, agent.to_string(), choose, name.to_owned()]
+}
+
 fn args(request: &LaunchRequest) -> Vec<OsString> {
     let mut args: Vec<OsString> = "-p --input-format stream-json --output-format stream-json \
         --verbose --include-partial-messages --permission-prompt-tool stdio"
@@ -167,6 +177,8 @@ fn args(request: &LaunchRequest) -> Vec<OsString> {
         (None, Some(prompt)) => flag("--append-system-prompt", prompt.into()),
         (None, None) => {}
     }
+    let agent = request.agent.as_deref().map(be_an_agent);
+    args.extend(agent.into_iter().flatten().map(OsString::from));
     if request.instructions_changed {
         args.extend(NOT_THE_FIRST.map(OsString::from));
     }
@@ -327,9 +339,12 @@ impl ClaudeAdapter {
                 let call = text(line, "/tool_use_id").and_then(|id| self.tools.get(id));
                 // The rest tells the model what to do about it.
                 let why = text(line, "/message").and_then(|it| it.split(". ").next());
+                let input = call.map_or(Value::Null, |it| it.input.clone());
+                let summary = shown_command(&input, MINOR, None);
                 out.events.push(HarnessEvent::PermissionRefused {
                     tool: text(line, "/tool_name").unwrap_or("a tool").into(),
-                    detail: call.map_or(Value::Null, |it| it.input.clone()),
+                    detail: input,
+                    summary,
                     why: why.unwrap_or("Claude refused it").into(),
                     tool_id: text(line, "/tool_use_id").map(str::to_owned),
                 });
@@ -512,6 +527,10 @@ impl ClaudeAdapter {
         let subtype = text(request, "/subtype").unwrap_or("untyped");
         if let ("can_use_tool", Some(tool)) = (subtype, text(request, "/tool_name")) {
             self.permissions.insert(id.into(), request.clone());
+            let reason =
+                text(request, "/decision_reason").or_else(|| text(request, "/description"));
+            let input = &request["input"];
+            let summary = shown_command(input, MINOR, reason).or_else(|| Some(input.to_string()));
             out.events.push(HarnessEvent::PermissionOpened {
                 id: id.into(),
                 tool: tool.into(),
@@ -520,6 +539,7 @@ impl ClaudeAdapter {
                     "description": request["description"],
                     "tool_use_id": request["tool_use_id"],
                 }),
+                summary,
             });
             return;
         }

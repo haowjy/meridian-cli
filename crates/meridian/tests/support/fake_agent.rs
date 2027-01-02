@@ -1,5 +1,5 @@
 //! The engine's fake CLI: it takes `FakeLine`s and prints `HarnessEvent`s. Each message gets one
-//! execution, `echo: <text>`, and one that joins adds to it. It ends when stdin closes.
+//! execution, `echo: <text>`, without what Meridian opens a spawn's first one with, and one that joins adds to it. It ends when stdin closes.
 //!
 //! `--hold-ms N` keeps each execution open that long, using no CPU, and `--hold-until FILE` until this file is there,
 //! which it then deletes. `--alloc-mb N` holds that much
@@ -113,6 +113,15 @@ struct Message {
     text: String,
 }
 
+/// Without what a new spawn is told of itself.
+fn task(text: &str) -> String {
+    let parts = text.split("\n\n");
+    let is_opening =
+        |it: &&str| it.starts_with("[Meridian] You are p") && it.contains(", a spawn. ");
+    let rest: Vec<_> = parts.filter(|it| !is_opening(it)).collect();
+    rest.join("\n\n")
+}
+
 struct Agent {
     options: Options,
     lines: Receiver<FakeLine>,
@@ -137,12 +146,13 @@ impl Agent {
 
     fn execute(&mut self, message: Option<Message>, background: bool) -> Result<(), Closed> {
         let mut text = match &message {
-            Some(message) => format!("echo: {}", message.text),
+            Some(message) => format!("echo: {}", task(&message.text)),
             None => "the background work is done".to_owned(),
         };
         // With `--from` it has a task all the same.
         let is_told = message.as_ref().is_some_and(|it| {
-            let told = it.text.strip_prefix("[Meridian] ");
+            let text = task(&it.text);
+            let told = text.strip_prefix("[Meridian] ");
             told.is_some_and(|it| !it.starts_with("This session was started from "))
         });
         let ids = message.into_iter().map(|message| message.id).collect();
@@ -159,6 +169,7 @@ impl Agent {
                 id,
                 tool: "Write".to_owned(),
                 detail: serde_json::json!({ "path": "/etc/hosts" }),
+                summary: Some("/etc/hosts".to_owned()),
             });
         }
         let commands = |name| self.options.values(name).filter(|_| !is_told);

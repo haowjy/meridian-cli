@@ -355,6 +355,37 @@ fn reimport_keeps_history_when_records_shrink() {
     let p6_final = home.show("p6");
     assert_eq!(format!("{:?}", p6_final.status), "Failed");
     assert_eq!(p6_final.exit_code, Some(1));
+
+    // A child spawn shared by two chats (observed second conversation) stays two stable threads after pruning.
+    let dir_a = claude_transcript(store.path(), "conv-shared-a");
+    claude_transcript(store.path(), "conv-shared-b");
+    append_chat(
+        python.path(),
+        json!({
+            "v": 1, "event": "start", "chat_id": "c10", "kind": "child", "harness": "claude",
+            "harness_session_id": "conv-shared-a", "native_store": dir_a, "spawn_id": "p10",
+            "session_instance_id": "i10a", "started_at": "2026-12-23T10:00:00Z"
+        }),
+    );
+    append_chat(
+        python.path(),
+        json!({
+            "v": 1, "event": "start", "chat_id": "c11", "kind": "child", "harness": "claude",
+            "harness_session_id": "conv-shared-b", "native_store": dir_a, "spawn_id": "p10",
+            "session_instance_id": "i10b", "started_at": "2026-12-23T10:05:00Z"
+        }),
+    );
+    let fourth = import(&home, python.path());
+    assert_eq!(fourth["new"], 2, "{fourth}");
+    assert_eq!(fourth["updated"], 0, "{fourth}");
+    let fifth = import(&home, python.path());
+    assert_eq!(fifth["new"], 0, "{fifth}");
+    assert_eq!(fifth["updated"], 0, "{fifth}");
+    let a = home.show("c10");
+    let b = home.show("c11");
+    assert_ne!(a.handle, b.handle);
+    assert_eq!(a.native_id.as_deref(), Some("conv-shared-a"));
+    assert_eq!(b.native_id.as_deref(), Some("conv-shared-b"));
 }
 
 #[test]
@@ -390,6 +421,228 @@ fn shared_conversation_stays_on_each_thread_and_lookup_picks_latest() {
     let log = home.run(&["session", "log", "conv-shared", "--json"]);
     let log: Value = serde_json::from_str(&log).unwrap();
     assert_eq!(log["spawn_agent"], "newer-agent", "{log}");
+
+    // Unique CLI conversation ID in project B whose handle collides with project A's old ID:
+    // asking `session log` from project A must still open project B's transcript, not A's.
+    let dir_a = claude_transcript(store.path(), "conv-proj-a");
+    claude_transcript(store.path(), "conv-proj-b");
+    let proj_a = tempfile::tempdir().unwrap();
+    fs::write(
+        proj_a.path().join("meridian.toml"),
+        "project.id = \"proj-a\"\n",
+    )
+    .unwrap();
+    let sessions_a = python.path().join("projects/proj-a/sessions.jsonl");
+    fs::create_dir_all(sessions_a.parent().unwrap()).unwrap();
+    fs::write(
+        &sessions_a,
+        format!(
+            "{}\n",
+            json!({
+                "v": 1, "event": "start", "chat_id": "c9", "kind": "primary", "harness": "claude",
+                "harness_session_id": "conv-proj-a", "native_store": dir_a,
+                "agent": "agent-a", "session_instance_id": "ia",
+                "started_at": "2026-12-20T10:00:00Z"
+            })
+        ),
+    )
+    .unwrap();
+    let sessions_b = python.path().join("projects/proj-b/sessions.jsonl");
+    fs::create_dir_all(sessions_b.parent().unwrap()).unwrap();
+    fs::write(
+        &sessions_b,
+        format!(
+            "{}\n",
+            json!({
+                "v": 1, "event": "start", "chat_id": "c9", "kind": "primary", "harness": "claude",
+                "harness_session_id": "conv-proj-b", "native_store": dir_a,
+                "agent": "agent-b", "session_instance_id": "ib",
+                "started_at": "2026-12-22T10:00:00Z"
+            })
+        ),
+    )
+    .unwrap();
+    let second = import(&home, python.path());
+    assert_eq!(second["new"], 2, "{second}");
+    let out = home
+        .command(&["session", "log", "conv-proj-b", "--json"])
+        .current_dir(proj_a.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let log_b: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(log_b["spawn_agent"], "agent-b", "{log_b}");
+    assert_eq!(log_b["session_id"], "conv-proj-b", "{log_b}");
+
+    // Primary p50 starts in c50, moves to c51, returns to c50 (still running), and spawns child p51.
+    // Importing while p50 runs must not give p50 (or p51's parent) to the earlier conversation c51.
+    let dir_r = claude_transcript(store.path(), "conv-c50");
+    claude_transcript(store.path(), "conv-c51");
+    append_chat(
+        python.path(),
+        json!({
+            "v": 1, "event": "start", "chat_id": "c50", "kind": "primary", "harness": "claude",
+            "harness_session_id": "conv-c50", "native_store": dir_r, "spawn_id": "p50",
+            "agent": "lead", "session_instance_id": "i50a", "started_at": "2026-12-23T10:00:00Z"
+        }),
+    );
+    append_chat(
+        python.path(),
+        json!({
+            "v": 1, "event": "start", "chat_id": "c51", "kind": "primary", "harness": "claude",
+            "harness_session_id": "conv-c51", "native_store": dir_r, "spawn_id": "p50",
+            "agent": "lead", "session_instance_id": "i50b", "started_at": "2026-12-23T10:01:00Z"
+        }),
+    );
+    append_chat(
+        python.path(),
+        json!({
+            "v": 1, "event": "stop", "chat_id": "c51", "session_instance_id": "i50b",
+            "stopped_at": "2026-12-23T10:02:00Z"
+        }),
+    );
+    append_chat(
+        python.path(),
+        json!({
+            "v": 1, "event": "start", "chat_id": "c50", "kind": "primary", "harness": "claude",
+            "harness_session_id": "conv-c50", "native_store": dir_r, "spawn_id": "p50",
+            "agent": "lead", "session_instance_id": "i50c", "started_at": "2026-12-23T10:03:00Z"
+        }),
+    );
+    let lease = python
+        .path()
+        .join("projects")
+        .join(PROJECT)
+        .join("sessions/c50.lease.json");
+    fs::create_dir_all(lease.parent().unwrap()).unwrap();
+    fs::write(&lease, json!({"owner_pid": std::process::id()}).to_string()).unwrap();
+    let p51 = python
+        .path()
+        .join("projects")
+        .join(PROJECT)
+        .join("spawns/p51");
+    fs::create_dir_all(&p51).unwrap();
+    fs::write(
+        p51.join("state.json"),
+        json!({
+            "v": 5, "id": "p51", "kind": "child", "parent_id": "p50", "harness": "claude",
+            "agent": "helper", "status": "succeeded", "started_at": "2026-12-23T10:04:00Z",
+            "launch": {"n": 1}, "terminal": {"exit_code": 0, "finished_at": "2026-12-23T10:05:00Z"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let during = import(&home, python.path());
+    // Python Meridian's PID leases are checked only on Unix (`running_since` returns `None` on Windows).
+    if cfg!(unix) {
+        assert_eq!(during["new"], 2, "{during}");
+    }
+    assert_eq!(home.show("p51").parent.as_deref(), Some("c50"));
+
+    fs::remove_file(&lease).unwrap();
+    let after = import(&home, python.path());
+    if cfg!(unix) {
+        assert_eq!(after["new"], 1, "{after}");
+    }
+    let repeat = import(&home, python.path());
+    assert_eq!(repeat["new"], 0, "{repeat}");
+    assert_eq!(repeat["updated"], 0, "{repeat}");
+    for rebuilt in [false, true] {
+        if rebuilt {
+            home.kill_daemon();
+            home.delete_index();
+        }
+        assert_eq!(home.show("p50").handle, "c50");
+        assert_eq!(home.show("p51").parent.as_deref(), Some("c50"));
+    }
+
+    // Primary p60 starts in c60, observes c61, spawns child p61, then both c60 (p62) and c61 (p63)
+    // are resumed before the first import: p60's own spawn record still binds p60 (and p61's parent) to c60.
+    let dir_r2 = claude_transcript(store.path(), "conv-c60");
+    claude_transcript(store.path(), "conv-c61");
+    append_chat(
+        python.path(),
+        json!({
+            "v": 1, "event": "start", "chat_id": "c60", "kind": "primary", "harness": "claude",
+            "harness_session_id": "conv-c60", "native_store": dir_r2, "spawn_id": "p60",
+            "agent": "lead", "session_instance_id": "i60a", "started_at": "2026-12-24T10:00:00Z"
+        }),
+    );
+    append_chat(
+        python.path(),
+        json!({
+            "v": 1, "event": "start", "chat_id": "c61", "kind": "primary", "harness": "claude",
+            "harness_session_id": "conv-c61", "native_store": dir_r2, "spawn_id": "p60",
+            "agent": "lead", "session_instance_id": "i60b", "started_at": "2026-12-24T10:01:00Z"
+        }),
+    );
+    append_chat(
+        python.path(),
+        json!({
+            "v": 1, "event": "start", "chat_id": "c60", "kind": "primary", "harness": "claude",
+            "harness_session_id": "conv-c60", "native_store": dir_r2, "spawn_id": "p62",
+            "agent": "lead", "session_instance_id": "i60c", "started_at": "2026-12-24T10:04:00Z"
+        }),
+    );
+    append_chat(
+        python.path(),
+        json!({
+            "v": 1, "event": "start", "chat_id": "c61", "kind": "primary", "harness": "claude",
+            "harness_session_id": "conv-c61", "native_store": dir_r2, "spawn_id": "p63",
+            "agent": "lead", "session_instance_id": "i60d", "started_at": "2026-12-24T10:05:00Z"
+        }),
+    );
+    for (sid, cid, ts) in [
+        ("p60", "c60", "2026-12-24T10:00:00Z"),
+        ("p62", "c60", "2026-12-24T10:04:00Z"),
+        ("p63", "c61", "2026-12-24T10:05:00Z"),
+    ] {
+        let sp = python
+            .path()
+            .join("projects")
+            .join(PROJECT)
+            .join("spawns")
+            .join(sid);
+        fs::create_dir_all(&sp).unwrap();
+        fs::write(
+            sp.join("state.json"),
+            json!({
+                "v": 5, "id": sid, "kind": "primary", "chat_id": cid, "harness": "claude",
+                "agent": "lead", "status": "succeeded", "started_at": ts,
+                "launch": {"n": 1}, "terminal": {"exit_code": 0, "finished_at": ts}
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+    let p61 = python
+        .path()
+        .join("projects")
+        .join(PROJECT)
+        .join("spawns/p61");
+    fs::create_dir_all(&p61).unwrap();
+    fs::write(
+        p61.join("state.json"),
+        json!({
+            "v": 5, "id": "p61", "kind": "child", "parent_id": "p60", "harness": "claude",
+            "agent": "helper", "status": "succeeded", "started_at": "2026-12-24T10:02:00Z",
+            "launch": {"n": 1}, "terminal": {"exit_code": 0, "finished_at": "2026-12-24T10:03:00Z"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let resumed = import(&home, python.path());
+    assert_eq!(resumed["new"], 3, "{resumed}");
+    for rebuilt in [false, true] {
+        if rebuilt {
+            home.kill_daemon();
+            home.delete_index();
+        }
+        assert_eq!(home.show("p60").handle, "c60");
+        assert_eq!(home.show("p61").parent.as_deref(), Some("c60"));
+    }
 }
 
 #[test]
@@ -476,4 +729,138 @@ fn primary_chat_with_several_spawns_is_one_thread() {
     let shown = home.show("c1");
     assert_eq!(format!("{:?}", shown.status), "Ok");
     assert_eq!(shown.agent.as_deref(), Some("second-agent"));
+
+    // Pruned child p3 of chat c3, then c3 continued as primary with p4: p3 keeps its handle and report, c3 resolves to the primary chat (also after an index rebuild).
+    let dir_c3 = claude_transcript(store.path(), "conv-c3");
+    append_chat(
+        python.path(),
+        json!({
+            "v": 1, "event": "start", "chat_id": "c3", "kind": "child", "harness": "claude",
+            "harness_session_id": "conv-c3", "native_store": dir_c3, "spawn_id": "p3",
+            "agent": "child-agent", "session_instance_id": "i3",
+            "started_at": "2026-12-22T10:00:00Z"
+        }),
+    );
+    let p3 = python
+        .path()
+        .join("projects")
+        .join(PROJECT)
+        .join("spawns/p3");
+    fs::create_dir_all(p3.join("launches/1")).unwrap();
+    fs::write(p3.join("launches/1/report.md"), "Report of p3").unwrap();
+    fs::write(
+        p3.join("state.json"),
+        json!({
+            "v": 5, "id": "p3", "kind": "child", "chat_id": "c3", "session_instance_id": "i3",
+            "harness": "claude", "harness_session_id": "conv-c3", "agent": "child-agent",
+            "status": "succeeded", "started_at": "2026-12-22T10:00:00Z", "launch": {"n": 1},
+            "terminal": {"exit_code": 0, "finished_at": "2026-12-22T10:05:00Z"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let fourth = import(&home, python.path());
+    assert_eq!(fourth["new"], 1, "{fourth}");
+    assert_eq!(home.show("p3").report, "Report of p3");
+
+    fs::remove_dir_all(&p3).unwrap();
+    append_chat(
+        python.path(),
+        json!({
+            "v": 1, "event": "start", "chat_id": "c3", "kind": "primary", "harness": "claude",
+            "harness_session_id": "conv-c3", "native_store": dir_c3, "spawn_id": "p4",
+            "agent": "primary-agent", "session_instance_id": "i4",
+            "started_at": "2026-12-23T10:00:00Z"
+        }),
+    );
+    let fifth = import(&home, python.path());
+    assert_eq!(fifth["new"], 1, "{fifth}");
+    for rebuilt in [false, true] {
+        if rebuilt {
+            home.kill_daemon();
+            home.delete_index();
+        }
+        let p3_show = home.show("p3");
+        assert_eq!(p3_show.handle, "p3");
+        assert_eq!(p3_show.report, "Report of p3");
+        let c3_show = home.show("c3");
+        assert_eq!(c3_show.handle, "c3");
+        assert_eq!(c3_show.agent.as_deref(), Some("primary-agent"));
+    }
+
+    // Pruned child p5 in c5, then primary p6 in c5 pruned with transcript gone:
+    // the left-behind primary stays in left-behind.jsonl, outranks p5's alias for c5,
+    // and blocks p6 from falling through to another project's p6.
+    let dir_c5 = claude_transcript(store.path(), "conv-c5");
+    append_chat(
+        python.path(),
+        json!({
+            "v": 1, "event": "start", "chat_id": "c5", "kind": "child", "harness": "claude",
+            "harness_session_id": "conv-c5", "native_store": dir_c5, "spawn_id": "p5",
+            "agent": "child5", "session_instance_id": "i5",
+            "started_at": "2026-12-24T10:00:00Z"
+        }),
+    );
+    let p5 = python
+        .path()
+        .join("projects")
+        .join(PROJECT)
+        .join("spawns/p5");
+    fs::create_dir_all(&p5).unwrap();
+    fs::write(
+        p5.join("state.json"),
+        json!({
+            "v": 5, "id": "p5", "kind": "child", "chat_id": "c5", "session_instance_id": "i5",
+            "harness": "claude", "harness_session_id": "conv-c5", "agent": "child5",
+            "status": "succeeded", "started_at": "2026-12-24T10:00:00Z", "launch": {"n": 1},
+            "terminal": {"exit_code": 0, "finished_at": "2026-12-24T10:05:00Z"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let other_p6 = python.path().join("projects/other-hill/spawns/p6");
+    fs::create_dir_all(&other_p6).unwrap();
+    fs::write(
+        other_p6.join("state.json"),
+        json!({
+            "v": 5, "id": "p6", "kind": "child", "harness": "claude", "agent": "other-agent",
+            "status": "succeeded", "started_at": "2026-12-24T11:00:00Z", "launch": {"n": 1},
+            "terminal": {"exit_code": 0, "finished_at": "2026-12-24T11:05:00Z"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let sixth = import(&home, python.path());
+    assert_eq!(sixth["new"], 2, "{sixth}");
+
+    fs::remove_dir_all(&p5).unwrap();
+    fs::remove_file(dir_c5.join("conv-c5.jsonl")).unwrap();
+    append_chat(
+        python.path(),
+        json!({
+            "v": 1, "event": "start", "chat_id": "c5", "kind": "primary", "harness": "claude",
+            "harness_session_id": "conv-c5", "native_store": dir_c5, "spawn_id": "p6",
+            "agent": "primary5", "session_instance_id": "i6",
+            "started_at": "2026-12-25T10:00:00Z"
+        }),
+    );
+    let seventh = import(&home, python.path());
+    assert_eq!(seventh["left_behind"], 1, "{seventh}");
+    let proj_dir = tempfile::tempdir().unwrap();
+    fs::write(
+        proj_dir.path().join("meridian.toml"),
+        format!("project.id = \"{PROJECT}\"\n"),
+    )
+    .unwrap();
+    for id in ["c5", "p6"] {
+        let out = home
+            .command(&["spawn", "show", id, "--json"])
+            .current_dir(proj_dir.path())
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{id} should be left_behind: {out:?}");
+        let err: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(err["error"]["code"], "left_behind", "{id}: {err}");
+    }
+    assert_eq!(home.show("p5").handle, "p5");
 }

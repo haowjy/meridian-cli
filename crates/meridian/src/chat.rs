@@ -153,7 +153,7 @@ fn spec(launch: ChatLaunch, env: Vec<(String, String)>, home: &Home) -> io::Resu
         env,
         &home.root,
         &home.launchers(),
-        launch.project_root.as_deref(),
+        launch.given,
         launch.token,
     )?;
     env.retain(|(name, _)| !launch.env_remove.contains(name));

@@ -19,7 +19,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// In the file's name, so a new version starts a new file.
-const VERSION: u32 = 17;
+const VERSION: u32 = 18;
 
 const SCHEMA: &str = "
 CREATE TABLE threads (
@@ -90,7 +90,7 @@ CREATE TABLE thread_aliases (
     old_id TEXT NOT NULL,
     project TEXT NOT NULL,
     handle TEXT NOT NULL,
-    PRIMARY KEY (old_id, project)
+    PRIMARY KEY (old_id, project, handle)
 ) WITHOUT ROWID;
 CREATE INDEX thread_aliases_by_handle ON thread_aliases (handle);
 -- The threads that were sessions of Python Meridian's, for the next import (`import::KnownImport`).
@@ -244,6 +244,7 @@ pub struct Named {
     pub handle: String,
     pub project: String,
     pub is_imported: bool,
+    pub is_own: bool,
 }
 
 /// A thread in a list.
@@ -579,23 +580,39 @@ impl Index {
 
     /// Every thread there is, for an import.
     pub fn every_thread(&self) -> io::Result<Vec<Known>> {
-        let query = "SELECT handle, project, chat, spawn, hash, is_untouched
+        let mut aliases: HashMap<String, Vec<String>> = HashMap::new();
+        {
+            let mut query = self
+                .database
+                .prepare("SELECT handle, old_id FROM thread_aliases")
+                .map_err(failed)?;
+            let mut rows = query.query([]).map_err(failed)?;
+            while let Some(row) = rows.next().map_err(failed)? {
+                let handle: String = row.get(0).map_err(failed)?;
+                let old_id: String = row.get(1).map_err(failed)?;
+                aliases.entry(handle).or_default().push(old_id);
+            }
+        }
+        let query = "SELECT handle, project, created_at, chat, spawn, hash, is_untouched
             FROM threads LEFT JOIN imports USING (handle)
             WHERE journal_offset > 0 OR status = 'unreadable'";
         let mut query = self.database.prepare(query).map_err(failed)?;
         let rows = query.query_map([], |row| {
-            let imported = match row.get::<_, Option<String>>(4)? {
+            let handle: String = row.get(0)?;
+            let imported = match row.get::<_, Option<String>>(5)? {
                 None => None,
                 Some(hash) => Some(KnownImport {
-                    chat: row.get(2)?,
-                    spawn: row.get(3)?,
+                    chat: row.get(3)?,
+                    spawn: row.get(4)?,
                     hash,
-                    is_untouched: row.get(5)?,
+                    is_untouched: row.get(6)?,
                 }),
             };
             Ok(Known {
-                handle: row.get(0)?,
+                old_ids: aliases.remove(&handle).unwrap_or_default(),
+                handle,
                 project: row.get(1)?,
+                created_ms: row.get(2)?,
                 imported,
             })
         });
@@ -691,7 +708,7 @@ impl Index {
         ]);
         done.map_err(failed)?;
         for old_id in thread.old_ids {
-            let statement = "INSERT OR IGNORE INTO thread_aliases VALUES (?, ?, ?)";
+            let statement = "INSERT OR REPLACE INTO thread_aliases VALUES (?, ?, ?)";
             let mut statement = self.database.prepare_cached(statement).map_err(failed)?;
             let done = statement.execute([old_id, thread.project, thread.handle]);
             done.map_err(failed)?;
@@ -919,18 +936,26 @@ impl Index {
     }
 
     /// The threads that an ID may mean by its handle or by what Python Meridian called it.
+    /// Ordered so that the thread whose own ID it is comes first, then aliases by most recently used.
     pub fn named(&self, id: &str) -> io::Result<Vec<Named>> {
         let query = "WITH named(handle) AS (
                 SELECT ?1 UNION SELECT handle FROM thread_aliases WHERE old_id = ?1
             )
-            SELECT handle, project, hash IS NOT NULL
-            FROM named CROSS JOIN threads USING (handle) LEFT JOIN imports USING (handle)";
+            SELECT t.handle, t.project, i.hash IS NOT NULL,
+                   (t.handle = ?1
+                    OR (t.kind = 'chat' AND i.chat IS ?1)
+                    OR (t.kind = 'spawn' AND i.spawn IS ?1)) AS is_own
+            FROM named
+            CROSS JOIN threads t USING (handle)
+            LEFT JOIN imports i USING (handle)
+            ORDER BY is_own DESC, t.updated_at DESC, t.created_at DESC, t.handle DESC";
         let mut query = self.database.prepare_cached(query).map_err(failed)?;
         let rows = query.query_map([id], |row| {
             Ok(Named {
                 handle: row.get(0)?,
                 project: row.get(1)?,
                 is_imported: row.get(2)?,
+                is_own: row.get(3)?,
             })
         });
         let rows = rows.map_err(failed)?;

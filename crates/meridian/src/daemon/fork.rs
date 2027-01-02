@@ -5,7 +5,7 @@
 //! the provider's cache is hit only while that stays the same. What is the fork's own goes into its first message.
 
 use super::Daemon;
-use super::clearance::{Before, Seen};
+use super::clearance::Before;
 use super::environment::Environment;
 use super::from::Handoff;
 use super::requests::{Asked, invalid};
@@ -13,7 +13,7 @@ use super::run_there::name_there;
 use super::settings::Project;
 use super::spawn_start::{Prepared, Source};
 use super::state::Recipe;
-use crate::limits::{Audience, Caller, Limits, refused};
+use crate::limits::{Audience, Limits, refused};
 use crate::places::Place;
 use crate::wire::{ClientResponse, Task};
 use meridian_engine::LaunchMode;
@@ -24,6 +24,7 @@ use std::rc::Rc;
 /// What is taken over from the parent, as it stands when the fork begins.
 pub struct Copied {
     pub parent: String,
+    pub work: Option<String>,
     pub recipe: Recipe,
     pub before: Before,
     calling: Calling,
@@ -58,18 +59,12 @@ impl Copied {
         })
     }
 
-    /// What the fork is told before its task.
-    pub fn introduction(&self, handle: &str, caller: &Caller) -> String {
+    /// What the fork is told before all else.
+    pub fn introduction(&self, handle: &str) -> String {
         let parent = &self.parent;
-        let who = match caller.parent_name() {
-            None => "Your user asked for you".to_owned(),
-            Some(name) if name == *parent => format!("{parent} asked for you and gets your report"),
-            Some(name) => format!("{name}, another agent, asked for you and gets your report"),
-        };
         let mut text = format!(
             "[Meridian] You are {handle}, a fork of {parent}: all of the conversation above is a copy of {parent}'s, \
-             which goes on without you. {who}. What {parent} was working on stays its work. Yours is only the task \
-             below."
+             which goes on without you. What {parent} was working on stays its work. Yours is only the task below."
         );
         let real = format!(
             "is not real: copying put it there. The call goes on in {parent}, which gets the real result. Don't wait \
@@ -106,31 +101,21 @@ impl Daemon {
         let harness = Some(copied.recipe.harness);
         self.may_begin(&asked.caller, &project, &place, &task, harness)?;
         let env = env.read().await?;
-        let task = &task;
-        let look = async |asked: &mut Asked| {
-            if let Some(answer) = self.repeated(asked)? {
-                return Ok(Seen::Answer(answer));
-            }
-            let (copied, project, place) = self.to_copy(asked, parent)?;
-            let prepared = Prepared {
-                project: project.with_variables(&asked.caller, &env)?,
-                warnings: copied.warning().into_iter().collect(),
-                place,
-                source: Source::Copy(Box::new(copied)),
-                env: env.clone(),
-                handoff: Handoff::default(),
-            };
-            Ok(Seen::Launch(
-                self.launching(&asked.caller, &prepared, task)?,
-                prepared,
-            ))
-        };
-        match self.clear(asked, look).await? {
-            Seen::Answer(answer) => Ok(answer),
-            Seen::Launch(cleared, prepared) => {
-                self.begin_or_show(asked, task, prepared, cleared).await
-            }
+        self.identify_again(asked)?;
+        if let Some(answer) = self.repeated(asked)? {
+            return Ok(answer);
         }
+        let (copied, project, place) = self.to_copy(asked, parent)?;
+        let prepared = Prepared {
+            project: project.with_variables(&asked.caller, &env)?,
+            warnings: copied.warning().into_iter().collect(),
+            place,
+            source: Source::Copy(Box::new(copied)),
+            env,
+            handoff: Handoff::default(),
+        };
+        let cleared = self.clear_spawn(asked, &prepared, &task)?;
+        self.begin_or_show(asked, &task, prepared, cleared).await
     }
 
     fn to_copy(&self, asked: &Asked, parent: &str) -> io::Result<(Copied, Project, Place)> {
@@ -191,6 +176,7 @@ impl Daemon {
         };
         Ok(Copied {
             parent: handle.clone(),
+            work: state.work_dir_name.clone(),
             recipe,
             before: Before::of(&parent),
             calling,

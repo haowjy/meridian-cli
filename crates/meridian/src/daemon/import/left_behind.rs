@@ -3,11 +3,11 @@
 //! own files calls it. An entry stays until its session is a thread here, so it outlives Python's own files and a failed import.
 
 use super::Known;
-use super::table::{Conversation, Fate, Table};
+use super::table::{Conversation, Fate, Identity, Table};
 use crate::transport::replace_private;
 use crate::wire::{Refusal, utc};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -17,6 +17,8 @@ const FILE: &str = "left-behind.jsonl";
 #[derive(Serialize, Deserialize)]
 pub struct LeftBehind {
     project: String,
+    #[serde(default)]
+    is_chat: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     chat: Option<String>,
     /// The spawns that it ran in, the last one first.
@@ -30,6 +32,39 @@ pub struct LeftBehind {
     store: Option<String>,
     started: String,
     last_used: String,
+}
+
+impl LeftBehind {
+    fn identity(&self) -> Identity<'_> {
+        Identity {
+            project: self.project.as_str(),
+            is_chat: self.is_chat,
+            chat: self.chat.as_deref(),
+            spawn: self.spawns.first().map(String::as_str),
+        }
+    }
+
+    fn key(&self) -> (String, bool, Option<String>, Option<String>) {
+        let spawn = if self.is_chat {
+            None
+        } else {
+            self.spawns.first().cloned()
+        };
+        (self.project.clone(), self.is_chat, self.chat.clone(), spawn)
+    }
+
+    fn own_id(&self) -> Option<&str> {
+        if self.is_chat {
+            self.chat
+                .as_deref()
+                .or_else(|| self.spawns.first().map(String::as_str))
+        } else {
+            self.spawns
+                .first()
+                .map(String::as_str)
+                .or(self.chat.as_deref())
+        }
+    }
 }
 
 pub fn path(home: &Path) -> PathBuf {
@@ -49,6 +84,7 @@ pub fn collect(table: &Table) -> Vec<LeftBehind> {
         };
         found.push(LeftBehind {
             project: record.project.to_owned(),
+            is_chat: record.is_chat(),
             chat: Some(chat.id.clone()),
             spawns: chat.spawn_ids.iter().rev().cloned().collect(),
             cli: chat.cli.clone(),
@@ -61,16 +97,17 @@ pub fn collect(table: &Table) -> Vec<LeftBehind> {
     found
 }
 
-/// Merge new left-behind entries with what was already recorded, dropping an entry only once its session is a thread here.
+/// Merge new left-behind entries with what was already recorded, dropping an entry only once that very session is a thread here.
 /// Returns how many entries remain.
 pub fn update(home: &Path, found: Vec<LeftBehind>, threads: &[Known]) -> io::Result<usize> {
     let path = path(home);
-    let mut entries: BTreeMap<(String, Option<String>), LeftBehind> = BTreeMap::new();
+    let mut entries: BTreeMap<(String, bool, Option<String>, Option<String>), LeftBehind> =
+        BTreeMap::new();
     match fs::read_to_string(&path) {
         Ok(text) => {
             for line in text.lines() {
                 if let Ok(entry) = serde_json::from_str::<LeftBehind>(line) {
-                    entries.insert((entry.project.clone(), entry.chat.clone()), entry);
+                    entries.insert(entry.key(), entry);
                 }
             }
         }
@@ -78,20 +115,18 @@ pub fn update(home: &Path, found: Vec<LeftBehind>, threads: &[Known]) -> io::Res
         Err(why) => return Err(why),
     }
     for entry in found {
-        entries.insert((entry.project.clone(), entry.chat.clone()), entry);
+        entries.insert(entry.key(), entry);
     }
-    let here: HashSet<(&str, &str)> = threads
-        .iter()
-        .filter_map(|thread| {
-            let chat = thread.imported.as_ref()?.chat.as_deref()?;
-            Some((thread.project.as_str(), chat))
-        })
-        .collect();
+    let mut here: HashMap<&str, Vec<Identity<'_>>> = HashMap::new();
+    for thread in threads {
+        if let Some(id) = Identity::of_known(thread) {
+            here.entry(id.project).or_default().push(id);
+        }
+    }
     entries.retain(|_, entry| {
-        entry
-            .chat
-            .as_deref()
-            .is_none_or(|id| !here.contains(&(entry.project.as_str(), id)))
+        let id = entry.identity();
+        here.get(entry.project.as_str())
+            .is_none_or(|those| !those.iter().any(|it| id.same(it)))
     });
     let mut text = Vec::new();
     for entry in entries.values() {
@@ -123,22 +158,39 @@ fn matching(home: &Path, project: Option<&str>, id: &str) -> io::Result<Vec<Left
     Ok(those.filter(is_it).collect())
 }
 
-/// Projects where `id` was left behind.
-pub fn projects(home: &Path, id: &str) -> io::Result<Vec<String>> {
-    let projects: BTreeSet<String> = matching(home, None, id)?
+/// Projects where `id` was left behind, and whether any entry there has `id` as its own ID.
+pub fn projects(home: &Path, id: &str) -> io::Result<BTreeMap<String, bool>> {
+    let mut found: BTreeMap<String, bool> = BTreeMap::new();
+    for entry in matching(home, None, id)? {
+        let is_own = entry.own_id() == Some(id);
+        let slot = found.entry(entry.project).or_default();
+        *slot |= is_own;
+    }
+    Ok(found)
+}
+
+/// Like [`why`], but only where `id` is the session's own ID (which outranks another thread's alias in its project).
+pub fn why_own(home: &Path, project: Option<&str>, id: &str) -> io::Result<Option<io::Error>> {
+    let those: Vec<_> = matching(home, project, id)?
         .into_iter()
-        .map(|it| it.project)
+        .filter(|it| it.own_id() == Some(id))
         .collect();
-    Ok(projects.into_iter().collect())
+    Ok(explain(those, id))
 }
 
 /// Why an ID that a session of Python Meridian's had means none here: in this project, or in any. `None` where none was called so.
 pub fn why(home: &Path, project: Option<&str>, id: &str) -> io::Result<Option<io::Error>> {
-    let mut those = matching(home, project, id)?;
-    those.sort_by(|one, other| other.last_used.cmp(&one.last_used));
-    let Some(latest) = those.first() else {
-        return Ok(None);
-    };
+    let those = matching(home, project, id)?;
+    Ok(explain(those, id))
+}
+
+fn explain(mut those: Vec<LeftBehind>, id: &str) -> Option<io::Error> {
+    those.sort_by(|one, other| {
+        (other.own_id() == Some(id))
+            .cmp(&(one.own_id() == Some(id)))
+            .then_with(|| other.last_used.cmp(&one.last_used))
+    });
+    let latest = those.first()?;
     let cli = &latest.cli;
     let what = match (&latest.session, &latest.store) {
         (Some(session), Some(store)) => format!(
@@ -159,5 +211,5 @@ pub fn why(home: &Path, project: Option<&str>, id: &str) -> io::Result<Option<io
         latest.project, latest.last_used
     );
     let refusal = Refusal::new("left_behind", message);
-    Ok(Some(io::Error::new(io::ErrorKind::NotFound, refusal)))
+    Some(io::Error::new(io::ErrorKind::NotFound, refusal))
 }

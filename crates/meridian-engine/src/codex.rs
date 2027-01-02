@@ -10,7 +10,7 @@ use crate::contract::{
     LaunchRequest, NewInstructions, Owed, Phase, Readiness, SessionMode, Surroundings, Usage,
     cancelled, failed, text, text_if_any, withdrawn,
 };
-use crate::events::{HarnessEvent, recorded_payload};
+use crate::events::{HarnessEvent, recorded_payload, shown_command};
 use crate::policy::{Approval as Asks, Policy};
 use crate::transcript::Conversations;
 pub(crate) use approvals::Approval;
@@ -98,7 +98,6 @@ impl Harness for Codex {
             can_join_mid_execution: true,
             supports_permissions: true,
             // A command that it left running may go on.
-            reports_background: false,
             takes_skills: false,
             takes_extensions: false,
             needs_program: false,
@@ -107,7 +106,6 @@ impl Harness for Codex {
             chat_client: ChatClient::ServersShim,
             closing_check: true,
             default_cache_lifetime_secs: Some(1800),
-            min_version: "0.179.0",
             new_instructions: NewInstructions::Added,
         }
     }
@@ -178,6 +176,11 @@ pub(crate) fn add_instructions(params: &mut Value, configured: Option<&str>, our
     let own = given.or(configured).filter(|it| !it.trim().is_empty());
     let all = own.map_or_else(|| ours.to_owned(), |own| format!("{own}\n\n{ours}"));
     params["developerInstructions"] = json!(all);
+}
+
+/// In the place of Codex's own, where ours make an agent of it. Codex goes by what it was last opened with.
+pub(crate) fn be_an_agent(params: &mut Value) {
+    params["baseInstructions"] = json!("Follow the agent profile in your developer instructions.");
 }
 
 /// The request that adds ours to the history of a thread, which has others or none.
@@ -501,6 +504,9 @@ impl CodexAdapter {
         if let Some(ours) = &request.system_prompt {
             add_instructions(&mut params, self.configured.as_deref(), ours);
         }
+        if request.agent.is_some() {
+            be_an_agent(&mut params);
+        }
         let method = match &request.mode {
             SessionMode::Fresh => "thread/start",
             SessionMode::Resume(_) => "thread/resume",
@@ -758,6 +764,7 @@ impl CodexAdapter {
                     out.events.push(HarnessEvent::PermissionRefused {
                         tool: text(action, "/type").unwrap_or("a tool").into(),
                         detail: action.clone(),
+                        summary: shown_command(action, &["type", "source", "cwd"], None),
                         why: why.unwrap_or("Codex's own review refused it").into(),
                         tool_id: text(params, "/targetItemId").map(str::to_owned),
                     });
@@ -934,10 +941,12 @@ impl CodexAdapter {
                 .and_then(|item| execution.and_then(|it| it.file_changes.get(item)).cloned());
             detail["changes"] = changes.unwrap_or_else(|| "unknown: Codex didn't say".into());
         }
+        let summary = kind.shown(params);
         out.events.push(HarnessEvent::PermissionOpened {
             id: id.clone(),
             tool: kind.tool(params).into(),
             detail,
+            summary,
         });
         let permission = Permission {
             rpc_id: rpc_id.clone(),

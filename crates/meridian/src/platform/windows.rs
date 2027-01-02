@@ -777,9 +777,6 @@ fn must_be_own(pipe: &NamedPipeClient) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::PermissionDenied, problem))
 }
 
-/// Nothing to do: it is in the job that ends with the program.
-pub fn end_left_by(_pid: u32) {}
-
 pub async fn connect(_home: &Path, id: &str) -> io::Result<ClientStream> {
     loop {
         match ClientOptions::new().open(pipe(id)) {
