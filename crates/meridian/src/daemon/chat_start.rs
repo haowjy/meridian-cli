@@ -313,6 +313,10 @@ impl Daemon {
             ));
         }
         let before = continued.as_ref().unwrap_or(&thread);
+        let work_dir_name = match &continued {
+            Some(thread) => thread.borrow().state.work_dir_name.clone(),
+            None => work.or_else(|| handoff.work()),
+        };
         warnings.extend(price(
             &before.borrow().state,
             recipe,
@@ -374,7 +378,7 @@ impl Daemon {
             }
             let about = About {
                 thread: &thread.borrow(),
-                work: work.or_else(|| handoff.work()),
+                work: work_dir_name,
                 conversation_of: continued.as_ref().map(|it| it.borrow().handle.clone()),
                 prompt: Some(texts).filter(|it| !it.is_empty()),
                 warnings,
@@ -421,7 +425,7 @@ impl Daemon {
         if is_new {
             let mut created = Created {
                 from_threads: handoff.ids(),
-                work_dir_name: work.or_else(|| handoff.work()),
+                work_dir_name,
                 asked_by: Some(self.caller_record(asked)),
                 ..project.created(handle.clone(), at_birth)
             };
@@ -430,7 +434,6 @@ impl Daemon {
             match (&spawn, native_id) {
                 (Some(spawn), Some(native_id)) => {
                     let spawn = spawn.borrow();
-                    created.work_dir_name.clone_from(&spawn.state.work_dir_name);
                     created.description.clone_from(&spawn.state.description);
                     let thread = spawn.handle.clone();
                     shown = Some(Fact::ProcessShown(Conversation { thread, native_id }));
