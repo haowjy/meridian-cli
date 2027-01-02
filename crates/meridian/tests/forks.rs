@@ -123,27 +123,23 @@ fn what_a_fork_cannot_have_is_refused_with_the_way_out() {
         assert_eq!(output.status.code(), Some(2), "{more:?}");
         text(&output.stderr)
     };
-    for fixed in [
-        "--agent",
-        "--harness",
-        "--model",
-        "--program",
-        "--arg",
-        "--task-dir",
-        "--machine",
-    ] {
-        let refused = refusal(&[fixed, "fake"]);
-        assert!(
-            refused.contains(&format!("--fork can't take {fixed}")),
-            "{refused}"
-        );
-        assert!(
-            refused.contains("without --fork starts a new agent"),
-            "{refused}"
-        );
-    }
+    let elsewhere = refusal(&["--machine", "desk"]);
+    assert!(
+        elsewhere.contains("the conversation is here"),
+        "{elsewhere}"
+    );
     let both = refusal(&["--continue", &parent]);
     assert!(both.contains("or --continue"), "{both}");
+    let other = home.refusal(&[
+        "spawn",
+        "--fork",
+        &parent,
+        "--harness",
+        "codex",
+        "--prompt",
+        "two",
+    ]);
+    assert!(other.contains("codex can't read it"), "{other}");
     let nobody = home.refusal(&["spawn", "--fork", "--prompt", "two"]);
     assert!(
         nobody.contains("say which conversation to fork"),

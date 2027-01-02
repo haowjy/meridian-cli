@@ -12,8 +12,8 @@ use home::{Home, in_runtime, kill};
 use meridian::limits::{Claim, Origin};
 use meridian::transport;
 use meridian::wire::{
-    ClientRequest, ClientResponse, NewSpawn, Opening, Printed, SpawnFrom, SpawnRequest, Status,
-    Task, ThreadState, WaitEnd,
+    ClientRequest, ClientResponse, LaunchOptions, Opening, Printed, SpawnFrom, SpawnRequest,
+    Status, Task, ThreadState, WaitEnd,
 };
 use meridian_engine::adapter::HarnessKind;
 use serde_json::{Value, json as value};
@@ -425,13 +425,18 @@ fn only_the_person_answers_permission_requests() {
             prompt: "asks".to_owned(),
             ..Task::default()
         },
-        from: SpawnFrom::New(NewSpawn {
+        from: SpawnFrom::New {
+            caller_dir: None,
+            task_dir_there: None,
+            from: Vec::new(),
+        },
+        options: LaunchOptions {
             harness: Some(HarnessKind::Fake),
             program: Some(AGENT.into()),
             args: vec!["--permission".to_owned()],
             task_dir: Some(home.work.path().into()),
-            ..NewSpawn::default()
-        }),
+            ..LaunchOptions::default()
+        },
         env: Vec::new(),
     });
     let mut chat = Chat::start(&home, &FAKE);

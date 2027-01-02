@@ -1,8 +1,7 @@
 //! What a person's chat and a spawn are both started with, and the text that either is given first.
 
 use super::args::{Args, parse_approval, parse_effort, parse_harness, parse_program};
-use meridian::wire::ThreadRef;
-use meridian_engine::adapter::{Approval, HarnessKind};
+use meridian::wire::{LaunchOptions, ThreadRef};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -10,40 +9,12 @@ use std::path::{Path, PathBuf};
 /// A file that is longer is only named. It is what Python Meridian takes, and an agent reads the rest better in parts.
 const LONGEST_FILE: u64 = 100 << 10;
 
-/// How a CLI runs. One that is opened again may be given each anew.
-pub struct How {
-    pub program: Option<PathBuf>,
-    pub args: Vec<String>,
-    pub model: Option<String>,
-    pub effort: Option<String>,
-    pub approval: Option<Approval>,
-}
-
-impl How {
-    /// `is_elsewhere`: on another machine, which finds the program itself.
-    pub fn read(args: &mut Args, is_elsewhere: bool) -> Result<Self, String> {
-        Ok(Self {
-            program: match is_elsewhere {
-                true => args.value("--program")?.map(PathBuf::from),
-                false => parse_program(args)?,
-            },
-            args: args.values("--arg")?,
-            model: args.value("--model")?,
-            effort: parse_effort(args)?,
-            approval: parse_approval(args)?,
-        })
-    }
-}
-
 /// How something starts, and as what.
 pub struct Start {
-    pub how: How,
+    pub options: LaunchOptions,
     /// The ended one that goes on.
     pub resume: Option<String>,
     pub from: Vec<ThreadRef>,
-    pub harness: Option<HarnessKind>,
-    pub agent: Option<String>,
-    pub skills: Vec<String>,
     pub task_dir: Option<String>,
     pub work: Option<String>,
     pub prompt: Prompt,
@@ -51,37 +22,51 @@ pub struct Start {
     pub dry_run: bool,
 }
 
+/// Options a CLI can be given anew on each start or attach.
+pub fn read_how(args: &mut Args, is_elsewhere: bool) -> Result<LaunchOptions, String> {
+    Ok(LaunchOptions {
+        program: match is_elsewhere {
+            true => args.value("--program")?.map(PathBuf::from),
+            false => parse_program(args)?,
+        },
+        args: args.values("--arg")?,
+        model: args.value("--model")?,
+        effort: parse_effort(args)?,
+        approval: parse_approval(args)?,
+        ..LaunchOptions::default()
+    })
+}
+
 impl Start {
     /// `what` it is called.
     pub fn read(args: &mut Args, what: &str, is_elsewhere: bool) -> Result<Self, String> {
+        let task_dir = args.value("--task-dir")?;
+        let mut options = read_how(args, is_elsewhere)?;
+        options.harness = parse_harness(args)?;
+        options.task_dir = task_dir.as_ref().map(PathBuf::from);
+        options.agent = args.value("--agent")?;
+        options.skills = args.skills()?;
         let start = Self {
-            how: How::read(args, is_elsewhere)?,
+            options,
             resume: args.value("--continue")?,
             from: args.sources(),
-            harness: parse_harness(args)?,
-            agent: args.value("--agent")?,
-            dry_run: args.flag("--dry-run"),
-            skills: args.skills()?,
-            task_dir: args.value("--task-dir")?,
+            task_dir,
             work: args.value("--work")?,
             prompt: Prompt::read(args)?,
+            dry_run: args.flag("--dry-run"),
         };
         if start.resume.is_some() {
             if !start.from.is_empty() {
                 return Err("--from can't be combined with --continue, which has the whole conversation already".to_owned());
             }
-            if start.names_one() || start.task_dir.is_some() {
-                return Err(format!(
-                    "a continued {what} keeps its agent, skills, harness and directory"
-                ));
-            }
+            start.options.check_continue(what)?;
         }
         Ok(start)
     }
 
     /// What is to run.
     pub fn names_one(&self) -> bool {
-        self.harness.is_some() || self.agent.is_some() || !self.skills.is_empty()
+        self.options.names_one()
     }
 }
 

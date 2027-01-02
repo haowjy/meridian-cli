@@ -9,7 +9,7 @@ use super::environment::Environment;
 use super::fork::Copied;
 use super::from::{Chosen, Handoff, NOTHING_TO_RUN};
 use super::launch::{
-    Overrides, Profile, Texts, check_description, check_headless, must_be_takeable,
+    Profile, Texts, apply, check_description, check_headless, must_be_takeable, price,
 };
 use super::process::Start;
 use super::requests::{Asked, invalid};
@@ -17,7 +17,7 @@ use super::settings::Project;
 use super::state::{Created, Fact, Recipe, ReportTo};
 use crate::limits::{Caller, Limits};
 use crate::places::{Place, Places};
-use crate::wire::{Accepted, ClientResponse, NewSpawn, Task};
+use crate::wire::{Accepted, ClientResponse, LaunchOptions, Task, ThreadRef};
 use meridian_engine::LaunchMode;
 use meridian_engine::adapter::HarnessKind;
 use std::cell::RefCell;
@@ -29,16 +29,12 @@ use std::rc::Rc;
 pub struct Prepared {
     pub project: Project,
     pub place: Place,
-    pub source: Source,
+    pub options: LaunchOptions,
+    pub profile: Option<Box<Profile>>,
+    pub copied: Option<Box<Copied>>,
     pub env: Vec<(String, String)>,
     pub warnings: Vec<String>,
     pub handoff: Handoff,
-}
-
-/// Where its recipe comes from.
-pub enum Source {
-    New(Box<NewSpawn>, Option<Box<Profile>>),
-    Copy(Box<Copied>),
 }
 
 impl Daemon {
@@ -46,12 +42,21 @@ impl Daemon {
         self: &Rc<Self>,
         asked: &mut Asked,
         task: Task,
-        mut new: NewSpawn,
+        caller_dir: Option<PathBuf>,
+        from: Vec<ThreadRef>,
+        mut options: LaunchOptions,
         env: Environment,
     ) -> io::Result<ClientResponse> {
-        let (project, place) = self.placed(asked, new.caller_dir.take(), new.task_dir.take())?;
-        let handoff = self.handoff(asked, &new.from, &project).await?;
-        let prepared = self.prepare(&asked.caller, (project, place), &task, new, handoff, env);
+        let (project, place) = self.placed(asked, caller_dir, options.task_dir.take())?;
+        let handoff = self.handoff(asked, &from, &project).await?;
+        let prepared = self.prepare(
+            &asked.caller,
+            (project, place),
+            &task,
+            options,
+            handoff,
+            env,
+        );
         let prepared = prepared.await?;
         self.identify_again(asked)?;
         if let Some(answer) = self.repeated(asked)? {
@@ -67,41 +72,25 @@ impl Daemon {
         caller: &Caller,
         (project, place): (Project, Place),
         task: &Task,
-        mut new: NewSpawn,
+        mut options: LaunchOptions,
         handoff: Handoff,
         env: Environment,
     ) -> io::Result<Prepared> {
         let asked = Chosen {
-            agent: new.agent.take(),
-            harness: new.harness,
-            model: new.model.take(),
-            effort: new.effort.take(),
+            agent: options.agent.take(),
+            harness: options.harness,
+            model: options.model.take(),
+            effort: options.effort.take(),
         };
-        let choice = handoff.choose(asked, std::mem::take(&mut new.skills), None);
+        let choice = handoff.choose(asked, std::mem::take(&mut options.skills), None);
         if !choice.asks_mars() && choice.chosen.harness.is_none() {
             return Err(handoff.nothing_to_run(caller.program()));
         }
-        new.harness = choice.chosen.harness;
+        options.harness = choice.chosen.harness;
         // Before a login shell or Mars runs. A variable only ever narrows what these go by.
-        let (task_dir, _) = self.may_begin(caller, &project, &place, task, new.harness)?;
+        let (task_dir, _) = self.may_begin(caller, &project, &place, task, options.harness)?;
         let env = env.read().await?;
         let project = project.with_variables(caller, &env)?;
-        if let Some(agent) = choice
-            .chosen
-            .agent
-            .as_ref()
-            .filter(|_| new.system_prompt.is_some())
-        {
-            return Err(invalid(format!(
-                "an agent brings its own instructions, and this is to be {agent}. `--agent \"\"` starts it without one"
-            )));
-        }
-        if !choice.skills.is_empty() && new.system_prompt.is_some() {
-            return Err(invalid(
-                "skills are part of what an agent is instructed with, so they can't be combined with a system prompt. Put that \
-                 into the prompt",
-            ));
-        }
         let (chosen, profile, warnings) = self
             .settle(
                 &handoff,
@@ -111,14 +100,16 @@ impl Daemon {
                 &env,
             )
             .await?;
-        new.model = chosen.model;
-        new.effort = chosen.effort;
+        options.model = chosen.model;
+        options.effort = chosen.effort;
         Ok(Prepared {
             env,
             warnings,
             project,
             place,
-            source: Source::New(Box::new(new), profile.map(Box::new)),
+            options,
+            profile: profile.map(Box::new),
+            copied: None,
             handoff,
         })
     }
@@ -156,37 +147,48 @@ impl Daemon {
         let Prepared {
             project,
             place,
-            source,
+            options,
+            profile,
+            copied,
             env,
             ..
         } = prepared;
-        let harness = match source {
-            Source::New(new, profile) => {
-                let harness = profile.as_ref().map(|it| it.harness).or(new.harness);
-                harness.ok_or_else(|| invalid(NOTHING_TO_RUN))?
-            }
-            Source::Copy(copied) => copied.recipe.harness,
+        let harness = match copied {
+            Some(copied) => copied.recipe.harness,
+            None => profile
+                .as_ref()
+                .map(|it| it.harness)
+                .or(options.harness)
+                .ok_or_else(|| invalid(NOTHING_TO_RUN))?,
         };
         let (task_dir, limits) =
             self.may_begin(&asked.caller, project, place, task, Some(harness))?;
-        let mut texts = Texts::default();
-        let (recipe, before) = match source {
-            Source::Copy(copied) => {
-                let mut recipe = copied.recipe_within(limits);
-                let profile = copied.profile.as_ref();
-                // All else is as its parent has it, and so are its instructions, if it has any.
-                Overrides::default().apply(&mut recipe, profile, &mut texts, project);
-                (recipe, Some(&copied.before))
+        let (mut recipe, mut texts, before) = match copied {
+            Some(copied) => {
+                let texts = Texts::of(&self.thread(&copied.parent)?.borrow());
+                (copied.recipe_within(limits), texts, Some(&copied.before))
             }
-            Source::New(new, profile) => {
+            None => {
                 let places = Places::new(project.root.as_deref(), task_dir)?;
                 let mut recipe = Recipe::new(harness, LaunchMode::Contained, places, limits);
-                recipe.harness_chosen = new.harness.is_some();
-                Overrides::from(&**new).apply(&mut recipe, profile.as_deref(), &mut texts, project);
-                (recipe, None)
+                recipe.harness_chosen = options.harness.is_some();
+                (recipe, Texts::default(), None)
             }
         };
-        self.clear(asked, (recipe, texts), before, project, env)
+        apply(
+            options,
+            &mut recipe,
+            profile.as_deref(),
+            &mut texts,
+            project,
+        )?;
+        let mut cleared = self.clear(asked, (recipe, texts), before, project, env)?;
+        if let Some(copied) = copied {
+            let parent = self.thread(&copied.parent)?;
+            let price = price(&parent.borrow().state, cleared.recipe(), project);
+            cleared.warnings.extend(price);
+        }
+        Ok(cleared)
     }
 
     /// What was asked for of this machine: with `--dry-run` only what it comes to.
@@ -222,7 +224,7 @@ impl Daemon {
         task: &Task,
         Prepared {
             project,
-            source,
+            copied,
             mut warnings,
             handoff,
             ..
@@ -230,10 +232,6 @@ impl Daemon {
         mut cleared: Cleared,
         report_to: Option<ReportTo>,
     ) -> io::Result<ClientResponse> {
-        let copied = match source {
-            Source::Copy(copied) => Some(copied),
-            Source::New(..) => None,
-        };
         let work_dir_name = self.work_for(asked, task, copied.as_deref(), &handoff)?;
         warnings.append(&mut cleared.warnings);
         warnings.append(&mut cleared.policy_notes);

@@ -44,8 +44,8 @@ the wire, or a CLI. A build may be older or newer than whoever wrote what it rea
   see [which payloads can be cut](../../meridian-engine/.context/clis.md#tool-calls-in-the-feed).
   The journal keeps none of these fields. The state reader skips payloads before the tagged event is decoded,
   including after restart; forwarding still reads the original line.
-- **A build refuses a start that it can't read all of**, from a program on its own machine and from another one: `NewSpawn`,
-  `ChatStartRequest` and what else a start is made of have `deny_unknown_fields`, and so has every type inside them, as it doesn't reach into those. Leave out a new field there where it has no value
+- **A build refuses a start that it can't read all of**, from a program on its own machine and from another one: `LaunchOptions`,
+  `SpawnRequest`, `ChatStartRequest` and what else a start is made of have `deny_unknown_fields`, and so has every type inside them, as it doesn't reach into those. Leave out a new field there where it has no value
   (`skip_serializing_if`), or an older build refuses every start. One for another machine is journaled as it was asked for (`There::start`): a build that
   doesn't know all of it still shows the thread, and doesn't send it. Everywhere else on the wire an unknown field is skipped: what an older
   build must not overlook there needs a new operation.

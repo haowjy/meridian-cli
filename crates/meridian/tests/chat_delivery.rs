@@ -12,8 +12,8 @@ use home::Home;
 use meridian::limits::{Claim, Origin};
 use meridian::transport;
 use meridian::wire::{
-    Awaited, ClientRequest, ClientResponse, Held, NewSpawn, Opening, SpawnFrom, SpawnRequest, Task,
-    utc,
+    Awaited, ClientRequest, ClientResponse, Held, LaunchOptions, Opening, SpawnFrom, SpawnRequest,
+    Task, utc,
 };
 use meridian_engine::adapter::HarnessKind;
 use serde_json::{Value, json};
@@ -79,12 +79,12 @@ impl Lead {
 
     /// Its agent starts one.
     fn spawn(&mut self, home: &Home, prompt: &str, args: &[&str]) -> String {
-        let new = NewSpawn {
+        let options = LaunchOptions {
             harness: Some(HarnessKind::Fake),
             program: Some(AGENT.into()),
             args: args.iter().map(|it| (*it).to_owned()).collect(),
             task_dir: Some(home.work.path().into()),
-            ..NewSpawn::default()
+            ..LaunchOptions::default()
         };
         let task = Task {
             prompt: prompt.to_owned(),
@@ -92,7 +92,12 @@ impl Lead {
         };
         let request = ClientRequest::Spawn(SpawnRequest {
             task,
-            from: SpawnFrom::New(new),
+            from: SpawnFrom::New {
+                caller_dir: None,
+                task_dir_there: None,
+                from: Vec::new(),
+            },
+            options,
             env: Vec::new(),
         });
         match self.chat.ask(&self.session, &request) {

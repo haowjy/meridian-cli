@@ -32,15 +32,11 @@ fn a_spawn_is_on_its_persons_screen_and_is_a_spawn_again_after() {
     home.start("one", &[]);
     let session = home.end("p1").native_id.unwrap();
     let before = record(&home);
-    // The window has no conversation to receive a first prompt of its own.
-    let refused = home.refusal(&["--continue", "p1", "-p", "two"]);
-    assert!(refused.contains("spawn --continue p1"), "{refused}");
     let mut chat = Chat::start(&home, &OPEN);
     assert_eq!(home.show("c1").moved_to.as_deref(), Some("p1"));
     // Whichever daemon looks.
     home.kill_daemon();
-    let on = ["spawn", "--continue", "p1", "--prompt", "x"];
-    for args in [&OPEN[..], &["--continue", "p1"], &on] {
+    for args in [&OPEN[..], &["--continue", "p1"]] {
         let refused = home.refusal(args);
         assert!(
             refused.contains("on the screen of the chat that began as c1"),
@@ -175,7 +171,7 @@ fn a_spawn_that_has_no_screen_to_open_says_so() {
     let own = home.show("c1").native_id.unwrap();
     assert_ne!(own, session);
     let asks = serde_json::from_value(json!({
-        "op": "chat.start", "resume": "p1", "args": [], "terminal": {"kind": "plain"},
+        "op": "chat.start", "resume": "p1", "options": {}, "terminal": {"kind": "plain"},
     }));
     let answer = format!("{:?}", chat.ask(&own, &asks.unwrap()));
     assert!(

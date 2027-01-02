@@ -44,9 +44,9 @@ pub const USAGE: &str = "\
   meridian-next hub trust <machine> --fingerprint <fingerprint> [--replace]
       Trust machines (by name or ID) after comparing each fingerprint with `hub status` there; asks for each.
       A trusted machine can run agents here as you: a person there has your rights; an agent there can start
-      and control agents in shared projects, and read or message others. From a sandbox only agents can ask,
-      and they can't start agents unless `hub.sandbox_may_spawn = true` in config.toml. `hub.remote_access`
-      (`read-only` or `off`) limits all machines.
+      and control agents in shared projects, and read or message others. Whoever asks from a sandbox counts
+      as an agent, a person there too, and can't start agents unless `hub.sandbox_may_spawn = true` in
+      config.toml. `hub.remote_access` (`read-only` or `off`) limits all machines.
       --fingerprint <fingerprint>  trust one machine without a terminal, using the fingerprint shown there
       --replace                    trust its new key after the old one was revoked or lost (with
                                    --fingerprint, works without the hub)

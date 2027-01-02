@@ -10,6 +10,7 @@
 //! add a shell parser for one of those.
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::fmt;
 use std::path::PathBuf;
 
@@ -58,10 +59,16 @@ impl fmt::Display for Approval {
 }
 
 /// What one launch is held to. A host writes it to a file, which the hook reads.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Policy {
-    pub approval: Approval,
+    /// None where the CLI's own arguments say it ([`crate::adapter::own_permissions`]): then ours say nothing of it, and nobody here
+    /// knows it. An older build takes that for open, and only the CLI's launch goes by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<Approval>,
+    /// What of that the CLI has to be told in its requests too, by its own names.
+    #[serde(skip_serializing_if = "Map::is_empty")]
+    pub own_permissions: Map<String, Value>,
     pub allow_native_subagents: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
@@ -92,6 +99,26 @@ pub struct Policy {
     /// commit, an agent in a sandbox has to write there.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub repositories: Vec<PathBuf>,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            approval: Some(Approval::Open),
+            own_permissions: Map::new(),
+            allow_native_subagents: false,
+            effort: None,
+            compact_tokens: None,
+            compact_percent: None,
+            denied_tools: Vec::new(),
+            denied_commands: Vec::new(),
+            asked_tools: Vec::new(),
+            asked_commands: Vec::new(),
+            opencode_rules: Vec::new(),
+            folders: Vec::new(),
+            repositories: Vec::new(),
+        }
+    }
 }
 
 /// One of OpenCode's rules, as its session takes it. Of those that match the last counts.
@@ -176,6 +203,11 @@ pub(crate) fn quoted(word: &str, for_cmd: bool) -> String {
 }
 
 impl Policy {
+    /// It asks, or has a model decide.
+    pub fn asks(&self) -> bool {
+        self.approval.is_some_and(|it| !it.is_open())
+    }
+
     /// The tools that are denied altogether.
     pub(crate) fn whole_tools(&self) -> impl Iterator<Item = &str> {
         self.denied_tools

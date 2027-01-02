@@ -2,12 +2,13 @@
 //! the CLI is planned by what plans the real one: for a spawn the shim's own function.
 
 use super::Daemon;
-use super::briefing::{give, opening};
+use super::briefing::{Given, give, opening};
 use super::clearance::Cleared;
 use super::launch::Texts;
 use super::requests::Asked;
-use super::spawn_start::{Prepared, Source, introduction};
+use super::spawn_start::{Prepared, introduction};
 use super::state::Recipe;
+use super::thread::Thread;
 use crate::files;
 use crate::shim;
 use crate::wire::{ClientResponse, Task, WouldStart};
@@ -23,17 +24,13 @@ impl Daemon {
         task: &Task,
         Prepared {
             project,
-            source,
+            copied,
             mut warnings,
             handoff,
             ..
         }: Prepared,
         mut cleared: Cleared,
     ) -> io::Result<ClientResponse> {
-        let copied = match source {
-            Source::Copy(copied) => Some(copied),
-            Source::New(..) => None,
-        };
         let work_dir_name = self.work_for(asked, task, copied.as_deref(), &handoff)?;
         warnings.append(&mut cleared.warnings);
         warnings.append(&mut cleared.policy_notes);
@@ -49,18 +46,36 @@ impl Daemon {
         let opening = opening(&thread.handle, &asked.caller, &given, &recipe.places);
         let introduction = introduction(&thread.handle, opening, copied.as_deref(), &handoff);
         let prompt = format!("{introduction}\n\n{}", task.prompt);
+        let shown = self.would_start(&thread, cleared, given, project.root)?;
+        Ok(ClientResponse::WouldStart(Box::new(WouldStart {
+            work: work_dir_name,
+            conversation_of: copied.map(|it| it.parent),
+            prompt: Some(prompt),
+            warnings,
+            ..shown.await?
+        })))
+    }
+
+    /// The next process of this thread, by all that is known of it. The thread isn't looked at any more once this has returned.
+    pub fn would_start(
+        &self,
+        thread: &Thread,
+        cleared: Cleared,
+        given: Given,
+        project_root: Option<PathBuf>,
+    ) -> io::Result<impl Future<Output = io::Result<WouldStart>> + use<>> {
         let (policy, changed) = (cleared.policy.clone(), cleared.instructions_changed);
         let (texts, (recipe, env)) = cleared.into_unkept();
         let launch = self.launch_by(
-            &thread,
-            1,
+            thread,
+            thread.next_process(),
             &thread.handle,
             &recipe,
             changed,
             env,
             given.variables,
         )?;
-        let length = length_of_instructions(&recipe, &texts, thread.inputs())?;
+        let length = length_of_instructions(&recipe, &texts)?;
         // It reads the person's own files.
         let plan = spawn_blocking(move || {
             let read = |path: &Path| text_at(&texts, path);
@@ -68,14 +83,10 @@ impl Daemon {
             let args = plan.shown_args().into_iter().chain(launch.args);
             io::Result::Ok((plan.program, args.collect()))
         });
-        let (program, args) = plan.await.map_err(io::Error::other)??;
-        Ok(ClientResponse::WouldStart(Box::new(WouldStart {
-            work: work_dir_name,
-            conversation_of: copied.map(|it| it.parent),
-            prompt: Some(prompt),
-            warnings,
-            ..would_start(recipe, policy, (program, args), project.root, length)
-        })))
+        Ok(async move {
+            let plan = plan.await.map_err(io::Error::other)??;
+            Ok(would_start(recipe, policy, plan, project_root, length))
+        })
     }
 }
 
@@ -116,8 +127,8 @@ fn text_at(texts: &Texts, path: &Path) -> io::Result<String> {
     }
 }
 
-pub fn length_of_instructions(recipe: &Recipe, texts: &Texts, inputs: &Path) -> io::Result<usize> {
+pub fn length_of_instructions(recipe: &Recipe, texts: &Texts) -> io::Result<usize> {
     let text = recipe.system_prompt_hash.as_ref();
-    let text = text.map(|hash| text_at(texts, &inputs.join(hash)));
+    let text = text.map(|hash| texts.read(hash));
     Ok(text.transpose()?.map_or(0, |it| it.len()))
 }

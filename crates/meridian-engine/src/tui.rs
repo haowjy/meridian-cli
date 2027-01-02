@@ -17,7 +17,7 @@ use crate::opencode::OpenCode;
 use crate::pi::Pi;
 use crate::policy::{Policy, PolicyHook};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -62,9 +62,20 @@ trait Tui: Harness {
         false
     }
 
-    /// What of the TUI's arguments a headless run takes that goes on from its conversation.
-    fn headless_args(&self, passed: &[String]) -> Vec<String> {
-        passed.to_vec()
+    /// What of `passed` a headless run takes, and what it leaves out.
+    fn headless_args(&self, passed: &[String]) -> (Vec<String>, Vec<String>) {
+        (passed.to_vec(), Vec::new())
+    }
+
+    /// Splits `passed` into `(other_args, permission_args)`, stopping at `--`.
+    fn split_permissions(&self, passed: &[String]) -> (Vec<String>, Vec<String>) {
+        (passed.to_vec(), Vec::new())
+    }
+
+    /// Where these arguments say what the agent may do unasked, what the CLI's requests have to name of that. They count then, and ours
+    /// leave it out.
+    fn own_permissions(&self, _passed: &[String]) -> Option<Map<String, Value>> {
+        None
     }
 
     /// Of the CLI's environment, what a host that itself runs in one has, and a new one mustn't.
@@ -332,16 +343,27 @@ pub fn tui_add_server(
     }
 }
 
-/// Whether one of the person's own arguments has one of these names.
-fn names_any(passed: &[String], names: &[&str]) -> bool {
-    let mut passed = passed.iter().take_while(|arg| *arg != "--");
-    passed.any(|arg| names.contains(&arg.split('=').next().unwrap_or_default()))
+/// What of `passed` a headless run takes, and what it leaves out.
+pub fn headless_args(kind: HarnessKind, passed: &[String]) -> (Vec<String>, Vec<String>) {
+    let tui = tui_of(kind);
+    tui.map_or_else(
+        || (passed.to_vec(), Vec::new()),
+        |it| it.headless_args(passed),
+    )
 }
 
-/// The arguments a person gave the TUI, for a headless run that goes on from its conversation.
-pub fn headless_args(kind: HarnessKind, passed: &[String]) -> Vec<String> {
+/// Splits CLI arguments into `(other_args, permission_args)`, stopping at `--`.
+pub fn split_permissions(kind: HarnessKind, passed: &[String]) -> (Vec<String>, Vec<String>) {
     let tui = tui_of(kind);
-    tui.map_or_else(|| passed.to_vec(), |it| it.headless_args(passed))
+    tui.map_or_else(
+        || (passed.to_vec(), Vec::new()),
+        |it| it.split_permissions(passed),
+    )
+}
+
+/// Where the CLI's own arguments, as somebody passed them, say what its agent may do unasked: what [`Policy::own_permissions`] is then.
+pub fn own_permissions(kind: HarnessKind, passed: &[String]) -> Option<Map<String, Value>> {
+    tui_of(kind)?.own_permissions(passed)
 }
 
 /// What a conversation is opened with, and what goes on record of that. It is settled before the conversation opens.

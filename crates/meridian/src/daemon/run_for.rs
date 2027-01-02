@@ -27,7 +27,7 @@ use super::from::Handoff;
 use super::place::directory_at;
 use super::remote::Via;
 use super::requests::{Asked, invalid};
-use super::spawn_start::{Prepared, Source};
+use super::spawn_start::Prepared;
 use super::state::{Fact, ReportTo};
 use super::{Daemon, Shared};
 use crate::hub::keys::Kind;
@@ -122,8 +122,8 @@ impl Daemon {
         if let Some(work) = &start.task.work {
             super::launch::check_work(work)?;
         }
-        let mut new = start.spawn.clone();
-        let named = new.task_dir.take().unwrap_or_default();
+        let mut options = start.options.clone();
+        let named = options.task_dir.take().unwrap_or_default();
         let (project, task_dir) = match &start.project {
             // It begins in the one that was asked for, whatever its directory seems to be in.
             Some(project) => {
@@ -171,7 +171,7 @@ impl Daemon {
                     &caller,
                     (project, place),
                     &start.task,
-                    new,
+                    options,
                     Handoff::default(),
                     env,
                 )
@@ -207,16 +207,21 @@ impl Daemon {
 
     /// Whoever asks can't look at this machine, so what is missing is said before it is taken.
     fn must_have_program(&self, prepared: &Prepared, about_path: &str) -> io::Result<()> {
-        let Source::New(new, profile) = &prepared.source else {
+        if prepared.copied.is_some() {
             return Ok(());
-        };
-        let Some(harness) = profile.as_ref().map(|it| it.harness).or(new.harness) else {
+        }
+        let Some(harness) = prepared
+            .profile
+            .as_ref()
+            .map(|it| it.harness)
+            .or(prepared.options.harness)
+        else {
             return Ok(());
         };
         let root = prepared.project.root.as_deref();
         let Places { cwd, .. } = Places::new(root, prepared.place.look()?)?;
         let launch = LaunchRequest {
-            cli_path: new.program.clone(),
+            cli_path: prepared.options.program.clone(),
             ..LaunchRequest::new(harness, SessionMode::Fresh, cwd)
         };
         // What else is wrong with it its shim says.
@@ -260,14 +265,15 @@ impl Daemon {
         let allowed = policy.authority(RemoteScope::Spawn, kind, &asked.caller.who)?;
         let authority = match (allowed, start.remaining_depth) {
             (Authority::Owner, None) => Authority::Owner,
-            (Authority::Stranger, Some(depth)) => {
+            // The owner of a sandbox counts as an agent, and its machine names no depth for a person.
+            (Authority::Stranger, depth) if depth.is_some() || asked.caller.who == Who::Owner => {
                 if start.project.is_none() {
                     return Err(refused("an agent starts spawns only in its own project"));
                 }
                 Authority::Agent(Limits {
                     may_spawn: true,
                     // That is what fits below the spawn, and a caller has one level more.
-                    remaining_depth: depth.saturating_add(1),
+                    remaining_depth: depth.map_or(u32::MAX, |it| it.saturating_add(1)),
                 })
             }
             _ => {
@@ -280,7 +286,7 @@ impl Daemon {
             authority,
             ..asked.caller.clone()
         };
-        let (program, args) = start.spawn.how();
+        let (program, args) = start.options.how();
         caller.may_say_how(program, args)?;
         Ok(caller)
     }

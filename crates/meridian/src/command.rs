@@ -22,12 +22,13 @@ mod work;
 
 use crate::client::{Client, Preferences, program, unexpected};
 pub use args::{Args, absolute, asks_for_help, asks_for_json, take_directory};
+use meridian::limits::is_variable;
 use meridian::plain::{aside, plain};
 use meridian::transport::{ClientStream, Connection};
 use meridian::wire::{ClientRequest, ClientResponse, Printed};
 use meridian_engine::adapter::agy_tui;
 use serde_json::json;
-pub use start::{How, Reading, Start};
+pub use start::{Reading, Start, read_how};
 use std::io;
 use std::pin::Pin;
 use std::time::Duration;
@@ -332,6 +333,14 @@ pub fn environment() -> Vec<(String, String)> {
         Some((name, value))
     });
     env.collect()
+}
+
+/// The same with what was given by `--env` over it.
+pub fn environment_with(given: Vec<(String, String)>) -> Vec<(String, String)> {
+    let mut env = environment();
+    env.retain(|(name, _)| !given.iter().any(|it| is_variable(name, &it.0)));
+    env.extend(given);
+    env
 }
 
 async fn done(client: &Client, request: ClientRequest) -> io::Result<()> {

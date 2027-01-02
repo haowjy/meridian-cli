@@ -1,5 +1,5 @@
-//! A [`Policy`] as settings of Codex's app-server, and in the requests that open a conversation there ([`add_to`]). The TUI of a chat names
-//! none of these.
+//! A [`Policy`] as settings of Codex's app-server, and in the requests that open a conversation there ([`add_to`]). What a
+//! person's own arguments say of that goes there too, in the place of ours.
 
 use crate::policy::{Approval, HOOK_LIMIT_SECS, Policy, PolicyHook};
 use serde_json::{Map, Value, json};
@@ -43,12 +43,13 @@ pub(crate) fn args(policy: &Policy, hook: Option<&PolicyHook>, cwd: &Path) -> Ve
     let mut set = |name: &str, value: &str| {
         args.extend(["-c".to_owned(), format!("{name}={value}")]);
     };
-    match reviewer(policy.approval) {
-        None => {
+    match policy.approval.map(reviewer) {
+        None => {}
+        Some(None) => {
             set("approval_policy", "\"never\"");
             set("sandbox_mode", "\"danger-full-access\"");
         }
-        Some(reviewer) => {
+        Some(Some(reviewer)) => {
             set("approval_policy", "\"on-request\"");
             set("approvals_reviewer", &toml(&json!(reviewer)));
             // Not `sandbox_mode`, which knows nothing that would let an agent commit in a main checkout.
@@ -83,21 +84,29 @@ pub(crate) fn args(policy: &Policy, hook: Option<&PolicyHook>, cwd: &Path) -> Ve
 /// For a request that opens a conversation. **One that is resumed or copied has the permissions and the effort that were saved with it**, whatever
 /// the server's arguments say: an agent could wake an open one and get around its own.
 pub(crate) fn add_to(params: &mut Value, policy: &Policy) {
-    let reviewer = reviewer(policy.approval);
-    let asks = if reviewer.is_some() {
-        "on-request"
-    } else {
-        "never"
-    };
-    params["approvalPolicy"] = json!(asks);
-    params["approvalsReviewer"] = json!(reviewer.unwrap_or("user"));
-    // Codex takes one of the two only.
-    let (sandbox, permissions) = match reviewer {
-        None => (json!("danger-full-access"), Value::Null),
-        Some(_) => (Value::Null, json!(PERMISSIONS)),
-    };
-    params["sandbox"] = sandbox;
-    params["permissions"] = permissions;
+    if let Some(reviewer) = policy.approval.map(reviewer) {
+        let asks = if reviewer.is_some() {
+            "on-request"
+        } else {
+            "never"
+        };
+        params["approvalPolicy"] = json!(asks);
+        params["approvalsReviewer"] = json!(reviewer.unwrap_or("user"));
+        // Codex takes one of the two only.
+        let (sandbox, permissions) = match reviewer {
+            None => (json!("danger-full-access"), Value::Null),
+            Some(_) => (Value::Null, json!(PERMISSIONS)),
+        };
+        params["sandbox"] = sandbox;
+        params["permissions"] = permissions;
+    }
+    for (name, value) in &policy.own_permissions {
+        match (&mut params[name], value) {
+            // The TUI sends settings of its person's that way too.
+            (Value::Object(there), Value::Object(own)) => there.extend(own.clone()),
+            (there, own) => *there = own.clone(),
+        }
+    }
     if let Some(effort) = &policy.effort {
         params["config"]["model_reasoning_effort"] = json!(effort);
     }

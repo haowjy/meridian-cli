@@ -101,8 +101,10 @@ impl Client {
         let target = request.target_mut();
         let is_elsewhere = self.machine.is_some() || target.is_some_and(|it| it.contains('/'));
         // A new spawn is this machine's, wherever it runs, and its key makes asking again safe.
-        let is_new =
-            matches!(request, ClientRequest::Spawn(it) if matches!(it.from, SpawnFrom::New(_)));
+        let is_new = matches!(
+            request,
+            ClientRequest::Spawn(it) if matches!(it.from, SpawnFrom::New { .. })
+        );
         is_elsewhere && !is_repeatable && !is_new
     }
 

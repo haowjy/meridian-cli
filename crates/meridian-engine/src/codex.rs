@@ -466,10 +466,10 @@ impl CodexAdapter {
         self.find_thread(out);
     }
 
-    /// A fork would run on the configured model and effort, so its parent is asked for its own first.
+    /// A fork would run on the configured model and effort, so its parent is asked for its own first, unless the fork names a model.
     fn find_thread(&mut self, out: &mut AdapterStep) {
         match &self.request.mode {
-            SessionMode::Fork(parent) => {
+            SessionMode::Fork(parent) if self.request.model.is_none() => {
                 let params = json!({ "threadId": parent, "includeTurns": false });
                 self.call(PARENT, "thread/read", params, out);
             }
@@ -484,9 +484,10 @@ impl CodexAdapter {
             return self.give_up(failure, error, out);
         }
         let of_parent = |name: &str| text(&result["thread"], name).map(str::to_owned);
-        request.model = of_parent("/model").or(request.model.take());
-        let effort = &mut request.policy.effort;
-        *effort = of_parent("/reasoningEffort").or(effort.take());
+        request.model = of_parent("/model");
+        if request.policy.effort.is_none() {
+            request.policy.effort = of_parent("/reasoningEffort");
+        }
         if request.model.is_none() {
             let problem = "thread/read without the model that the parent runs on";
             return self.give_up("protocol_changed", problem, out);

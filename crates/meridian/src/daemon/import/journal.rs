@@ -335,6 +335,7 @@ fn recipe(
         model: policy.model().map(text),
         harness_model: policy.model_selection_harness_model_id.clone(),
         model_override: policy.chosen_model().map(text),
+        effort: policy.effort().map(text),
         effort_override: policy
             .effort()
             .filter(|_| policy.is_chosen("effort"))

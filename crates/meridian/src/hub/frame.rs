@@ -205,12 +205,14 @@ pub enum CircuitEnd {
 impl std::fmt::Display for CircuitEnd {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::Done => "the other machine has closed the connection",
-            Self::Refused => "the other machine refuses the connection",
-            Self::Offline => "the other machine isn't connected to the hub",
-            Self::UnknownMachine => "the hub has no such machine",
-            Self::TooMany => "there are too many connections with this machine",
-            Self::MachineGone => "the other machine has lost its connection to the hub",
+            Self::Done => "the hub says that the other machine has closed the connection",
+            Self::Refused => "the hub says that the other machine refuses the connection",
+            Self::Offline => "the hub says that the other machine isn't connected to it",
+            Self::UnknownMachine => "the hub says that it has no such machine",
+            Self::TooMany => "the hub says that one of the two machines has too many connections",
+            Self::MachineGone => {
+                "the hub says that the other machine has lost its connection to it"
+            }
             Self::HubGone => "the connection to the hub is gone",
             Self::Unknown => "the hub has ended the connection",
         })

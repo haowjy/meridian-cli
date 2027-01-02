@@ -29,6 +29,8 @@ and `chat_start.rs` do this.
   no command that this program lacks, and agents run them in their shell, whatever tool a chat has.
 - **What can differ between two spawns of one agent goes into the first message**: the handle, who started it, its paths. What is in the
   instructions follows from the project and the profile, or the second spawn pays for the whole prompt again.
+- **Instructions that were given by hand (`--system-prompt-file`) come between the agent's and Meridian's**, and are kept by themselves too
+  (`Recipe::by_hand_hash`): the rest is made anew for another model, agent or `config reload --force`, and they have to be in it again.
 - **An agent takes the place of the CLI's own prompt in Claude and Codex** (`LaunchRequest::agent`), at every start, a `--continue` and a fork
   too: neither CLI remembers it. Without an agent the CLI's own stays, and ours are added.
 - **A chat's text names no handle and no link**, as `/clear` and `/resume` go on with the same instructions in another conversation. Its variables are those of

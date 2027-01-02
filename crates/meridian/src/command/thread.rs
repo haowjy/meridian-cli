@@ -54,7 +54,13 @@ pub fn would_start(it: &WouldStart, json: bool) -> io::Result<String> {
         ("Agent", it.agent.clone()),
         ("Model", Some(it.model.clone().unwrap_or_else(by_harness))),
         ("Effort", Some(it.effort.clone().unwrap_or_else(by_harness))),
-        ("Approval", Some(it.approval.to_string())),
+        (
+            "Approval",
+            Some(it.approval.map_or_else(
+                || "as its own arguments say".to_owned(),
+                |it| it.to_string(),
+            )),
+        ),
         ("May start spawns", (!it.may_spawn).then(|| "no".to_owned())),
         ("Conversation of", it.conversation_of.clone()),
         ("Work item", it.work.clone()),

@@ -10,8 +10,8 @@ use meridian::config::load::resolve_project_identity;
 use meridian::limits::Claim;
 
 use meridian::wire::{
-    Accepted, ClientRequest, ClientResponse, LogEvent, LogLine, NewSpawn, SpawnFrom, SpawnRequest,
-    Status, Task, ThreadState,
+    Accepted, ClientRequest, ClientResponse, LaunchOptions, LogEvent, LogLine, SpawnFrom,
+    SpawnRequest, Status, Task, ThreadState,
 };
 use meridian_engine::adapter::HarnessKind;
 use meridian_engine::events::HarnessEvent;
@@ -457,13 +457,17 @@ fn a_repeated_request_does_nothing_more() {
                 prompt: prompt.to_owned(),
                 ..Task::default()
             },
-            from: SpawnFrom::New(NewSpawn {
+            from: SpawnFrom::New {
+                caller_dir: Some(home.work.path().into()),
+                task_dir_there: None,
+                from: Vec::new(),
+            },
+            options: LaunchOptions {
                 harness: Some(HarnessKind::Fake),
                 program: Some(AGENT.into()),
                 system_prompt: Some("Be brief.".to_owned()),
-                caller_dir: Some(home.work.path().into()),
-                ..NewSpawn::default()
-            }),
+                ..LaunchOptions::default()
+            },
             env: vec![("PATH".to_owned(), String::new())],
         })
     };
@@ -480,8 +484,8 @@ fn a_repeated_request_does_nothing_more() {
     assert!(matches!(other, ClientResponse::Error { .. }), "{other:?}");
     let inputs = home.project().join("inputs");
     let inputs: Vec<_> = std::fs::read_dir(inputs).unwrap().collect();
-    // The instructions of both spawns, and what they are held to.
-    assert_eq!(inputs.len(), 3);
+    // The instructions of both spawns, those given by hand, and what they are held to.
+    assert_eq!(inputs.len(), 4);
 }
 
 #[test]

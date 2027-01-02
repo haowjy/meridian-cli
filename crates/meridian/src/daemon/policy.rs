@@ -15,7 +15,7 @@ use mars_schema::tool_natives::opencode_v2_action;
 use mars_schema::tool_policy::ToolAction;
 use meridian_engine::LaunchMode;
 use meridian_engine::adapter::{
-    Approval, HarnessKind, OpenCodeRule, Policy, asks, holds, leaves_open,
+    Approval, HarnessKind, OpenCodeRule, Policy, asks, holds, leaves_open, own_permissions,
 };
 use meridian_engine::plain_path;
 use serde::{Deserialize, Serialize};
@@ -43,7 +43,7 @@ pub fn chosen(name: &str) -> Option<&str> {
 }
 
 impl Rules {
-    fn approval(&self) -> io::Result<Option<Approval>> {
+    pub(super) fn approval(&self) -> io::Result<Option<Approval>> {
         let name = self.execution.approval.as_deref();
         let name = name.filter(|it| *it != "default");
         name.map(|it| {
@@ -246,24 +246,36 @@ pub fn hold(
     let primary = is_chat.then_some(&config.primary);
     let mut notes = Vec::new();
 
+    recipe.normalize_permissions();
     let named = match (recipe.approval_override, rules) {
         (None, Some(rules)) => rules.approval()?,
         (named, _) => named,
     };
     let approval = named.or(primary.and_then(|it| it.approval));
-    let approval = approval.unwrap_or_default();
+    let approval_mode = approval.unwrap_or_default();
+    let by_arguments = own_permissions(cli, &recipe.permission_args);
     let mut policy = Policy {
-        approval,
+        approval: by_arguments.is_none().then_some(approval_mode),
         allow_native_subagents: config
             .harness
             .get(name)
             .is_some_and(|it| it.allow_native_subagents),
         ..Policy::default()
     };
-    if !holds(cli, approval) {
-        policy.approval = Approval::Open;
+    if let Some(permissions) = by_arguments {
+        policy.own_permissions = permissions;
+        let replaced = match approval {
+            Some(mode) => format!(", instead of `{mode}`"),
+            None => String::new(),
+        };
         notes.push(format!(
-            "{name} can't be held to `{approval}`, so it runs open"
+            "{name}'s own arguments say what the agent may do without asking{replaced}, so Meridian sets nothing of that and \
+             doesn't know the approval mode"
+        ));
+    } else if !holds(cli, approval_mode) {
+        policy.approval = Some(Approval::Open);
+        notes.push(format!(
+            "{name} can't be held to `{approval_mode}`, so it runs open"
         ));
     }
 
@@ -323,7 +335,7 @@ fn add_folders(policy: &mut Policy, recipe: &Recipe, project: &Project, notes: &
     let open = contexts.iter().filter(|it| it.is_open);
     policy.folders.extend(open.map(|it| it.path.clone()));
     notes.extend(missing.iter().cloned());
-    if !policy.approval.is_open() {
+    if policy.asks() {
         let all = [&places.cwd].into_iter().chain(&policy.folders);
         let mut repositories: Vec<_> = all
             .flat_map(|it| repository_of(it))

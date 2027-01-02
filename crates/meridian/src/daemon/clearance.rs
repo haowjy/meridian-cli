@@ -17,7 +17,6 @@ use crate::limits::with_configured;
 use crate::stores;
 use meridian_engine::adapter::{Policy, Surroundings};
 use std::io;
-use std::path::PathBuf;
 
 /// The conversation that a launch goes on with, or begins as a copy of.
 pub struct Before {
@@ -26,7 +25,6 @@ pub struct Before {
     pub instructions_held: Option<String>,
     /// Absent before there is one.
     store: Option<Option<String>>,
-    inputs: PathBuf,
 }
 
 impl Before {
@@ -37,7 +35,6 @@ impl Before {
             handle: state.handle.clone(),
             instructions_held: state.instructions_held.clone(),
             store: store.map(|_| state.native_store.clone()),
-            inputs: thread.inputs().to_owned(),
         }
     }
 }
@@ -113,9 +110,8 @@ impl Daemon {
             )));
         }
         recipe.native_store = here;
-        let inputs = before.map(|it| &*it.inputs);
         let rules = recipe.policy_hash.as_ref();
-        let rules = rules.map(|it| texts.rules(it, inputs)).transpose()?;
+        let rules = rules.map(|it| texts.rules(it)).transpose()?;
         let held = hold(&mut recipe, &mut texts, rules.as_ref(), project)?;
         let goes_by = before.and_then(|it| it.instructions_held.as_deref());
         let open = unconfirmed(project.root.as_deref(), &project.config);

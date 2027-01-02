@@ -483,7 +483,7 @@ fn what_others_may_do_is_as_the_owner_has_it_now() {
 }
 
 #[test]
-fn a_sandbox_never_asks_as_an_owner() {
+fn whoever_asks_from_a_sandbox_counts_as_an_agent() {
     let hub = Hub::start();
     let [sandbox, desk] = ["box", "desk"].map(machine);
     let token = hub.token(&["--kind", "sandbox"]).text();
@@ -500,12 +500,13 @@ fn a_sandbox_never_asks_as_an_owner() {
     sandbox.trust(&desk);
     desk.trust(&sandbox);
     desk.start_long();
-    for args in [
-        &["spawn", "show", "desk/p1"][..],
-        &["message", "desk/p1", "x"],
-    ] {
-        assert_eq!(sandbox.error(args).0, "remote_policy_denied", "{args:?}");
-    }
+    sandbox.output(&["spawn", "show", "desk/p1"]);
+    sandbox.output(&["message", "desk/p1", "from its owner"]);
+    desk.wait_for_journal("p1", "from its owner");
+    let introduced = "Message from box/owner. That is another agent, not your user.";
+    desk.wait_for_journal("p1", introduced);
+    let (_, why) = sandbox.error(&["spawn", "cancel", "desk/p1"]);
+    assert!(why.contains("isn't one of your spawns"), "{why}");
     let note = json!(["message", "desk/p1", "from a sandbox"]).to_string();
     sandbox.start("one", &["--run-meridian", &note]);
     sandbox.end("p1");

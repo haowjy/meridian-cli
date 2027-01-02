@@ -276,6 +276,20 @@ impl Thread {
         self.append(None, None, self.earlier(proc_num), facts)
     }
 
+    /// The first prompt of a chat that is to open this conversation and isn't there yet. It stays with the conversation, as all that is
+    /// said there does. A start that was cut off in between has held it already.
+    pub fn hold_first(&mut self, from: String, text: String) -> io::Result<()> {
+        let held = &self.state.held;
+        if held
+            .begins_with()
+            .is_some_and(|it| it.from == from && it.text == text)
+        {
+            return Ok(());
+        }
+        let first = HeldMessage::first(held.next_id(), from, text);
+        self.record(vec![Fact::MessageHeld(first)])
+    }
+
     /// What follows from a conversation that a process is in. It may be nothing new.
     pub fn record_visit(&mut self, proc_num: u32, facts: Vec<Fact>) -> io::Result<()> {
         match facts.is_empty() {

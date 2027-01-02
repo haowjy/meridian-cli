@@ -107,11 +107,15 @@ impl Daemon {
         long: bool,
     ) -> io::Result<ClientResponse> {
         let reason = reason.trim();
-        if reason.is_empty() || reason.len() > LONGEST_REASON {
+        if reason.len() > LONGEST_REASON {
             return Err(invalid(format!(
-                "say why it stays open, in {LONGEST_REASON} bytes at most"
+                "say why it stays open in {LONGEST_REASON} bytes at most"
             )));
         }
+        let reason = match reason {
+            "" => "something not named",
+            _ => reason,
+        };
         let thread = self.controlled(asked, handle)?;
         let is_open = {
             let state = &thread.borrow().state;

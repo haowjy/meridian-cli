@@ -11,7 +11,7 @@ use meridian::hub::peer::{self, Trusted};
 use meridian::limits::{Claim, Origin, Who};
 use meridian::transport::{Connection, is_random_id};
 use meridian::wire::{
-    Accepted, ClientHello, ClientRequest, ClientResponse, NEVER_STARTED, NewSpawn, Opening,
+    Accepted, ClientHello, ClientRequest, ClientResponse, LaunchOptions, NEVER_STARTED, Opening,
     RemoteStart, Status, Task, ThreadList, ThreadState,
 };
 use meridian_engine::adapter::HarnessKind;
@@ -354,11 +354,11 @@ pub fn asks_for(agent: &[&str]) -> RemoteStart {
             prompt: "one".to_owned(),
             ..Task::default()
         },
-        spawn: NewSpawn {
+        options: LaunchOptions {
             harness: Some(HarnessKind::Fake),
             program: Some(AGENT.into()),
             args: args.iter().map(|it| (*it).to_owned()).collect(),
-            ..NewSpawn::default()
+            ..LaunchOptions::default()
         },
         project: Some("both".to_owned()),
         remaining_depth: None,
@@ -642,8 +642,8 @@ fn what_an_agent_may_give_its_spawn_goes_along() {
     let all = 2;
     let asked = |number: u32, depth: u32, change: &dyn Fn(&mut RemoteStart)| {
         let mut start = asks_for(&[]);
-        start.spawn.program = None;
-        start.spawn.args.clear();
+        start.options.program = None;
+        start.options.args.clear();
         start.remaining_depth = Some(depth);
         change(&mut start);
         let start = ClientRequest::RemoteStart(Box::new(start));
@@ -655,11 +655,13 @@ fn what_an_agent_may_give_its_spawn_goes_along() {
     };
     let nothing = |_: &mut RemoteStart| {};
     says(
-        asked(10, all, &|it| it.spawn.program = Some(AGENT.into())),
+        asked(10, all, &|it| it.options.program = Some(AGENT.into())),
         "only a person",
     );
     says(
-        asked(14, all, &|it| it.spawn.args = vec!["--anything".to_owned()]),
+        asked(14, all, &|it| {
+            it.options.args = vec!["--anything".to_owned()]
+        }),
         "only a person",
     );
     says(
@@ -671,7 +673,7 @@ fn what_an_agent_may_give_its_spawn_goes_along() {
         "what whoever asks may give",
     );
     says(
-        asked(13, all, &|it| it.spawn.task_dir = Some("../x".into())),
+        asked(13, all, &|it| it.options.task_dir = Some("../x".into())),
         "isn't a place below",
     );
     assert_eq!(desk.spawns(), 1);
@@ -697,8 +699,8 @@ fn what_an_agent_may_give_its_spawn_goes_along() {
 /// A start by an agent, and whom it is from.
 fn asked_by_agent() -> (Who, ClientRequest) {
     let mut start = asks_for(&[]);
-    start.spawn.program = None;
-    start.spawn.args.clear();
+    start.options.program = None;
+    start.options.args.clear();
     start.remaining_depth = Some(2);
     let who = Who::Thread("p3".to_owned());
     (who, ClientRequest::RemoteStart(Box::new(start)))
@@ -839,7 +841,7 @@ fn a_start_that_this_machine_cannot_place_says_what_to_do() {
         "project_ambiguous"
     );
     let mut there = asks_for(&[]);
-    (there.project, there.spawn.task_dir) = (None, Some(other.clone()));
+    (there.project, there.options.task_dir) = (None, Some(other.clone()));
     let there = ClientRequest::RemoteStart(Box::new(there));
     assert_eq!(handle_of(laptop.ask(Some(NEW), there)), "p4");
     assert_eq!(laptop.next().report().status, Status::Ok);

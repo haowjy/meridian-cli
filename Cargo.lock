@@ -774,6 +774,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "toml",
  "tungstenite",
  "windows-sys 0.59.0",
 ]

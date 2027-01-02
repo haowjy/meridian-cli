@@ -37,10 +37,10 @@ usage:
     },
     Entry {
         name: "spawn rearm",
-        summary: "keep a spawn open past its turn with a reason",
+        summary: "keep a spawn open past its turn",
         usage: "\
 usage:
-  meridian-next spawn rearm [<handle>] --reason <text> | --reason-file <path> [--long] [--machine <machine>]
+  meridian-next spawn rearm [<handle>] [--reason <text> | --reason-file <path>] [--long] [--machine <machine>]
 
   Keep a spawn open past its turn for something Meridian can't see (default: yourself; its own spawns and background
   commands keep it open without this): `meridian-next spawn rearm --reason \"waiting for CI\" --long`
@@ -107,13 +107,9 @@ fn parse_done(args: Args, _: &mut Common) -> Result<Action, String> {
 fn parse_rearm(mut args: Args, _: &mut Common) -> Result<Action, String> {
     let long = args.flag("--long");
     let reason = match (args.value("--reason")?, args.value("--reason-file")?) {
-        (Some(reason), None) => Ok(reason),
+        (Some(_), Some(_)) => return Err("give --reason or --reason-file, not both".to_owned()),
         (None, Some(path)) => Err(path),
-        _ => {
-            return Err(
-                "say why it stays open: --reason \"...\" or --reason-file <path>".to_owned(),
-            );
-        }
+        (reason, None) => Ok(reason.unwrap_or_default()),
     };
     let handle = whose(args)?;
     Ok(action(async move |client, json| {

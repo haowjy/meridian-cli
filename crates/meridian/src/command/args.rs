@@ -180,6 +180,18 @@ impl Args {
         self.take(name, |next| !next.starts_with('-'))
     }
 
+    /// Of `--env`: what goes above the environment of this command.
+    pub fn env(&mut self) -> Result<Vec<(String, String)>, String> {
+        let given = self.values("--env")?;
+        let pairs = given.iter().map(|it| {
+            let pair = it.split_once('=').filter(|(name, _)| !name.is_empty());
+            let pair = pair.map(|(name, value)| (name.to_owned(), value.to_owned()));
+            // Not what was given, which may be a secret alone.
+            pair.ok_or_else(|| "--env takes NAME=VALUE".to_owned())
+        });
+        pairs.collect()
+    }
+
     /// The sessions that a new one is to start from.
     pub fn sources(&mut self) -> Vec<ThreadRef> {
         let all = std::iter::from_fn(|| self.optional_value("--from"));

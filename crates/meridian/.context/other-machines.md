@@ -8,13 +8,14 @@ Requests, spawns and lists that go from one machine to another. The connection b
   other one answers it as it does a local client's (`daemon/remote.rs`). A new operation crosses once its row has a
   `remote_scope`. Before you give it one, take out in `make_portable` what means something on one machine only, such
   as a directory, or an environment, which is also secret. How deep an agent's
-  spawn may go crosses with its start, and what an agent starts without saying that is refused.
+  spawn may go crosses with its start, and what an agent starts without saying that is refused. The owner of a sandbox says none, and
+  gets what this machine allows.
 - **An agent's start on another machine stays in the project that it is in here**, by the ID in `meridian.toml`. An agent can write
   another ID there and so reach another project of the same user. That is accepted: here it can reach all of them anyway.
 - **Whom a request is from is settled by the connection** (`Via`). What such a caller may do is said by `Policy` in
   `daemon/remote.rs` and nowhere else. **What makes an agent run here for another machine asks it in the scope `Spawn`**,
-  and once more right before the CLI begins (`may_run_for`): by default a sandbox's agents start nothing here
-  (`hub.sandbox_may_spawn`). A message from another machine wakes no ended thread at all. Whoever changes that has to
+  and once more right before the CLI begins (`may_run_for`): by default nobody in a sandbox starts anything here
+  (`hub.sandbox_may_spawn`), and who asks as its owner counts as an agent, as whatever runs there can say so. A message from another machine wakes no ended thread at all. Whoever changes that has to
   ask the same. Another machine's agent that starts nothing is `Authority::Stranger`: never
   read "no limits came with it" as "it is the owner".
 - **Whether a machine is trusted is read when it matters and never remembered.** Whatever ends a trust also calls

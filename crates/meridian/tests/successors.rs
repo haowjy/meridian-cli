@@ -362,8 +362,12 @@ fn a_spawn_names_them_too_whether_it_wakes_or_not() {
     assert_eq!(why, format!("{next} was cancelled"));
     assert_eq!(named(&answer), [(after.as_str(), "from", 1, true)]);
     // Who takes a spawn over knows that already.
-    let refused = home.refusal(&["spawn", "--continue", &after, "--prompt", "x"]);
-    assert!(!refused.contains("goes on in"), "{refused}");
+    let joined = home.output(&["spawn", "--continue", &after, "--prompt", "x", "--bg"]);
+    let said = text(&joined.stderr);
+    assert!(
+        joined.status.success() && !said.contains("goes on in"),
+        "{said}"
+    );
 }
 
 #[test]

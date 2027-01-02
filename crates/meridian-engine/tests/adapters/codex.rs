@@ -376,11 +376,6 @@ fn codex_gets_instructions_beside_the_persons_own() {
         assert_eq!(run.written.remove(2)["method"], "config/read");
         let config = json!({ "developer_instructions": "Mine." });
         run.feed(json!({ "id": "engine:config", "result": { "config": config } }));
-        if method == "thread/fork" {
-            // What it doesn't say is as the launch has it.
-            run.feed(json!({ "id": "engine:parent", "result": { "thread": { "id": "p" } } }));
-            assert_eq!(run.written.remove(2)["method"], "thread/read");
-        }
         run.feed(json!({ "id": "engine:thread", "result": { "thread": { "id": id } } }));
         let written = run.written();
         let (thread, turn) = (&written[2], &written[3]);
