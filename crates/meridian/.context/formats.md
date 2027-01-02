@@ -3,7 +3,7 @@
 Before you add or change anything that another build may read or write: a fact, a log event, a field or a value on disk or on
 the wire, or a CLI. A build may be older or newer than whoever wrote what it reads.
 
-- **What a home holds is read by every later build**, from `state-version` 10 on (`STATE_VERSION` in `transport.rs`). A home with another
+- **What a home holds is read by every later build**, from `state-version` 11 on (`STATE_VERSION` in `transport.rs`). A home with another
   version than a build reads is refused, and nothing in it changes.
   - **Add freely** a fact, a log event or a field that an earlier build may ignore: it skips what it doesn't know, and then writes on
     below it. A new field is `#[serde(default)]` and left out while it is empty.
@@ -12,9 +12,21 @@ the wire, or a CLI. A build may be older or newer than whoever wrote what it rea
   - **Another CLI needs no higher version, and neither does one that is dropped.** A build reads any CLI's name (`HarnessKind::Unknown`). It
     lists and shows such threads, says that it can't run that CLI, and starts nothing in them. Raise the version only for a CLI whose open
     chat isn't followed from inside its TUI (another `ChatClient` than `InTheTui`): an earlier build would follow the wrong program.
-  - **A file that is written whole again loses what its writer doesn't know** (`machine.json`, all of `hub/`, `confirmed.json`). A field
+  - **A file that is written whole again loses what its writer doesn't know** (all of `hub/`, `confirmed.json`). A field
     there that must not be lost raises that file's own `v`, or `STATE_VERSION` where it has none.
   - What only the index has is no promise. Raise `index::VERSION` when a list shows something new, and it is made again from the journals.
+- **Python Meridian uses the same home at the same time**, and a released one can't be changed after the fact. Each of these is as Python
+  has it, so change it only together with that:
+  - **A thread's ID is a claim in `machine/ids/`** (`ids.rs`), which one program alone can make. Never work an ID out from the index, a
+    directory or a counter: the other program may have given it out.
+  - **`machine.json` is made once and never written again** (`machine.rs`). Python renames a machine there, and keeps the fields that it
+    doesn't know.
+  - **A folder without a committed project ID is called `adhoc.<name>.<hash>`** (`id_of_folder` in `config/load.rs`), also one outside of any
+    project.
+  - **`config.toml` is changed under `locks/user-config.lock`** (`config/edit.rs`).
+
+  Python's own are `projects/`, `context/` and the rest: write nothing there. This program's own are `state/`, `run/`, `secrets/`, `hub/`, `clients/`
+  and `bin/meridian`.
 - **The shim's part of `wire.rs` is a promise once `meridian-next` is released**: what its stdin carries, the
   greeting, the commands and the log's lines. A shim keeps its build while daemons are replaced, so either side may be
   the older one. Add a name; never change or reuse one.

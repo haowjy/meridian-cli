@@ -6,6 +6,7 @@ pub mod daemon;
 pub mod files;
 pub mod git;
 pub mod hub;
+mod ids;
 pub mod image;
 pub mod limits;
 pub mod machine;

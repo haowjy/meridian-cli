@@ -16,7 +16,6 @@
 
 use super::Daemon;
 use super::requests::Asked;
-use super::settings::Project;
 use crate::config::load::{Aside, CompiledConfig, EnvStanding};
 use crate::git::PROJECT_FILE;
 use crate::transport::{hash, replace_private};
@@ -126,9 +125,9 @@ fn listed<'a>(names: impl ExactSizeIterator<Item = &'a str>) -> String {
 
 /// What this project sets and waits for its owner to look at it, by name, and how they do that. For everyone, so without the values.
 /// The folders matter only to an agent that `asks` before it acts.
-pub fn unconfirmed(project: &Project, asks: bool) -> Option<String> {
-    let root = plain_path(project.root.as_ref()?);
-    let (env, folders) = (&project.config.project_env, &project.config.project_folders);
+pub fn unconfirmed(root: Option<&Path>, config: &CompiledConfig, asks: bool) -> Option<String> {
+    let root = plain_path(root?);
+    let (env, folders) = (&config.project_env, &config.project_folders);
     let mut open = Vec::new();
     for (section, part, counts) in [("env", env, true), ("workspace", folders, asks)] {
         if counts && part.is_open() {
