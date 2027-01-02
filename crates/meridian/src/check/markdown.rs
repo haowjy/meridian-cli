@@ -34,8 +34,7 @@ impl Page {
         let starts: Vec<_> = text.match_indices('\n').map(|it| it.0 + 1).collect();
         let body = after_frontmatter(text);
         let line_of = |at: usize| starts.partition_point(|it| *it <= body + at) + 1;
-        let events =
-            Parser::new_ext(&text[body..], Options::ENABLE_WIKILINKS).into_offset_iter();
+        let events = Parser::new_ext(&text[body..], Options::ENABLE_WIKILINKS).into_offset_iter();
         let mut open: Option<Block> = None;
         for (event, range) in events {
             match event {
