@@ -34,6 +34,10 @@ STATUS_FILENAME = "__status.json"
 WORK_STATE_VERSION = 1
 SUPPORTED_WORK_STATE_VERSIONS = frozenset({WORK_STATE_VERSION})
 REQUIRES_NEWER_MERIDIAN_STATUS = "requires-newer-meridian"
+# Written by the Rust build and carried through like any unknown field, but without the warning:
+# every name the item has had, the current one first, and the folder name of its parent item.
+NAMES_FIELD = "names"
+_CARRIED_FIELDS = frozenset({NAMES_FIELD, "parent"})
 _NON_ALNUM_HYPHEN = re.compile(r"[^a-z0-9-]+")
 _WHITESPACE_OR_UNDERSCORE = re.compile(r"[\s_]+")
 _REPEATED_HYPHENS = re.compile(r"-+")
@@ -399,7 +403,8 @@ def stored_state_from_item(item: WorkItem) -> StoredWorkItemState:
 
 
 def _unknown_work_state_fields(payload: dict[str, object]) -> tuple[str, ...]:
-    unknown = [key for key in payload if key not in StoredWorkItemState.model_fields]
+    known = StoredWorkItemState.model_fields.keys() | _CARRIED_FIELDS
+    unknown = [key for key in payload if key not in known]
     worktree = json_object(payload.get("worktree"))
     if worktree is not None:
         unknown.extend(
