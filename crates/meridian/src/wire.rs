@@ -381,7 +381,8 @@ pub enum ClientRequest {
         assignment: Option<String>,
     },
     /// Which threads on this machine have this conversation, by the ID that its CLI gave it. **Only what reads a conversation asks for it.**
-    /// What changes a thread needs Meridian's own ID for it, as this one could mean another thread.
+    /// What changes a thread needs Meridian's own ID for it, as this one could mean another thread. Of one thread the answer is how it
+    /// stands, as its handle could mean another one to this caller (`Daemon::resolve`).
     #[serde(rename = "thread.of_conversation")]
     ThreadsOf { native_id: String },
     /// Answered once these assignments have their reports.
@@ -1140,6 +1141,7 @@ pub enum ClientResponse {
     },
     Stopping,
     Threads(ThreadList),
+    /// None, or several. Of one alone the answer is [`Thread`](Self::Thread).
     ThreadsOf {
         handles: Vec<String>,
     },

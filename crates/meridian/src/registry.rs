@@ -150,7 +150,7 @@ pub static OPERATIONS: &[OperationSpec] = &[
         .remotely(RemoteScope::Read)
         .looks()
         .by_the_log(),
-    asked_for_by("session log", op::ThreadsOf, &["threads_of"]).looks(),
+    asked_for_by("session log", op::ThreadsOf, &["threads_of", "thread"]).looks(),
     asked_for_by("spawn wait", op::Wait, &["waited"])
         .remotely(RemoteScope::Read)
         .looks()

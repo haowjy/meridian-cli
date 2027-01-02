@@ -519,7 +519,13 @@ impl Daemon {
             }
             ClientRequest::ThreadsOf { native_id } => {
                 let handles = self.index.with_conversation(&native_id)?;
-                Ok(ClientResponse::ThreadsOf { handles })
+                let [handle] = &handles[..] else {
+                    return Ok(ClientResponse::ThreadsOf { handles });
+                };
+                self.caught_up(asked, handle).await?;
+                let thread = self.thread(handle)?;
+                let state = self.describe(&thread, None, Reader::Caller(&asked.caller))?;
+                Ok(ClientResponse::Thread(state))
             }
             ClientRequest::Answer {
                 handle,
