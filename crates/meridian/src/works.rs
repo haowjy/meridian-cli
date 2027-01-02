@@ -22,6 +22,7 @@ use serde_json::{Map, Value, json};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::thread::sleep;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -137,12 +138,15 @@ impl Item {
         (!text.trim().is_empty()).then_some(text)
     }
 
-    /// Every name it has had, the one it has now first. Its folder's always counts.
+    /// Every name it has had, the one it has now first. Its folder's always counts. **A renamed item's file has the name of its folder
+    /// too**, so where it hasn't, Python Meridian renamed it since, by moving the folder.
     fn names(&self) -> impl Iterator<Item = &str> {
         let names = self.fields.get("names").and_then(Value::as_array);
         let names = names.into_iter().flatten().filter_map(Value::as_str);
-        let folders = std::iter::once(&self.folder).chain(&self.links);
-        names.chain(folders.map(String::as_str))
+        let is_moved = !names.clone().any(|it| it == self.folder);
+        let moved = is_moved.then_some(&*self.folder);
+        let links = self.links.iter().map(String::as_str);
+        moved.into_iter().chain(names).chain(links)
     }
 
     pub fn name(&self) -> &str {
@@ -313,35 +317,49 @@ impl Works {
         }
     }
 
-    /// One entry of a root. `None` where that is no item.
-    fn entry(&self, root: &Path, name: &str) -> io::Result<Option<Item>> {
-        // Whoever links one in means it to be one.
-        let Ok(path) = root.join(name).canonicalize() else {
-            return Ok(None);
+    /// Each with whether it is the archive.
+    fn roots(&self) -> [(&Path, bool); 2] {
+        [(&self.active, false), (&self.archive, true)]
+    }
+
+    /// One entry of a root, which is a real path: of hundreds of items each is then found with a look or two. `None` where that is no item.
+    fn entry(root: &Path, is_archived: bool, name: &str) -> io::Result<Option<Item>> {
+        let named = root.join(name);
+        let wrong = |problem: String| {
+            let problem = format!("{}: {problem}", plain_path(&named.join(FILE)).display());
+            error(io::ErrorKind::InvalidData, problem)
         };
-        if !path.is_dir() {
-            return Ok(None);
-        }
-        let file = path.join(FILE);
-        let fields = match files::read_in(&path, &file) {
-            Ok(text) => serde_json::from_str(&text).map_err(io::Error::from),
+        let path = match named.symlink_metadata() {
+            Ok(it) if it.is_dir() => Ok(named.clone()),
+            // Whoever links one in means it to be one.
+            Ok(it) if it.is_symlink() => named.canonicalize(),
+            _ => return Ok(None),
+        };
+        let path = match path {
+            Ok(path) if path.is_dir() => path,
+            Ok(_) => return Ok(None),
+            Err(problem) => {
+                return Err(wrong(format!(
+                    "its folder is a link that leads nowhere ({problem})"
+                )));
+            }
+        };
+        let fields = match files::read_in(&path, &path.join(FILE)) {
+            Ok(text) => serde_json::from_str(&text)
+                .map_err(|problem| wrong(format!("it has to be corrected by hand ({problem})")))?,
             // Python Meridian has such items too, and one is left when a start is killed halfway.
             Err(problem) if problem.kind() == io::ErrorKind::NotFound => {
                 if slug(name) != name {
                     return Ok(None);
                 }
-                Ok(Map::new())
+                Map::new()
             }
-            Err(problem) => Err(problem),
+            Err(problem) => return Err(wrong(problem.to_string())),
         };
-        let fields = fields.map_err(|problem| {
-            let problem = format!("{}: {problem}", plain_path(&file).display());
-            error(io::ErrorKind::InvalidData, problem)
-        })?;
         Ok(Some(Item {
             folder: name.to_owned(),
             path,
-            is_archived: root == self.archive,
+            is_archived,
             links: Vec::new(),
             fields,
         }))
@@ -349,32 +367,43 @@ impl Works {
 
     /// All of them, done ones too, and what is wrong with those that can't be read. One that is reached twice is there once.
     pub fn all(&self) -> (Vec<Item>, Vec<String>) {
+        let (items, problems) = self.read();
+        (items, problems.into_iter().map(|it| it.1).collect())
+    }
+
+    /// The same, and each problem has the folder that it is of, if it is of one.
+    fn read(&self) -> (Vec<Item>, Vec<(String, String)>) {
         let (mut items, mut problems) = (Vec::<Item>::new(), Vec::new());
         let mut entries = Vec::new();
-        for root in [&self.active, &self.archive] {
-            match fs::read_dir(root) {
-                Ok(found) => entries.extend(found.flatten().map(|it| (root, it))),
+        for (root, is_archived) in self.roots() {
+            let real = root.canonicalize();
+            match real.and_then(|it| Ok((fs::read_dir(&it)?, Rc::new(it)))) {
+                Ok((found, root)) => {
+                    let found = found.flatten();
+                    entries.extend(found.map(|it| (Rc::clone(&root), is_archived, it)));
+                }
                 Err(problem) if problem.kind() == io::ErrorKind::NotFound => {}
                 Err(problem) => {
-                    problems.push(format!("{}: {problem}", plain_path(root).display()));
+                    let problem = format!("{}: {problem}", plain_path(root).display());
+                    problems.push((String::new(), problem));
                 }
             }
         }
         // Its own place says more of it than a link does.
         let is_link = |it: &fs::DirEntry| it.file_type().is_ok_and(|it| it.is_symlink());
-        entries.sort_by_key(|(_, it)| is_link(it));
-        for (root, entry) in entries {
+        entries.sort_by_key(|(.., it)| (is_link(it), it.file_name()));
+        for (root, is_archived, entry) in entries {
             let name = entry.file_name();
             let Some(name) = name.to_str() else {
                 continue;
             };
-            match self.entry(root, name) {
+            match Self::entry(&root, is_archived, name) {
                 Ok(None) => {}
                 Ok(Some(item)) => match items.iter_mut().find(|it| it.path == item.path) {
                     Some(known) => known.links.push(item.folder),
                     None => items.push(item),
                 },
-                Err(problem) => problems.push(problem.to_string()),
+                Err(problem) => problems.push((name.to_owned(), problem.to_string())),
             }
         }
         (items, problems)
@@ -384,8 +413,11 @@ impl Works {
     pub fn in_folder(&self, folder: &str) -> io::Result<Option<Item>> {
         // Threads have names that nobody checked.
         if Path::new(folder).file_name() == Some(folder.as_ref()) {
-            for root in [&self.active, &self.archive] {
-                if let Some(item) = self.entry(root, folder)? {
+            for (root, is_archived) in self.roots() {
+                let Ok(root) = root.canonicalize() else {
+                    continue;
+                };
+                if let Some(item) = Self::entry(&root, is_archived, folder)? {
                     return Ok(Some(item));
                 }
             }
@@ -395,11 +427,20 @@ impl Works {
 
     /// By its folder, by any name that it has had, or by the path of its folder. **Whoever names an item has it found here.**
     pub fn find(&self, word: &str) -> io::Result<Option<Item>> {
-        let (mut items, problems) = self.all();
-        if word.contains(std::path::is_separator)
-            && let Ok(path) = Path::new(word).canonicalize()
-            && let Some(at) = items.iter().position(|it| it.path == path)
-        {
+        let path = Some(word).filter(|it| it.contains(std::path::is_separator));
+        let path = path.and_then(|it| Path::new(it).canonicalize().ok());
+        let split = path
+            .as_ref()
+            .and_then(|it| it.parent().zip(it.file_name()?.to_str()));
+        if let Some((above, folder)) = split {
+            for (root, is_archived) in self.roots() {
+                if root.canonicalize().is_ok_and(|it| it == above) {
+                    return Self::entry(above, is_archived, folder);
+                }
+            }
+        }
+        let (mut items, problems) = self.read();
+        if let Some(at) = items.iter().position(|it| Some(&it.path) == path.as_ref()) {
             return Ok(Some(items.swap_remove(at)));
         }
         let slug = slug(word);
@@ -421,11 +462,7 @@ impl Works {
                 return Ok(Some(item));
             }
             // Nothing is made in the place of one that can't be read.
-            let of_it = [&self.active, &self.archive].map(|it| it.join(name).join(FILE));
-            let of_it = of_it.map(|it| format!("{}: ", plain_path(&it).display()));
-            let mut problems = problems.iter();
-            let is_its = |it: &&String| of_it.iter().any(|of| it.starts_with(of));
-            if let Some(problem) = problems.find(is_its) {
+            if let Some((_, problem)) = problems.iter().find(|(folder, _)| folder == name) {
                 return Err(error(io::ErrorKind::InvalidData, problem.clone()));
             }
         }

@@ -3,7 +3,8 @@
 //! a change applies; the typed `MeridianConfig` is read out of the merged result.
 //!
 //! **Where a `[context.*]` path leads is decided by `schema::place_context`** and nowhere else. The user's own may
-//! lead anywhere, a project's only to what is below its root, and one in a clone only to what is in that clone.
+//! lead anywhere, a project's only to what is below its root, and one in a clone only to what is in that clone. That is asked of
+//! the text alone: a link there was put there by somebody who wanted it, and it counts.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -814,8 +815,6 @@ pub struct Places<'a> {
     pub project_root: Option<&'a Path>,
     /// The operating system's home, for `~`.
     pub os_home: Option<&'a Path>,
-    /// The path with its links followed, as far as it exists. `None` when nobody can say.
-    pub real_path: &'a dyn Fn(&Path) -> Option<PathBuf>,
 }
 
 /// Something in a file that has no effect, or won't have much longer.
@@ -1656,14 +1655,7 @@ fn leads_outside(
     let written = value.as_str().unwrap_or_default();
     let is_in_clone = is_in_clone(last("source") == Some("git"), last("remote"));
     let root = places.project_root;
-    match place_context(written, is_in_clone, false, root, &PathWords::default()) {
-        Ok(ContextPlace::InProject(path)) => {
-            let real = (places.real_path)(&path);
-            !root.is_some_and(|root| real.is_some_and(|real| real.starts_with(root)))
-        }
-        Ok(ContextPlace::InClone(_)) => false,
-        Ok(ContextPlace::Anywhere(_)) | Err(_) => true,
-    }
+    place_context(written, is_in_clone, false, root, &PathWords::default()).is_err()
 }
 
 /// Without a remote there is no clone, and its paths are the project's after all.
@@ -1688,13 +1680,11 @@ pub struct PathWords<'a> {
     pub os_home: Option<&'a Path>,
 }
 
-/// Where a context's path leads, by its text alone. Links can lead elsewhere, so the real path has to be
-/// looked at again each time before anything there is read.
+/// Where a context's path leads, by its text alone. A link there may lead anywhere.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ContextPlace {
-    /// Below the clone's own directory, and its real path has to be too.
+    /// Below the clone's own directory.
     InClone(PathBuf),
-    /// In the project, and its real path has to be too.
     InProject(PathBuf),
     /// The user wrote down that it is there.
     Anywhere(PathBuf),

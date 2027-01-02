@@ -492,17 +492,8 @@ fn a_projects_context_stays_inside_it() {
     assert!(!path(&format!("{git}path = '../other'")));
     assert!(!path(&format!("{git}path = '{outside}'")));
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::symlink;
-        symlink(&files.home, files.project.join("link")).unwrap();
-        symlink("../later", files.project.join("dangling")).unwrap();
-        assert!(!path("path = 'link/notes'"));
-        assert!(!path("path = 'dangling'"));
-        assert!(path(&format!("{git}path = 'link'")));
-        // Without a remote there is no clone, and the path is the project's after all.
-        assert!(!path("source = 'git'\npath = 'link'"));
-    }
+    // Without a remote there is no clone, and the path is the project's after all.
+    assert!(!path("source = 'git'\npath = '../other'"));
 
     files.project("").user("[context.x]\npath = '~/notes'");
     let config = files.valid();

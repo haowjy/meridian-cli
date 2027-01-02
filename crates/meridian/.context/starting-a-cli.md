@@ -34,7 +34,7 @@ and `chat_start.rs` do this.
 - **A chat's text names no handle and no link**, as `/clear` and `/resume` go on with the same instructions in another conversation. Its variables are those of
   the thread that it was started for.
 - **The work item's link is what an agent writes down**, so that the path stays right when the item moves. Each start sets it
-  (`WorkLink::publish`), and every agent may write in the directory of the links (`add_folders`), which is there from the first link on.
+  (`WorkLink::publish`) and so does `work start` or `work switch` inside of a session, and every agent may write in the directory of the links (`add_folders`), which is there from the first link on.
   `give` writes nothing, so that a dry run can show what it gives. A spawn's work link changes around its journal entry:
   `start_process` removes an obsolete link before the entry and publishes the new one after. A failed start can leave a link missing, never pointing to the wrong work.
 - **The CLIs' settings call `meridian` for Python Meridian too** (status line, hooks, a tool in `agy`), and in a session of ours that is this program. `main.rs`

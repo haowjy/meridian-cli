@@ -9,7 +9,7 @@ The settings of a person and of a project, what Mars says of an agent and its sk
 - **`[env]` of `meridian.toml`, the folders in its `[workspace]` and its contexts in a clone count only as their owner has said yes to them** (`Agreed` in
   `config/schema.rs`), in every project, since a clone brings them too, and no list of harmless variables is ever complete. It is one question
   for both, in every approval mode. The config layer reads them into `CompiledConfig::project_env`
-  and `project_folders`. Contexts also appear in the settings; `Contexts::of` leaves out those that don't count. `Daemon::configuration` alone applies the record of `daemon/confirmed.rs`. So get a project's configuration from
+  and `project_folders`. Contexts also appear in the settings; `Contexts::get` leaves out those that don't count. `Daemon::configuration` alone applies the record of `daemon/confirmed.rs`. So get a project's configuration from
   `Daemon::configuration`, never from `ConfigStore`.
 - **A setting that holds a secret says so in its row of `KEY_CATALOG`** (`secret`), or `config show` gives it to every
   agent.

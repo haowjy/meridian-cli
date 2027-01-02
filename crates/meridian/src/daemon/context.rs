@@ -249,12 +249,16 @@ impl Contexts {
             };
             let context = self.config().context.get(name);
             for (field, path) in folders {
-                let real = path.and_then(|path| match path.canonicalize() {
-                    Ok(real) => Ok(real),
-                    // It is made once something is kept there.
-                    Err(_) if self.default(name, field).as_ref() == Some(&path) => Ok(path),
-                    Err(problem) => Err(format!("{}: {problem}", path.display())),
-                });
+                let real =
+                    path.map_err(|it| (io::ErrorKind::Other, it))
+                        .and_then(|path| match path.canonicalize() {
+                            Ok(real) => Ok(real),
+                            // It is made once something is kept there.
+                            Err(_) if self.default(name, field).as_ref() == Some(&path) => Ok(path),
+                            Err(problem) => {
+                                Err((problem.kind(), format!("{}: {problem}", path.display())))
+                            }
+                        });
                 match real {
                     Ok(path) => found.push(ContextFolder {
                         name: match field {
@@ -264,7 +268,9 @@ impl Contexts {
                         path: plain_path(&path),
                         is_open: context.is_none_or(|it| it.access == Access::Rw),
                     }),
-                    Err(problem) => missing.push(format!("[context.{name}]: {problem}")),
+                    // The first item makes it. No agent is told of it before, as not every CLI takes a folder that isn't there.
+                    Err((io::ErrorKind::NotFound, _)) if name == "work" => {}
+                    Err((_, problem)) => missing.push(format!("[context.{name}]: {problem}")),
                 }
             }
         }
@@ -297,6 +303,10 @@ impl Daemon {
         let works = contexts.works(Duration::ZERO);
         let why = works.as_ref().err().cloned();
         problems.extend(why.filter(|it| !problems.contains(it)));
+        // One that is ignored leaves the default, where nobody would look for what is put there.
+        let ignored = project.config.warnings.iter();
+        let ignored = ignored.filter(|it| it.key.starts_with("context."));
+        problems.extend(ignored.map(|it| format!("{}: {}", it.key, it.message)));
         let caller = self.calling_thread(asked)?;
         let work = caller
             .as_ref()

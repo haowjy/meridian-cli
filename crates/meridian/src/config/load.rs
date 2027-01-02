@@ -123,19 +123,6 @@ pub(super) fn canonical(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
 }
 
-/// See `Places::real_path`. A link to what doesn't exist could lead anywhere once it does.
-fn real_path(path: &Path) -> Option<PathBuf> {
-    for existing in path.ancestors() {
-        match fs::canonicalize(existing) {
-            Ok(real) => return Some(real.join(path.strip_prefix(existing).ok()?)),
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return None,
-            Err(_) if fs::symlink_metadata(existing).is_ok() => return None,
-            Err(_) => {}
-        }
-    }
-    None
-}
-
 /// Why no new configuration is in use.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReloadError {
@@ -173,7 +160,7 @@ pub struct CompiledConfig {
 }
 
 /// What needs the owner's agreement: the project's variables and folders. Contexts are also in the merged settings;
-/// `Contexts::of` checks [`CompiledConfig::lets_into`] before using them.
+/// `Contexts::get` checks [`CompiledConfig::lets_into`] before using them.
 #[derive(Debug, Clone, Default)]
 pub struct Aside {
     /// The variables by name, or the folders' paths by `workspace.<name>` and `context.<name>`.
@@ -459,7 +446,6 @@ fn compile(
     let places = Places {
         project_root,
         os_home: os_home.as_deref(),
-        real_path: &real_path,
     };
     let Merged {
         config,

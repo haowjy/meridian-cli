@@ -121,7 +121,25 @@ impl Here {
     pub fn item(&self, named: Option<&str>) -> io::Result<Item> {
         match named {
             Some(name) => self.works()?.get(name),
-            None => self.own_item()?.ok_or_else(no_item),
+            None => self.must_have_own(),
+        }
+    }
+
+    pub fn must_have_own(&self) -> io::Result<Item> {
+        self.own_item()?
+            .ok_or_else(|| error(ErrorKind::NotFound, self.no_item()))
+    }
+
+    pub fn no_item(&self) -> String {
+        match self.is_session() {
+            true => format!(
+                "No work item attached; start one with `{} work start <name>`",
+                program()
+            ),
+            false => format!(
+                "Meridian started no session here, so there is no work item of its own. Name one: `{} work list` has them",
+                program()
+            ),
         }
     }
 
@@ -142,17 +160,6 @@ impl Here {
         });
         WorkItem::new(item, self.directory_of(item), parent)
     }
-}
-
-pub fn no_item() -> io::Error {
-    error(ErrorKind::NotFound, no_item_text())
-}
-
-pub fn no_item_text() -> String {
-    format!(
-        "No work item attached; start one with `{} work start <name>`",
-        program()
-    )
 }
 
 /// Only what the name stands for, for a shell to take.

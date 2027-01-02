@@ -2,7 +2,7 @@
 //! daemon says which item the caller is in, puts it into another, and lists the sessions of one.
 
 use super::args::{Args, absolute, here};
-use super::context::{Here, no_item, no_item_text};
+use super::context::Here;
 use super::{Action, Common, DONE, Entry, Reply, action, done, say_warnings};
 use crate::client::{Client, program, unexpected};
 use crate::listing::{self, WorkItem, WorkList, or_dash, shown_path};
@@ -323,7 +323,7 @@ fn parse_show(args: Args, _: &mut Common) -> Result<Action, String> {
         if name.is_none() && here.own_item()?.is_none() {
             let text = match json {
                 true => "null".to_owned(),
-                false => no_item_text(),
+                false => here.no_item(),
             };
             return Ok(Reply::new(text, json, DONE));
         }
@@ -478,6 +478,9 @@ fn parse_sessions(mut args: Args, _: &mut Common) -> Result<Action, String> {
         }
         let text = match (sessions.is_empty(), all) {
             (true, true) => "No sessions.".to_owned(),
+            (true, false) if primary => {
+                "No chat is open in it. --all lists those that were.".to_owned()
+            }
             (true, false) => "No session runs in it. --all lists those that have ended.".to_owned(),
             (false, _) => session_rows(sessions.iter()),
         };
@@ -600,6 +603,9 @@ fn parse_update(mut args: Args, _: &mut Common) -> Result<Action, String> {
     let parent = args.value("--parent")?;
     let parent = match (parent, args.flag("--no-parent")) {
         (Some(_), true) => return Err("give --parent or --no-parent, not both".to_owned()),
+        (Some(parent), false) if parent.trim().is_empty() => {
+            return Err("--no-parent takes it out of the one that it is part of".to_owned());
+        }
         (Some(parent), false) => Some(Some(parent)),
         (None, true) => Some(None),
         (None, false) => None,
@@ -667,7 +673,7 @@ fn word(here: &Here, name: Option<String>) -> io::Result<String> {
     match name {
         Some(name) => Ok(name),
         None => {
-            let own = here.own_item()?.ok_or_else(no_item)?;
+            let own = here.must_have_own()?;
             Ok(own.path.to_string_lossy().into_owned())
         }
     }

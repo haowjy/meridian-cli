@@ -13,6 +13,12 @@ The task directory, the start directory and the project, and who tells an agent 
   `caller_dir`. `Daemon::base` says which project an agent is in and where what it starts works by default, and
   `Daemon::placed` adds what the request names. The project never follows from `--task-dir`. The one exception is a start
   from another machine that names a directory, as nothing else says there which project is meant.
+- **Where a spawn works is settled in `daemon/placed.rs` alone**, by the first of these that there is: `--task-dir`; with `--work`, that item's own directory
+  and else the project; the directory that its parent was given by name, at its start or by `task-dir set` (`State::task_dir_named`); that of
+  its parent's item; and where its parent works. With `--work` it is never the parent's own place, which may be for other work. An item's directory that
+  isn't on this machine is passed over with a warning.
+- **`task-dir set` and `work switch` move no running agent.** They say where what it starts works from then on. Its own instructions, links in
+  its context and its next process's `cwd` stay as they were.
 - **Whoever told an agent where it works says where its children go, and `Daemon::told_by` alone says who that is.** For
   Claude, Pi and `agy` it is the process, which is told once for all of its conversations. For a chat with a server (Codex, OpenCode) it is the conversation's
   own thread, whichever TUI shows it, as its history keeps what it was told first. Limits are always the process's, so a child
@@ -43,7 +49,7 @@ The task directory, the start directory and the project, and who tells an agent 
 - **An agent is told where it works by `briefing.rs`.** A spawn gets the path in its first message and only the variable
   in its instructions ([starting-a-cli.md](starting-a-cli.md)); a chat gets the path in its instructions, since nobody writes its first message. The text names the instruction files of the task directory and doesn't
   quote them: in a worktree the CLI has mostly loaded the same file from the main checkout, and a quote would leave out imports and rules.
-- **No agent of ours works in a clone that Meridian keeps in sync** (`synced_clone` in `context.rs`), as its changes would be committed and pulled
+- **No agent of ours works in a clone that Meridian keeps in sync** (`synced_clone` in `clones.rs`), as its changes would be committed and pulled
   over. A spawn is refused there, and a chat is warned.
 - **Each thread has a directory for a CLI that reads its instructions only from files**, `threads/<handle>/instructions`
   (`LaunchRequest::own_dir`, given by the shim). The engine replaces what is in it at every launch, so keep nothing there.

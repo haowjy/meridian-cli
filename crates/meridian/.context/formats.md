@@ -24,11 +24,21 @@ the wire, or a CLI. A build may be older or newer than whoever wrote what it rea
   - **A folder without a committed project ID is called `adhoc.<name>.<hash>`** (`id_of_folder` in `config/load.rs`), also one outside of any
     project.
   - **`config.toml` is changed under `locks/user-config.lock`** (`config/edit.rs`).
-
+  - **A work item is a folder with a `__status.json`** (`works.rs`), and both write it, under `projects/<project>/work-store.flock`. Keep
+    every field that you don't know, and write all seven that Python needs, each time: it makes up one that is missing. A file
+    that can't be read is refused and left for a person, as Python would take it for a new item's. **Two fields are this program's own**:
+    `names`, every name that the item has had with the present one first, and `parent`, the folder of another item. Python keeps them and
+    knows an item only by its folder.
+  - **This program moves no item's folder**, as sessions work in it, but for one: an item that Python archived and that is opened again goes back, as Python
+    takes whatever lies in the archive for done.
+  - **An item's own links are `projects/<project>/work-items/<folder>/work` and `task`**, and a session's link leads to the first. So
+    when Python moves the folder, it sets that one link right, and the sessions of both go on. Python makes the item's links anew under the new name when it
+    renames one: then a session of this program has no work link until its next start.
   - **The link to what a session works on is `projects/<project>/sessions/<ID>/work`** (`WorkLink` in `briefing.rs`). An ID is given out
     once, so no directory there is both programs', and Python passes over one that has none of its own files.
 
-  Python's own are the rest of `projects/`, `context/` and everything else: write nothing there, and take no lock there. An import reads `projects/` (`python.rs`). This program's own are `state/`, `run/`, `secrets/`, `hub/`, `clients/`
+  Python's own are the rest of `projects/` and everything else: write nothing there, and take no lock there. `context/` is the home of the
+  contexts that no setting places (`Contexts::default`), and a start makes what is missing of it. An import reads `projects/` (`python.rs`). This program's own are `state/`, `run/`, `secrets/`, `hub/`, `clients/`
   and `bin/meridian`.
 - **The shim's part of `wire.rs` is a promise once `meridian-next` is released**: what its stdin carries, the
   greeting, the commands and the log's lines. A shim keeps its build while daemons are replaced, so either side may be
