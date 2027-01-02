@@ -55,7 +55,7 @@ pub fn instructions(recipe: &Recipe, project: &Project, profile: Option<&Profile
         };
         parts.push(format!("{WORKING_RULES}{on_codex}"));
     }
-    parts.push(about_meridian(profile));
+    parts.push(about_meridian(recipe.mode, profile));
     parts.push(where_it_works(recipe));
     parts.extend(folders(&project.contexts().0));
     if recipe.limits.may_start().is_ok() {
@@ -64,13 +64,19 @@ pub fn instructions(recipe: &Recipe, project: &Project, profile: Option<&Profile
     parts.join("\n\n")
 }
 
-fn about_meridian(profile: Option<&Profile>) -> String {
-    let mut text = "\
-# Meridian
+fn about_meridian(mode: LaunchMode, profile: Option<&Profile>) -> String {
+    let what = match mode {
+        LaunchMode::NativeTui => "a chat with your user",
+        _ => {
+            "a spawn: work on by yourself until your task is done, or until you can't without an answer"
+        }
+    };
+    let mut text = format!(
+        "# Meridian
 
-Meridian started this session. Run its commands in your shell; `meridian -h` lists them.
+Meridian started this session, {what}. Run its commands in your shell; `meridian -h` lists them.
 "
-    .to_owned();
+    );
     if profile.is_none_or(Profile::has_standing_context) {
         text += "
 - Run `meridian standing` when you start, and again after the conversation is summarized. It prints the standing orders of this project, and \
@@ -85,7 +91,7 @@ Meridian started this session. Run its commands in your shell; `meridian -h` lis
         let skills: Vec<_> = skills.map(|it| shown(&it.join("<skill>"))).collect();
         text += &format!(
             "
-- The files that a skill names, such as `resources/`, are in {}.",
+- The skills whose text you have here are loaded. The files that one names, such as `resources/`, are in {}.",
             skills.join(" or ")
         );
     }
