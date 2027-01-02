@@ -256,12 +256,10 @@ impl Thread {
 
     /// For its agent in a chat, which gets it with its person's next prompt.
     pub fn hold_place_notice(&mut self, places: &Places) -> io::Result<()> {
-        let held = &self.state.held;
-        let was_gone = self.state.works_elsewhere() || held.notice_that_waits().is_some();
-        let Some(text) = place_notice(places, was_gone) else {
+        let Some(text) = place_notice(places) else {
             return Ok(());
         };
-        let notice = HeldMessage::notice(held, text);
+        let notice = HeldMessage::notice(&self.state.held, text);
         self.record(vec![Fact::MessageHeld(notice)])
     }
 

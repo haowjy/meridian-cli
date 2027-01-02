@@ -308,8 +308,7 @@ impl Daemon {
             native_id,
         )?;
         let conversation = found.map(|it| it.handle);
-        let (teller, mut recipe) = self.told_by(&thread, proc_num, conversation.as_deref())?;
-        recipe.places.settle()?;
+        let (teller, recipe) = self.told_by(&thread, proc_num, conversation.as_deref())?;
         let teller = teller.borrow();
         let held = conversation.as_ref();
         let held = held.and_then(|_| teller.state.instructions_held.as_deref());

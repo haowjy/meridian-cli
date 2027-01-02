@@ -60,7 +60,6 @@ enum Status {
     Unknown(String),
 }
 
-/// Who a notice is from.
 const MERIDIAN: &str = "meridian";
 
 const HELD_MS: u64 = HELD_DAYS * 24 * 60 * 60 * 1000;

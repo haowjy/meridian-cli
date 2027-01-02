@@ -239,9 +239,6 @@ pub fn hold(
         notes.extend(rules.deny(&mut policy, cli));
         notes.extend(rules.ignored());
     }
-    notes.extend(recipe.sandbox.as_ref().map(|it| {
-        format!("Python Meridian held it to the sandbox `{it}`. This build has none, so it goes on without")
-    }));
     add_folders(&mut policy, recipe, project, &mut notes);
     let open = leaves_open(cli, &policy, recipe.mode);
     if !open.is_empty() {

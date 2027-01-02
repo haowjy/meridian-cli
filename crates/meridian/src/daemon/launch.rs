@@ -341,7 +341,6 @@ impl Overrides<'_> {
     }
 }
 
-/// For whoever starts one whose task directory is gone.
 pub fn works_elsewhere(recipe: &Recipe) -> Option<String> {
     let places = &recipe.places;
     places.task_dir_gone.then(|| {

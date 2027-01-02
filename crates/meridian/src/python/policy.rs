@@ -11,10 +11,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-/// Where a record has it.
 #[derive(Debug, Clone)]
 pub enum PolicyRef {
-    /// In `policies/`, by this name.
     Kept(String),
     Inline(Rc<Policy>),
 }
@@ -26,7 +24,6 @@ impl PolicyRef {
     }
 }
 
-/// Many sessions have the same.
 pub struct Policies {
     home: PathBuf,
     read: HashMap<(String, String), Option<Rc<Policy>>>,
@@ -44,7 +41,6 @@ impl Policies {
         self.home.join("projects").join(project)
     }
 
-    /// `None` where the record names one that can't be read.
     pub fn read(
         &mut self,
         project: &str,
@@ -106,8 +102,6 @@ struct ExecutionPolicy {
     effort: Option<String>,
     #[serde(deserialize_with = "or_default")]
     approval: Option<String>,
-    #[serde(deserialize_with = "or_default")]
-    sandbox: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -133,7 +127,6 @@ struct Capabilities {
 }
 
 impl Policy {
-    /// For one of which no policy was recorded.
     pub fn of_record(agent: Option<&String>, model: Option<&String>) -> Self {
         Self {
             agent: agent.cloned(),
@@ -163,13 +156,13 @@ impl Policy {
         self.requested_skills.clone().unwrap_or_else(all)
     }
 
-    /// Whether it might start spawns, by Python's `resolve_spawn_access`. Where its agent's profile wasn't recorded, nothing says that it
-    /// mightn't.
+    /// Whether it might start spawns, by Python's `resolve_spawn_access`. Where its agent's profile wasn't recorded, that may be one that
+    /// must not.
     pub fn might_spawn(&self, is_chat: bool) -> bool {
         let profile = &self.agent_profile;
         let is_recorded = profile.path.as_ref().is_some_and(|it| it.is_absolute());
         if self.agent().is_some() && !is_recorded {
-            return true;
+            return false;
         }
         let is_primary = profile
             .mode
@@ -180,7 +173,6 @@ impl Policy {
         said.unwrap_or(is_primary || names_some)
     }
 
-    /// Whether a person, or the agent that started it, asked for this.
     pub fn is_chosen(&self, what: &str) -> bool {
         let by = self.field_provenance.get(&format!("{what}_source"));
         by.is_some_and(|it| matches!(it.as_str(), "cli" | "env" | "inherited"))
@@ -207,12 +199,6 @@ impl Policy {
         named.map_or(Approval::Open, |it| {
             Approval::named(it).unwrap_or(Approval::Confirm)
         })
-    }
-
-    /// One that held it to something.
-    pub fn sandbox(&self) -> Option<&str> {
-        let named = self.execution_policy.sandbox.as_deref();
-        named.filter(|it| !matches!(*it, "" | "default" | "danger-full-access" | "full-access"))
     }
 }
 
@@ -278,7 +264,7 @@ mod tests {
                 false,
                 false,
             ),
-            (Value::Null, false, true),
+            (Value::Null, true, false),
         ] {
             assert_eq!(
                 agent(profile.clone()).might_spawn(is_chat),

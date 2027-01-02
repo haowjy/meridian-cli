@@ -40,7 +40,7 @@ The task directory, the start directory and the project, and who tells an agent 
   the conversation, as it goes by `cwd`.
   - **The thread keeps its `task_dir`, and each start looks anew.** `Places::task_dir_gone` says only where that one process works. So a worktree that is made
     again counts from the next start on. Where a process works is `Places::works_in()`; take `task_dir` only for what the thread keeps.
-  - **Its agent is told at each such start** (`briefing::place_notice`), and once when the directory is there again: a spawn ahead of its message, a chat by a held message with
+  - **Its agent is told at each such start** (`briefing::place_notice`), and not that the directory is there again: a spawn ahead of its message, a chat by a held message with
     its person's next prompt. Its instructions still name the thread's own directory, so they and the prompt cache stay the same.
   - **Without `cwd` nothing goes on**, as most CLIs wouldn't find the conversation elsewhere. Nor does a new spawn start in `cwd` because its parent's directory
     was removed meanwhile: that is refused, as nobody would tell its agent.

@@ -28,7 +28,6 @@ pub struct Copied {
     pub work: Option<String>,
     pub recipe: Recipe,
     pub before: Before,
-    /// Only where its parent has none yet.
     pub profile: Option<Profile>,
     calling: Calling,
 }

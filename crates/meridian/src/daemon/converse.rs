@@ -611,8 +611,7 @@ impl Daemon {
             }
             notice = Some(opening);
         } else {
-            let was_gone = thread.borrow().state.works_elsewhere();
-            let place = briefing::place_notice(&recipe.places, was_gone);
+            let place = briefing::place_notice(&recipe.places);
             let parts: Vec<_> = place.into_iter().chain(notice).collect();
             notice = (!parts.is_empty()).then(|| parts.join("\n\n"));
         }

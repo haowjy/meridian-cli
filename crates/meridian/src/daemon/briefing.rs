@@ -207,17 +207,10 @@ fn gone(places: &Places) -> String {
     )
 }
 
-/// What an agent that goes on is told of where it works: that its task directory is gone, or there again after it `was_gone`.
-pub fn place_notice(places: &Places, was_gone: bool) -> Option<String> {
-    let text = match (places.task_dir_gone, was_gone) {
-        (true, _) => gone(places),
-        (false, true) => format!(
-            "Your task directory {} is there again. You work in it, and `${TASK_DIR_VARIABLE}` holds it.",
-            shown(&places.task_dir)
-        ),
-        (false, false) => return None,
-    };
-    Some(format!("[Meridian] {text}"))
+/// For an agent that goes on, at each start while its task directory is gone.
+pub fn place_notice(places: &Places) -> Option<String> {
+    let is_gone = places.task_dir_gone;
+    is_gone.then(|| format!("[Meridian] {}", gone(places)))
 }
 
 /// It is named by the link, which goes on to mean the right one.
@@ -251,7 +244,6 @@ pub struct Given {
 /// A spawn can change work items. Never leave the old link pointing at another item after the journal
 /// changes, or publish the new one before it does. A kill between the two leaves no link until the next start.
 pub struct Links {
-    /// To its work item.
     work: Link,
     /// Those that the transcript of a session of Python Meridian's names.
     old: Vec<Link>,

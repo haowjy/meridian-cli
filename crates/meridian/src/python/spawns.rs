@@ -76,6 +76,10 @@ pub enum State {
 }
 
 impl Spawn {
+    pub fn chats(&self) -> impl Iterator<Item = &String> {
+        [&self.chat_id, &self.current_chat_id].into_iter().flatten()
+    }
+
     pub fn last(&self) -> &Launch {
         self.launches.last().expect("it is never missing")
     }

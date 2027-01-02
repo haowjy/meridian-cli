@@ -161,18 +161,20 @@ impl Daemon {
 
     /// Python Meridian and this build don't see each other's programs, and a CLI that has a conversation open twice may lose part of it.
     pub async fn must_not_run_in_python(&self, thread: &Shared) -> io::Result<()> {
-        let (handle, imported) = {
+        let (handle, imported, conversation) = {
             let thread = thread.borrow();
             let state = &thread.state;
             // While it runs here, nobody can have opened it there.
             let imported = state.imported.clone();
             let imported = imported.filter(|_| state.process.ended.is_some());
-            (thread.handle.clone(), imported)
+            let conversation = state.harness.zip(state.native_id.clone());
+            (thread.handle.clone(), imported, conversation)
         };
         let look = move || {
             let imported = imported?;
             let (chat, spawn) = (imported.chat.as_deref(), imported.spawn.as_deref());
-            python::runs_now(imported.python.as_ref()?, chat, spawn).then_some(())
+            let conversation = conversation.as_ref().map(|(cli, id)| (*cli, &**id));
+            python::runs_now(imported.python.as_ref()?, chat, spawn, conversation).then_some(())
         };
         if blocking(move || Ok(look())).await?.is_none() {
             return Ok(());

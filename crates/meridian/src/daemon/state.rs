@@ -125,9 +125,6 @@ pub struct Recipe {
     pub effort_override: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_override: Option<Approval>,
-    /// What Python Meridian held it to. This build has no sandbox, and says so.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sandbox: Option<String>,
 }
 
 impl Recipe {
@@ -192,7 +189,6 @@ impl Recipe {
             effort: None,
             effort_override: None,
             approval_override: None,
-            sandbox: None,
         }
     }
 }
@@ -1496,12 +1492,6 @@ impl State {
 
     pub fn is_idle_since(&self, at_ms: u64) -> bool {
         self.idle.as_ref().map(|it| it.idle_since_ms) == Some(at_ms)
-    }
-
-    /// Its last process worked elsewhere than in its task directory, which was gone.
-    pub fn works_elsewhere(&self) -> bool {
-        let recipe = self.process.recipe();
-        recipe.is_some_and(|it| it.places.task_dir_gone)
     }
 
     pub fn context_tokens(&self) -> Option<u64> {

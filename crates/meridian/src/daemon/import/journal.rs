@@ -122,7 +122,6 @@ pub fn write<'a>(
         true => DEEPEST.saturating_sub(depth(record, table)),
         false => 0,
     };
-    // What its permission mode was is in its recipe.
     let at_birth = Limits {
         may_spawn: depth > 0,
         remaining_depth: depth,
@@ -158,7 +157,6 @@ pub fn write<'a>(
     };
     created.recipe =
         policy.and_then(|it| recipe(it, &created, at_birth, conversation.as_ref(), is_chat));
-    // It is filled in below.
     created.imported = Some(Box::new(imported));
     let mut facts = vec![Fact::ThreadCreated(Box::new(created))];
     facts.extend(conversation.map(|native_id| log(HarnessEvent::NativeBound { native_id })));
@@ -338,7 +336,6 @@ fn recipe(
         skills: policy.skills(),
         model: policy.model().map(text),
         harness_model: policy.model_selection_harness_model_id.clone(),
-        effort: policy.effort().map(text),
         model_override: policy.chosen_model().map(text),
         effort_override: policy
             .effort()
@@ -346,7 +343,6 @@ fn recipe(
             .map(text),
         approval_override: Some(approval).filter(|it| is_chosen || !it.is_open()),
         harness_chosen: policy.is_chosen("harness"),
-        sandbox: policy.sandbox().map(text),
         native_store: created.native_store.clone(),
         resume: conversation.cloned(),
         ..Recipe::new(harness, mode, places, limits)

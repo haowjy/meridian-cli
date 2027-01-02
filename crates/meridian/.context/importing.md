@@ -51,12 +51,16 @@
   that seems to need an `if` for imported threads is one where that recipe says too little. What is different about them:
   - **Its agent's rules and instructions are absent** (`policy_hash`, `system_prompt_hash`), so its first start asks Mars for the agent as it is
     now (`profile_again`), and a fork does for itself. Python's own instructions name Python's commands.
-  - **It doesn't come back more open than it was.** A permission mode that was chosen for it or wasn't `open` counts as chosen (`Recipe::approval_override`),
-    so it goes before the profile's. One that ran `open` by its profile goes by the profile as it is now. Whether it might start spawns is its limit at
-    birth (`Created::remaining_depth`). Python's sandbox has no counterpart here: the start says that it goes on
-    without (`Recipe::sandbox`, `policy::hold`).
-  - **Nothing starts one that runs under Python** (`Daemon::must_not_run_in_python`), as its CLI would have the conversation open twice. That
-    reads what the import reads (`python::runs_now`), and takes no lock of Python's. A fork and `--from` only read the conversation, so they don't ask.
+  - **It doesn't come back more open than it was, where its CLI can be held to a mode.** A permission mode that was chosen for it or wasn't `open` counts as chosen (`Recipe::approval_override`),
+    so it goes before the profile's. One that ran `open` by its profile goes by the profile as it is now. Pi and OpenCode can't be held
+    to one here, so such a session runs open and the start says so. With Pi that is as under Python, which never enforced it. With OpenCode it is more
+    open than before (two of one person's 8,251 sessions).
+  - **Whether it might start spawns is its limit at birth** (`Created::remaining_depth`, `Policy::might_spawn`), by the profile that Python recorded. An agent
+    without one may start none, as under Python. Nor may one of an old build that recorded no policy at all, whose agent Python would look up again.
+  - **Python's sandbox isn't brought over.** There is none here, and the start says that of the profile as it is now (`Rules::ignored`).
+  - **Nothing starts one that runs under Python** (`Daemon::must_not_run_in_python`), as its CLI would have the conversation open twice. It is
+    the conversation that counts, as several sessions may have the same one: Python's spawn records name it, also for a chat that is open. That
+    reads no `sessions.jsonl`, which can be 200 MB, and takes no lock of Python's (`python::runs_now`). A fork and `--from` only read the conversation, so they don't ask.
   - **Its transcript names the links under its old chat ID**, `sessions/<chat>/work` and `/task`. Each start sets them too (`Links::old`).
   - **One that no start can go on with says why, and what to do instead**: its conversation or the directory that its CLI starts in is gone, its agent isn't installed, or
     nothing says where it worked and there is no recipe. `--from` works for all of them.

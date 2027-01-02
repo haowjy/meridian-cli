@@ -887,7 +887,7 @@ fn an_old_session_goes_on_here() {
     let policy = json!({
         "agent": "helper",
         "agent_profile": { "name": "helper", "path": root.join("helper.md"), "mode": "subagent" },
-        "execution_policy": { "approval": "auto", "sandbox": "read-only" },
+        "execution_policy": { "approval": "auto" },
     });
     fs::write(project.join("policies/then.json"), policy.to_string()).unwrap();
     append_chat(
@@ -921,7 +921,6 @@ fn an_old_session_goes_on_here() {
     let output = home::said_by(go_on.env("CODEX_HOME", store.path()));
     let (said, notes) = (home::text(&output.stdout), home::text(&output.stderr));
     assert!(said.contains("You are as you are now."), "{said}{notes}");
-    assert!(notes.contains("the sandbox `read-only`"), "{notes}");
     let journal = fs::read_to_string(threads(&home).join("p5/journal.jsonl")).unwrap();
     let lines = journal
         .lines()

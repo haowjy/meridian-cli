@@ -216,11 +216,6 @@ fn a_thread_goes_on_in_its_directory_or_without_it_where_its_cli_starts() {
         let (warned, sent) = goes_on(how);
         assert!(!warned.contains("can't be found"), "{how}: {warned}");
         assert!(!sent.contains("is gone"), "{how}: {sent}");
-        assert_eq!(
-            sent.contains("is there again"),
-            how == "--continue",
-            "{sent}"
-        );
     }
     std::fs::remove_dir(&task).unwrap();
     std::fs::write(&task, "").unwrap();

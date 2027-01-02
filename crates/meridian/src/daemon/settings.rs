@@ -324,12 +324,9 @@ impl Daemon {
             let config = config.unwrap_or_else(|_| user.clone());
             let mut thread = thread.borrow_mut();
             let state = &thread.state;
-            // One of Python Meridian's that nothing here has gone on with asks Mars anyway, and is still the import's.
-            let recipe = state
-                .process
-                .recipe()
-                .filter(|_| state.process.proc_num > 0);
-            let Some(recipe) = recipe else {
+            // One without a policy asks Mars at its next start anyway.
+            let recipe = state.process.recipe();
+            let Some(recipe) = recipe.filter(|it| it.policy_hash.is_some()) else {
                 continue;
             };
             let harness = recipe.harness.name();

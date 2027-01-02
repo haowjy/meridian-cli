@@ -75,21 +75,31 @@ impl Project {
     }
 }
 
-/// Whether one that was imported from this project runs there now, by what an import passes it over for.
-pub fn runs_now(directory: &Path, chat: Option<&str>, spawn: Option<&str>) -> bool {
+/// Whether one that was imported from this project runs there now, or another session with its conversation: that of a chat is in the
+/// records of the spawns that it ran in, which are far shorter than `sessions.jsonl`.
+pub fn runs_now(
+    directory: &Path,
+    chat: Option<&str>,
+    spawn: Option<&str>,
+    conversation: Option<(HarnessKind, &str)>,
+) -> bool {
     // What can't be read says nothing, as for an import.
     let spawns = spawns::read(&directory.join("spawns"), &mut Vec::new()).unwrap_or_default();
-    let spawn = spawn.and_then(|it| spawns.get(it));
-    spawn.is_some_and(|it| it.runs)
-        || chat.is_some_and(|it| open_chats(directory, &spawns).contains(it))
+    let open = open_chats(directory, &spawns);
+    let is_it = |it: &Spawn| {
+        let its = it.cli.as_deref().zip(it.native_id.as_deref());
+        spawn == Some(&it.id)
+            || its.is_some() && its == conversation.map(|(cli, id)| (cli.name(), id))
+    };
+    let is_open = |it: &Spawn| it.runs || it.chats().any(|chat| open.contains(chat));
+    chat.is_some_and(|it| open.contains(it)) || spawns.values().any(|it| is_it(it) && is_open(it))
 }
 
 fn open_chats(directory: &Path, spawns: &BTreeMap<String, Spawn>) -> BTreeSet<String> {
     let mut open = BTreeSet::from_iter(with_live_owner(directory));
     // The one that such a process has gone on with has no owner of its own.
     for spawn in spawns.values().filter(|it| it.runs) {
-        let shown = [&spawn.chat_id, &spawn.current_chat_id];
-        open.extend(shown.into_iter().flatten().cloned());
+        open.extend(spawn.chats().cloned());
     }
     open
 }
