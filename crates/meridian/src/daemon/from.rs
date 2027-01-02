@@ -508,8 +508,7 @@ impl Daemon {
             Some(name) if !is_same && asked.caller.is_held() => Some(Work::Unknown(name)),
             Some(name) => {
                 let of = self.project_of(&thread)?;
-                let found = self.work_item(asked, of, &name).await?;
-                self.identify_again(asked)?;
+                let found = self.work_item(asked, &of, &name);
                 Some(match found {
                     Some(it) if is_same => Work::Here(it),
                     Some(it) => Work::Elsewhere(it),

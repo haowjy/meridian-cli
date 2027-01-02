@@ -7,9 +7,9 @@ use super::requests::{Asked, invalid};
 use super::settings::Project;
 use super::state::Fact;
 use super::{Daemon, Shared};
-use crate::places::Place;
+use crate::places::{Place, look_at};
 use crate::wire::PlaceChange;
-use crate::works::{Item, New, TaskDir, new_name};
+use crate::works::{Item, New, TaskDir, Works, new_name};
 use meridian_engine::plain_path;
 use std::fs;
 use std::io;
@@ -27,8 +27,6 @@ pub struct Placed {
 /// Where that would be, when nobody says it.
 pub struct Spot {
     pub place: Place,
-    /// Python Meridian's word for what says so.
-    pub source: &'static str,
     pub warning: Option<String>,
 }
 
@@ -53,13 +51,14 @@ impl Daemon {
                 warning: None,
             });
         }
-        let item = match (work, project.works()) {
-            (Some(word), Ok(works)) => works.find(word)?,
+        let works = work.and_then(|_| project.works().ok());
+        let item = match (work, &works) {
+            (Some(word), Some(works)) => works.find(word)?,
             // Whoever gives it the item says what is wrong.
             _ => None,
         };
         let spot = match (work, item) {
-            (Some(_), item) => Spot::of_item(&project, item.as_ref(), stands_in),
+            (Some(_), item) => Spot::of_item(&project, works.as_ref(), item.as_ref(), stands_in),
             (None, _) => self.spot(asked, &project, stands_in)?,
         };
         Ok(Placed {
@@ -74,22 +73,27 @@ impl Daemon {
     pub fn spot(&self, asked: &Asked, project: &Project, stands_in: PathBuf) -> io::Result<Spot> {
         let base = self.base(asked)?;
         if let Some(place) = base.declared {
-            return Ok(Spot::new(Place::Named(place), "scope"));
+            return Ok(Spot::new(Place::Named(place)));
         }
-        let (mut item, mut named) = (None, None);
+        let (mut work_folder, mut named) = (None, None);
         if let Some(thread) = self.calling_thread(asked)? {
             let state = &thread.borrow().state;
             named.clone_from(&state.task_dir_named);
-            item = state.work_dir_name.as_ref().and_then(|it| project.work(it));
+            work_folder.clone_from(&state.work_dir_name);
         }
         if let Some(named) = named {
-            return Ok(Spot::new(Place::Saved(named), "scope"));
+            return Ok(Spot::new(Place::Saved(named)));
         }
-        let (here, warning) = of_item(project, item.as_ref());
+        let works = work_folder.as_ref().and_then(|_| project.works().ok());
+        let item = works
+            .as_ref()
+            .zip(work_folder.as_deref())
+            .and_then(|(works, folder)| works.in_folder(folder).ok()?);
+        let (here, warning) = of_item(works.as_ref(), item.as_ref());
         let spot = match (here, base.place) {
-            (Some(place), _) => Spot::new(place, "work-item"),
-            (None, Some(place)) => Spot::new(place, "inherited"),
-            (None, None) => Spot::new(Place::Named(stands_in), "directory"),
+            (Some(place), _) => Spot::new(place),
+            (None, Some(place)) => Spot::new(place),
+            (None, None) => Spot::new(Place::Named(stands_in)),
         };
         Ok(Spot { warning, ..spot })
     }
@@ -100,12 +104,16 @@ impl Daemon {
             invalid("only a session that Meridian started has a work item or a task directory")
         })?;
         let project = self.project_of(&thread)?;
-        let works = project.works().map_err(invalid)?;
         let task_dir = match change {
             PlaceChange::Work(word) => {
+                let works = project.works().map_err(invalid)?;
                 return self.put_into(asked, &thread, &project, &works.get(&word)?);
             }
-            PlaceChange::TaskDir(path) => Some(works.usable(&path)?),
+            PlaceChange::TaskDir(path) => {
+                let real = look_at(&path).map_err(invalid)?;
+                project.check_spawn_directory(&real)?;
+                Some(plain_path(&real))
+            }
             PlaceChange::ClearTaskDir => None,
         };
         if thread.borrow().state.task_dir_named != task_dir {
@@ -191,8 +199,7 @@ impl Daemon {
 }
 
 /// An item's own directory, or why it isn't that.
-fn of_item(project: &Project, item: Option<&Item>) -> (Option<Place>, Option<String>) {
-    let works = project.works().ok();
+fn of_item(works: Option<&Works>, item: Option<&Item>) -> (Option<Place>, Option<String>) {
     match works.zip(item).and_then(|(works, it)| works.task_dir(it)) {
         Some(TaskDir::Here(path)) => (Some(Place::Named(path)), None),
         Some(TaskDir::NotHere(why)) => (None, Some(why)),
@@ -201,21 +208,25 @@ fn of_item(project: &Project, item: Option<&Item>) -> (Option<Place>, Option<Str
 }
 
 impl Spot {
-    fn new(place: Place, source: &'static str) -> Self {
+    fn new(place: Place) -> Self {
         Self {
             place,
-            source,
             warning: None,
         }
     }
 
     /// Of what is to be for this item, or for one that is still to be made: not where whoever asks works, which may be for another.
-    fn of_item(project: &Project, item: Option<&Item>, stands_in: PathBuf) -> Self {
-        let (here, warning) = of_item(project, item);
+    fn of_item(
+        project: &Project,
+        works: Option<&Works>,
+        item: Option<&Item>,
+        stands_in: PathBuf,
+    ) -> Self {
+        let (here, warning) = of_item(works, item);
         let root = || project.root.clone().unwrap_or(stands_in);
         let spot = match here {
-            Some(place) => Self::new(place, "work-item"),
-            None => Self::new(Place::Named(root()), "project-root"),
+            Some(place) => Self::new(place),
+            None => Self::new(Place::Named(root())),
         };
         Self { warning, ..spot }
     }

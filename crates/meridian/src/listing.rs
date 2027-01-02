@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 const WIDEST: usize = 72;
 
 /// Aligned, with two spaces between. The last column isn't filled up.
-fn table<const N: usize>(heads: [&str; N], rows: Vec<[String; N]>) -> String {
+pub fn table<const N: usize>(heads: [&str; N], rows: Vec<[String; N]>) -> String {
     let heads = heads.map(str::to_owned);
     let rows = rows.into_iter().map(|row| row.map(|it| plain_line(&it)));
     let rows: Vec<_> = std::iter::once(heads).chain(rows).collect();
@@ -281,17 +281,9 @@ impl WorkItem {
     }
 }
 
-#[derive(Serialize)]
-pub struct WorkList {
-    /// Each behind the one that it is part of.
-    pub items: Vec<WorkItem>,
-    /// What couldn't be read.
-    pub warnings: Vec<String>,
-}
-
 /// `depths` is how far below another each is.
-pub fn work(list: &WorkList, depths: &[usize]) -> String {
-    let rows = list.items.iter().zip(depths);
+pub fn work(items: &[WorkItem], depths: &[usize], warnings: &[String]) -> String {
+    let rows = items.iter().zip(depths);
     let rows = rows.map(|(work, depth)| {
         let about = work.goal.as_deref().unwrap_or(&work.description);
         let below = match depth {
@@ -305,16 +297,11 @@ pub fn work(list: &WorkList, depths: &[usize]) -> String {
             short(about),
         ]
     });
-    let text = match list.items.is_empty() {
+    let text = match items.is_empty() {
         true => "No work items.".to_owned(),
         false => table(["WORK", "STATUS", "CREATED", "GOAL"], rows.collect()),
     };
-    with_warnings(text + "\n", &list.warnings)
-}
-
-/// The parts of an item, and the sessions in it.
-pub fn rows<const N: usize>(heads: [&str; N], rows: Vec<[String; N]>) -> String {
-    table(heads, rows)
+    with_warnings(text + "\n", warnings)
 }
 
 /// What an import did. What can fail for hundreds of files is only counted beyond the first few: `--json` has all of it.

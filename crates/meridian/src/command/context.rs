@@ -8,7 +8,8 @@ use crate::listing::{self, StandingFile, StandingOrders, WorkItem, shown_path, w
 use meridian::files;
 use meridian::transport::{Home, error, temporary_directory};
 use meridian::wire::{CallerContext, ClientRequest, ClientResponse, PlaceChange};
-use meridian::works::{Item, Works};
+use meridian::works::{Item, Works, whole_of};
+use meridian_engine::plain_path;
 use serde_json::json;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -69,6 +70,7 @@ const PATIENCE: Duration = Duration::from_secs(10);
 /// What the caller goes by, and its project's work items.
 pub struct Here {
     pub context: CallerContext,
+    home: PathBuf,
     works: Option<Works>,
 }
 
@@ -87,7 +89,11 @@ impl Here {
             .work_roots
             .clone()
             .map(|roots| Works::new(&home, &context.project_id, root, roots, PATIENCE));
-        Ok(Self { context, works })
+        Ok(Self {
+            context,
+            home,
+            works,
+        })
     }
 
     pub fn works(&self) -> io::Result<&Works> {
@@ -145,9 +151,20 @@ impl Here {
 
     /// By the session's own link where it is the session's own: that goes on to lead to it.
     pub fn directory_of(&self, item: &Item) -> PathBuf {
-        let link = self.context.work_link.as_ref();
-        let is_own = self.context.work.as_ref() == Some(&item.folder);
-        link.filter(|_| is_own).unwrap_or(&item.path).clone()
+        let Some(handle) = self.handle() else {
+            return item.path.clone();
+        };
+        let own = self
+            .home
+            .join("projects")
+            .join(&self.context.project_id)
+            .join("sessions")
+            .join(handle)
+            .join("work");
+        match own.canonicalize().is_ok_and(|to| to == item.path) {
+            true => plain_path(&own),
+            false => item.path.clone(),
+        }
     }
 }
 
@@ -157,6 +174,13 @@ impl Here {
         let parent = works.map(|(works, it)| match works.in_folder(it) {
             Ok(Some(parent)) => parent.name().to_owned(),
             _ => it.to_owned(),
+        });
+        WorkItem::new(item, self.directory_of(item), parent)
+    }
+
+    pub fn listed_in(&self, item: &Item, all: &[Item]) -> WorkItem {
+        let parent = item.parent().map(|it| {
+            whole_of(all, item).map_or_else(|| it.to_owned(), |parent| parent.name().to_owned())
         });
         WorkItem::new(item, self.directory_of(item), parent)
     }
@@ -245,15 +269,12 @@ fn parse_context(mut args: Args, _: &mut Common) -> Result<Action, String> {
                 shown_path(&here.directory_of(item)),
                 item.name()
             ),
-            None => format!(
-                "work: none (`{} work start <name>` makes one)",
-                program()
-            ),
+            None => format!("work: none (`{} work start <name>` makes one)", program()),
         });
         let folders = context.folders.iter();
-        lines.extend(folders.map(|(name, path)| {
-            format!("{}: {}", folder_label(name), shown_path(path))
-        }));
+        lines.extend(
+            folders.map(|(name, path)| format!("{}: {}", folder_label(name), shown_path(path))),
+        );
         let text = with_warnings(lines.join("\n") + "\n", &context.problems);
         Ok(Reply::new(text, json, DONE))
     }))
@@ -277,7 +298,7 @@ fn parse_task_dir(args: Args, _: &mut Common) -> Result<Action, String> {
         let context = &here.context;
         if json {
             let told = json!({
-                "task_dir": context.task_dir, "source": context.task_dir_source, "spawn_id": context.spawn_id,
+                "task_dir": context.task_dir, "spawn_id": context.spawn_id,
                 "warning": (!context.problems.is_empty()).then(|| context.problems.join("\n")),
             });
             return Ok(Reply::new(told.to_string(), json, DONE));

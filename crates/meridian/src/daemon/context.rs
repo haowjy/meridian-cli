@@ -2,7 +2,6 @@
 //! cloned is said to be missing.
 
 use super::Daemon;
-use super::briefing::work_link;
 use super::requests::{Asked, invalid};
 use super::settings::Project;
 use crate::clones::{self, instead_of, plain_remote, synced_clone};
@@ -19,7 +18,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::task::spawn_blocking;
 
 /// The contexts that count for whoever asks, and what finding them takes.
 struct Contexts {
@@ -138,16 +136,13 @@ impl Contexts {
 
     /// One of the two that every project has, where its settings say nothing of it: as in Python Meridian.
     fn default(&self, name: &str, field: &str) -> Option<PathBuf> {
-        let written = match (name, field) {
-            ("work", "path") => "{user_home}/context/{project}/work",
-            ("work", "archive") => "{user_home}/context/{project}/archive/work",
-            ("kb", "path") => "{user_home}/context/{project}/kb",
+        let base = self.home.join("context").join(&self.project_id);
+        Some(match (name, field) {
+            ("work", "path") => base.join("work"),
+            ("work", "archive") => base.join("archive").join("work"),
+            ("kb", "path") => base.join("kb"),
             _ => return None,
-        };
-        match self.place(written, false, true) {
-            Ok(ContextPlace::Anywhere(path)) => Some(path),
-            _ => None,
-        }
+        })
     }
 
     /// The directories of a context, set or by default. `Err` where the
@@ -171,12 +166,15 @@ impl Contexts {
                 (Some(context), Some(written)) => self.locate(context, &key, written),
                 _ => {
                     if self.only_users
-                        && self.settings.effective_config.context.get(name).is_some_and(
-                            |it| match field {
+                        && self
+                            .settings
+                            .effective_config
+                            .context
+                            .get(name)
+                            .is_some_and(|it| match field {
                                 "path" => it.path.is_some() || it.clone_remote().is_some(),
                                 _ => it.archive.is_some(),
-                            },
-                        )
+                            })
                     {
                         Err("is set by the project, which doesn't count for this caller".to_owned())
                     } else if let Some(warning) =
@@ -299,18 +297,11 @@ impl Contexts {
 
 impl Daemon {
     /// A work item of this project's, as this caller may have it found.
-    pub async fn work_item(
-        &self,
-        asked: &Asked,
-        project: Project,
-        folder: &str,
-    ) -> io::Result<Option<Item>> {
-        let (contexts, folder) = (Contexts::for_caller(asked, &project), folder.to_owned());
-        let find = move || {
-            let works = contexts.works(Duration::ZERO).ok()?;
-            works.in_folder(&folder).ok()?
-        };
-        Ok(spawn_blocking(find).await?)
+    pub fn work_item(&self, asked: &Asked, project: &Project, folder: &str) -> Option<Item> {
+        let works = Contexts::for_caller(asked, project)
+            .works(Duration::ZERO)
+            .ok()?;
+        works.in_folder(folder).ok()?
     }
 
     /// What whoever asks goes by. The files themselves are read where it is asked.
@@ -327,24 +318,9 @@ impl Daemon {
         let ignored = ignored.filter(|it| it.key.starts_with("context."));
         problems.extend(ignored.map(|it| format!("{}: {}", it.key, it.message)));
         let caller = self.calling_thread(asked)?;
-        let mut work = caller
+        let work = caller
             .as_ref()
             .and_then(|it| it.borrow().state.work_dir_name.clone());
-        let mut link = None;
-        if let (Some(thread), Some(folder), Ok(works)) = (&caller, &work, &works) {
-            let own = work_link(&project, &thread.borrow().handle);
-            let item = works.in_folder(folder).unwrap_or_else(|problem| {
-                problems.push(problem.to_string());
-                None
-            });
-            // Python Meridian may have renamed it since.
-            work = item.as_ref().map(|it| it.folder.clone()).or(work);
-            link = item.and_then(|it| {
-                own.canonicalize()
-                    .is_ok_and(|to| to == it.path)
-                    .then_some(own)
-            });
-        }
         let spot = self.spot(asked, &project, directory)?;
         problems.extend(spot.warning);
         let (agent, is_chat) = match &caller {
@@ -363,13 +339,10 @@ impl Daemon {
         Ok(CallerContext {
             project_name: root.and_then(|it| Some(it.file_name()?.to_string_lossy().into_owned())),
             project_root: root.map(plain_path),
-            has_shared_id: project.shared,
             work_roots: works.ok().map(Works::into_roots),
             folders: folders.into_iter().map(|it| (it.name, it.path)).collect(),
             work,
-            work_link: link,
             task_dir: spot.place.look().ok().map(|it| plain_path(&it)),
-            task_dir_source: spot.source.to_owned(),
             agent,
             may_spawn: (!asked.caller.is_owner()).then(|| asked.caller.may_start().is_ok()),
             spawn_id,

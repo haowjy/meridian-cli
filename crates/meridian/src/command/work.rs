@@ -5,7 +5,7 @@ use super::args::{Args, absolute, here};
 use super::context::Here;
 use super::{Action, Common, DONE, Entry, Reply, action, done, say_warnings};
 use crate::client::{Client, program, unexpected};
-use crate::listing::{self, WorkItem, WorkList, or_dash, shown_path};
+use crate::listing::{self, WorkItem, or_dash, shown_path};
 use meridian::transport::error;
 use meridian::wire::{
     ClientRequest, ClientResponse, PlaceChange, SpawnView, ThreadList, ThreadSummary,
@@ -237,16 +237,19 @@ fn list(shown: Shown, limit: Option<usize>) -> Result<Action, String> {
         let ordered = behind_parents(&items);
         let all = ordered.len();
         let ordered = ordered.into_iter().take(limit.unwrap_or(all));
-        let (items, depths): (Vec<_>, Vec<_>) =
-            ordered.map(|(it, depth)| (here.listed(it), depth)).unzip();
-        let left_out = all - items.len();
-        let list = WorkList { items, warnings };
+        let (shown_items, depths): (Vec<_>, Vec<_>) = ordered
+            .map(|(it, depth)| (here.listed_in(it, &items), depth))
+            .unzip();
+        let left_out = all - shown_items.len();
         let text = match json {
-            true => json!(list).to_string(),
+            true => json!({ "items": shown_items, "warnings": warnings }).to_string(),
             false => {
-                let mut text = listing::work(&list, &depths);
+                let mut text = listing::work(&shown_items, &depths, &warnings);
                 if left_out > 0 {
-                    text += &format!("\n\n{} of {all}; --limit <n> shows more.", list.items.len());
+                    text += &format!(
+                        "\n\n{} of {all}; --limit <n> shows more.",
+                        shown_items.len()
+                    );
                 }
                 text
             }
@@ -347,24 +350,20 @@ fn parse_show(args: Args, _: &mut Common) -> Result<Action, String> {
         for spawn in &finished {
             *counts.entry(spawn.status.clone()).or_insert(0) += 1;
         }
-        let shown = here.listed(&item);
+        let shown = here.listed_in(&item, &all);
         if json {
-            let spawns = active.iter().map(|it| {
-                json!({"id": it.handle, "status": it.status, "model": it.model, "desc": it.desc})
-            });
-            let chats = chats.iter().map(|it| {
-                json!({
-                    "chat_id": it.handle, "harness": it.harness, "status": activity(it), "model": it.model,
-                    "agent": it.agent,
-                })
-            });
             let mut told = json!(shown);
             told["task_dir"] = json!(task_dir);
             told["warning"] = json!(warning);
-            told["children"] = json!(parts.iter().map(|it| here.listed(it)).collect::<Vec<_>>());
-            told["spawns"] = json!(spawns.collect::<Vec<_>>());
+            told["children"] = json!(
+                parts
+                    .iter()
+                    .map(|it| here.listed_in(it, &all))
+                    .collect::<Vec<_>>()
+            );
+            told["spawns"] = json!(active);
             told["spawn_counts"] = json!(counts);
-            told["sessions"] = json!(chats.collect::<Vec<_>>());
+            told["sessions"] = json!(chats);
             return Ok(Reply::new(told.to_string(), json, DONE));
         }
         let warnings = say_warnings(client, warning.as_slice(), json);
@@ -378,7 +377,7 @@ fn parse_show(args: Args, _: &mut Common) -> Result<Action, String> {
                     about.to_owned(),
                 ]
             });
-            let rows = listing::rows(["PART", "STATUS", "GOAL"], rows.collect());
+            let rows = listing::table(["PART", "STATUS", "GOAL"], rows.collect());
             text += &format!("\n\n{rows}");
         }
         if !active.is_empty() {
@@ -387,7 +386,7 @@ fn parse_show(args: Args, _: &mut Common) -> Result<Action, String> {
                 let agent = it.agent.as_deref().or(it.harness.as_deref());
                 [it.handle.clone(), or_dash(agent), it.status.clone(), desc]
             });
-            let rows = listing::rows(["SPAWN", "AGENT", "STATUS", "DESC"], rows.collect());
+            let rows = listing::table(["SPAWN", "AGENT", "STATUS", "DESC"], rows.collect());
             text += &format!("\n\n{rows}");
         }
         if !counts.is_empty() {
@@ -451,7 +450,7 @@ fn session_rows<'a>(sessions: impl Iterator<Item = &'a ThreadSummary>) -> String
         ]
     });
     let heads = ["SESSION", "STATUS", "HARNESS", "AGENT", "MODEL", "DESC"];
-    listing::rows(heads, rows.collect())
+    listing::table(heads, rows.collect())
 }
 
 fn parse_sessions(mut args: Args, _: &mut Common) -> Result<Action, String> {
@@ -464,14 +463,8 @@ fn parse_sessions(mut args: Args, _: &mut Common) -> Result<Action, String> {
         let mut sessions = sessions(client, &item, directory).await?;
         sessions.retain(|it| (all || runs(it)) && (!primary || it.chat_id.is_some()));
         if json {
-            let sessions = sessions.iter().map(|it| {
-                json!({
-                    "chat_id": it.chat_id, "spawn_id": it.spawn_id, "status": activity(it), "harness": it.harness,
-                    "agent": it.agent, "model": it.model, "desc": it.desc, "created_at": it.created_at,
-                })
-            });
             let told = json!({
-                "work_id": item.name(), "all": all, "primary": primary, "sessions": sessions.collect::<Vec<_>>(),
+                "work_id": item.name(), "all": all, "primary": primary, "sessions": sessions,
             });
             return Ok(Reply::new(told.to_string(), json, DONE));
         }
@@ -517,8 +510,8 @@ fn parse_start(mut args: Args, _: &mut Common) -> Result<Action, String> {
     };
     let [name] = args.positional("one name; quote one that has spaces")?;
     Ok(action(async move |client, json| {
-        let here = Here::ask(client, directory.clone()).await?;
-        entered(client, &here, directory, &name, &new, json).await
+        let here = Here::ask(client, directory).await?;
+        entered(client, &here, &name, &new, json).await
     }))
 }
 
@@ -526,17 +519,16 @@ fn parse_switch(args: Args, _: &mut Common) -> Result<Action, String> {
     let directory = here()?;
     let [name] = args.positional("one work item")?;
     Ok(action(async move |client, json| {
-        let here = Here::ask(client, directory.clone()).await?;
+        let here = Here::ask(client, directory).await?;
         // Only one that is there.
         here.works()?.get(&name)?;
-        entered(client, &here, directory, &name, &New::default(), json).await
+        entered(client, &here, &name, &New::default(), json).await
     }))
 }
 
 async fn entered(
     client: &Client,
     here: &Here,
-    directory: Option<PathBuf>,
     name: &str,
     new: &New,
     json: bool,
@@ -558,8 +550,6 @@ async fn entered(
             "Meridian started no session here, so none has entered {called}"
         ));
     }
-    // Its link leads there by now.
-    let here = Here::ask(client, directory).await?;
     let shown = here.listed(&started.item);
     let task_dir = match works.task_dir(&started.item) {
         Some(TaskDir::Here(path)) => Some(path),
@@ -647,7 +637,9 @@ fn parse_done(args: Args, _: &mut Common) -> Result<Action, String> {
             status: Some("done".to_owned()),
             ..Changes::default()
         };
-        let item = here.works()?.update(&word(&here, name)?, &changes)?;
+        let item = here
+            .works()?
+            .update(&item.path.to_string_lossy(), &changes)?;
         Ok(changed(&here, &item, "Done", json))
     }))
 }
@@ -756,16 +748,13 @@ fn parse_task_dir(mut args: Args, _: &mut Common) -> Result<Action, String> {
                 works.update(&word(&here, name)?, &changes)?
             }
         };
-        let (path, source, warning) = match works.task_dir(&item) {
-            Some(TaskDir::Here(path)) => (Some(path), "work-item", None),
-            Some(TaskDir::NotHere(why)) => {
-                let root = here.context.project_root.clone();
-                (root, "project-root", Some(why))
-            }
-            None => (here.context.project_root.clone(), "project-root", None),
+        let (path, warning) = match works.task_dir(&item) {
+            Some(TaskDir::Here(path)) => (Some(path), None),
+            Some(TaskDir::NotHere(why)) => (here.context.project_root.clone(), Some(why)),
+            None => (here.context.project_root.clone(), None),
         };
         if json {
-            let told = json!({"work": item.name(), "task_dir": path, "source": source, "warning": warning});
+            let told = json!({"work": item.name(), "task_dir": path, "warning": warning});
             return Ok(Reply::new(told.to_string(), json, DONE));
         }
         let nowhere = || error(ErrorKind::NotFound, "it has none, and this is no project");

@@ -18,7 +18,6 @@ use crate::platform;
 use crate::transport::{Home, error, replace, resolved, usual_home};
 use crate::wire::{now_ms, utc};
 use meridian_engine::plain_path;
-use serde::{Serialize, Serializer};
 use serde_json::{Map, Value, json};
 use std::fs;
 use std::io;
@@ -257,52 +256,6 @@ impl Item {
                     .to_owned(),
             )),
         }
-    }
-}
-
-/// In the order that Python Meridian writes them in, as the file may be in a repository.
-struct InOrder<'a>(&'a Map<String, Value>, &'a [&'a str]);
-
-const ORDER: &[&str] = &[
-    "status",
-    "description",
-    "goal",
-    "created_at",
-    "archived_at",
-    "task_dir",
-    "task_dir_machine",
-    "worktree",
-];
-const WORKTREE_ORDER: &[&str] = &[
-    "path",
-    "path_machine",
-    "branch",
-    "repo_path",
-    "repo_path_machine",
-    "name",
-    "pending",
-    "managed",
-];
-
-#[derive(Serialize)]
-#[serde(untagged)]
-enum Written<'a> {
-    Worktree(InOrder<'a>),
-    Other(&'a Value),
-}
-
-impl Serialize for InOrder<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let Self(fields, order) = self;
-        let place = |name: &String| order.iter().position(|it| it == name);
-        let mut fields: Vec<_> = fields.iter().collect();
-        fields.sort_by_key(|(name, _)| place(name).unwrap_or(order.len()));
-        serializer.collect_map(fields.into_iter().map(|(name, value)| match value {
-            Value::Object(inner) if name == "worktree" => {
-                (name, Written::Worktree(InOrder(inner, WORKTREE_ORDER)))
-            }
-            value => (name, Written::Other(value)),
-        }))
     }
 }
 
@@ -588,7 +541,7 @@ impl Works {
     fn write(&self, item: &mut Item) -> io::Result<()> {
         self.must_be_ours(&item.path)?;
         item.complete()?;
-        let mut text = serde_json::to_vec_pretty(&InOrder(&item.fields, ORDER))?;
+        let mut text = serde_json::to_vec_pretty(&item.fields)?;
         text.push(b'\n');
         let path = item.path.join(FILE);
         replace(&path, &text)?;

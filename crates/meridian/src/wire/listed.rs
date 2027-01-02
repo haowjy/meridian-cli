@@ -156,20 +156,14 @@ pub struct CallerContext {
     /// Absent outside of any project.
     pub project_name: Option<String>,
     pub project_root: Option<PathBuf>,
-    /// The project has the same ID on every machine.
-    pub has_shared_id: bool,
     /// Each context's directory on this machine, by its name. Its archive is `<name> archive`.
     pub folders: BTreeMap<String, PathBuf>,
     /// Where the project's work items are, and its archive of them. Absent where they can't be reached, as `problems` says.
     pub work_roots: Option<(PathBuf, PathBuf)>,
     /// The folder of the calling session's work item.
     pub work: Option<String>,
-    /// The session's own link to it.
-    pub work_link: Option<PathBuf>,
     /// Where what the caller starts works, unless it says another.
     pub task_dir: Option<PathBuf>,
-    /// What says so: `scope` (by name), `work-item`, `inherited`, `project-root` or `directory`.
-    pub task_dir_source: String,
     pub agent: Option<String>,
     /// Of an agent that asks: whether it may start spawns.
     pub may_spawn: Option<bool>,

@@ -451,8 +451,7 @@ fn compile(
                         return None;
                     };
                     let real = resolved(&joined).ok()?;
-                    (!real.starts_with(&real_root))
-                        .then(|| plain_path(&real).display().to_string())
+                    (!real.starts_with(&real_root)).then(|| plain_path(&real).display().to_string())
                 })
                 .collect();
             if !outside.is_empty() {
