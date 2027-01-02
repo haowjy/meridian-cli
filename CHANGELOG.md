@@ -6,6 +6,26 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.46.11] - 2027-01-02
+
+### Added
+- `meridian-next` tells an agent why a permission was refused, and `spawn show`, `spawn wait` and `attach` show a person what was refused, by whom and why, including what Claude, Codex or Antigravity refused by itself.
+- `meridian-next` holds an agent to its profile in Claude, Codex and Antigravity: how much it may do without asking, its denied tools and shell commands, its effort and its compaction limit. What a CLI can't be held to is said at the start.
+- `--approval open|auto|confirm` and `--effort <level>` for `meridian-next` spawns, chats and `attach --tui`.
+
+### Changed
+- When a spawn of `meridian-next` asks for a permission, only the person who is attached to it is asked. It waits for them as long as they take. Once nobody has been attached for 5 seconds it is declined, and the agent goes on without it. Before, every request waited for 4 minutes.
+- `spawn wait` and a foreground `spawn` no longer return when the spawn asks for a permission. They go on to its end, and say how to attach.
+- A spawn's report names each tool that was refused and whether the person, nobody or the CLI refused it. It no longer has the person's note. An agent that attaches to a spawn no longer sees its permission requests.
+- `meridian-next` runs agents with open permissions unless the profile, a setting or `--approval` says `auto` or `confirm`. An agent can't start, wake or fork one that is more open than itself.
+- An agent of `meridian-next` that isn't open works in the project's `[workspace]` folders without being asked. A folder from a repository's `meridian.toml` counts only once you agreed, in the same question as its `[env]`.
+
+### Removed
+- `meridian-next spawn answer`. Answer in `meridian-next attach` with `/allow <id>` or `/deny <id>`.
+
+### Fixed
+- Antigravity (`agy`) 1.6.7: when the model answers the idle reminder with `compact-now`, Meridian compacts the conversation again. It typed `/compact` and left it in the input box without pressing Enter.
+
 ## [0.46.10] - 2027-01-01
 
 ### Added
