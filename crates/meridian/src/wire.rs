@@ -834,7 +834,7 @@ pub struct ChatStartRequest {
     #[serde(default)]
     pub task_dir: Option<PathBuf>,
     pub terminal: TerminalInfo,
-    /// For the server behind the TUI, for Mars, to ask a CLI for its version, and for where it keeps its sessions. Where none of that is needed, only what sets
+    /// For the server behind the TUI, for Mars, and for where it keeps its sessions. Where none of that is needed, only what sets
     /// a launch's configuration.
     #[serde(default)]
     pub env: Vec<(String, String)>,

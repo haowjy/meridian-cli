@@ -101,7 +101,7 @@ impl Harness for Claude {
             // An hour on some accounts. The shorter one is never wrong about a warm cache.
             default_cache_lifetime_secs: Some(300),
             min_version: "2.1.345",
-            new_instructions: NewInstructions::Replaced { since: "2.1.257" },
+            new_instructions: NewInstructions::Replaced,
         }
     }
 

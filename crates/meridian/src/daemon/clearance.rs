@@ -1,15 +1,12 @@
-//! What a CLI is started with, and what it is asked before.
+//! What a CLI is started with, and what it is checked for before.
 //!
 //! **Nothing starts a CLI but by a [`Cleared`], and only [`Daemon::clear`] makes one**, so what has to be known of a launch is
-//! known of the very one that starts: its recipe and its environment. To ask takes a while, and both may be others by then.
-//! So whoever starts something says how to look at what is asked for, and that is done again after each question, until nothing is
-//! left to ask.
+//! known of the very one that starts: its recipe and its environment.
 //!
 //! **Nothing of a launch is on disk before it is cleared**, its instructions among them ([`Texts`]).
 //!
 use super::Daemon;
 use super::confirmed::{unanswered, unconfirmed};
-use super::instructions::Renewal;
 use super::launch::Texts;
 use super::policy::{Held, hold};
 use super::requests::{Asked, invalid};
@@ -17,15 +14,13 @@ use super::settings::Project;
 use super::state::Recipe;
 use super::thread::Thread;
 use crate::limits::{Limits, with_configured};
+use crate::stores;
 use crate::wire::ClientResponse;
-use crate::{stores, version};
-use meridian_engine::adapter::{NewInstructions, Policy, Surroundings, capabilities};
+use meridian_engine::adapter::{Policy, Surroundings};
 use std::io;
 use std::path::PathBuf;
-use tokio::task::spawn_blocking;
 
 /// A launch that is asked for.
-#[derive(Clone, PartialEq)]
 pub struct Launching {
     recipe: Recipe,
     texts: Texts,
@@ -151,8 +146,7 @@ impl Launching {
         })
     }
 
-    fn let_through(self, version: Option<String>) -> Cleared {
-        let renewal = Renewal::new(self.may_lack, &self.recipe, version.as_deref());
+    fn let_through(self) -> Cleared {
         Cleared {
             recipe: self.recipe,
             texts: self.texts,
@@ -160,16 +154,10 @@ impl Launching {
             policy: self.held.policy,
             at_birth: self.most,
             root: self.root,
-            instructions_changed: renewal.is_due,
-            warnings: renewal.warning.into_iter().chain(self.open).collect(),
+            instructions_changed: self.may_lack,
+            warnings: self.open.into_iter().collect(),
             policy_notes: self.held.notes,
         }
-    }
-
-    /// Only then is the CLI asked, as some have to be run for that.
-    fn goes_by_version(&self) -> bool {
-        let new = capabilities(self.recipe.harness).new_instructions;
-        self.may_lack && matches!(new, NewInstructions::Replaced { .. })
     }
 }
 
@@ -191,51 +179,23 @@ impl Cleared {
 }
 
 impl Daemon {
-    /// What is asked for, once all is known that has to be. `look` says what that is as things stand, and is called again after each
-    /// wait here, with whoever asks identified again. After a wait of its own it does that itself.
+    /// What is asked for, once all is known that has to be. `look` says what that is as things stand; after a wait of its own
+    /// it identifies whoever asks again.
     pub async fn clear<T>(
         &self,
         asked: &mut Asked,
-        mut look: impl AsyncFnMut(&mut Asked) -> io::Result<Seen<Launching, T>>,
+        look: impl AsyncFnOnce(&mut Asked) -> io::Result<Seen<Launching, T>>,
     ) -> io::Result<Seen<Cleared, T>> {
-        // What a CLI says of its version, for one launch. **Of any other it says nothing.**
-        let mut said: Option<(Launching, Option<String>)> = None;
-        loop {
-            self.identify_again(asked)?;
-            let (launching, found) = match look(asked).await? {
-                Seen::Answer(answer) => return Ok(Seen::Answer(answer)),
-                Seen::Launch(launching, found) => (launching, found),
-            };
-            if let (Some(why), Some(root)) = (&launching.open, &launching.root)
-                && asked.has_person()
-            {
-                return Err(unanswered(root, why.clone()));
-            }
-            let version = match said {
-                Some((about, version)) if about == launching => version,
-                _ if launching.goes_by_version() => {
-                    let version = self.version_of(&launching).await;
-                    said = Some((launching, version));
-                    continue;
-                }
-                _ => None,
-            };
-            return Ok(Seen::Launch(launching.let_through(version), found));
+        self.identify_again(asked)?;
+        let (launching, found) = match look(asked).await? {
+            Seen::Answer(answer) => return Ok(Seen::Answer(answer)),
+            Seen::Launch(launching, found) => (launching, found),
+        };
+        if let (Some(why), Some(root)) = (&launching.open, &launching.root)
+            && asked.has_person()
+        {
+            return Err(unanswered(root, why.clone()));
         }
-    }
-
-    /// `None` where the CLI doesn't say it, which counts as one that is too old.
-    async fn version_of(&self, launching: &Launching) -> Option<String> {
-        let recipe = &launching.recipe;
-        let program = recipe.program.clone();
-        let program = program.unwrap_or_else(|| PathBuf::from(recipe.harness.name()));
-        let (cwd, records) = (recipe.places.cwd.clone(), self.home.root.join("run"));
-        let env = launching.env.iter();
-        let env = env.map(|(name, value)| (name.into(), value.into()));
-        let env = env.collect();
-        let ask = move || version::ask(&program, &cwd, env, &records);
-        // One that can't even say it fails to start in its own words.
-        let said = spawn_blocking(ask).await.ok().and_then(Result::ok);
-        said.flatten()
+        Ok(Seen::Launch(launching.let_through(), found))
     }
 }
