@@ -321,6 +321,7 @@ pub fn apply(
         if options.agent.as_deref().is_some_and(str::is_empty) && recipe.agent.take().is_some() {
             (recipe.policy_hash, recipe.system_prompt_hash) = (None, None);
             recipe.limits.may_spawn = true;
+            recipe.subagents = Some(Vec::new());
         }
         if recipe.system_prompt_hash.is_none() || options.system_prompt.is_some() {
             give_instructions(recipe, texts, None, project, None)?;
