@@ -6,7 +6,6 @@ use super::describe::Reader;
 use super::hub_problems::{failed, invalid, problem};
 use super::link::Phase;
 use super::peers::{Known, TrustedPeer};
-use super::permissions::{is_kept_from, keep_from_agents};
 use super::remote::{Via, finish};
 use super::requests::Asked;
 use super::state::Fact;
@@ -343,12 +342,6 @@ impl Daemon {
                     }
                     let from = spawn.is_none().then_some(machine);
                     self.name_threads(&mut response, from);
-                    keep_from_agents(&asked, &mut response);
-                    if let ClientResponse::Line { line, .. } = &response
-                        && is_kept_from(&asked, line)
-                    {
-                        continue;
-                    }
                     if let Some(handle) = &messaged {
                         let id = format!("{}/{handle}", machine.machine_id);
                         let spawn = spawn.as_ref().map(|it| it.borrow());

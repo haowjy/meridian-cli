@@ -60,19 +60,12 @@ Messages, reports, waits and permission requests, for a spawn and for a chat ali
   from another machine one who may control spawns here. A change of `[hub]` wakes everyone who is attached, so whoever loses
   that right stops counting at once. They count before the log is caught up with, which can take longer than they have. An
   `attach` that is suspended counts too, like a terminal that somebody left open and walked away from.
-- **The agent that asked hears why.** The report, which other agents read, names only the tool and who
-  refused it (`RefusedBy`) for interactive permissions (`Person`, `Nobody`), keeping the arguments and the person's
-  words beside it in `ThreadState::refusals` for a person. What the CLI refused by itself (`RefusedBy::Cli`,
-  `permission.refused`) is shown with its detail and reason in the report too, so a lead knows what was blocked. So a tool's name from an adapter must not have
-  its arguments in it: an ACP title often does (`tool_name` in `acp.rs`). Whoever waits in `spawn` or `spawn wait` isn't asked: they read there how to
-  attach.
+- **The agent that asked hears why, and so does everyone who can see it**: what it asks for is in `ThreadState::permissions`, and what was
+  refused, by whom (`RefusedBy`), with its arguments and the person's words in `ThreadState::refusals` and in the report, so a lead
+  knows what its spawn was kept from. Only the person answers. Whoever waits in `spawn` or `spawn wait` isn't asked: they read there how to
+  attach. A tool's name from an adapter must not have its arguments in it: an ACP title often does (`tool_name` in `acp.rs`).
 - **Only a request that is nothing but a command is shown short** (`shown_command` in the engine's `events.rs`). One with any field that
   its adapter doesn't name as minor is shown whole, such as Codex's for a host or Claude's outside of its sandbox.
-- **No agent is told what another asks for**: `keep_from_agents` takes it, and what was refused, out of every answer to one,
-  after this machine has noted what another said, and `is_kept_from` drops the lines of a log, also in `forward.rs`, as an
-  older build on the other machine sends them. No chat shows a notice for them.
-- **An agent that attaches to its own spawn sees that one's tool calls with their arguments, on purpose.** What is kept from
-  agents is the request, the person's words, and what a refused tool was to do in a report.
 - **Whether a thread is cold comes from `State::cold_at`**, never from `is_warm_or_live`: a process that runs and does
   nothing keeps no cache warm. Every execution's end writes `idle.marked`, at the time of the log's line. A chat's client says when
   its turn ended, and that writes it.

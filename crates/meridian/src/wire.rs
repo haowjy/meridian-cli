@@ -1407,7 +1407,7 @@ pub enum RefusedBy {
 }
 
 impl RefusedBy {
-    pub fn cause(self) -> &'static str {
+    fn cause(self) -> &'static str {
         match self {
             Self::Person => "the person declined",
             Self::Nobody => "no person was attached to decide",
@@ -1430,7 +1430,6 @@ pub fn shown_detail(summary: Option<&str>, detail: &Value) -> Option<String> {
     }
 }
 
-/// For a person.
 impl fmt::Display for RefusedTool {
     fn fmt(&self, to: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (tool, cause) = (&self.tool, self.by.cause());
@@ -1480,8 +1479,7 @@ pub struct ThreadState {
     pub exit_code: Option<i32>,
     pub exit_signal: Option<i32>,
     pub permissions: Vec<Permission>,
-    /// What it wasn't let do, with the arguments and the reasons. Only a person is told: the report has no more than the tools
-    /// and [`RefusedBy`].
+    /// What it wasn't let do, with the arguments and the reasons. The report says it too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refusals: Vec<RefusedTool>,
     /// Spawns whose reports the assignment waits for.

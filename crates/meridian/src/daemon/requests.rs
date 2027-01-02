@@ -7,7 +7,7 @@ use super::describe::Reader;
 use super::environment::Environment;
 use super::forward::goes_to_runner;
 use super::live::Look;
-use super::permissions::{Decision, keep_from_agents};
+use super::permissions::Decision;
 use super::remote::Via;
 use super::state::{ProcessState, RequestRecord};
 use super::views::Listing;
@@ -276,7 +276,6 @@ impl Daemon {
         if matches!(asked.via, Via::Local) {
             self.name_threads(response, None);
         }
-        keep_from_agents(asked, response);
     }
 
     /// Whether the caller may ask for this at all, by the registry. Nothing may `await` between this and what
