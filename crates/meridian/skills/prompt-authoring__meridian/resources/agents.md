@@ -65,3 +65,17 @@ arrive. Write in the body the other working habits the agent needs.
 
 For permissions and tool rules, `meridian spawn --dry-run` shows which rules the chosen harness can't
 be held to, and `meridian skills escalation__meridian` covers how refusals work.
+
+### `ask` Rules by Harness
+
+A profile's `ask` rule stays a question in an open agent where the harness supports it, and becomes
+a denial where it doesn't (the start warns when it does). In a spawn, a question waits while a
+person is attached (`meridian attach`); with nobody attached for 5 seconds it is declined.
+
+- **Claude:** `ask` holds in `open` mode (native `permissions.ask` for tools, Meridian's hook for
+  commands).
+- **OpenCode:** `ask` holds in `open` mode, except a project's saved "Always allow" approvals
+  override `ask` (only `deny` runs before them); the start notes this.
+- **Codex and `agy`:** neither supports a per-launch `ask` rule in `open` mode, so Meridian turns
+  `ask` into `deny` and warns.
+- **Pi:** has no tool rules; the start warns that profile rules aren't enforced.
