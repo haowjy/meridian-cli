@@ -23,7 +23,7 @@ and `chat_start.rs` do this.
 
 ## What an agent is told and given
 
-- **`daemon/briefing.rs` has all of it**: the standing instructions behind the agent's own, a spawn's first message, the variables and the links. It names
+- **`daemon/briefing.rs` has all of it**: the standing instructions behind the agent's own, a spawn's first message, the variables and the link. It names
   no command that this program lacks, and agents run them in their shell, whatever tool a chat has.
 - **What can differ between two spawns of one agent goes into the first message**: the handle, who started it, its paths. What is in the
   instructions follows from the project and the profile, or the second spawn pays for the whole prompt again.
@@ -31,8 +31,9 @@ and `chat_start.rs` do this.
   too: neither CLI remembers it. Without an agent the CLI's own stays, and ours are added.
 - **A chat's text names no handle and no link**, as `/clear` and `/resume` go on with the same instructions in another conversation. Its variables are those of
   the thread that it was started for.
-- **The work item's link is what an agent writes down**, so that the path stays right when the item moves. `Daemon::give` sets it at each start, and
-  every agent gets the directory of the links as well (`add_folders`). A spawn's work link changes around its journal entry:
+- **The work item's link is what an agent writes down**, so that the path stays right when the item moves. Each start sets it
+  (`WorkLink::publish`), and every agent may write in the directory of the links (`add_folders`), which is there from the first link on.
+  `give` writes nothing, so that a dry run can show what it gives. A spawn's work link changes around its journal entry:
   `start_process` removes an obsolete link before the entry and publishes the new one after. A failed start can leave a link missing, never pointing to the wrong work.
 - **The CLIs' settings call `meridian` for Python Meridian too** (status line, hooks, a tool in `agy`), and in a session of ours that is this program. `main.rs`
   answers these: a new one that Python installs has to be added there, or each session shows its error.
