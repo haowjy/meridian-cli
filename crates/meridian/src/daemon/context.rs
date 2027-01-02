@@ -6,13 +6,14 @@ use super::requests::{Asked, invalid};
 use super::room::{Rest, Room};
 use super::settings::Project;
 use super::{Daemon, Shared};
+use crate::config::load::EnvStanding;
 use crate::config::schema::{
     Access, ContextConfig, ContextPlace, ContextSource, FileSource, Layer, MeridianConfig,
     PathWords, place_context,
 };
 use crate::files;
 use crate::git::{Linked, is_checkout};
-use crate::limits::refused;
+use crate::limits::{Audience, refused};
 use crate::transport::{error, usual_home};
 use crate::wire::{StandingFile, StandingOrders, WorkItem, WorkList};
 use meridian_engine::plain_path;
@@ -78,6 +79,8 @@ fn plain_remote(remote: &str) -> &str {
 /// The contexts that count for whoever asks, and what finding them takes.
 struct Contexts {
     config: MeridianConfig,
+    /// Project contexts not yet active because their settings wait for confirmation (or were declined).
+    unconfirmed: BTreeMap<String, EnvStanding>,
     /// The layer of each setting. Absent where all of them are the user's.
     provenance: Option<BTreeMap<String, Vec<FileSource>>>,
     /// Meridian's home.
@@ -100,11 +103,19 @@ impl Contexts {
     /// Those that count for what starts in the project.
     fn of(project: &Project) -> Self {
         let mut config = project.config.effective_config.clone();
-        config
-            .context
-            .retain(|name, _| project.config.lets_into(name));
+        let mut unconfirmed = BTreeMap::new();
+        let standing = project.config.project_folders.standing;
+        config.context.retain(|name, _| {
+            if project.config.lets_into(name) {
+                true
+            } else {
+                unconfirmed.insert(name.clone(), standing);
+                false
+            }
+        });
         Self {
             config,
+            unconfirmed,
             provenance: Some(project.config.provenance.clone()),
             home: project.home.clone(),
             root: project.root.clone(),
@@ -119,11 +130,31 @@ impl Contexts {
         match asked.caller.is_held() {
             true => Self {
                 config: project.config.user_config.clone(),
+                unconfirmed: BTreeMap::new(),
                 provenance: None,
                 ..all
             },
             false => all,
         }
+    }
+
+    fn unconfirmed_reason(&self, name: &str) -> Option<String> {
+        let standing = *self.unconfirmed.get(name)?;
+        let place = self
+            .root
+            .as_deref()
+            .map(|it| format!(" in {}", plain_path(it).display()))
+            .unwrap_or_default();
+        let program = Audience::Person.program();
+        Some(match standing {
+            EnvStanding::Unanswered => format!(
+                "[context.{name}] waits for the user to confirm this project's settings (`{program} config confirm`{place})"
+            ),
+            EnvStanding::Declined => format!(
+                "[context.{name}] was declined (`{program} config confirm`{place} asks again)"
+            ),
+            EnvStanding::Counts => return None,
+        })
     }
 
     /// The real directory that a context's path leads to. `field` is the setting that says so. `Err` says why
@@ -222,6 +253,9 @@ fn read_work(directory: &Path) -> io::Result<Option<WorkItem>> {
 fn list_work(contexts: &Contexts, done: bool) -> WorkList {
     let mut list = WorkList::default();
     let Some(context) = contexts.config.context.get("work") else {
+        if let Some(why) = contexts.unconfirmed_reason("work") {
+            list.warnings.push(why);
+        }
         return list;
     };
     let (field, path) = match done {
@@ -264,8 +298,11 @@ fn list_work(contexts: &Contexts, done: bool) -> WorkList {
 
 /// By its directory's name, which is all that a thread has of it. An active one counts over an archived one.
 fn find_work(contexts: &Contexts, dir_name: &str) -> Result<WorkItem, String> {
-    let context = contexts.config.context.get("work");
-    let context = context.ok_or("this project has no [context.work]")?;
+    let context = contexts.config.context.get("work").ok_or_else(|| {
+        contexts
+            .unconfirmed_reason("work")
+            .unwrap_or_else(|| "this project has no [context.work]".to_owned())
+    })?;
     let places = [
         ("context.work.path", &context.path),
         ("context.work.archive", &context.archive),
@@ -294,6 +331,9 @@ fn find_work(contexts: &Contexts, dir_name: &str) -> Result<WorkItem, String> {
 
 fn read_standing(contexts: &Contexts, agent: Option<&str>, orders: &mut StandingOrders) {
     let Some(context) = contexts.config.context.get("standing") else {
+        if let Some(why) = contexts.unconfirmed_reason("standing") {
+            orders.warnings.push(why);
+        }
         return;
     };
     let path = context.path.as_deref().unwrap_or(".");

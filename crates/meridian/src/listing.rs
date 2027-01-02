@@ -250,6 +250,9 @@ fn with_warnings(mut text: String, warnings: &[String]) -> String {
 }
 
 pub fn work(list: &WorkList) -> String {
+    if list.items.is_empty() && !list.warnings.is_empty() {
+        return with_warnings(String::new(), &list.warnings);
+    }
     let row = |work: &WorkItem| {
         let about = work.goal.as_deref().or(work.description.as_deref());
         [
