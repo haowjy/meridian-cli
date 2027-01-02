@@ -1,6 +1,7 @@
 //! Claude Code, as `claude -p` with stream-json both ways.
 
 pub(crate) mod policy;
+mod transcript;
 
 use crate::LaunchMode;
 use crate::contract::{
@@ -10,6 +11,7 @@ use crate::contract::{
 };
 use crate::events::HarnessEvent;
 use crate::policy::{Approval, Policy};
+use crate::transcript::Conversations;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -73,6 +75,10 @@ impl Harness for Claude {
 
     fn store_variables(&self) -> &'static [&'static str] {
         &[CONFIG_VARIABLE]
+    }
+
+    fn conversations(&self) -> Option<&'static Conversations> {
+        Some(&transcript::CONVERSATIONS)
     }
 
     fn session_variable(&self) -> Option<&'static str> {

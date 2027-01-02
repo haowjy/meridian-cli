@@ -18,7 +18,6 @@ use crate::pi::Pi;
 use crate::policy::{Policy, PolicyHook};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -58,9 +57,9 @@ trait Tui: Harness {
         false
     }
 
-    /// Of a CLI that saves a session only once it has a message.
-    fn sessions(&self, _cli: Surroundings) -> Option<Sessions> {
-        None
+    /// It saves a session only once that has a message.
+    fn saves_late(&self) -> bool {
+        false
     }
 
     /// What of the TUI's arguments a headless run takes that goes on from its conversation.
@@ -138,15 +137,6 @@ struct Plugin {
 
 const CHAT: &str = include_str!("../clients/chat.ts");
 
-/// Where a CLI keeps its sessions, each in one file.
-struct Sessions {
-    directory: PathBuf,
-    /// Each project has a directory in that one, and which it is follows from rules of the CLI's own.
-    by_project: bool,
-    /// Whether the file with this name has the session with this ID.
-    is_of: fn(&str, &str) -> bool,
-}
-
 /// The files of Meridian's plugin for this CLI, by their paths in the plugin's directory. `meridian` is the program that it
 /// runs. None for a CLI that has no plugin.
 pub fn tui_plugin(kind: HarnessKind, meridian: &str) -> Vec<(&'static str, String)> {
@@ -161,17 +151,11 @@ pub fn tui_plugin(kind: HarnessKind, meridian: &str) -> Vec<(&'static str, Strin
 
 /// Whether a CLI that is started like this can resume the session. Until it has saved one, its ID is free to begin one with.
 pub fn is_session_saved(kind: HarnessKind, native_id: &str, cli: Surroundings) -> io::Result<bool> {
-    let Some(sessions) = tui_of(kind).and_then(|it| it.sessions(cli)) else {
+    let late = tui_of(kind).filter(|it| it.saves_late());
+    let Some((store, how)) = late.and_then(|it| it.store(cli).zip(it.conversations())) else {
         return Ok(true);
     };
-    let is_it = |file: &Path| {
-        let name = file.file_name().and_then(OsStr::to_str);
-        Ok(name.is_some_and(|it| (sessions.is_of)(it, native_id)))
-    };
-    match sessions.by_project {
-        false => any_in(&sessions.directory, is_it),
-        true => any_in(&sessions.directory, |project| any_in(project, is_it)),
-    }
+    Ok(!how.files_of(&store, native_id)?.is_empty())
 }
 
 /// What a person is told as their TUI ends, where the command that it printed can't work. `shell` is where they
@@ -183,22 +167,6 @@ pub fn tui_resumes_by(
     shell: Surroundings,
 ) -> Option<String> {
     tui_of(kind)?.resumes_by(native_id, cli, shell)
-}
-
-/// Nothing is in a directory that isn't there.
-fn any_in(directory: &Path, is_it: impl Fn(&Path) -> io::Result<bool>) -> io::Result<bool> {
-    use io::ErrorKind::{NotADirectory, NotFound};
-    let entries = match std::fs::read_dir(directory) {
-        // A file may lie beside the directories.
-        Err(error) if matches!(error.kind(), NotFound | NotADirectory) => return Ok(false),
-        entries => entries?,
-    };
-    for entry in entries {
-        if is_it(&entry?.path())? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 pub fn tui_takes_instructions(kind: HarnessKind) -> bool {

@@ -1,5 +1,7 @@
 //! Pi, as `pi --mode rpc`: commands one way, their responses and the session's events the other.
 
+mod transcript;
+
 use crate::LaunchMode;
 use crate::contract::{
     AdapterStep, ChatClient, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan,
@@ -8,6 +10,7 @@ use crate::contract::{
 };
 use crate::events::HarnessEvent;
 use crate::policy::Policy;
+use crate::transcript::Conversations;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -56,7 +59,7 @@ const QUOTA: [&str; 11] = [
 ];
 
 const ACCOUNT_VARIABLE: &str = "PI_CODING_AGENT_DIR";
-pub(crate) const SESSIONS_VARIABLE: &str = "PI_CODING_AGENT_SESSION_DIR";
+const SESSIONS_VARIABLE: &str = "PI_CODING_AGENT_SESSION_DIR";
 
 pub(crate) struct Pi;
 
@@ -81,6 +84,10 @@ impl Harness for Pi {
 
     fn store_variables(&self) -> &'static [&'static str] {
         &[SESSIONS_VARIABLE, ACCOUNT_VARIABLE]
+    }
+
+    fn conversations(&self) -> Option<&'static Conversations> {
+        Some(&transcript::CONVERSATIONS)
     }
 
     fn session_variable(&self) -> Option<&'static str> {

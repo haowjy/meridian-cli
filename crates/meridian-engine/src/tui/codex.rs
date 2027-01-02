@@ -9,7 +9,7 @@ pub use talk::{Gift, News, Prompt, Talk};
 
 use super::{
     Instructions, Surroundings, Telling, Tui, TuiConnection, TuiRequest, TuiServer, TuiServerPlan,
-    TuiServerRequest, any_in,
+    TuiServerRequest,
 };
 use crate::ATTEMPT_VARIABLE;
 use crate::codex::{
@@ -66,12 +66,8 @@ impl Tui for Codex {
             set.unwrap_or_else(|| it.home().join(".codex"))
         };
         let home = home_of(cli);
-        let is_it = |file: &Path| Ok(file.to_string_lossy().contains(native_id));
-        // By year, month and day.
-        let is_saved = any_in(&home.join("sessions"), |year| {
-            any_in(year, |month| any_in(month, |day| any_in(day, is_it)))
-        });
-        is_saved.unwrap_or(false).then(|| {
+        let saved = self.conversations()?.files_of(&home, native_id);
+        saved.is_ok_and(|it| !it.is_empty()).then(|| {
             let is_elsewhere = home != home_of(shell);
             let elsewhere = is_elsewhere.then(|| in_shell(HOME_VARIABLE, &home));
             format!(

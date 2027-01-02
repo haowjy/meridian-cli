@@ -9,6 +9,7 @@
 //! carry and a look asks for, and never by OpenCode's IDs: they begin with a clock.
 
 mod rest;
+mod transcript;
 
 pub use rest::{REST_LIMIT_MS, Rest, Said};
 
@@ -21,6 +22,7 @@ use crate::contract::{
 };
 use crate::events::{HarnessEvent, recorded_payload};
 use crate::policy::Policy;
+use crate::transcript::Conversations;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -114,6 +116,10 @@ impl Harness for OpenCode {
 
     fn store_variables(&self) -> &'static [&'static str] {
         &[DATABASE_VARIABLE, DATA_VARIABLE]
+    }
+
+    fn conversations(&self) -> Option<&'static Conversations> {
+        Some(&transcript::CONVERSATIONS)
     }
 
     fn session_variable(&self) -> Option<&'static str> {

@@ -124,6 +124,7 @@ pub const RULES: Rules = Rules {
                 ),
                 ("connections to CLIs", &["connection", "http"]),
                 ("adapter contract", &["contract"]),
+                ("what a conversation says", &["transcript"]),
                 ("what a CLI is started in", &["surroundings"]),
                 ("events", &["events"]),
                 ("starting and cleaning up", &["lib"]),
@@ -151,7 +152,10 @@ pub const RULES: Rules = Rules {
                         "mcp",
                     ],
                 ),
-                ("commands", &["command", "confirm", "listing", "sent"]),
+                (
+                    "commands",
+                    &["command", "confirm", "listing", "sent", "session_log"],
+                ),
                 ("asking the daemon", &["client"]),
                 ("asking a person", &["person", "review"]),
                 ("long-lived programs", &["daemon", "shim"]),
@@ -164,6 +168,7 @@ pub const RULES: Rules = Rules {
                     &["ids", "image", "limits", "machine"],
                 ),
                 ("git's files", &["git"]),
+                ("reading a conversation", &["transcripts"]),
                 (
                     "where an agent works, what it may do, and what a CLI keeps",
                     &["places", "policy_file", "stores"],

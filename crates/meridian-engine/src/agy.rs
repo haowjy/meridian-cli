@@ -2,6 +2,7 @@
 
 pub(crate) mod policy;
 pub(crate) mod rules;
+mod transcript;
 
 use crate::LaunchMode;
 use crate::contract::{
@@ -12,6 +13,7 @@ use crate::contract::{
 use crate::events::HarnessEvent;
 use crate::own_files::OwnFiles;
 use crate::policy::{Approval, Call, HookRefusal, Policy};
+use crate::transcript::Conversations;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -54,6 +56,10 @@ impl Harness for Agy {
 
     fn store(&self, cli: Surroundings) -> Option<PathBuf> {
         Some(cli.home().join(PERSONS))
+    }
+
+    fn conversations(&self) -> Option<&'static Conversations> {
+        Some(&transcript::CONVERSATIONS)
     }
 
     fn session_variable(&self) -> Option<&'static str> {

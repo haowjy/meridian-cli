@@ -6,6 +6,7 @@ use crate::events::HarnessEvent;
 use crate::own_files::OwnFiles;
 use crate::policy::{Approval, Call, HookRefusal, Policy, PolicyHook};
 pub use crate::surroundings::Surroundings;
+use crate::transcript::Conversations;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -64,6 +65,10 @@ pub trait Harness: Sync {
     /// What in its environment says so, beside the home directory. The first takes the store's own path.
     fn store_variables(&self) -> &'static [&'static str] {
         &[]
+    }
+    /// How to read them. Absent of one that keeps none, or none that anybody knows how to read.
+    fn conversations(&self) -> Option<&'static Conversations> {
+        None
     }
     /// Most of it is [`LaunchPlan::new`]'s.
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError>;

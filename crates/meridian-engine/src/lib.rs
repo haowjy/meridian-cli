@@ -26,6 +26,7 @@ mod record;
 mod resolve;
 pub mod setup;
 mod surroundings;
+pub mod transcript;
 mod tui;
 mod unknown;
 #[cfg(windows)]

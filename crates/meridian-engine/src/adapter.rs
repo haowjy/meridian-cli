@@ -26,6 +26,7 @@ use crate::LaunchMode;
 use crate::contract::{CliAdapter, Harness};
 use crate::policy::undecided;
 use crate::resolve::plain_path;
+use crate::transcript::Conversations;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::path::PathBuf;
 
@@ -131,6 +132,11 @@ pub fn native_store(kind: HarnessKind, cli: Surroundings) -> Option<PathBuf> {
 /// What in its environment says so.
 pub fn store_variables(kind: HarnessKind) -> &'static [&'static str] {
     kind.harness().store_variables()
+}
+
+/// How to read what it keeps there.
+pub fn conversations(kind: HarnessKind) -> Option<&'static Conversations> {
+    kind.harness().conversations()
 }
 
 /// How many seconds this CLI's provider keeps the prompt cache, where what it is started with says so.
