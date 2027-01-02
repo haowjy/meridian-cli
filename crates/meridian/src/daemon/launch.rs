@@ -22,7 +22,6 @@ use crate::mars::{
     self, ForMeridian, LaunchBundle, LaunchBundleArgs, MarsError, for_meridian, harnesses_that,
     models_equivalent, run_launch_bundle,
 };
-use crate::places::Places;
 use crate::transport::{error, hash};
 use crate::wire::{ChatStartRequest, Continued, NewSpawn, now_ms};
 use meridian_engine::adapter::{
@@ -342,9 +341,22 @@ impl Overrides<'_> {
     }
 }
 
+/// For whoever starts one whose task directory is gone.
+pub fn works_elsewhere(recipe: &Recipe) -> Option<String> {
+    let places = &recipe.places;
+    places.task_dir_gone.then(|| {
+        let (gone, cwd) = (plain_path(&places.task_dir), plain_path(&places.cwd));
+        format!(
+            "its task directory {} can't be found, so it works in {}, and its agent is told so",
+            gone.display(),
+            cwd.display()
+        )
+    })
+}
+
 /// For a chat's person, before it starts, when its CLI starts elsewhere than it works.
 pub fn where_a_chat_works(recipe: &Recipe) -> Option<String> {
-    let Places { task_dir, cwd } = &recipe.places;
+    let (task_dir, cwd) = (recipe.places.works_in(), &*recipe.places.cwd);
     if task_dir == cwd {
         return None;
     }
@@ -496,19 +508,19 @@ impl Daemon {
         self.must_be_free(&thread.handle)?;
         let state = &thread.state;
         let mut recipe = state.recipe_to_go_on()?.clone();
+        recipe.places.settle()?;
         let config = &project.config.effective_config;
         let (mode, note) = match how {
             ResumeAs::Chat => (LaunchMode::NativeTui, false),
             ResumeAs::Spawn { note } => {
                 check_headless(config, recipe.harness)?;
-                project.check_spawn_directory(&recipe.places.task_dir)?;
+                project.check_spawn_directory(recipe.places.works_in())?;
                 (LaunchMode::Contained, note)
             }
         };
         recipe.mode = mode;
         let most = caller.waking(
             state.at_birth(),
-            &recipe.places,
             note,
             overrides.approval.is_some(),
             config.spawn.max_depth,

@@ -47,17 +47,18 @@
   (`Index::find_by_native`, `Index::with_conversation`) return the thread used last.
 - **An imported thread is gone on with like any other, by the recipe in its first line** (`journal::recipe`, `Created::recipe`), which says what Python's
   launch policy says (`python/policy.rs`): the CLI and its own arguments, the agent and the skills that were asked for, where it worked, the
-  conversation and its store. Of the model, effort and approval only what was chosen by hand counts as that; the rest follows the profile. A case
+  conversation and its store. Of the model and effort only what was chosen by hand counts as that; the rest follows the profile. A case
   that seems to need an `if` for imported threads is one where that recipe says too little. What is different about them:
   - **Its agent's rules and instructions are absent** (`policy_hash`, `system_prompt_hash`), so its first start asks Mars for the agent as it is
     now (`profile_again`), and a fork does for itself. Python's own instructions name Python's commands.
-  - **It never gets more rights than it had.** The permission mode and whether it might start spawns are its limits at birth (`Created::approval`,
-    `Created::remaining_depth`), which hold whatever the profile says now. Python's sandbox has no counterpart here: the start says that it goes on
+  - **It doesn't come back more open than it was.** A permission mode that was chosen for it or wasn't `open` counts as chosen (`Recipe::approval_override`),
+    so it goes before the profile's. One that ran `open` by its profile goes by the profile as it is now. Whether it might start spawns is its limit at
+    birth (`Created::remaining_depth`). Python's sandbox has no counterpart here: the start says that it goes on
     without (`Recipe::sandbox`, `policy::hold`).
   - **Nothing starts one that runs under Python** (`Daemon::must_not_run_in_python`), as its CLI would have the conversation open twice. That
     reads what the import reads (`python::runs_now`), and takes no lock of Python's. A fork and `--from` only read the conversation, so they don't ask.
   - **Its transcript names the links under its old chat ID**, `sessions/<chat>/work` and `/task`. Each start sets them too (`Links::old`).
-  - **One that no start can go on with says why, and what to do instead**: its conversation or its directory is gone, its agent isn't installed, or
+  - **One that no start can go on with says why, and what to do instead**: its conversation or the directory that its CLI starts in is gone, its agent isn't installed, or
     nothing says where it worked and there is no recipe. `--from` works for all of them.
 - **What isn't brought over**: tokens and costs, full prompts, messages and what the CLI printed. The conversation has all but the costs. A person's chat has no report
   here, as its conversation has the last reply.

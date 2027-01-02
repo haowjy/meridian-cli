@@ -12,6 +12,7 @@ use crate::places::Places;
 use crate::python::{Chat, Launch, Policies, Policy, Spawn, State};
 use crate::transport::{error, hash};
 use meridian_engine::LaunchMode;
+use meridian_engine::adapter::Approval;
 use meridian_engine::events::HarnessEvent;
 use std::io;
 
@@ -121,11 +122,11 @@ pub fn write<'a>(
         true => DEEPEST.saturating_sub(depth(record, table)),
         false => 0,
     };
-    // No process of it ever gets more, whatever its agent's profile says by now.
+    // What its permission mode was is in its recipe.
     let at_birth = Limits {
         may_spawn: depth > 0,
         remaining_depth: depth,
-        approval: policy.map(Policy::approval).unwrap_or_default(),
+        approval: Approval::Open,
     };
     let mut created = Created::new(handle.to_owned(), project.to_owned(), at_birth);
     describe(record, &mut created);
@@ -320,6 +321,7 @@ fn recipe(
 ) -> Option<Recipe> {
     let harness = created.harness.filter(|it| it.is_known())?;
     let places = Places {
+        task_dir_gone: false,
         task_dir: created.task_dir.clone()?,
         cwd: created.cwd.clone()?,
     };
@@ -328,6 +330,8 @@ fn recipe(
         false => LaunchMode::Contained,
     };
     let text = |it: &str| it.to_owned();
+    // One that was held to something stays held to it, whatever its profile says by now. An open one goes by its profile.
+    let (approval, is_chosen) = (policy.approval(), policy.is_chosen("approval"));
     Some(Recipe {
         args: policy.extra_args.clone(),
         agent: policy.agent().map(text),
@@ -340,7 +344,7 @@ fn recipe(
             .effort()
             .filter(|_| policy.is_chosen("effort"))
             .map(text),
-        approval_override: policy.is_chosen("approval").then_some(policy.approval()),
+        approval_override: Some(approval).filter(|it| is_chosen || !it.is_open()),
         harness_chosen: policy.is_chosen("harness"),
         sandbox: policy.sandbox().map(text),
         native_store: created.native_store.clone(),

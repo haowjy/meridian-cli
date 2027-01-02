@@ -308,7 +308,7 @@ impl Daemon {
         let recipe = cleared.recipe();
         let (instructions_changed, at_birth) = (cleared.instructions_changed, cleared.at_birth);
         warnings.extend(where_a_chat_works(recipe));
-        let clone = synced_clone(&self.home.root, &recipe.places.task_dir);
+        let clone = synced_clone(&self.home.root, recipe.places.works_in());
         warnings.extend(
             clone.map(|it| format!("no spawn of this chat starts there: {}", instead_of(&it))),
         );
@@ -387,7 +387,9 @@ impl Daemon {
             Runs::Here(Box::new(recipe.clone())),
         );
         let has_server = process.has_server();
-        let old_chat = continued.and_then(|it| it.borrow().state.old_chat());
+        let old_chat = continued
+            .as_ref()
+            .and_then(|it| it.borrow().state.old_chat());
         let given = give(
             project,
             &handle,
@@ -426,6 +428,10 @@ impl Daemon {
             false => (None, cleared.into_parts(&thread.borrow())?.0),
         };
         let kept = asked.record(&ClientResponse::ChatLaunch(answer.clone()))?;
+        // Ahead of the start, which makes this its last process. Without the start, the next one says it anew.
+        if let Some(continued) = &continued {
+            continued.borrow_mut().hold_place_notice(&recipe.places)?;
+        }
         let mut facts = Vec::new();
         let mut shown = None;
         if is_new {

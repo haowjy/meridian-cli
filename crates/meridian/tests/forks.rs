@@ -168,7 +168,7 @@ fn what_a_fork_cannot_have_is_refused_with_the_way_out() {
 
 #[cfg(unix)]
 #[test]
-fn a_thread_goes_on_only_in_the_directory_that_it_was_told_of() {
+fn a_thread_goes_on_in_its_directory_or_without_it_where_its_cli_starts() {
     let home = Home::new();
     let [own, outside] = ["own", "outside"].map(|name| home.work.path().join(name));
     for project in [&own, &outside] {
@@ -188,8 +188,41 @@ fn a_thread_goes_on_only_in_the_directory_that_it_was_told_of() {
             assert!(says("Put it back"), "{how}: {refused}");
         }
     };
+    // The warnings, and what its agent was sent, which the fake CLI doesn't say of a fork.
+    let goes_on = |how: &str| {
+        let args = ["spawn", "--bg", how, &parent, "--prompt", "two", "--json"];
+        let accepted: Accepted = serde_json::from_str(&home.run(&args)).unwrap();
+        let state = home.end(&accepted.handle);
+        assert!(state.task_dir.unwrap().ends_with("own/task"), "{how}");
+        let journal = std::fs::read_to_string(home.journal(&accepted.handle)).unwrap();
+        let mut sent = journal.lines().filter(|it| it.contains("two"));
+        (
+            accepted.warnings.join("\n"),
+            sent.next_back().unwrap().to_owned(),
+        )
+    };
+    for how in ["--continue", "--fork"] {
+        std::fs::remove_dir(&task).unwrap();
+        let (warned, sent) = goes_on(how);
+        assert!(
+            warned.contains("own/task can't be found"),
+            "{how}: {warned}"
+        );
+        assert!(
+            sent.contains("own/task` is gone. You work in"),
+            "{how}: {sent}"
+        );
+        std::fs::create_dir(&task).unwrap();
+        let (warned, sent) = goes_on(how);
+        assert!(!warned.contains("can't be found"), "{how}: {warned}");
+        assert!(!sent.contains("is gone"), "{how}: {sent}");
+        assert_eq!(
+            sent.contains("is there again"),
+            how == "--continue",
+            "{sent}"
+        );
+    }
     std::fs::remove_dir(&task).unwrap();
-    refused_as("can't be found");
     std::fs::write(&task, "").unwrap();
     refused_as("isn't a directory");
     std::fs::remove_file(&task).unwrap();

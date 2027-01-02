@@ -93,7 +93,8 @@ With `$MERIDIAN_SPAWN_ID` set, you're a spawn: work until you're done or need an
 
 /// A spawn's first message names the directory, and a chat's agent gets no first message.
 fn where_it_works(recipe: &Recipe) -> String {
-    let Places { task_dir, cwd } = &recipe.places;
+    // Also of one that is gone: the text stays the same, and with it the cache. `place_notice` says the rest.
+    let Places { task_dir, cwd, .. } = &recipe.places;
     let is_chat = recipe.mode == LaunchMode::NativeTui;
     let named = match is_chat {
         true => shown(task_dir),
@@ -181,9 +182,12 @@ pub fn opening(handle: &str, caller: &Caller, given: &Given, places: &Places) ->
     if let Some(reply) = caller.reply() {
         text += &format!(" Before that ask {whose} only for what you can't go on without: {reply}");
     }
-    let task_dir = shown(&places.task_dir);
-    text += &format!("\n- Your task directory: {task_dir}");
-    if places.task_dir != places.cwd {
+    if places.task_dir_gone {
+        text += &format!("\n- {}", gone(places));
+    } else {
+        text += &format!("\n- Your task directory: {}", shown(&places.task_dir));
+    }
+    if places.works_in() != places.cwd {
         text += &format!(". Your shell starts elsewhere, in {}", shown(&places.cwd));
     }
     if let Some(work) = given.links.work() {
@@ -192,6 +196,28 @@ pub fn opening(handle: &str, caller: &Caller, given: &Given, places: &Places) ->
         text += "\n- No work directory is available for this task.";
     }
     text
+}
+
+fn gone(places: &Places) -> String {
+    let (task_dir, cwd) = (shown(&places.task_dir), shown(&places.cwd));
+    format!(
+        "Your task directory {task_dir} is gone. You work in {cwd} now, and `${TASK_DIR_VARIABLE}` holds that. Others use that directory \
+         too, and it may be another repository than the one you worked in. You can answer from there. Before you change a file, make a \
+         worktree of the right repository, and change it there. Each start tells you this while your task directory is gone."
+    )
+}
+
+/// What an agent that goes on is told of where it works: that its task directory is gone, or there again after it `was_gone`.
+pub fn place_notice(places: &Places, was_gone: bool) -> Option<String> {
+    let text = match (places.task_dir_gone, was_gone) {
+        (true, _) => gone(places),
+        (false, true) => format!(
+            "Your task directory {} is there again. You work in it, and `${TASK_DIR_VARIABLE}` holds it.",
+            shown(&places.task_dir)
+        ),
+        (false, false) => return None,
+    };
+    Some(format!("[Meridian] {text}"))
 }
 
 /// It is named by the link, which goes on to mean the right one.
@@ -282,7 +308,7 @@ pub fn give(
     work_dir_name: Option<&str>,
     recipe: &Recipe,
 ) -> io::Result<Given> {
-    let task_dir = plain_path(&recipe.places.task_dir);
+    let task_dir = plain_path(recipe.places.works_in());
     let target = work_dir_name.and_then(|it| project.work_dir(it));
     let link = |at, target| Link { at, target };
     let old = old_chat.into_iter().flat_map(|chat| {

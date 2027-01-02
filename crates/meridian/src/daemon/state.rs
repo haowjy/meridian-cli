@@ -1498,6 +1498,12 @@ impl State {
         self.idle.as_ref().map(|it| it.idle_since_ms) == Some(at_ms)
     }
 
+    /// Its last process worked elsewhere than in its task directory, which was gone.
+    pub fn works_elsewhere(&self) -> bool {
+        let recipe = self.process.recipe();
+        recipe.is_some_and(|it| it.places.task_dir_gone)
+    }
+
     pub fn context_tokens(&self) -> Option<u64> {
         self.context_tokens
     }

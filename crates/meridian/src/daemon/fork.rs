@@ -136,7 +136,7 @@ impl Daemon {
     fn to_copy(&self, asked: &Asked, parent: &str) -> io::Result<(Copied, Project, Place)> {
         let copied = self.copied(asked, parent)?;
         let project = self.project_of(&self.thread(parent)?)?;
-        let place = Place::Saved(copied.recipe.places.task_dir.clone());
+        let place = Place::Saved(copied.recipe.places.works_in().to_owned());
         Ok((copied, project, place))
     }
 
@@ -178,7 +178,7 @@ impl Daemon {
             fork: Some(native_id),
             ..recipe
         };
-        recipe.places.must_be_there()?;
+        recipe.places.settle()?;
         if state.is_chat() {
             recipe.args = headless_args(recipe.harness, &recipe.args);
         }

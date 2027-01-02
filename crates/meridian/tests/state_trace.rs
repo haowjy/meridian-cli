@@ -757,6 +757,7 @@ fn recipe() -> Recipe {
         Places {
             task_dir: "/work".into(),
             cwd: "/work".into(),
+            task_dir_gone: false,
         },
         Limits {
             may_spawn: true,
