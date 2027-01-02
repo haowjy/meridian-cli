@@ -24,6 +24,7 @@ use std::rc::Rc;
 /// What is taken over from the parent, as it stands when the fork begins.
 pub struct Copied {
     pub parent: String,
+    pub work: Option<String>,
     pub recipe: Recipe,
     pub before: Before,
     calling: Calling,
@@ -184,6 +185,7 @@ impl Daemon {
         };
         Ok(Copied {
             parent: handle.clone(),
+            work: state.work_dir_name.clone(),
             recipe,
             before: Before::of(&parent),
             calling,

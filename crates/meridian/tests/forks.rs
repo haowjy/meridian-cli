@@ -274,3 +274,31 @@ fn one_that_is_stopped_while_it_is_made_never_has_a_conversation() {
     }
     assert_eq!(home.show(&parent.handle).native_id, parent.native_id);
 }
+
+#[test]
+fn a_fork_keeps_its_parents_work_item_unless_overridden() {
+    let home = Home::new();
+    let parent_args = [
+        &spawn("fake", "one", &[])[..],
+        &["--work", "alpha"],
+    ]
+    .concat();
+    let parent = home.run(&parent_args);
+    home.end(&parent);
+
+    let kept = home.run(&["spawn", "--bg", "--fork", &parent, "--prompt", "two"]);
+    home.end(&kept);
+    assert_eq!(
+        home.facts(&kept, "thread.created")[0]["work_dir_name"],
+        json!("alpha")
+    );
+
+    let other = home.run(&[
+        "spawn", "--bg", "--fork", &parent, "--work", "beta", "--prompt", "three",
+    ]);
+    home.end(&other);
+    assert_eq!(
+        home.facts(&other, "thread.created")[0]["work_dir_name"],
+        json!("beta")
+    );
+}

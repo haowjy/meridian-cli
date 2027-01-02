@@ -232,15 +232,19 @@ impl Daemon {
         mut cleared: Cleared,
         report_to: Option<ReportTo>,
     ) -> io::Result<ClientResponse> {
-        let work = self.work_of(asked, task.work.clone())?;
-        let work_dir_name = work.or_else(|| handoff.work());
-        warnings.append(&mut cleared.warnings);
-        warnings.append(&mut cleared.policy_notes);
-        let thread = self.next_thread(&project.id, 'p')?;
         let copied = match source {
             Source::Copy(copied) => Some(copied),
             Source::New(..) => None,
         };
+        let wanted = task
+            .work
+            .clone()
+            .or_else(|| copied.as_ref().and_then(|it| it.work.clone()));
+        let work = self.work_of(asked, wanted)?;
+        let work_dir_name = work.or_else(|| handoff.work());
+        warnings.append(&mut cleared.warnings);
+        warnings.append(&mut cleared.policy_notes);
+        let thread = self.next_thread(&project.id, 'p')?;
         let handle = thread.handle.clone();
         let thread = Rc::new(RefCell::new(thread));
         let attempt = self.next_attempt(&thread);
