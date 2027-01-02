@@ -49,16 +49,26 @@ impl Daemon {
         if named.is_empty() {
             return left_behind::why(&self.home.root, None, id)?.map_or(Ok(None), Err);
         }
+        // Within each project `Index::named` already put the winning thread first (own ID, then most recently used).
+        let mut per_project = Vec::new();
+        for it in &named {
+            if per_project
+                .iter()
+                .all(|seen: &&super::index::Named| seen.project != it.project)
+            {
+                per_project.push(it);
+            }
+        }
         let left: Vec<_> = left_behind::projects(&self.home.root, id)?
             .into_iter()
-            .filter(|project| named.iter().all(|it| it.project != *project))
+            .filter(|project| per_project.iter().all(|it| it.project != *project))
             .collect();
-        if let [only] = &named[..]
+        if let [only] = &per_project[..]
             && left.is_empty()
         {
             return Ok(Some(only.handle.clone()));
         }
-        let mut several: Vec<_> = named
+        let mut several: Vec<_> = per_project
             .iter()
             .map(|it| format!("{} in {}", it.handle, it.project))
             .collect();

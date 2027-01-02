@@ -80,9 +80,11 @@ pub fn write<'a>(
     let named = |id: &str| table.handle(project, id).map(str::to_owned);
     let find = |id: Option<&String>| named(id?).filter(|it| it != handle);
     let chat = record.chat;
-    let parent = parent_of(record, table)
-        .and_then(|it| it.handle.clone())
-        .filter(|it| it != handle);
+    let parent = spawn
+        .and_then(|it| it.last().parent_id.as_deref())
+        .and_then(|id| table.handle_and_created(project, id))
+        .filter(|(p_handle, p_created)| *p_handle != handle && *p_created < record.created_ms())
+        .map(|(p_handle, _)| p_handle.to_owned());
     let forked_from = find(chat.and_then(|it| it.forked_from.as_ref()));
     let from_threads = chat
         .map_or(&[][..], |it| &it.context_from)
