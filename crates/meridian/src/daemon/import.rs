@@ -12,9 +12,9 @@ pub mod left_behind;
 mod table;
 
 use super::requests::{Asked, invalid};
-use super::{Daemon, projects, unread_thread};
+use super::{Daemon, Shared, projects, unread_thread};
 use crate::ids::Ids;
-use crate::python;
+use crate::python::{self, Policies};
 use crate::transport::{Home, blocking, error, replace_private};
 use crate::wire::{ClientResponse, ImportReport, NewId, NotImported};
 use journal::Journal;
@@ -54,6 +54,9 @@ pub struct Imported {
     pub started_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gone: Option<Gone>,
+    /// Python's directory for its project, which says whether it runs there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub python: Option<PathBuf>,
 }
 
 /// A conversation that its CLI didn't have any more when it was imported.
@@ -156,6 +159,29 @@ impl Daemon {
         Ok(ClientResponse::Imported(report))
     }
 
+    /// Python Meridian and this build don't see each other's programs, and a CLI that has a conversation open twice may lose part of it.
+    pub async fn must_not_run_in_python(&self, thread: &Shared) -> io::Result<()> {
+        let (handle, imported) = {
+            let thread = thread.borrow();
+            let state = &thread.state;
+            // While it runs here, nobody can have opened it there.
+            let imported = state.imported.clone();
+            let imported = imported.filter(|_| state.process.ended.is_some());
+            (thread.handle.clone(), imported)
+        };
+        let look = move || {
+            let imported = imported?;
+            let (chat, spawn) = (imported.chat.as_deref(), imported.spawn.as_deref());
+            python::runs_now(imported.python.as_ref()?, chat, spawn).then_some(())
+        };
+        if blocking(move || Ok(look())).await?.is_none() {
+            return Ok(());
+        }
+        Err(invalid(format!(
+            "{handle} runs under Python Meridian now. End it there first, or go on in a copy of it: `spawn --fork {handle} --prompt <text>`"
+        )))
+    }
+
     /// Put a journal in its place, and index it from nothing. False when this thread is in use here.
     fn publish(&self, prepared: &Prepared) -> io::Result<bool> {
         let Prepared {
@@ -200,9 +226,10 @@ impl Importer {
         // A parent comes before its spawns, so that whoever looks meanwhile finds it.
         let mut order: Vec<&Record> = table.records.iter().collect();
         order.sort_by_key(|it| it.created_ms());
+        let mut policies = Policies::new(&self.python_home);
         let mut batch = Vec::new();
         for record in order {
-            batch.extend(self.take_over(record, &table, &mut report)?);
+            batch.extend(self.take_over(record, &table, &mut policies, &mut report)?);
             if batch.len() == AT_ONCE {
                 self.hand_over(std::mem::take(&mut batch))?;
             }
@@ -216,6 +243,7 @@ impl Importer {
         &self,
         record: &Record<'a>,
         table: &Table<'a>,
+        policies: &mut Policies,
         report: &mut ImportReport,
     ) -> io::Result<Option<(Prepared, Journal)>> {
         let mut skip = |why: String| {
@@ -247,7 +275,7 @@ impl Importer {
         let Some(handle) = &record.handle else {
             return Ok(None);
         };
-        let made = journal::write(record, handle, table, &mut report.problems)?;
+        let made = journal::write(record, handle, table, policies, &mut report.problems)?;
         let prepared = Prepared {
             handle: handle.clone(),
             project: record.project.to_owned(),

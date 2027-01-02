@@ -125,6 +125,9 @@ pub struct Recipe {
     pub effort_override: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_override: Option<Approval>,
+    /// What Python Meridian held it to. This build has no sandbox, and says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<String>,
 }
 
 impl Recipe {
@@ -189,6 +192,7 @@ impl Recipe {
             effort: None,
             effort_override: None,
             approval_override: None,
+            sandbox: None,
         }
     }
 }
@@ -315,7 +319,7 @@ pub struct Created {
     pub project_shared: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_root: Option<PathBuf>,
-    /// This and the next five are for a thread without a recipe. Every other's says them.
+    /// This and the next five count only without a recipe, which says them too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_dir: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1501,8 +1505,20 @@ impl State {
     /// How its next process, or a copy's, is started. Why there can't be one says what is known of the conversation: whoever wants to can go on
     /// with it in its harness.
     pub fn recipe_to_go_on(&self) -> io::Result<&Recipe> {
-        self.must_be_ours()?;
         let handle = &self.handle;
+        if let Some(Gone { native_id, store }) =
+            self.imported.as_ref().and_then(|it| it.gone.as_ref())
+        {
+            let cli = self.harness.map_or("its CLI", HarnessKind::name);
+            let store = store
+                .as_ref()
+                .map_or(String::new(), |it| format!(" in {it}"));
+            let why = format!(
+                "{cli} has the conversation of {handle} no more: it was {native_id}{store}. Start a new session from what is known of it: \
+                 `--from {handle}`"
+            );
+            return Err(error(io::ErrorKind::InvalidInput, why));
+        }
         let unknown = self.harness.filter(|it| !it.is_known());
         let mut why = match (unknown, self.process.recipe()) {
             (None, Some(recipe)) => return Ok(recipe),
@@ -1511,7 +1527,10 @@ impl State {
                 cli.name()
             ),
             (None, None) => {
-                format!("nothing here says how {handle} was started, so Meridian can't continue it")
+                format!(
+                    "nothing here says how {handle} was started, so Meridian can't continue it. `--from {handle}` starts a new session from \
+                     what is known of it"
+                )
             }
         };
         if let Some(where_it_is) = self.resume_it_there() {
@@ -1531,28 +1550,9 @@ impl State {
         ))
     }
 
-    /// **The one place that refuses to go on with a session of Python Meridian's**, continued, forked or for `--from`: what it was started
-    /// by is only recorded so far ([`Imported`]).
-    pub fn must_be_ours(&self) -> io::Result<()> {
-        let Some(imported) = &self.imported else {
-            return Ok(());
-        };
-        let handle = &self.handle;
-        let cli = self.harness.map_or("its CLI", HarnessKind::name);
-        let was = format!("{handle} was a session of Python Meridian's");
-        let why = match &imported.gone {
-            Some(Gone { native_id, store }) => format!(
-                "{was}, and {cli} has its conversation no more: it was {native_id}{}",
-                store
-                    .as_ref()
-                    .map_or(String::new(), |it| format!(" in {it}")),
-            ),
-            None => match self.resume_it_there() {
-                Some(there) => format!("{was}, and this build can't go on with one yet{there}"),
-                None => format!("{was}, and never got as far as a conversation"),
-            },
-        };
-        Err(error(io::ErrorKind::InvalidInput, why))
+    /// What Python Meridian called it, whose directory has the links that its transcript names.
+    pub fn old_chat(&self) -> Option<String> {
+        self.imported.as_ref()?.chat.clone()
     }
 
     /// Its conversation in its harness, unless it ended before there was one to go on with. Of a chat only the harness

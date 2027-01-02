@@ -324,7 +324,12 @@ impl Daemon {
             let config = config.unwrap_or_else(|_| user.clone());
             let mut thread = thread.borrow_mut();
             let state = &thread.state;
-            let Some(recipe) = state.process.recipe() else {
+            // One of Python Meridian's that nothing here has gone on with asks Mars anyway, and is still the import's.
+            let recipe = state
+                .process
+                .recipe()
+                .filter(|_| state.process.proc_num > 0);
+            let Some(recipe) = recipe else {
                 continue;
             };
             let harness = recipe.harness.name();

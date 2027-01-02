@@ -229,7 +229,7 @@ fn without_report(told: &str) -> &str {
 
 /// What the agent is told ahead of everything: its own instructions, and then Meridian's. It stays in `inputs/`, so that a
 /// process that goes on and a fork get the same bytes.
-pub fn give_instructions(
+fn give_instructions(
     recipe: &mut Recipe,
     texts: &mut Texts,
     own: Option<String>,
@@ -262,6 +262,8 @@ pub struct Overrides<'a> {
     pub model: Option<&'a str>,
     pub effort: Option<&'a str>,
     pub approval: Option<Approval>,
+    /// Of one without a profile, which brings its own.
+    pub system_prompt: Option<&'a str>,
 }
 
 impl<'a> From<&'a ChatStartRequest> for Overrides<'a> {
@@ -272,6 +274,7 @@ impl<'a> From<&'a ChatStartRequest> for Overrides<'a> {
             model: request.model.as_deref(),
             effort: request.effort.as_deref(),
             approval: request.approval,
+            system_prompt: None,
         }
     }
 }
@@ -284,6 +287,7 @@ impl<'a> From<&'a Continued> for Overrides<'a> {
             model: continued.model.as_deref(),
             effort: continued.effort.as_deref(),
             approval: continued.approval,
+            system_prompt: None,
         }
     }
 }
@@ -296,6 +300,7 @@ impl<'a> From<&'a NewSpawn> for Overrides<'a> {
             model: new.model.as_deref(),
             effort: new.effort.as_deref(),
             approval: new.approval,
+            system_prompt: new.system_prompt.as_deref(),
         }
     }
 }
@@ -320,12 +325,18 @@ impl Overrides<'_> {
         }
         if let Some(profile) = profile {
             profile.apply(recipe, texts, project);
-        } else if let Some(model) = self.model {
-            if !is_model_of(recipe, model) {
-                recipe.model = Some(model.to_owned());
-                recipe.harness_model = None;
+        } else {
+            if let Some(model) = self.model {
+                if !is_model_of(recipe, model) {
+                    recipe.model = Some(model.to_owned());
+                    recipe.harness_model = None;
+                }
+                recipe.model_override = Some(model.to_owned());
             }
-            recipe.model_override = Some(model.to_owned());
+            if recipe.system_prompt_hash.is_none() {
+                let own = self.system_prompt.map(str::to_owned);
+                give_instructions(recipe, texts, own, project, None);
+            }
         }
         recipe.approval_override = self.approval.or(recipe.approval_override);
     }
@@ -511,8 +522,8 @@ impl Daemon {
         Ok((recipe, texts))
     }
 
-    /// The profile that an ended thread's next process needs anew: after `config reload --force`, or for
-    /// another model or effort. `mode` is that of the next process. Everything else about it stays, above all its harness and conversation.
+    /// The profile that an ended thread's next process, or a copy's first, needs anew: after `config reload --force`, for another model or
+    /// effort, or because Mars was never asked for this thread, as for a session of Python Meridian's. `mode` is that of the next process. Everything else about it stays, above all its harness and conversation.
     pub async fn profile_again(
         &self,
         thread: &Shared,
@@ -527,7 +538,7 @@ impl Daemon {
             let Some(recipe) = state.process.recipe().cloned() else {
                 return Ok(None);
             };
-            let is_due = state.rebuild_recipe_on_next_start;
+            let is_due = state.rebuild_recipe_on_next_start || recipe.policy_hash.is_none();
             (recipe, is_due)
         };
         let model = overrides.model.filter(|it| !is_model_of(&recipe, it));
@@ -551,7 +562,20 @@ impl Daemon {
             (mode, recipe.harness_chosen),
             env,
         );
-        let profile = profile.await?;
+        let profile = profile.await.map_err(|why| match why.kind() {
+            // Mars's own refusal, of which most are an agent or a skill that isn't there any more.
+            io::ErrorKind::Other => {
+                let handle = &thread.borrow().handle;
+                error(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "{why}. {handle} goes on only as what it is: bring that back, or start a new session from it with an agent \
+                         that is there: `spawn --from {handle} --agent NAME`"
+                    ),
+                )
+            }
+            _ => why,
+        })?;
         let routing = &profile.bundle.routing;
         let says = profile.bundle.execution_policy.effort.as_deref();
         // Another name for the model and effort it has is no reason to give up its cache. Some models have the effort in the CLI's name for

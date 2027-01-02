@@ -1,6 +1,7 @@
 //! `sessions.jsonl`: a line for each thing that happened to a chat. Python never shortens it, so the file can be larger than memory should
 //! hold, and is read line by line. This follows `project_session_event` in `session_fold.py`.
 
+use super::policy::{Policy, PolicyRef, or_default};
 use super::time;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -27,6 +28,7 @@ pub struct Chat {
     /// Claude's directory for the account that it had, for finding its store.
     pub account: Option<String>,
     pub work: Option<String>,
+    pub policy: Option<PolicyRef>,
     /// Of the first generation.
     pub created_ms: u64,
     pub started_ms: u64,
@@ -89,6 +91,10 @@ struct Row {
     claude_config_dir: Option<String>,
     #[serde(default)]
     active_work_id: Option<String>,
+    #[serde(default)]
+    launch_policy_hash: Option<String>,
+    #[serde(default, deserialize_with = "or_default")]
+    launch_policy_snapshot: Option<Box<Policy>>,
     #[serde(default)]
     session_instance_id: String,
     #[serde(default)]
@@ -224,6 +230,7 @@ fn start(id: String, row: Row, known: Option<&Chat>) -> Option<Chat> {
         execution_cwd: some(row.execution_cwd),
         account: some(row.claude_config_dir),
         work: some(row.active_work_id),
+        policy: PolicyRef::of(row.launch_policy_hash, row.launch_policy_snapshot),
         created_ms: started_ms,
         started_ms,
         stopped_ms: None,
@@ -283,6 +290,8 @@ fn update(chat: &mut Chat, row: Row) {
     if row.claude_config_dir.is_some() {
         chat.account = some(row.claude_config_dir);
     }
+    let policy = PolicyRef::of(row.launch_policy_hash, row.launch_policy_snapshot);
+    chat.policy = policy.or(chat.policy.take());
     if let Some(spawn) = some(row.spawn_id) {
         name_spawn(&mut chat.spawn_ids, &spawn);
     }

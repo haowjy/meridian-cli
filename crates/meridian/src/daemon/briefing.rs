@@ -186,7 +186,7 @@ pub fn opening(handle: &str, caller: &Caller, given: &Given, places: &Places) ->
     if places.task_dir != places.cwd {
         text += &format!(". Your shell starts elsewhere, in {}", shown(&places.cwd));
     }
-    if let Some(work) = given.work.path() {
+    if let Some(work) = given.links.work() {
         text += &format!("\n- {}", work_directory(work));
     } else {
         text += "\n- No work directory is available for this task.";
@@ -217,36 +217,46 @@ fn variable_of(context: &str) -> String {
 
 /// What one process of a thread gets beside its instructions.
 pub struct Given {
-    pub work: WorkLink,
+    pub links: Links,
     /// For its environment. **No other variable of Meridian's tells an agent something**, and none of these is a secret.
     pub variables: Vec<(String, String)>,
 }
 
 /// A spawn can change work items. Never leave the old link pointing at another item after the journal
 /// changes, or publish the new one before it does. A kill between the two leaves no link until the next start.
-pub struct WorkLink {
-    link: PathBuf,
+pub struct Links {
+    /// To its work item.
+    work: Link,
+    /// Those that the transcript of a session of Python Meridian's names.
+    old: Vec<Link>,
+}
+
+struct Link {
+    at: PathBuf,
     target: Option<PathBuf>,
 }
 
-impl WorkLink {
-    pub fn path(&self) -> Option<&Path> {
-        self.target.as_ref().map(|_| self.link.as_path())
+impl Links {
+    pub fn work(&self) -> Option<&Path> {
+        self.work.target.as_ref().map(|_| self.work.at.as_path())
     }
 
     pub fn publish(&self) -> io::Result<()> {
-        set_link(&self.link, self.target.as_deref())
+        let mut all = self.all();
+        all.try_for_each(|it| set_link(&it.at, it.target.as_deref()))
     }
 
     pub fn retire_if_changed(&self) -> io::Result<()> {
-        if self
-            .target
-            .as_ref()
-            .is_some_and(|path| platform::is_link(path, &self.link))
-        {
-            return Ok(());
-        }
-        remove(&self.link)
+        let is_right = |it: &&Link| {
+            let target = it.target.as_ref();
+            target.is_some_and(|target| platform::is_link(target, &it.at))
+        };
+        let mut wrong = self.all().filter(|it| !is_right(it));
+        wrong.try_for_each(|it| remove(&it.at))
+    }
+
+    fn all(&self) -> impl Iterator<Item = &Link> {
+        std::iter::once(&self.work).chain(&self.old)
     }
 }
 
@@ -261,20 +271,31 @@ pub fn work_link(project: &Project, handle: &str) -> PathBuf {
     plain_path(&links_of(project).join(handle).join("work"))
 }
 
-/// What the next process of a thread gets. `work_dir_name` is that of its work item. Nothing is on disk before [`WorkLink::publish`].
+/// What the next process of a thread gets. `work_dir_name` is that of its work item. Nothing is on disk before [`Links::publish`].
 ///
 /// Python Meridian makes links of the same name, for threads with other IDs (`ids.rs`), and looks at no directory there that has none of
-/// its own files.
+/// its own files. A session that was its own has the links under `old_chat` too, and both programs point them to the same places.
 pub fn give(
     project: &Project,
     handle: &str,
+    old_chat: Option<&str>,
     work_dir_name: Option<&str>,
     recipe: &Recipe,
 ) -> io::Result<Given> {
     let task_dir = plain_path(&recipe.places.task_dir);
-    let work = WorkLink {
-        link: work_link(project, handle),
-        target: work_dir_name.and_then(|it| project.work_dir(it)),
+    let target = work_dir_name.and_then(|it| project.work_dir(it));
+    let link = |at, target| Link { at, target };
+    let old = old_chat.into_iter().flat_map(|chat| {
+        let work = work_link(project, chat);
+        let task = work.with_file_name("task");
+        [
+            link(work, target.clone()),
+            link(task, Some(task_dir.clone())),
+        ]
+    });
+    let links = Links {
+        old: old.collect(),
+        work: link(work_link(project, handle), target.clone()),
     };
     let root = project.root.as_deref().map(plain_path);
     let is_spawn = recipe.mode != LaunchMode::NativeTui;
@@ -287,7 +308,7 @@ pub fn give(
         (TASK_DIR_VARIABLE.to_owned(), Some(task_dir)),
         (
             WORK_DIR_VARIABLE.to_owned(),
-            work.path().map(Path::to_owned),
+            links.work().map(Path::to_owned),
         ),
     ];
     let contexts = project.contexts().0.iter();
@@ -300,7 +321,7 @@ pub fn give(
         let path = path.map_err(|_| error(io::ErrorKind::InvalidData, "a path isn't UTF-8"))?;
         variables.push((name, path));
     }
-    Ok(Given { work, variables })
+    Ok(Given { links, variables })
 }
 
 /// Have the link lead there from now on, or be gone.

@@ -8,6 +8,7 @@ use super::Daemon;
 use super::clearance::Before;
 use super::environment::Environment;
 use super::from::Handoff;
+use super::launch::{Overrides, Profile};
 use super::requests::{Asked, invalid};
 use super::run_there::name_there;
 use super::settings::Project;
@@ -27,6 +28,8 @@ pub struct Copied {
     pub work: Option<String>,
     pub recipe: Recipe,
     pub before: Before,
+    /// Only where its parent has none yet.
+    pub profile: Option<Profile>,
     calling: Calling,
 }
 
@@ -101,14 +104,26 @@ impl Daemon {
         let harness = Some(copied.recipe.harness);
         self.may_begin(&asked.caller, &project, &place, &task, harness)?;
         let env = env.read().await?;
+        let profile = match copied.recipe.policy_hash {
+            Some(_) => None,
+            None => {
+                let project = project.with_variables(&asked.caller, &env)?;
+                let (mode, as_it_is) = (LaunchMode::Contained, Overrides::default());
+                self.profile_again(&self.thread(parent)?, &project, mode, as_it_is, &env)
+                    .await?
+            }
+        };
         self.identify_again(asked)?;
         if let Some(answer) = self.repeated(asked)? {
             return Ok(answer);
         }
-        let (copied, project, place) = self.to_copy(asked, parent)?;
+        let (mut copied, project, place) = self.to_copy(asked, parent)?;
+        let mut warnings = Vec::from_iter(copied.warning());
+        warnings.extend(profile.iter().flat_map(Profile::warnings));
+        copied.profile = profile;
         let prepared = Prepared {
             project: project.with_variables(&asked.caller, &env)?,
-            warnings: copied.warning().into_iter().collect(),
+            warnings,
             place,
             source: Source::Copy(Box::new(copied)),
             env,
@@ -150,7 +165,7 @@ impl Daemon {
                 ),
             }));
         }
-        state.must_be_ours()?;
+        let recipe = state.recipe_to_go_on()?.clone();
         let native_id = state.native_id.clone().ok_or_else(|| {
             invalid(format!(
                 "{handle} hasn't got as far as a conversation, so there is nothing to fork"
@@ -161,7 +176,7 @@ impl Daemon {
             terminal: None,
             resume: None,
             fork: Some(native_id),
-            ..state.recipe_to_go_on()?.clone()
+            ..recipe
         };
         recipe.places.must_be_there()?;
         if state.is_chat() {
@@ -179,6 +194,7 @@ impl Daemon {
             work: state.work_dir_name.clone(),
             recipe,
             before: Before::of(&parent),
+            profile: None,
             calling,
         })
     }

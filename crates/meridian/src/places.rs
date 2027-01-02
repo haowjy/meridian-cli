@@ -89,7 +89,7 @@ impl Places {
         for path in [&self.task_dir, &self.cwd] {
             look_again_at(path).map_err(|why| {
                 let problem = format!(
-                    "{why}, and this conversation still goes by that path. Put it back, or start a new spawn or chat"
+                    "{why}, and this conversation still goes by that path. Put it back, or start a new session from this one with `--from`, in another directory"
                 );
                 error(io::ErrorKind::InvalidInput, problem)
             })?;

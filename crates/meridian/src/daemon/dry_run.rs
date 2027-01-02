@@ -38,7 +38,13 @@ impl Daemon {
         warnings.append(&mut cleared.policy_notes);
         let thread = self.dry_thread(&project.id);
         let recipe = cleared.recipe();
-        let given = give(&project, &thread.handle, work_dir_name.as_deref(), recipe)?;
+        let given = give(
+            &project,
+            &thread.handle,
+            None,
+            work_dir_name.as_deref(),
+            recipe,
+        )?;
         let opening = opening(&thread.handle, &asked.caller, &given, &recipe.places);
         let introduction = introduction(&thread.handle, opening, copied.as_deref(), &handoff);
         let prompt = format!("{introduction}\n\n{}", task.prompt);
