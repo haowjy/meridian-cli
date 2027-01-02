@@ -1,11 +1,11 @@
 //! Meridian's tool in a person's OpenCode chat: an MCP server in the configuration that the chat's own server is given by a
 //! variable, so nothing of it is in the person's files. It has a name of its own beside theirs.
 //!
-//! **No permission rule goes with the tool.** Of OpenCode's rules the last that matches counts, and ours would come after the
-//! person's own and undo their `deny`. So where theirs have OpenCode ask, the shim answers for this one tool ([`grant`]). What
-//! they deny is never asked.
+//! **No permission rule goes with the tool**, but where a profile closes all that it doesn't name ([`crate::opencode::set_rules`]). Of
+//! OpenCode's rules the last that matches counts, and ours would come after the person's own and undo their `deny`. So where theirs have
+//! OpenCode ask, the shim answers for this one tool ([`grant`]). What they deny is never asked.
 
-use super::{encoded, request};
+use super::{TOOL, encoded, request};
 use crate::contract::{HttpRequest, text};
 use serde::Serialize;
 use serde_json::value::{RawValue, to_raw_value};
@@ -13,8 +13,6 @@ use serde_json::{Result, Value, json};
 use std::collections::BTreeMap;
 
 const SERVER: &str = "meridian-next-chat";
-/// As the model and the rules name it: the server and its one tool.
-const TOOL: &str = "meridian-next-chat_meridian";
 
 /// What is in it stays as the person wrote it, since the order of their rules has a meaning.
 type Object = BTreeMap<String, Box<RawValue>>;

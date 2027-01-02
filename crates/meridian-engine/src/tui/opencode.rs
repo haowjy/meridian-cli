@@ -10,7 +10,7 @@ use super::{
 };
 use crate::contract::{Harness, HttpRequest, text};
 use crate::opencode::{
-    NESTED, OpenCode, PASSWORD_VARIABLE, encoded, instructions, provider_and_model,
+    NESTED, OpenCode, PASSWORD_VARIABLE, TOOL, encoded, instructions, provider_and_model,
 };
 use crate::policy::Policy;
 use serde_json::{Value, json};

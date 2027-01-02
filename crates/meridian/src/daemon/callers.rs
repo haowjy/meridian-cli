@@ -249,7 +249,7 @@ impl Daemon {
         let is_changed = held != Some(&name);
         let file = recipe.system_prompt_hash.as_ref();
         let file = file.map(|name| teller.input_path(name));
-        // One that Python ran last is known to be held to nothing of ours, so it goes by this TUI, as one that no thread has.
+        // Nobody here knows what one that Python ran last is held to, so it goes by this TUI, as one that no thread has.
         let policy = match &recipe.held_to_hash {
             Some(name) => Some(teller.input_path(name)),
             None => process

@@ -21,7 +21,7 @@ use crate::contract::{
     compaction_limit, failed, text, withdrawn,
 };
 use crate::events::{HarnessEvent, recorded_payload};
-use crate::policy::Policy;
+use crate::policy::{OpenCodeRule, Policy};
 use crate::transcript::Conversations;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -176,22 +176,25 @@ impl Harness for OpenCode {
         let effort = (mode == LaunchMode::NativeTui)
             .then(|| policy.effort.as_ref().map(|it| format!("the effort {it}")))
             .flatten();
-        let has_ask = policy.opencode_rules.iter().any(|it| it.effect == "ask");
-        let saved = has_ask.then(|| {
-            "ask rules for anything already saved as Always allow in this project".to_owned()
+        let any = |is_it: fn(&OpenCodeRule) -> bool| policy.opencode_rules.iter().any(is_it);
+        let opened = any(|it| it.effect != "deny").then(|| {
+            "what OpenCode's own settings deny, where the profile allows it or has it ask: the profile's rules count last"
+                .to_owned()
         });
-        let has_command_rule = policy
-            .opencode_rules
-            .iter()
-            .any(|it| it.action == "shell" && it.resource != "*" && it.effect != "allow");
-        let changed = has_command_rule.then(|| {
-            "the command rules: a plugin of yours can change a command before OpenCode checks it, and then these rules may not match"
+        let saved = any(|it| it.effect == "ask").then(|| {
+            "a question of the profile's about what was saved as \"Always allow\" in this project"
+                .to_owned()
+        });
+        let changed = any(|it| it.action == "shell" && it.resource != "*" && it.effect != "allow");
+        let changed = changed.then(|| {
+            "the profile's rules for single commands where a plugin changes the command first: OpenCode checks what the plugin made of it"
                 .to_owned()
         });
         let limit = compaction_limit(policy);
         effort
             .into_iter()
             .chain(limit)
+            .chain(opened)
             .chain(saved)
             .chain(changed)
             .collect()
@@ -201,6 +204,9 @@ impl Harness for OpenCode {
         Box::new(OpenCodeAdapter::new(request))
     }
 }
+
+/// Meridian's in a chat, as the model and the rules name it: the server (`tui/opencode/tool.rs`) and its one tool.
+pub(crate) const TOOL: &str = "meridian-next-chat_meridian";
 
 pub(crate) fn provider_and_model(model: &str) -> Option<(&str, &str)> {
     let (provider, model) = model.split_once('/')?;
@@ -2032,13 +2038,26 @@ fn asked_about(asked: &Value) -> Option<String> {
 }
 
 /// Put the policy's rules into the session, unless it already has them. OpenCode answers 204.
+///
+/// **A profile that denies all it doesn't name still leaves its agent Meridian's tool in a chat.** What it says behind that rule,
+/// of the tool too, counts as ever.
 pub(crate) fn set_rules(
     session_id: &str,
     held: Option<&Value>,
     policy: &Policy,
     id: String,
 ) -> Option<HttpRequest> {
-    let ours = json!(policy.opencode_rules);
+    let mut ours = policy.opencode_rules.clone();
+    let is_rest = |it: &OpenCodeRule| it.action == "*" && it.effect == "deny";
+    if let Some(at) = ours.iter().rposition(is_rest) {
+        let tool = OpenCodeRule {
+            action: TOOL.into(),
+            resource: "*".into(),
+            effect: "allow".into(),
+        };
+        ours.insert(at + 1, tool);
+    }
+    let ours = json!(ours);
     let none = json!([]);
     if *held.filter(|it| !it.is_null()).unwrap_or(&none) == ours {
         return None;
