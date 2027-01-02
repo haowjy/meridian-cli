@@ -16,9 +16,8 @@ pub const COMMANDS: Commands = Commands {
       handle: for every report that you are owed. A spawn, or a chat in anything but agy, is given the reports of the spawns
       it started by itself, once its turn has ended, so waiting is for when you need one before you go on. That starts a
       turn, also when the prompt cache has expired. A report that you got from here doesn't come again. When the time is up it
-      returns with exit code 3, and for a person also when the spawn asks for a permission. An agent's goes on until that is
-      answered or declined. It cancels nothing and can be repeated. For a spawn on another machine all of this is the same. It also returns, once for each spawn and
-      with exit code 3, when nothing has come from that machine for `timeouts.remote_unreachable_seconds`, 600:
+      returns with exit code 3. It cancels nothing and can be repeated. For a spawn on another machine all of this is
+      the same. It also returns, once for each spawn and with exit code 3, when nothing has come from that machine for `timeouts.remote_unreachable_seconds`, 600:
       the spawn isn't over then, and `spawn show` says why and what to do.
 ",
     parse: &[("spawn wait", parse)],
@@ -55,7 +54,6 @@ fn parse(mut args: Args, common: &mut Common) -> Result<Action, String> {
 pub struct Waiting {
     pub of: Vec<Awaited>,
     pub timeout: Option<Duration>,
-    pub through_permissions: bool,
     /// The reports are for this agent to have, so they don't come to it again.
     pub takes: bool,
 }
@@ -65,7 +63,6 @@ impl Waiting {
         Self {
             of: vec![Awaited { handle, assignment }],
             timeout: None,
-            through_permissions: false,
             takes: false,
         }
     }
@@ -83,7 +80,6 @@ impl Waiting {
                 assignment: assignment.clone(),
                 also: also.clone(),
                 timeout_ms: left.map(|left| left.as_millis() as u64),
-                through_permissions: self.through_permissions,
                 takes: self.takes,
             };
             // Not `ask`, which would wait as long again.
@@ -145,7 +141,6 @@ async fn wait_for_owed(client: &Client, timeout: Duration, json: bool) -> io::Re
         let waiting = Waiting {
             of: std::mem::take(&mut left),
             timeout: Some(timeout.saturating_sub(begun.elapsed())),
-            through_permissions: false,
             takes: true,
         };
         let waited = waiting.wait(client).await?;

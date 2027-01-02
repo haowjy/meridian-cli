@@ -131,6 +131,7 @@ fn a_spawn_outlives_its_daemon_and_a_dead_shim_is_cleaned_up_after() {
 fn attach_shows_a_reply_with_a_permission_request_in_it_late_and_across_a_daemon_restart() {
     let home = Home::new();
     let handle = home.start("one", &["--permission", "--hold-ms", "500"]);
+    let _person = home.attend(&handle);
     let state = home.wait_until(&handle, |state| !state.permissions.is_empty());
     let allow = format!("/allow {}", state.permissions[0].id);
     let mut late = Attached::new(&home, &handle);
@@ -157,12 +158,10 @@ fn attach_shows_a_reply_with_a_permission_request_in_it_late_and_across_a_daemon
 fn wait_takes_nothing_and_stays_with_its_assignment() {
     let home = Home::new();
     let handle = home.start("one", &["--permission", "--hold-ms", "300"]);
+    let _person = home.attend(&handle);
     let wait = ["spawn", "wait", &handle, "--json"];
-    let output = home.output(&wait);
-    assert_eq!(output.status.code(), Some(3));
-    let asked: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(asked["wait"], "permission");
-    let request = asked["permissions"][0]["id"].as_str().unwrap();
+    let asked = home.wait_until(&handle, |state| !state.permissions.is_empty());
+    let request = &asked.permissions[0].id;
     let allow = ClientRequest::Answer {
         handle: handle.clone(),
         request_id: request.to_owned(),
@@ -177,7 +176,7 @@ fn wait_takes_nothing_and_stays_with_its_assignment() {
         let output = home.output(&wait);
         assert!(output.status.success());
         let done: ThreadState = serde_json::from_slice(&output.stdout).unwrap();
-        let report = "echo: one [denied]\n\n(Permission declined: Write (no))";
+        let report = "echo: one [denied]\n\n(Not allowed: Write, the person declined)";
         assert_eq!(done.report, report);
     }
 
@@ -272,12 +271,95 @@ fn a_saved_report_needs_neither_the_index_nor_the_log() {
     assert!(home.show("p3").report.ends_with("again"));
 }
 
+const UNATTENDED: &str = "(Not allowed: Write, no person was attached to decide)";
+
+/// Whoever is attached is away twice, for longer in all than a request waits, before they stay away.
+fn asks_until_they_leave_for_good(home: &Home, handle: &str) {
+    for _ in 0..2 {
+        drop(home.attend(handle));
+        std::thread::sleep(Duration::from_secs(3));
+    }
+    assert_eq!(home.show(handle).permissions.len(), 1);
+    drop(home.attend(handle));
+    home.wait_until(handle, |it| it.permissions.is_empty());
+}
+
+#[test]
+fn a_request_waits_for_whoever_comes_back_and_is_declined_once_nobody_does() {
+    let home = Home::new();
+    let handle = home.start("one", &["--permission"]);
+    let person = home.attend(&handle);
+    home.wait_until(&handle, |it| !it.permissions.is_empty());
+    drop(person);
+    asks_until_they_leave_for_good(&home, &handle);
+    let state = home.end(&handle);
+    assert_eq!(state.report, format!("echo: one [denied]\n\n{UNATTENDED}"));
+}
+
+#[test]
+fn a_request_whose_shim_is_away_is_declined_as_well_and_the_shim_hears_it_later() {
+    let home = Home::new();
+    let handle = home.start("one", &["--permission"]);
+    let person = home.attend(&handle);
+    home.wait_until(&handle, |it| !it.permissions.is_empty());
+    drop(person);
+    let mut shim = ShimByHand::take_over(&home, &handle, "test", meridian::wire::COMMANDS);
+    // By a new daemon.
+    assert_eq!(home.show(&handle).permissions.len(), 1);
+    asks_until_they_leave_for_good(&home, &handle);
+    // Too late, although the CLI has heard nothing yet.
+    let _person = home.attend(&handle);
+    shim.connect();
+    let answer = shim.take();
+    assert_eq!(
+        (&answer["type"], &answer["allow"]),
+        (&"answer".into(), &false.into())
+    );
+    assert_eq!(home.count(&handle, "command"), 1);
+}
+
+#[test]
+fn an_agent_is_told_which_tool_was_refused_and_not_what_it_was_to_do_or_why() {
+    let home = Home::new();
+    let handle = home.start("one", &["--permission"]);
+    let _person = home.attend(&handle);
+    let asking = home.wait_until(&handle, |it| !it.permissions.is_empty());
+    let deny = ClientRequest::Answer {
+        handle: handle.clone(),
+        request_id: asking.permissions[0].id.clone(),
+        allow: false,
+        message: Some("a private note".to_owned()),
+    };
+    assert!(matches!(
+        home.ask(Claim::Owner, None, deny),
+        ClientResponse::Done
+    ));
+    home.end(&handle);
+    let secrets = ["/etc/hosts", "a private note"];
+    for args in [
+        &["spawn", "show", &handle][..],
+        &["spawn", "show", &handle, "--json"],
+    ] {
+        let person = home.run(args);
+        let agent = home.report("look", &["--run-meridian", &json(args)]);
+        for told in [&person, &agent] {
+            assert!(
+                told.contains("Not allowed: Write, the person declined"),
+                "{told}"
+            );
+        }
+        assert!(secrets.iter().all(|it| person.contains(it)), "{person}");
+        assert!(!secrets.iter().any(|it| agent.contains(it)), "{agent}");
+    }
+}
+
 /// This test is the shim, of a build that names fewer commands and writes its lines by hand. It takes
 /// over from a real one, whose log and conversation it goes on with.
 #[test]
 fn an_older_shim_with_a_question_and_a_message_open_finishes_both_with_a_new_daemon() {
     let home = Home::new();
     let handle = home.start("one", &["--permission"]);
+    let _person = home.attend(&handle);
     home.wait_until(&handle, |state| !state.permissions.is_empty());
     let queue = |words: &str| -> String {
         let sent = home.run(&["message", &handle, words, "--may-join=false", "--json"]);

@@ -9,7 +9,7 @@ use crate::contract::{
     Usage, cancelled, failed, text, text_if_any,
 };
 use crate::events::HarnessEvent;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -53,7 +53,7 @@ const IGNORED: &str = "rate_limit_event control_response tool_progress tool_use_
     system/task_notification system/thinking_tokens system/compact_boundary \
     system/commands_changed system/files_persisted system/informational \
     system/local_command_output system/model_refusal_fallback system/plugin_install \
-    system/permission_denied system/session_state_changed system/control_request_progress";
+    system/session_state_changed system/control_request_progress";
 
 /// In the message of a spend limit set on an API organization, which has no field of its own.
 const API_SPEND_LIMIT: &str = "reached your specified API usage limits";
@@ -167,16 +167,21 @@ fn args(request: &LaunchRequest) -> Vec<OsString> {
     args
 }
 
+struct ToolCall {
+    name: String,
+    subagent: Option<String>,
+    input: Value,
+}
+
 struct ClaudeAdapter {
     mode: SessionMode,
     native_id: Option<String>,
     /// Written, and no execution carries it yet.
     sending: Option<String>,
     execution: Option<Execution>,
-    /// Open requests, with the tool's input: allowing one sends it back.
+    /// Open requests, whole: allowing one sends the tool's input back.
     permissions: BTreeMap<String, Value>,
-    /// Running tool calls' names.
-    tools: BTreeMap<String, (String, Option<String>)>,
+    tools: BTreeMap<String, ToolCall>,
     phase: Phase,
     background: Background,
     owed: Owed,
@@ -306,6 +311,18 @@ impl ClaudeAdapter {
                     _ => {}
                 }
             }
+            // Never after an answer of ours.
+            "permission_denied" => {
+                let call = text(line, "/tool_use_id").and_then(|id| self.tools.get(id));
+                // The rest tells the model what to do about it.
+                let why = text(line, "/message").and_then(|it| it.split(". ").next());
+                out.events.push(HarnessEvent::PermissionRefused {
+                    tool: text(line, "/tool_name").unwrap_or("a tool").into(),
+                    detail: call.map_or(Value::Null, |it| it.input.clone()),
+                    why: why.unwrap_or("Claude refused it").into(),
+                    tool_id: text(line, "/tool_use_id").map(str::to_owned),
+                });
+            }
             subtype => out.report_unless(IGNORED, &format!("system/{subtype}"), line),
         }
     }
@@ -424,8 +441,12 @@ impl ClaudeAdapter {
                 && !self.tools.contains_key(id)
             {
                 let subagent = text(line, "/parent_tool_use_id").map(str::to_owned);
-                self.tools
-                    .insert(id.into(), (name.into(), subagent.clone()));
+                let call = ToolCall {
+                    name: name.into(),
+                    subagent: subagent.clone(),
+                    input: block["input"].clone(),
+                };
+                self.tools.insert(id.into(), call);
                 out.events.push(HarnessEvent::ToolStart {
                     id: id.into(),
                     name: name.into(),
@@ -461,12 +482,12 @@ impl ClaudeAdapter {
         // A plain string is a prompt.
         for block in line["message"]["content"].as_array().into_iter().flatten() {
             let id = text(block, "/tool_use_id").unwrap_or_default();
-            if let Some((name, subagent)) = self.tools.remove(id) {
+            if let Some(call) = self.tools.remove(id) {
                 out.events.push(HarnessEvent::ToolEnd {
                     id: id.into(),
-                    name,
+                    name: call.name,
                     is_error: block["is_error"] == true,
-                    subagent,
+                    subagent: call.subagent,
                     result: block.get("content").cloned(),
                 });
             }
@@ -479,7 +500,7 @@ impl ClaudeAdapter {
         let request = &line["request"];
         let subtype = text(request, "/subtype").unwrap_or("untyped");
         if let ("can_use_tool", Some(tool)) = (subtype, text(request, "/tool_name")) {
-            self.permissions.insert(id.into(), request["input"].clone());
+            self.permissions.insert(id.into(), request.clone());
             out.events.push(HarnessEvent::PermissionOpened {
                 id: id.into(),
                 tool: tool.into(),
@@ -499,10 +520,11 @@ impl ClaudeAdapter {
     }
 
     fn close_permission(&mut self, id: &str, decision: &str, out: &mut AdapterStep) {
-        if self.permissions.remove(id).is_some() {
+        if let Some(request) = self.permissions.remove(id) {
             out.events.push(HarnessEvent::PermissionClosed {
                 id: id.into(),
                 decision: decision.into(),
+                tool_id: text(&request, "/tool_use_id").map(str::to_owned),
             });
         }
     }
@@ -542,7 +564,7 @@ impl ClaudeAdapter {
 
     fn end_execution(&mut self, execution: Execution, ending: HarnessEvent, out: &mut AdapterStep) {
         out.events.push(ending);
-        self.tools.retain(|_, (_, subagent)| subagent.is_some());
+        self.tools.retain(|_, call| call.subagent.is_some());
         if let Background::Settling(timer) = &mut self.background {
             if execution.follows_background {
                 self.background = Background::None;
@@ -639,14 +661,30 @@ impl CliAdapter for ClaudeAdapter {
         message: Option<&str>,
     ) -> AdapterStep {
         let mut out = AdapterStep::default();
-        if let Some(input) = self.permissions.get(id) {
+        if let Some(request) = self.permissions.get(id) {
+            let input = &request["input"];
             let (decision, answer) = if allow {
+                let mut input = input.clone();
+                // `AskUserQuestion` takes any words for its answer. One text answers all that it asks at once.
+                let asked = input["questions"].as_array().into_iter().flatten();
+                let asked = asked.filter_map(|it| text(it, "/question"));
+                let answers: Map<_, _> = asked
+                    .zip(std::iter::repeat(message))
+                    .filter_map(|(question, answer)| Some((question.to_owned(), json!(answer?))))
+                    .collect();
+                if !answers.is_empty() {
+                    input["answers"] = answers.into();
+                }
                 (
                     "allow",
                     json!({ "behavior": "allow", "updatedInput": input }),
                 )
             } else {
-                let message = message.unwrap_or("Denied.");
+                // It is all that the agent reads.
+                let message = match message {
+                    Some(why) => format!("This was declined: {why}"),
+                    None => "Denied.".to_owned(),
+                };
                 ("deny", json!({ "behavior": "deny", "message": message }))
             };
             let response = json!({ "subtype": "success", "request_id": id, "response": answer });

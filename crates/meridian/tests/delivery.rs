@@ -115,7 +115,6 @@ impl Home {
             assignment: of.assignment.clone(),
             also: Vec::new(),
             timeout_ms: None,
-            through_permissions: false,
             takes: true,
         };
         in_runtime(async {
@@ -179,6 +178,7 @@ fn a_busy_spawn_is_not_told_what_its_spawns_ask_and_has_their_reports_once_it_re
     home.cools_at_once();
     let spawns = [nested("asks", &["--permission"]), nested("ends", &[])];
     let (lead, _) = home.lead(&spawns);
+    let _person = home.attend("p2");
     home.end("p3");
     home.wait_until("p2", |it| !it.permissions.is_empty());
     assert_eq!(home.story(&lead), ["request"]);
@@ -309,6 +309,7 @@ fn a_wait_asked_again_gives_the_same_reports_and_proves_that_they_arrived() {
 fn a_report_that_is_found_after_nobody_could_tell_has_arrived() {
     let home = Home::new();
     let (lead, _) = home.lead(&[nested("asks", &["--permission"])]);
+    let _person = home.attend("p2");
     home.wait_until("p2", |it| !it.permissions.is_empty());
     home.release();
     home.wait_until(&lead, |it| it.status == Status::Waiting);
@@ -399,6 +400,7 @@ fn no_unrelated_agent_sees_what_has_not_reached_another() {
 fn an_agent_is_not_told_that_its_spawn_asks_for_a_permission() {
     let home = Home::new();
     let (_, token) = home.lead(&[nested("asks", &["--permission"])]);
+    let _person = home.attend("p2");
     let child = home.wait_until("p2", |it| !it.permissions.is_empty());
     let answer = |request| {
         let answer = home.ask(Claim::Token(token.clone()), None, request);
@@ -414,7 +416,6 @@ fn an_agent_is_not_told_that_its_spawn_asks_for_a_permission() {
         assignment: child.assignment,
         also: Vec::new(),
         timeout_ms: Some(0),
-        through_permissions: false,
         takes: false,
     })["waited"];
     assert_eq!(
@@ -440,6 +441,7 @@ fn an_agent_waits_through_a_permission_request_and_a_daemon_that_ends() {
     let starts = nested("asks", &["--permission"]);
     let lead = home.start("one", &["--run-meridian", &starts, "--run-meridian", &wait]);
     home.wait_until(&lead, |it| it.unfinished_text.contains("\np2"));
+    let _person = home.attend("p2");
     home.wait_until("p2", |it| !it.permissions.is_empty());
     std::thread::sleep(Duration::from_millis(500));
     home.kill_daemon();
@@ -476,6 +478,7 @@ fn only_the_person_answers_permission_requests() {
         ClientResponse::Accepted(accepted) => accepted.handle,
         other => panic!("{other:?}"),
     };
+    let _person = home.attend(&spawn);
     let state = home.wait_until(&spawn, |it| !it.permissions.is_empty());
     let allows = ClientRequest::Answer {
         handle: spawn.clone(),

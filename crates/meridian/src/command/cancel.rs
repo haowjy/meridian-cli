@@ -34,7 +34,6 @@ fn parse_cancel(mut args: Args, _: &mut Common) -> Result<Action, String> {
         done(client, request).await?;
         let waiting = Waiting {
             timeout: Some(CANCEL_WAIT),
-            through_permissions: true,
             ..Waiting::on(handle, assignment)
         };
         let waited = waiting.wait(client).await?;

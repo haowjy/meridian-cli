@@ -77,7 +77,24 @@ pub enum HarnessEvent {
     /// `allow`, `deny` or `withdrawn`. `answered` where a person was asked too, and nothing says whose answer
     /// counted.
     #[serde(rename = "permission.closed")]
-    PermissionClosed { id: String, decision: String },
+    PermissionClosed {
+        id: String,
+        decision: String,
+        /// The call that it was for, by its ID in `tool.start`. One that was denied ends as an error without having run.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_id: Option<String>,
+    },
+    /// The CLI refused it by itself, by its settings or its own judgment, and asked nobody. `detail` is what it was to do, as
+    /// far as the CLI says.
+    #[serde(rename = "permission.refused")]
+    PermissionRefused {
+        tool: String,
+        detail: Value,
+        why: String,
+        /// As in `permission.closed`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_id: Option<String>,
+    },
     #[serde(rename = "background.changed")]
     BackgroundChanged { running: bool },
     /// `text` is the CLI's final answer.
@@ -176,6 +193,10 @@ impl HarnessEvent {
                 *detail = detail.as_deref().map(scrubbed);
             }
             Self::HarnessExited { error, .. } => *error = error.as_deref().map(scrubbed),
+            Self::PermissionRefused { detail, why, .. } => {
+                scrub(detail);
+                *why = scrubbed(why);
+            }
             // Below the CLI's own fields is what the tool is to be called with, which a person must see to allow it.
             Self::PermissionOpened {
                 detail: Value::Object(fields),

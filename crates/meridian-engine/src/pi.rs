@@ -705,6 +705,7 @@ impl CliAdapter for PiAdapter {
         out.events.push(HarnessEvent::PermissionClosed {
             id: id.into(),
             decision: if allowed { "allow" } else { "deny" }.into(),
+            tool_id: None,
         });
         self.finish(out)
     }
